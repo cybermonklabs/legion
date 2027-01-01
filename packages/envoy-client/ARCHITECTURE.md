@@ -331,11 +331,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The file of `envoy-agent` with what the agent asked for (`envoy-asked.json`) shows that this happened, and Legion names it to the plugin in `ENVOY_ASKED_FILE`.
   Before the plugin restores its follows, it makes its saved list new (`takeFollowsOfEnvoyAgent` in `src/host/saved-follows.ts`).
   It keeps the saved topics that the row still has, adds those that the file names, and owes an unfollow for each one that the agent was still leaving.
+  A topic that was asked for after `envoy-agent` wrote that file stays too, since the row can lack a follow that is still on its way.
+  Only a saved ask counts for that, since a list that is taken over from older state has the time of the takeover.
   It reads the row, saves the list and then marks the file with `taken_over`, in this order.
   The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
   So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
+  The list also names the last record that it was made from (`readThrough`), and `savedFollows` counts it right behind that record and not where its line stands.
+  So what another process saves while the row is read counts on top of the list, a leave as well as a follow.
+  A process's own follow waits until the list is saved, so none of its own words stand before the list behind a word of another process.
+  Of two lists from the same state, the one whose line comes first counts, wherever each was made.
+  Where the named record is gone, the list counts where its line stands, and so it does for an older plugin, which does not know the name.
   A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
-  Where that process ends before this read, the saved list has lost the topic for the next start.
   A time in the list's `ended` names no leave either: it is when the session lost a controller's role, and the session still follows the topic of that role.
   A topic that the list names as left counts as left at the time of that file and not of the list, since `envoy-agent` left nothing after it wrote the file, and an unsubscribe that the list only copies is older still.
   A file that names another session is left alone, and where its words are damaged, all of the row stays.

@@ -127,6 +127,30 @@ function leaveTime(change: FollowPayload, topic: string, savedAt: number): numbe
   return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
 }
 
+type SavedRecords = RecordView["records"];
+
+function listAfterEnvoyAgent({ record }: SavedRecords[number]) {
+  const change = record?.kind === "follow-change" ? record.payload : undefined;
+  return change?.operation === "replace" && change.takenFrom !== undefined ? change : undefined;
+}
+
+function inReadingOrder(records: SavedRecords): SavedRecords {
+  const states = new Set<string | undefined>();
+  const placed = records.flatMap((entry, line) => {
+    const list = listAfterEnvoyAgent(entry);
+    if (list === undefined) return [{ entry, place: line }];
+    if (states.has(list.takenFrom)) return [];
+    states.add(list.takenFrom);
+    const readAt =
+      list.readThrough === undefined
+        ? -1
+        : records.findIndex(({ record }) => record?.id === list.readThrough);
+    return [{ entry, place: readAt === -1 ? line : readAt + 0.5 }];
+  });
+  if (states.size === 0) return records;
+  return placed.sort((a, b) => a.place - b.place).map(({ entry }) => entry);
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
@@ -136,14 +160,9 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const askedAt = new Map<string, number>();
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
-  const takenFrom = new Set<string>();
-  for (const { record } of records) {
+  for (const { record } of inReadingOrder(records)) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
-      if (change.operation === "replace" && change.takenFrom !== undefined) {
-        if (takenFrom.has(change.takenFrom)) continue;
-        takenFrom.add(change.takenFrom);
-      }
       const before = sets;
       const passedOverAfter = record.recordedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
       sets = changed(before, change, (topic) => (lastAskAt.get(topic) ?? 0) > passedOverAfter);
@@ -294,8 +313,9 @@ export interface FollowsOfEnvoyAgent {
 
 /**
  * Brings the saved list to what the session follows now, where `envoy-agent` ran since this plugin ran last: of
- * the saved topics those that the listener's row still has, and those that the agent followed there. What it
- * left there and the listener has not removed yet is owed as an unfollow. It answers true when it saved a list.
+ * the saved topics those that the listener's row still has or that were asked for since `envoy-agent` wrote its
+ * file, and those that the agent followed there. What it left there and the listener has not removed yet is owed
+ * as an unfollow. It answers true when it saved a list.
  *
  * The file is the sign for that. It is marked once the list is saved, and keeps all that is not about topics.
  * `envoy-agent` begins with the row then, as the file names no topic, and drops the mark when it writes the
@@ -304,6 +324,8 @@ export interface FollowsOfEnvoyAgent {
  *
  * The saved list names the state of the file that it was made from, so each state counts once: where the mark
  * cannot be written, or a second process of the session makes the list late, the agent's later wishes stay.
+ * It also names the last record that it was made from, and counts behind that one, so what another process saves
+ * before the list is there stays too.
  * Where the file's words are damaged, nobody knows what the agent followed there, so all of the row stays.
  */
 export async function takeFollowsOfEnvoyAgent(
@@ -355,12 +377,17 @@ export async function takeFollowsOfEnvoyAgent(
   const ending = leaving.flatMap(withBase).filter((topic) => !isIn(again, topic));
   const left = new Set(ending.flatMap(formsOf));
   const inRow = registered && new Set(registered.flatMap(formsOf));
+  const { state, position, lastAskAt } = savedFollows(view);
+  const writtenAt = askedFileTime(read.state) ?? Number.POSITIVE_INFINITY;
+  const isSince = (topic: string): boolean => (lastAskAt.get(topic) ?? 0) > writtenAt;
   const isKept = (topic: string): boolean =>
     topic.startsWith(AGENT_TOPIC_PREFIX) || inRow === undefined || isIn(inRow, topic);
-  const { state, position } = savedFollows(view);
-  const topics = new Set(
-    [...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic))
-  );
+  const since = state?.topics.filter(isSince) ?? [];
+  const topics = new Set([
+    ...[...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic)),
+    ...since,
+  ]);
+  const isAgain = new Set([...again, ...since.flatMap(formsOf)]);
   const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
   const keptOf = (times: Readonly<Record<string, number>>) =>
     Object.fromEntries(Object.entries(times).filter(([topic]) => !dropped.has(topic)));
@@ -368,10 +395,11 @@ export async function takeFollowsOfEnvoyAgent(
     {
       operation: "replace",
       takenFrom: read.state,
+      readThrough: view.records.flatMap(({ record }) => record?.id ?? []).at(-1),
       topics: [...topics],
       asked: [...new Set([...(state?.asked ?? []), ...named])].filter((topic) => topics.has(topic)),
       unfollowed: [...new Set([...(state?.unfollowed ?? []), ...ending])].filter(
-        (topic) => !isIn(again, topic) && !isRole(topic)
+        (topic) => !isIn(isAgain, topic) && !isRole(topic)
       ),
       unreleasedShortKeys: state?.unreleasedShortKeys,
       ...(state?.rowTaken ? { rowTaken: true } : {}),

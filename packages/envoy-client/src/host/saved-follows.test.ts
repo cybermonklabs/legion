@@ -320,6 +320,107 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
     expect(readdirSync(dirname(file))).toEqual(["envoy-asked.json"]);
   });
 
+  describe("where the saved lines hold more than the list was made from", () => {
+    const AGAIN = "notifications.team.again";
+    const LATE = "notifications.team.late";
+    const WROTE_FILE = 10_000;
+    interface Line {
+      readonly id: string;
+      readonly at: number;
+      readonly change: FollowPayload;
+    }
+    const ask = (id: string, at: number, ...topics: readonly string[]): Line => ({
+      id,
+      at,
+      change: { operation: "change", added: { topics, asked: topics }, removed: {} },
+    });
+    const leave = (id: string, at: number, ...topics: readonly string[]): Line => ({
+      id,
+      at,
+      change: {
+        operation: "change",
+        added: { unfollowed: topics },
+        removed: { topics, asked: topics },
+      },
+    });
+    const viewOf = (lines: readonly Line[]) => ({
+      records: lines.map(({ id, at, change }) => ({
+        raw: "",
+        record: hostRecord(BINDING, "follow-change", change, at, id),
+      })),
+    });
+    const topicsOf = (lines: readonly Line[]) =>
+      [...(savedFollows(viewOf(lines)).state?.topics ?? [])].sort();
+    const listFrom = async (
+      lines: readonly Line[],
+      {
+        asked = { topics: [] },
+        row,
+        id = "list",
+      }: {
+        readonly asked?: object;
+        readonly row: readonly string[];
+        readonly id?: string;
+      }
+    ): Promise<Line> => {
+      const file = join(scratch(), "envoy-asked.json");
+      writeFileSync(file, JSON.stringify(asked));
+      utimesSync(file, WROTE_FILE / 1_000, WROTE_FILE / 1_000);
+      const made: FollowPayload[] = [];
+      await takeFollowsOfEnvoyAgent(viewOf(lines), {
+        file,
+        session: BINDING.sessionId,
+        row: async () => row,
+        save: async (change) => void made.push(change),
+        log: () => undefined,
+      });
+      const [change] = made;
+      if (change === undefined) throw new Error("no list was saved");
+      return { id, at: 30_000, change };
+    };
+    const before = [ask("old", 1_000, KEPT, LEFT, AGAIN)];
+
+    test("what another process saved meanwhile counts on top of the list: a follow, a leave, and a follow of a topic that the agent left there", async () => {
+      const list = await listFrom(before, { asked: { leaving: [AGAIN] }, row: [KEPT, LEFT] });
+      const meanwhile = [ask("new", 20_000, LATE, AGAIN), leave("gone", 21_000, LEFT)];
+      expect(topicsOf([...before, list])).toEqual([KEPT, LEFT]);
+      expect(topicsOf([...before, ...meanwhile, list])).toEqual([AGAIN, KEPT, LATE].sort());
+      expect(topicsOf([...before, list, ...meanwhile])).toEqual([AGAIN, KEPT, LATE].sort());
+    });
+
+    test.each([
+      ["stays where it was asked for after envoy-agent wrote its file", 10_001, [KEPT, LATE]],
+      ["goes where it was asked for before that", 9_999, [KEPT]],
+    ])("a topic that the listener's row does not have %s", async (_, at, topics) => {
+      const lines = [ask("old", 1_000, KEPT), ask("late", at, LATE)];
+      const list = await listFrom(lines, { asked: { leaving: [LATE] }, row: [KEPT] });
+      expect(topicsOf([...lines, list])).toEqual([...topics].sort());
+    });
+
+    test("a list that was taken over from older state after envoy-agent wrote its file says nothing of when its topics were asked for", async () => {
+      const taken: Line = {
+        id: "taken",
+        at: 20_000,
+        change: { operation: "replace", topics: [KEPT, LEFT], asked: [KEPT, LEFT] },
+      };
+      const list = await listFrom([taken], { row: [KEPT] });
+      expect(topicsOf([taken, list])).toEqual([KEPT]);
+    });
+
+    test("of two lists from the same state of the file, the one whose line comes first counts, also where the other one names an older record", async () => {
+      const lines = [ask("old", 1_000, KEPT, LEFT), ask("more", 2_000, LATE)];
+      const first = await listFrom(lines, { row: [KEPT, LEFT], id: "first" });
+      const second = await listFrom(lines.slice(0, 1), { row: [KEPT], id: "second" });
+      expect(topicsOf([...lines, first, second])).toEqual([KEPT, LEFT]);
+      expect(topicsOf([...lines, second, first])).toEqual([KEPT, LATE]);
+    });
+
+    test("where the record that the list names is gone, the list counts where its line stands", async () => {
+      const list = await listFrom(before, { row: [KEPT] });
+      expect(topicsOf([ask("new", 20_000, LATE), list])).toEqual([KEPT]);
+    });
+  });
+
   const ASKED = { topics: [NEW], instance: "instance-1" };
   const later: FollowPayload = {
     operation: "change",

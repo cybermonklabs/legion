@@ -1266,7 +1266,10 @@ describe("a topic that one process leaves and the other one is asked for", () =>
 })
 
 describe("a start after envoy-agent, which saves its whole new list while another process follows a topic", () => {
-  async function startAfterEnvoyAgent(leaving: readonly string[] = []) {
+  async function startAfterEnvoyAgent(
+    leaving: readonly string[] = [],
+    rowIsRead: "before-apply" | "after-apply" = "before-apply",
+  ) {
     const world = await twoProcesses()
     const { scheduler, stateDirectory, listener, start, kill, first, one, second, pass } = world
     const { begin, follow, bring, firstNotifier, isOnRow, saved } = world
@@ -1278,7 +1281,7 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const third = start("p3", { offset: 3_000 })
     const reads = listener.holdNext(
       ({ process, op }) => process === "p3" && op === "read",
-      "before-apply",
+      rowIsRead,
     )
     let askedAt = 0
     return {
@@ -1328,8 +1331,58 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const answerRow = await reachRow()
     await (await ask())()
     const three = await answerRow()
-    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
     expect(await end(three)).toEqual(STAYS)
+  })
+
+  test.each([
+    ["after the start read the saved list", false],
+    ["before that, and the listener's row does not hold it yet", true],
+  ])(
+    "keeps the topic for this start and the next one where the other process was asked for it %s, and ends at once",
+    async (_when, isLate) => {
+      const world = await startAfterEnvoyAgent()
+      const { scheduler, listener, first, third, ask, dateFile, reachRow } = world
+      const { start, open, kill, pass, saved, isOnRow } = world
+      dateFile()
+      await scheduler.advance(5_000)
+      const registers = isLate
+        ? listener.holdNext(
+            ({ process, op }) => process === "p1" && op === "subscribe",
+            "before-apply",
+          )
+        : undefined
+      const early = isLate ? await ask() : undefined
+      await registers?.reached
+      const answerRow = await reachRow()
+      if (!isLate) await (await ask())()
+      const three = await answerRow()
+      const savedAtStart = saved(SESSION).state?.topics
+      registers?.release()
+      await early?.()
+      kill(first)
+      await pass(HEARTBEAT_MS, third)
+      const held = { row: isOnRow(TEAM), followed: three.topics().includes(TEAM) }
+      kill(third)
+      const four = await open(start("p4", { offset: 4_000 }), new FakeNotifier())
+      expect({ savedAtStart, held, next: four.topics().includes(TEAM) }).toEqual({
+        savedAtStart: [OTHER_TEAM, TEAM],
+        held: { row: true, followed: true },
+        next: true,
+      })
+    },
+  )
+
+  test("ends the topic in both where the other process left it after the start read the saved list and the listener's row", async () => {
+    const world = await startAfterEnvoyAgent([], "after-apply")
+    const { scheduler, first, one, ask, reachRow, end, saved } = world
+    await (await ask())()
+    await scheduler.advance(5_000)
+    const answerRow = await reachRow()
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    const three = await answerRow()
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(await end(three)).toEqual(ENDS)
   })
 
   test("leaves the topic in both where it was saved before that, and the listener's row does not hold it yet", async () => {

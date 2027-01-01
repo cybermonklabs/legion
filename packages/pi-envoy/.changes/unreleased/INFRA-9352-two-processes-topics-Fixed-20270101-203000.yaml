@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Where one Oh My Pi session runs in two processes at the same time, a topic that the agent asked for in one of them no longer ends because the other one unsubscribes its wide form (`T.>`), gets a removal from Dispatch that is older than that request, or starts again after `envoy-agent` brought the session''s messages. A topic that the agent left in one of them while the other one starts that way does not come back.'
+time: 2027-01-01T20:30:00.000000000Z
+custom:
+    Issue: INFRA-9352

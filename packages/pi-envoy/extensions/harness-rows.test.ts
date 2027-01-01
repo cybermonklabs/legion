@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
@@ -4389,6 +4389,58 @@ describe("a session whose messages envoy-agent brought before, and whose plugin 
     };
   };
 
+  test("what another process is asked for while the plugin makes its list new counts at the next start, also for a topic that the agent left there", async () => {
+    const sessionID = "ses_rows_way_beside";
+    const AGAIN = "notifications.team.rows-way-again";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 145 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    let asks = 0;
+    const ask = (host: PiHost, tool: string, topic: string) => {
+      asks += 1;
+      return acted(scheduler, host, `${tool} ${asks}`, () => host.tool(tool, { topics: [topic] }));
+    };
+    const start = (name: string, offset: number) =>
+      booted(processes, processes.start(name, { offset }), { sessionID, entries });
+    const { host: first, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    for (const topic of [KEPT, LEFT, AGAIN]) await ask(first, "envoy_subscribe", topic);
+    await scheduler.advance(10_000);
+    const file = join(scratch(), "envoy-asked.json");
+    writeFileSync(file, JSON.stringify({ topics: [], leaving: [AGAIN] }));
+    utimesSync(file, first.process.now() / 1_000, first.process.now() / 1_000);
+    process.env.ENVOY_ASKED_FILE = file;
+    await scheduler.advance(10_000);
+    const reading = listener.holdNext(
+      ({ process, op }) => process === "p2" && op === "read",
+      "before-apply"
+    );
+    const { host: second, started: making } = await start("p2", 2_000);
+    await reading.reached;
+    for (const topic of [NEW, AGAIN]) await ask(first, "envoy_subscribe", topic);
+    await ask(first, "envoy_unsubscribe", LEFT);
+    reading.release();
+    await scheduler.settled("p2's session start", making);
+    for (const { process } of [first, second]) {
+      await scheduler.settle();
+      processes.kill(process);
+    }
+    await scheduler.settle();
+    const { host: third, started: again } = await start("p3", 3_000);
+    await scheduler.settled("p3's session start", again);
+    try {
+      expect(await seenOf(processes, listener, third, entries, [...ALL, AGAIN])).toEqual({
+        [KEPT]: STAYS,
+        [LEFT]: GONE,
+        [NEW]: STAYS,
+        [AGAIN]: STAYS,
+      });
+    } finally {
+      await scheduler.settled("p3's shutdown", third.shutdown());
+    }
+  });
+
   test("a topic that the agent left there does not come back, one that it followed there stays and its mail shows, and a later start keeps what the agent did since", async () => {
     const sessionID = "ses_rows_way_back";
     const { listener, entries, processes, scheduler, fileNow, start } = returning(
@@ -4515,6 +4567,54 @@ describe("a session whose messages envoy-agent brought before, and whose plugin 
       });
     } finally {
       await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("where the listener answers only a later try, a follow in this process waits for its list, and what another process was asked for before that counts at the next start", async () => {
+    const sessionID = "ses_rows_way_own_words";
+    const OWN = "notifications.team.rows-way-own";
+    const { listener, entries, processes, scheduler, start } = returning(
+      sessionID,
+      147,
+      { topics: [] },
+      [KEPT]
+    );
+    const file = process.env.ENVOY_ASKED_FILE;
+    process.env.ENVOY_ASKED_FILE = undefined;
+    const { host: first, started } = await start("p1", 1_000);
+    await scheduler.settled("p1's session start", started);
+    process.env.ENVOY_ASKED_FILE = file;
+    let isDown = true;
+    listener.holdEvery(
+      ({ process, op }) => process === "p2" && op === "read" && isDown,
+      "before-apply",
+      (hold) => hold.fail(503)
+    );
+    const { host: second, started: making } = await start("p2", 2_000);
+    await scheduler.settled("p2's session start", making);
+    await acted(scheduler, first, "follow", () => first.tool("envoy_subscribe", { topics: [NEW] }));
+    const { pending: own } = await act(scheduler, second, "own follow", () =>
+      second.tool("envoy_subscribe", { topics: [OWN] })
+    );
+    await scheduler.settle();
+    const meanwhile = savedIn(entries).state?.topics.includes(OWN);
+    isDown = false;
+    await onItsClock(scheduler, second, "own follow", own);
+    for (const { process } of [first, second]) {
+      await scheduler.settle();
+      processes.kill(process);
+    }
+    await scheduler.settle();
+    const { host: third, started: again } = await start("p3", 3_000);
+    await scheduler.settled("p3's session start", again);
+    try {
+      const seen = await seenOf(processes, listener, third, entries, [KEPT, NEW, OWN]);
+      expect({ meanwhile, seen }).toEqual({
+        meanwhile: false,
+        seen: { [KEPT]: STAYS, [NEW]: STAYS, [OWN]: STAYS },
+      });
+    } finally {
+      await scheduler.settled("p3's shutdown", third.shutdown());
     }
   });
 
