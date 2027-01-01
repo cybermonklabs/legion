@@ -1,6 +1,8 @@
 package duty
 
 import (
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -37,15 +39,17 @@ func TestEachHandsAPanicToItsCallerOnceEveryPlaceHasEnded(t *testing.T) {
 			Each(3, func(place int) {
 				if place == 1 {
 					defer close(panicked)
-					panic("the second place failed")
+					failSecondPlace()
 				}
 				<-panicked
 				ended.Add(1)
 			})
 			return nil
 		}()
-		if cause != "the second place failed" || ended.Load() != 2 {
-			t.Errorf("Each panicked with %v after %d of the other 2 places ended, want the second place's own panic after both", cause, ended.Load())
+		if text := fmt.Sprint(cause); !strings.HasPrefix(text, "the second place failed") || !strings.Contains(text, "duty.failSecondPlace(") || ended.Load() != 2 {
+			t.Errorf("Each panicked with %v after %d of the other 2 places ended, want the second place's own panic and its stack after both", cause, ended.Load())
 		}
 	})
 }
+
+func failSecondPlace() { panic("the second place failed") }
