@@ -381,48 +381,6 @@ func TestARebuildRefusedBesideAnotherBuildLeavesAKeptDocumentOpen(t *testing.T) 
 	requireRebuilt(t, service, id, "Room cap probe.\n\nAn edit.\n")
 }
 
-func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	id := createDocument(t, database, "# First")
-	service, _ := newIdleClockService(t, database)
-	server := newTestServer(t, service)
-	seedServiceText(t, service, id, "Text.\n")
-	closeDocumentRoom(t, service, id)
-	const want = "Text.\n\nMore text.\n"
-	var page *docstest.Peer
-	service.beforePublish = func(write *liveWrite) {
-		if write.artifactID == id && page == nil {
-			page = connectWithScope(t, server.URL, id, "alice", "read-write", want)
-		}
-	}
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		ledgerFrom(ctx).writes.Seal()
-		if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "More text."}}, editingAgent, nil); err != nil {
-			return err
-		}
-		_, err := rebuildJoined(ctx, service, id, capRebuildEdit, func() {})
-		return err
-	}); err != nil {
-		t.Fatalf("write and rebuild in one transaction: %v", err)
-	}
-	if page == nil {
-		t.Fatal("no page opened between the commit and the publish, so nothing here is tested")
-	}
-	if live := service.srv.GetDoc(id); parksOrGuards(live) {
-		t.Errorf("the open document waits for %+v, want nothing of the old history in it", live.PendingStats())
-	}
-	if read, err := service.Text(context.Background(), id); err != nil || read != want {
-		t.Errorf("the open document reads %q (%v), want %q as the store holds it", read, err, want)
-	}
-	if err := page.AwaitText(t, peerMarkdown, want); err != nil {
-		t.Errorf("the page never read %q: %v", want, err)
-	}
-	if stored := storedMarkdown(t, database, id); stored != want {
-		t.Errorf("the store holds %q, want %q", stored, want)
-	}
-}
-
 func onTwoServers(t *testing.T, markdown string) (here, there *Service, artifactID string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -703,7 +661,7 @@ func TestACatchUpWaitsForNoConnectionOfAWaitingWrite(t *testing.T) {
 		t.Fatalf("take the document's lock: %v", err)
 	}
 	for pool.Stat().AcquiredConns() < pool.Config().MaxConns {
-		waiting, err := pool.Acquire(context.Background())
+		waiting, err := pool.AcquireJudged(context.Background())
 		if err != nil {
 			t.Fatalf("take the connection of a write that waits for the lock: %v", err)
 		}

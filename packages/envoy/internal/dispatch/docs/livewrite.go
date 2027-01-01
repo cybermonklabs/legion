@@ -849,8 +849,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) (published publishedWrite, 
 		}
 		return published, true
 	}
-	for index := write.rebuiltAt; index < len(write.updates); index++ {
-		update := write.updates[index]
+	for index, update := range write.updates {
 		var shadow *roomShadow
 		if index == len(write.updates)-1 {
 			shadow = write.shadow
