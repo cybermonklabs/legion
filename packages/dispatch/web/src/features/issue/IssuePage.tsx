@@ -192,6 +192,9 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
+// The panels of the four documents drawn from the conversation: their first line stands 8 px
+// below the tab row, the room the row's second line gave before the row became one.
+const DOCUMENT_PANEL = "space-y-6 pt-2";
 const PAGE_ERROR = "issue-page-error";
 
 function RoleDocumentPanel({
@@ -224,7 +227,7 @@ function RoleDocumentPanel({
   return (
     <KeptPanel
       aria-labelledby={`issue-${tab}-tab`}
-      className="space-y-6"
+      className={DOCUMENT_PANEL}
       id={`issue-${tab}-panel`}
       shown={active && !waits}
     >
@@ -698,7 +701,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </KeptPanel>
       <KeptPanel
         aria-labelledby="issue-spec-tab"
-        className="space-y-6"
+        className={DOCUMENT_PANEL}
         id="issue-spec-panel"
         shown={activeTab === "spec"}
       >
@@ -788,7 +791,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </RoleDocumentPanel>
       <KeptPanel
         aria-labelledby="issue-decisions-tab"
-        className="space-y-6"
+        className={DOCUMENT_PANEL}
         id="issue-decisions-panel"
         shown={activeTab === "decisions"}
       >

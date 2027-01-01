@@ -332,6 +332,65 @@ async function longPlan(key: string): Promise<void> {
   });
 }
 
+/** How far the first line of a tab's panel, its first text or control, stands below the tab row. */
+function roomBelowTheRow(page: Page, view: IssueView): Promise<number> {
+  return viewPanel(page, view).evaluate((panel) => {
+    const row = document.querySelector('[data-testid="issue-tabs"]')?.getBoundingClientRect();
+    const walker = document.createTreeWalker(panel, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      let box: DOMRect | undefined;
+      if (node instanceof Text && node.data.trim() !== "") {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        box = range.getBoundingClientRect();
+      } else if (node instanceof HTMLElement && node.matches("button, input, textarea")) {
+        box = node.getBoundingClientRect();
+      }
+      if (box !== undefined && box.height > 0) return box.top - (row?.bottom ?? Number.NaN);
+    }
+    return Number.NaN;
+  });
+}
+
+// SLOW(>=2s): one issue with a written spec, verification and plan; four tabs in two views at two
+// widths.
+test("views-room-below: at 390 and 1280 px the first line of Spec, Verification, Plan and Decisions stands at least 8 px below the tab row, in today's view and in the tree", async ({
+  page,
+}) => {
+  const { key } = await createIssue({
+    project: PROJECT,
+    spec: longText("spec"),
+    title: "Keep the log",
+  });
+  await createIssueArtifact(key, { content: longText("checks"), name: "verification.md" });
+  await longPlan(key);
+  const firstWords = {
+    Decisions: "This issue has no decisions yet.",
+    Plan: "Line 1 of the plan.",
+    Spec: "Line 1 of the spec.",
+    Verification: "Line 1 of the checks.",
+  } as const;
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ height: 800, width });
+    for (const conversation of ["today", "tree"]) {
+      for (const [view, tab] of VIEWS) {
+        await page.goto(`/issues/${key}/${tab}?conversation=${conversation}`);
+        await expectView(page, view);
+        const panel = viewPanel(page, view);
+        await expect(panel.getByText(firstWords[view], { exact: true }).first()).toBeVisible();
+        if (view === "Spec")
+          await expect(panel.locator("[data-spec-toolbar] button").first()).toBeVisible();
+        await expect
+          .poll(
+            () => roomBelowTheRow(page, view),
+            `the first line of ${view} at ${width} px in the ${conversation} view`
+          )
+          .toBeGreaterThanOrEqual(8);
+      }
+    }
+  }
+});
+
 async function longConversation(key: string): Promise<string> {
   const first = await postIn(key, "The log loses photos.");
   for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
