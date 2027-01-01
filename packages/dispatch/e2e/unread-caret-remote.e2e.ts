@@ -1,6 +1,6 @@
 /** @stack real document editing over `/ws/doc` by a person, another reader and an agent */
 import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
-import { connectedDot, documentTransport, placeCaret } from "./editor";
+import { connectedDot, documentTransport, placeCaret, selectTextIn } from "./editor";
 import { expect, type Page, test } from "./test";
 import {
   endSelectionHold,
@@ -123,6 +123,47 @@ test("a caret at the start of a line stays there while somebody else types in fr
       .toBe("Bobby abcdef");
     await alice.page.keyboard.type("Alice ");
     await expectStored(alice.page, artifactId, ["abcdef", "Alice Bobby abcdef", "abcdef"]);
+  } finally {
+    await bob.context.close();
+    await alice.context.close();
+  }
+});
+
+// SLOW(>=2s): two signed-in readers, and each waits for what the other did.
+test("after an Undo of a deletion of a word and its space the next key leaves whole what somebody else types there", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha big Omega\n\nAnother line.\n",
+    title: "An Undo beside somebody else's word",
+  });
+  const [alice, bob] = await Promise.all([
+    openAs(browser, "alice", issue.key),
+    openAs(browser, "bob", issue.key),
+  ]);
+  const bothShow = async (line: string) => {
+    for (const { page } of [alice, bob]) {
+      await expect.poll(() => shownParagraphs(page)).toEqual([line, "Another line."]);
+    }
+  };
+  try {
+    await selectTextIn(alice.page, paragraph(alice.page, 1), " big");
+    await alice.page.keyboard.press("Backspace");
+    await bothShow("Alpha Omega");
+    await placeCaret(bob.page, "after", "Alpha", paragraph(bob.page, 1));
+    await bob.page.keyboard.type("his");
+    await bothShow("Alphahis Omega");
+    await alice.page.keyboard.press("ControlOrMeta+z");
+    await bothShow("Alpha bighis Omega");
+    await alice.page.keyboard.type("Q");
+    await bothShow("AlphaQhis Omega");
+    await bob.page.keyboard.type("tory");
+    await expectStored(alice.page, issue.primary_artifact_id, [
+      "AlphaQhistory Omega",
+      "Another line.",
+    ]);
   } finally {
     await bob.context.close();
     await alice.context.close();

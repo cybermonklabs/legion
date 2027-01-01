@@ -202,7 +202,6 @@ func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte,
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
-		ProductionCheckRole: plan.ProductionCheckRole,
 		TextEditBaseVersion: plan.TextEditBaseVersion,
 		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
 	}
