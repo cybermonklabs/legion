@@ -58,8 +58,9 @@ import {
   issueStepsQuery,
   myAnswersQuery,
   myInboxCountQuery,
+  whoAmIQuery,
 } from "./queries";
-import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./query-client";
+import { APP_QUERY_DEFAULTS, askSignInAgain, DispatchQueryClient } from "./query-client";
 import { refreshQueries } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
 import { issueReferencesPageQuery } from "./reference-reads";
@@ -839,6 +840,24 @@ test("the Inbox that closes old notifications after a new count is read in the b
   const view = render(<PushBrowser login="alice" />, { wrapper: around(client) });
 
   await waitFor(() => expect(words("/inbox")).toEqual(["background"]));
+  view.unmount();
+});
+
+test("the first sign-in read that a message from another tab starts again keeps its purpose", async () => {
+  answerWith((_url, request) =>
+    request === 1
+      ? new Promise<Response>(() => undefined)
+      : Response.json({ event_head: "0", kind: "user", login: "alice" })
+  );
+  const client = page();
+  client.removeQueries({ queryKey: whoAmIQuery().queryKey });
+  const view = renderHook(() => useQuery(whoAmIQuery()), { wrapper: around(client) });
+  await waitFor(() => expect(sent).toHaveLength(1));
+
+  await act(() => inBackground(() => askSignInAgain(client)));
+
+  expect(view.result.current.data?.login).toBe("alice");
+  expect(words()).toEqual(["initial", "initial"]);
   view.unmount();
 });
 

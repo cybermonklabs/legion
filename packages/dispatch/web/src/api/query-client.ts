@@ -541,7 +541,8 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {
-  void client.cancelQueries({ queryKey: ["whoami"] });
+  const asked = client.getQueryCache().find({ exact: true, queryKey: ["whoami"] });
+  keepingUnanswered(asked, () => void client.cancelQueries({ queryKey: ["whoami"] }));
   await client.invalidateQueries({ queryKey: ["whoami"] });
   const whoami = client.getQueryCache().find({ exact: true, queryKey: ["whoami"] });
   for (;;) {

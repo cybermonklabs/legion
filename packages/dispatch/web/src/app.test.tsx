@@ -248,6 +248,13 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
     expect(whoAmI.mock.calls.length).toBeGreaterThan(1);
+
+    purposes.splice(0);
+    act(() => {
+      otherTab.postMessage({ signingOut: "alice", tab: "closing" });
+      otherTab.postMessage({ gone: true, tab: "closing" });
+    });
+    await waitFor(() => expect(purposes).toEqual(["background", "background"]));
   } finally {
     realClock();
     otherTab.close();
