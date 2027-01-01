@@ -68,7 +68,7 @@ For a conversation spec (`skill://dispatch-writing-specs` says which): hold the 
 
 ## Working with Legion
 
-- **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`. Give each runnable task one `role` and a `size` in whole minutes from 1 to 10,000. Use space-separated Dispatch block references in `needs` and `attests`, such as `dispatch://WIDGETS-42/artifact/plan-md#b-a`.
+- **Plans that Legion runs.** Write `plan_task` blocks in Dispatch's `plan.md`. Give each runnable task one `role` and a `size` in whole minutes from 1 to 10,000. A task with `attests` and no `role` goes to a reviewer. Use space-separated Dispatch block references in `needs` and `attests`, such as `dispatch://WIDGETS-42/artifact/plan-md#b-a`.
   Leave `agent` unset for a fresh agent, or name the reusable agent. Select a `model` only from those the deployment lists. Use `workspace` only where the writer and runtime support the placement.
   Put task guidance on `Skills:` and `Docs:` lines. Use `role="joiner"` with the relevant `needs` to combine ready work. Use `merges="true"` or `merges="false"` when the default merge decision would differ.
   Register the version with `register_plan`. Read any refusal for its task and cause. Missing independent evidence belongs on the pull request at merge.
