@@ -11,11 +11,13 @@ cat >"$work/server" <<'EOF'
 if [[ $BUILD == before-subcommands && -z ${DATABASE_URL-} ]]; then
   exit 1
 fi
-if [[ "$*" == 'migrate --help' ]]; then
+if [[ "$*" == 'migrate --help' && $BUILD != before-subcommands ]]; then
   [[ $BUILD == with-step ]]
   exit
 fi
-printf '%s pid=%s database=%s step=%s fd=%s\n' "${*:-serve}" "$$" "${DATABASE_URL-unset}" \
+arguments='serve '
+(($# == 0)) || printf -v arguments '%q ' "$@"
+printf '%spid=%s database=%s step=%s fd=%s\n' "$arguments" "$$" "${DATABASE_URL-unset}" \
   "${DISPATCH_MIGRATE_STEP-unset}" "${DISPATCH_LISTEN_FD-unset}" >>"$CALLS"
 if [[ ${1-} == migrate ]]; then
   exit "$STEP_EXIT"
@@ -53,7 +55,7 @@ expect() {
 
 serve without-step 0 --flag 'two words'
 expect 'a build without the command starts alone' 7 \
-  "--flag two words pid=$started database=postgres://given step=unset fd=3
+  "--flag two\\ words pid=$started database=postgres://given step=unset fd=3
 passed=socket"
 
 serve before-subcommands 0
@@ -70,7 +72,7 @@ serve with-step 0 --flag 'two words'
 step_pid=$(sed -n '1s/.* pid=\([0-9]*\) .*/\1/p' "$work/calls")
 expect 'a step that passes runs before the server, which keeps the process and the descriptor' 7 \
   "migrate pid=$step_pid database=postgres://given step=unset fd=unset
---flag two words pid=$started database=postgres://given step=on fd=3
+--flag two\\ words pid=$started database=postgres://given step=on fd=3
 passed=socket"
 
 exit "$failed"
