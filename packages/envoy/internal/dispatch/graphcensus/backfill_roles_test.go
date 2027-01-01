@@ -5,6 +5,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,9 +34,12 @@ func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) 
 	`, "role:"+rowOnly); err != nil {
 		t.Fatalf("write the issue routed by a row alone: %v", err)
 	}
+	// The database writes a controller feed for each issue created in project CENS, and no row
+	// and no other event names the project's controller role, so only the feed addresses it.
+	controller := contracts.ControllerRoleToken("cens")
 	causes := map[string]int64{
 		routedFirst: first.ID, routedNow: now.ID, messaged: message.ID, mentioned: comment.ID,
-		rowOnly: graphstore.NoEvent,
+		rowOnly: graphstore.NoEvent, controller: firstControllerFeed(t, writes.database, "CENS"),
 	}
 
 	before := storeCensusOf(t, writes.database)
@@ -55,7 +59,8 @@ func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) 
 		t.Fatalf("backfill the store: %v", err)
 	}
 	requireRoleHistoryOnly(t, writes.database, routedFirst)
-	requireTheRoleCensusAgrees(t, writes.database, routedFirst, routedNow, messaged, mentioned, rowOnly)
+	requireRoleHistoryOnly(t, writes.database, controller)
+	requireTheRoleCensusAgrees(t, writes.database, routedFirst, routedNow, messaged, mentioned, rowOnly, controller)
 	for role, cause := range causes {
 		requireBackfilledRole(t, writes.database, role, cause)
 	}
@@ -112,6 +117,21 @@ func requireBackfilledRole(t *testing.T, database *store.Store, role string, cau
 		parts[0].SourceEvent != cause || !parts[0].Who.SameAs(backfillActor) {
 		t.Fatalf("the page %s hangs under %+v, want the role %s alone, by the backfill under event %d", page, parts, role, cause)
 	}
+}
+
+// firstControllerFeed answers the first controller.feed event the database wrote for project, the
+// event the census dates the project's controller role by.
+func firstControllerFeed(t *testing.T, database *store.Store, project string) int64 {
+	t.Helper()
+	var first *int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select min(id) from events where type = $1 and project_key = $2`, model.ControllerFeedEventType, project).Scan(&first); err != nil {
+		t.Fatalf("read the first controller feed of project %s: %v", project, err)
+	}
+	if first == nil {
+		t.Fatalf("the database wrote no controller feed for project %s, so no event addresses its controller role", project)
+	}
+	return *first
 }
 
 func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
