@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type V2Decoder struct {
@@ -250,7 +251,15 @@ func (d *V2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
 		}
 		return nil, refusal
 	}
-	return core.ReadBounded(r, d.BodyLimit)
+	data, err := core.ReadBounded(r, d.BodyLimit)
+	if d.BodyType != nil {
+		if bounder, ok := reflect.New(d.BodyType).Interface().(routing.JSONBodyBounder); ok {
+			if refusal := bounder.JSONBodyBound(data); refusal != nil {
+				return nil, refusal
+			}
+		}
+	}
+	return data, err
 }
 
 func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Request, error) {

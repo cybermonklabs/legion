@@ -22,6 +22,13 @@ type JSONBodyValidator interface {
 	ValidateJSONBody(body []byte) error
 }
 
+// JSONBodyBounder is a body with a member that takes fewer bytes than its route reads. It is asked
+// before the body decodes, with the bytes that were read, which are cut where the body is longer than
+// the route's bound. It returns nil to leave the body to that bound, or the server's coded refusal.
+type JSONBodyBounder interface {
+	JSONBodyBound(read []byte) error
+}
+
 // JSONFaultNamer is a body that can know of an earlier fault than the one its decode failed with, in
 // a member that it keeps undecoded. It gives the fault to refuse the body for, which is decodeErr
 // where it knows of no earlier one. The refusal is 400 INVALID_JSON either way, and its text differs.
