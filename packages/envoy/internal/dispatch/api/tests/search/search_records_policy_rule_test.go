@@ -18,28 +18,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlone: with HIDDEN private to alice, alice, dave,
-// rita (a restricted member of SEEN), their agents and an agent without a project make searches, and each reader reads them
-// once by the server's rule (searchRecordSeenWhereSQL) and once by the row policy on the request role. The policy gives
-// each record that the rule lists. It gives more only to a personal token that names no session, the person's own searches
-// without a project filter, and to a full member the search of an agent that had no project when it searched and later
-// worked in HIDDEN; each of the two happens here.
+// TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlone: alice, dave, rita (a restricted member of
+// SEEN), their agents and an agent without a project make searches, and each reader reads them once by the server's rule
+// (searchRecordSeenWhereSQL) and once by the row policy on the request role, first while nothing is private and then with
+// HIDDEN private to alice. The policy gives each record that the rule lists. It gives more only to a personal token that
+// names no session, the person's own searches without a project filter, and to a full member the search of an agent that
+// has worked in a project the reader does not see, though not when it searched; each of the two happens here, for an agent
+// with a project of its own and for one without.
 func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	const dave, rita = "dave@example.com", "rita@example.com"
-	const alicesAgent, ritasAgent, roaming = "alices-agent", "ritas-agent", "roaming-agent"
+	const alicesAgent, davesAgent, ritasAgent, roaming = "alices-agent", "daves-agent", "ritas-agent", "roaming-agent"
 	for _, project := range []string{"SEEN", "HIDDEN"} {
 		apitest.CreateInteractionIssue(t, handler, project, "Lanternwick roster", "Notes on the roster.")
 	}
 	for _, person := range []string{"alice", dave} {
 		testserver.SeedMember(t, database, deps, person, "full", "")
 	}
-	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
 	testserver.SeedMember(t, database, deps, rita, "restricted", "SEEN")
 	for _, use := range []store.SessionUse{
 		{Session: alicesAgent, Person: "alice", Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
+		{Session: davesAgent, Person: dave, Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
 		{Session: ritasAgent, Person: rita, Project: "SEEN", Projects: []string{"SEEN"}, Broker: true},
 		{Session: roaming},
 	} {
@@ -63,8 +64,10 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		{"alice's agent's search", "session", alicesAgent, `{}`, ""},
 		{"alice's agent's search in SEEN", "session", alicesAgent, inSeen, ""},
 		{"dave's search", "user", dave, `{}`, ""},
+		{"dave's agent's search in SEEN", "session", davesAgent, inSeen, ""},
 		{"rita's search", "user", rita, `{}`, ""},
 		{"rita's search in SEEN", "user", rita, inSeen, ""},
+		{"rita's number in SEEN", "user", rita, `{"number_project":"SEEN"}`, ""},
 		{"rita's agent's search in SEEN", "session", ritasAgent, inSeen, ""},
 		{"the roaming agent's search in SEEN", "session", roaming, inSeen, ""},
 	}
@@ -77,7 +80,12 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 	for index, id := range ids {
 		named[id] = searches[index]
 	}
-	apitest.SeedExec(t, database, "the roaming agent works in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, 'HIDDEN')`, roaming)
+	workedIn := map[string][]string{roaming: {"HIDDEN"}, davesAgent: {"HIDDEN"}}
+	for session, projects := range workedIn {
+		for _, project := range projects {
+			apitest.SeedExec(t, database, session+" works in "+project, `insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
+		}
+	}
 
 	resolve := func(login string) model.Viewer {
 		t.Helper()
@@ -91,28 +99,10 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		viewer.Sees = slices.DeleteFunc(slices.Clone(viewer.Sees), func(key string) bool { return key == "HIDDEN" })
 		return viewer
 	}
-	alice, daveAtSignIn, ritaAtSignIn := resolve("alice"), resolve(dave), resolve(rita)
-	if !slices.Contains(alice.Sees, "HIDDEN") || slices.Contains(daveAtSignIn.Sees, "HIDDEN") || ritaAtSignIn.Open {
-		t.Fatalf("alice sees %v, dave %v and rita %v (open: %t), want HIDDEN for alice alone and rita restricted", alice.Sees, daveAtSignIn.Sees, ritaAtSignIn.Sees, ritaAtSignIn.Open)
-	}
 	agentOf := func(viewer model.Viewer, session string) model.Viewer {
 		viewer.Session, viewer.AtOwnSignIn = session, false
 		return viewer
 	}
-	token := withoutHidden(alice)
-	token.AtOwnSignIn = false
-	readers := []struct {
-		name   string
-		viewer model.Viewer
-	}{
-		{"alice at her sign-in", alice},
-		{"alice's agent", agentOf(withoutHidden(alice), alicesAgent)},
-		{"alice's personal token", token},
-		{"dave", daveAtSignIn},
-		{"rita", ritaAtSignIn},
-		{"rita's agent", agentOf(ritaAtSignIn, ritasAgent)},
-	}
-
 	ours := func(read []string) []string {
 		kept := []string{}
 		for _, id := range read {
@@ -157,32 +147,55 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		return viewer.Session == "" && !viewer.AtOwnSignIn && (made.kind == "user" || made.kind == "token") &&
 			made.caller == viewer.Person && !slices.Contains([]string{inSeen, inHidden}, made.filters)
 	}
-	agentWithoutProject := func(viewer model.Viewer, made search) bool {
-		return viewer.Open && made.kind == "session" && made.caller == roaming
+	agentElsewhere := func(viewer model.Viewer, made search) bool {
+		return viewer.Open && made.kind == "session" && slices.ContainsFunc(workedIn[made.caller], func(key string) bool { return !slices.Contains(viewer.Sees, key) })
 	}
-	var tokenCases, agentCases int
-	for _, reader := range readers {
-		server, policy := byServer(reader.viewer), byPolicy(reader.name, reader.viewer)
-		for _, id := range server {
-			if !slices.Contains(policy, id) {
-				t.Errorf("the row policy does not give %s %q, which the server's rule lists", reader.name, named[id].name)
+	var tokenCases int
+	elsewhereCases := map[string]int{}
+	compare := func(state string, hiddenPrivate bool) {
+		t.Helper()
+		alice, daveAtSignIn, ritaAtSignIn := resolve("alice"), resolve(dave), resolve(rita)
+		if !slices.Contains(alice.Sees, "HIDDEN") || slices.Contains(daveAtSignIn.Sees, "HIDDEN") != !hiddenPrivate || ritaAtSignIn.Open {
+			t.Fatalf("%s, alice sees %v, dave %v and rita %v (open: %t), want HIDDEN for alice, for dave only while it is public, and rita restricted", state, alice.Sees, daveAtSignIn.Sees, ritaAtSignIn.Sees, ritaAtSignIn.Open)
+		}
+		token := withoutHidden(alice)
+		token.AtOwnSignIn = false
+		for _, reader := range []struct {
+			name   string
+			viewer model.Viewer
+		}{
+			{"alice at her sign-in", alice},
+			{"alice's agent", agentOf(withoutHidden(alice), alicesAgent)},
+			{"alice's personal token", token},
+			{"dave", daveAtSignIn},
+			{"rita", ritaAtSignIn},
+			{"rita's agent", agentOf(ritaAtSignIn, ritasAgent)},
+		} {
+			server, policy := byServer(reader.viewer), byPolicy(reader.name, reader.viewer)
+			for _, id := range server {
+				if !slices.Contains(policy, id) {
+					t.Errorf("%s, the row policy does not give %s %q, which the server's rule lists", state, reader.name, named[id].name)
+				}
+			}
+			for _, id := range policy {
+				if slices.Contains(server, id) {
+					continue
+				}
+				switch made := named[id]; {
+				case personalToken(reader.viewer, made):
+					tokenCases++
+				case agentElsewhere(reader.viewer, made):
+					elsewhereCases[made.caller]++
+				default:
+					t.Errorf("%s, the row policy gives %s %q, which the server's rule does not list", state, reader.name, made.name)
+				}
 			}
 		}
-		for _, id := range policy {
-			if slices.Contains(server, id) {
-				continue
-			}
-			switch made := named[id]; {
-			case personalToken(reader.viewer, made):
-				tokenCases++
-			case agentWithoutProject(reader.viewer, made):
-				agentCases++
-			default:
-				t.Errorf("the row policy gives %s %q, which the server's rule does not list", reader.name, made.name)
-			}
-		}
 	}
-	if tokenCases == 0 || agentCases == 0 {
-		t.Errorf("the policy gave more than the rule %d times to a personal token and %d times of the agent without a project, want both cases to happen, or the test shows nothing of them", tokenCases, agentCases)
+	compare("while nothing is private", false)
+	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
+	compare("with HIDDEN private", true)
+	if tokenCases == 0 || elsewhereCases[davesAgent] == 0 || elsewhereCases[roaming] == 0 {
+		t.Errorf("the policy gave more than the rule %d times to a personal token and %v times of an agent that worked in HIDDEN, want each case to happen for dave's agent and for the roaming agent, or the test shows nothing of them", tokenCases, elsewhereCases)
 	}
 }
