@@ -176,7 +176,7 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/me/marks", Name: "an answer with no mark", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/me/marks", Name: "the default state of an answer", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"kind": {"answer"}, "ids": {answer(t, tour)}}, As: alice}
 			},
@@ -201,7 +201,7 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/me/marks", Name: "an agreement with an answer", Status: http.StatusOK,
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the agreement with an answer", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"items": []map[string]any{{"kind": "answer", "id": answer(t, tour), "agreed": true}}}, As: alice}
 			},
