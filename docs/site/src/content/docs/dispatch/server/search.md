@@ -479,11 +479,11 @@ Run the named release until `select activated_at from search_upkeep_state` answe
 An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
 
 A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.
-After the removal, `legion-envoy-v80.1.0` still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
-So its processes write two errors, both while a deploy replaces them and after a rollback to that release.
+After the removal, each release before this one, back to `legion-envoy-v80.1.0`, still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
+So its processes write two errors, both while a deploy replaces them and after a rollback to such a release.
 Each `worker` process writes `dispatch: an index build failed` once for each of the three.
 Each process of every role writes `dispatch: an index build is overdue` for each of the three at its start and then every hour, where the migrations that made the indexes were applied more than six hours before.
-For these three names nothing is to be done: no statement reads the indexes then, and the lines end with the processes of that release.
+For these three names nothing is to be done: no statement reads the indexes then, and the lines end with the processes of such a release.
 
 ### Meaning search by project
 
