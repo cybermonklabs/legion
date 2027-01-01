@@ -32,7 +32,7 @@ package advisorystore
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a move between equal neighbours tries its issue rank keys after its owner
-// locks (boardrank.TryRankKeys),
+// locks (boardrank.TryRankKeys), and so does a create its one (boardrank.LockLast),
 // which a try may do, since it waits for nothing; the priority members' lock comes after every
 // lock a transaction takes before its commit, since the deferred triggers of priority_members and
 // issue_resolved take it at the commit and each boot fill's batch takes no other; and the locks of

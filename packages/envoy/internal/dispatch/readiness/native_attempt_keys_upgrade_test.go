@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -22,13 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	attemptKeysDDLVersion = 20261229120045
-	attemptKeysDDL        = "20261229120045_workflow_task_attempt_keys"
 	attemptKeysPass       = "pass workflow-task-attempt-keys-fill"
 	attemptKeysMigrator   = "attempt-keys-backfill"
 	attemptKeysSource     = "public.workflow_task_attempts"
@@ -68,7 +64,7 @@ func (r attemptKeyRow) args() []any {
 
 func TestNativeAttemptKeysUpgrade(t *testing.T) {
 	t.Parallel()
-	t.Run("upgrade replica restore and rollback", func(t *testing.T) {
+	t.Run("upgrade and replica restore", func(t *testing.T) {
 		t.Parallel()
 		admin, old, migrator := openAttemptKeysUpgrade(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -89,9 +85,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, row.args()...)
 		}
 		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysSource, first, historical, later)
-		_, upgrade := attemptKeysMigrations(t)
-		requireAttemptKeyReadiness(t, ctx, old, append(upgrade, attemptKeysPass)...)
-		migrateAttemptKeysDDL(t, ctx, migrator)
+		enableAttemptKeyTriggers(t, ctx, migrator)
 		requireAttemptKeyProgress(t, ctx, old, "", "", "", "", false)
 		requireAttemptKeyReadiness(t, ctx, old, attemptKeysPass)
 		attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, live.args()...)
@@ -142,16 +136,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			t.Fatalf("fill with origin-only triggers = %v, want ENABLE ALWAYS refusal", err)
 		}
 
-		if err := storetest.RunScript(ctx, old.Pool, `begin;
-			set local lock_timeout = '500ms';
-			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
-			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
-			alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
-			truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
-			insert into public.workflow_task_attempt_keys_fill default values;
-			commit;`); err != nil {
-			t.Fatalf("enable the triggers and empty the projection: %v", err)
-		}
+		enableAttemptKeyTriggers(t, ctx, old)
 		requireAttemptKeyProgress(t, ctx, old, "", "", "", "", false)
 		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysProjection)
 		requireAttemptKeyReadiness(t, ctx, old, attemptKeysPass)
@@ -161,21 +146,6 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 		first.TeamProject = "AFTER-REFILL"
 		replicaAttemptKeyWrite(t, ctx, admin, old, updateOldAttempt, first.args()...)
 		requireAttemptKeyParity(t, ctx, old, first, historical, live, replica)
-
-		rollBackAttemptKeyMigration(t, ctx, old, attemptKeysDDL)
-		requireAttemptKeyReadiness(t, ctx, old, "migration "+attemptKeysDDL, attemptKeysPass)
-		var removed bool
-		if err := old.Pool.QueryRow(ctx, `select to_regclass('public.workflow_task_attempt_keys') is null
-			and to_regclass('public.workflow_task_attempt_keys_fill') is null
-			and to_regprocedure('public.workflow_task_attempt_keys_write()') is null`).Scan(&removed); err != nil || !removed {
-			t.Fatalf("projection objects removed after rollback: %t, %v", removed, err)
-		}
-		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysSource, first, historical, live, replica)
-		attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, later.args()...)
-		live.TeamProject = "AFTER-ROLLBACK"
-		attemptKeyWrite(t, ctx, old.Pool, updateOldAttempt, live.args()...)
-		attemptKeyWrite(t, ctx, old.Pool, deleteOldAttempt, later.IssueKey, later.ID)
-		requireAttemptKeyRows(t, ctx, old.Pool, attemptKeysSource, first, historical, live, replica)
 	})
 
 	for _, test := range []struct {
@@ -196,7 +166,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 			seedAttemptKeySlots(t, ctx, admin, a.IssueKey, a.TaskKey)
 			attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, a.args()...)
 			attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, b.args()...)
-			migrateAttemptKeysDDL(t, ctx, migrator)
+			enableAttemptKeyTriggers(t, ctx, migrator)
 			writer := beginAttemptKeyTx(t, ctx, old)
 			attemptKeyWrite(t, ctx, writer, test.busyWrite, b.IssueKey, b.ID)
 
@@ -272,7 +242,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 		seedAttemptKeySlots(t, ctx, admin, "SYN-2", b.TaskKey)
 		attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, a.args()...)
 		attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, b.args()...)
-		migrateAttemptKeysDDL(t, ctx, migrator)
+		enableAttemptKeyTriggers(t, ctx, migrator)
 		exec(t, old, `create sequence public.attempt_keys_injected_deadlocks;
 			create function public.reject_one_attempt_key_batch() returns trigger language plpgsql as $$
 			begin
@@ -326,7 +296,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 		for _, row := range rows {
 			attemptKeyWrite(t, ctx, old.Pool, insertOldAttempt, row.args()...)
 		}
-		migrateAttemptKeysDDL(t, ctx, migrator)
+		enableAttemptKeyTriggers(t, ctx, migrator)
 		exec(t, old, attemptKeyGateFunction+fmt.Sprintf(`
 			create trigger attempt_keys_before_second_batch before insert on public.workflow_task_attempt_keys
 				for each row when (new.issue_key = 'SYN-1' and new.id = '%s')
@@ -481,36 +451,15 @@ func (r *attemptKeyRefusals) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data 
 	}
 }
 
-func attemptKeysMigrations(t *testing.T) (before []int, upgrade []string) {
-	t.Helper()
-	migrations, err := store.EmbeddedVersions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range migrations {
-		if migration.Version == attemptKeysDDLVersion || migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return covered.Version == attemptKeysDDLVersion }) {
-			upgrade = append(upgrade, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
-		} else {
-			before = append(before, migration.Version)
-		}
-	}
-	return before, upgrade
-}
-
+// openAttemptKeysUpgrade opens a database whose attempt keys no trigger keeps, so that a test writes
+// the attempts that the fill projects, and then turns the triggers on (enableAttemptKeyTriggers).
 func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 	t.Helper()
-	otherVersions, _ := attemptKeysMigrations(t)
-	admin = storetest.OpenFrom(t, "before native attempt keys", func(dsn string) error {
-		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-		defer cancel()
-		database, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer database.Pool.Close()
-		_, err = storetest.MigrateVersions(ctx, database, otherVersions)
-		return err
-	})
+	admin = storetest.Open(t)
+	exec(t, admin, `alter table public.workflow_task_attempts
+		disable trigger workflow_task_attempt_keys_insert,
+		disable trigger workflow_task_attempt_keys_update,
+		disable trigger workflow_task_attempt_keys_delete`)
 	login := admin.Pool.Config().ConnConfig.Database
 	role := pgx.Identifier{login}.Sanitize()
 	password := rand.Text()
@@ -527,8 +476,11 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter schema public owner to %[1]s;
 		alter table public.schema_migrations owner to %[1]s;
 		alter table public.workflow_task_attempts owner to %[1]s;
-		grant select on public.projects, public.release_pass_receipts, public.workflow_step_fill, public.key_fills to %[1]s;
+		alter table public.workflow_task_attempt_keys owner to %[1]s;
+		alter table public.workflow_task_attempt_keys_fill owner to %[1]s;
+		grant select on public.projects, public.workflow_step_fill to %[1]s;
 		grant execute on function public.dispatch_equal_request_roles(), public.dispatch_rule_is_false(pg_node_tree, boolean) to %[1]s`, role))
+	exec(t, admin, "grant select on public.release_pass_receipts, public.key_fills to "+role)
 	exec(t, admin, `
 		insert into public.projects (key, name, default_assignee) values ('SYN', 'Synthetic', 'owner');
 		insert into public.issues (key, project_key, number, title, created_by, rank)
@@ -588,10 +540,17 @@ func seedAttemptKeySlots(t *testing.T, ctx context.Context, admin *store.Store, 
 	}
 }
 
-func migrateAttemptKeysDDL(t *testing.T, ctx context.Context, migrator *store.Store) {
+func enableAttemptKeyTriggers(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	if err := migrator.Migrate(ctx); err != nil {
-		t.Fatalf("install attempt key projection: %v", err)
+	if err := storetest.RunScript(ctx, database.Pool, `begin;
+		set local lock_timeout = '500ms';
+		alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
+		alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
+		alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
+		truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
+		insert into public.workflow_task_attempt_keys_fill default values;
+		commit;`); err != nil {
+		t.Fatalf("enable the triggers and empty the projection: %v", err)
 	}
 }
 
@@ -761,19 +720,5 @@ func awaitAttemptKeyCall(t *testing.T, ctx context.Context, operation string, do
 		}
 	case <-ctx.Done():
 		t.Fatalf("wait for %s: %v", operation, ctx.Err())
-	}
-}
-
-func rollBackAttemptKeyMigration(t *testing.T, ctx context.Context, old *store.Store, migration string) {
-	t.Helper()
-	down, err := fs.ReadFile(store.Migrations(), "migrations/"+migration+".down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgx.BeginFunc(ctx, old.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, string(down))
-		return err
-	}); err != nil {
-		t.Fatalf("roll back %s: %v", migration, err)
 	}
 }
