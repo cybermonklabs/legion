@@ -189,14 +189,21 @@ async function report(page: Page, tag: string, panel: Locator): Promise<void> {
   console.log(`SDB-TEXT ${tag} PANEL: ${flat(text).slice(0, 2500)}`);
 }
 
-/** The page again with a window tall enough that `scope` and the boxes around it scroll no more,
- *  so the whole panel is in one picture; the window is put back after. */
-async function wholeShot(page: Page, scope: Locator, dir: string, name: string): Promise<void> {
+/** The page again with a window tall enough that `scope`, the boxes around it and, with `page`
+ *  set, the window itself scroll no more, so the whole panel or page is in one picture; the window
+ *  is put back after. */
+async function wholeShot(
+  page: Page,
+  scope: Locator,
+  dir: string,
+  name: string,
+  withPage = false
+): Promise<void> {
   const start = page.viewportSize() ?? { height: 900, width: 1440 };
   let height = start.height;
-  for (let round = 0; round < 4; round += 1) {
-    const over = await scope.evaluate((root) => {
-      let most = 0;
+  for (let round = 0; round < 5; round += 1) {
+    const over = await scope.evaluate((root, countPage) => {
+      let most = countPage ? document.documentElement.scrollHeight - window.innerHeight : 0;
       const consider = (element: Element) => {
         if (element === document.documentElement || element === document.body) return;
         const box = element as HTMLElement;
@@ -206,15 +213,15 @@ async function wholeShot(page: Page, scope: Locator, dir: string, name: string):
       for (let up: Element | null = root; up !== null; up = up.parentElement) consider(up);
       for (const element of root.querySelectorAll("*")) consider(element);
       return most;
-    });
+    }, withPage);
     console.log(`SDB-WHOLE ${name} round=${round} height=${height} overflow=${over}`);
     if (over <= 2) break;
-    height = Math.min(6_000, height + over + 24);
+    height = Math.min(8_000, height + over + 24);
     await page.setViewportSize({ height, width: start.width });
     await page.waitForTimeout(800);
   }
   await toTop(page);
-  await shot(page, dir, name, true);
+  await shot(page, dir, name, false);
   await page.setViewportSize(start);
   await page.waitForTimeout(500);
 }
@@ -257,12 +264,12 @@ test("sdb pictures of main's Details drawer on the new issue page", async ({ bro
   }
   await toTop(page);
   await report(page, "main-1440-closed", details(page));
-  await shot(page, dir, "1440-details-closed.png");
+  await shot(page, dir, "1440-details-closed.png", false);
   await openDetailsByItsOpener(page, "main-1440");
   await settle(page);
   await toTop(page);
   await report(page, "main-1440-open", details(page));
-  await shot(page, dir, "1440-details-open.png");
+  await shot(page, dir, "1440-details-open.png", false);
   await wholeShot(page, details(page), dir, "1440-details-open-whole.png");
   await desk.close();
 
@@ -273,11 +280,12 @@ test("sdb pictures of main's Details drawer on the new issue page", async ({ bro
   await gotoIssue(handset, path);
   await settle(handset);
   await toTop(handset);
+  await report(handset, "main-390-closed", details(handset));
+  await shot(handset, dir, "390-details-closed.png", false);
   await openDetailsByItsOpener(handset, "main-390");
   await settle(handset);
   await report(handset, "main-390-open", details(handset));
   await shot(handset, dir, "390-details-open.png", false);
-  await shot(handset, dir, "390-details-open-fullpage.png");
   await wholeShot(handset, details(handset), dir, "390-details-open-whole.png");
   await phone.close();
 });
