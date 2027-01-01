@@ -821,6 +821,8 @@ function createLink(): SessionLink {
         return { armed: isInteractive && writer.withdraw(request.args) }
       case "session.withdraw-cancel":
         return await writer.cancelWithdrawal(request.args.token)
+      case "session.take-back":
+        return { end: writer.takeBack(request.args) }
       case "composer.prepare":
         return await prepareComposer(engine, request.args)
       case "composer.ready": {
