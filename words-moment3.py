@@ -40,6 +40,7 @@ def moment(r):
 lost = lambda: int(psql("select count(*) from (select distinct no from z_places.document_words) w where not exists (select from z_places.documents d where d.words_no = w.no)"))
 lost_before = lost(); stamp = psql('select clock_timestamp()').strip()
 before = int(psql('select count(*) from z_places.writes')); began = time.time(); per = {k: 0 for k, _ in asked}; size0 = size(); why = 'the rounds are used up'; print(f'SIZE before the writers, MB: words {size0[0]}, documents {size0[1]}', flush=True)
+spoke, EVERY = began, float(opt.get('every', 120))
 for turn in range(1, ROUNDS + 1):
     quota = Quota(SAVES); T = [threading.Thread(target=writer, args=(k, quota), daemon=True) for k in range(1, N + 1)]; [t.start() for t in T]; t0 = time.time(); m0, h0, w0 = moments, hit, sum(made)
     while any(t.is_alive() for t in T) and time.time() - began < SECONDS:
@@ -47,6 +48,9 @@ for turn in range(1, ROUNDS + 1):
         for f, b in zip(FORMS_, all_[1:]):
             odd = [x for x in a.keys() | b.keys() if a.get(x) != b.get(x)]; seen[f][0] += not odd; seen[f][1] += len(odd); seen[f][2] += sum(x in behind for x in odd)
             if odd and f != 'Z' and seen[f][1] - len(odd) < 5: print('ONE THAT DIFFERS', f, kind, odd[0][:8], 'today', a.get(odd[0]), 'here', b.get(odd[0]), 'number, words_version, words_no', behind.get(odd[0]), flush=True)
+        if time.time() - spoke >= EVERY:
+            spoke = time.time(); z = size(); files = subprocess.run(['du', '-sxB1G', opt.get('files', '/work')], capture_output=True, text=True).stdout.split('\t')[0]
+            print(f"SO FAR after {spoke - began:.0f} s, round {turn}: {sum(made)} saves, {moments} moments compared, {hit} of them found a document behind | wrong: " + ', '.join(f"{'the control' if f == 'Z' else f} {moments - seen[f][0]}" for f in FORMS_) + f" | MB: words {z[0]}, documents {z[1]}; the pod's files {files} GiB", flush=True)
     full = size(); late = time.time() - began >= SECONDS; ending.set() if late else None; [t.join() for t in T]; t1 = time.time(); psql('vacuum z_places.document_words'); psql('vacuum z_places.documents'); now_ = size()
     print(f'ROUND {turn}: {sum(made) - w0} saves in {t1 - t0:.0f} s, {moments - m0} moments, {hit - h0} of them found a document behind, the control wrong in {moments - seen["Z"][0]} so far | MB: words {full[0]}, documents {full[1]}; after the vacuum of {time.time() - t1:.0f} s {now_[0]}, {now_[1]}', flush=True)
     if late: why = 'the time is over'; break
