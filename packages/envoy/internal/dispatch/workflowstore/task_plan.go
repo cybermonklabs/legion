@@ -585,9 +585,6 @@ func (w *TaskWorkflow) SyncLegacyProducerSlots(ctx context.Context, tx pgx.Tx, a
 		key := duty.key()
 		keys, slugs, defects, merges = append(keys, key), append(slugs, key), append(defects, ""), append(merges, false)
 	}
-	if len(keys) == 1 {
-		return nil
-	}
 	return upsertTaskPlanSlots(ctx, tx, w.Issue, keys, slugs, defects, merges)
 }
 
