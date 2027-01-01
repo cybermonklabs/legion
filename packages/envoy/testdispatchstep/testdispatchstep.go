@@ -17,7 +17,8 @@ const migrateStepSetting = "DISPATCH_MIGRATE_STEP"
 
 // Run runs `binary migrate` before server, the command that is to start binary, an
 // envoy-dispatch. The step gets server's directory and its environment without DISPATCH_LISTEN_FD,
-// whose socket it is not handed. A build that migrates at its own start needs no step and gets
+// whose socket it is not handed, and without GOGC and GODEBUG, with which a test measures the
+// server's heap and which can double the step's time. A build that migrates at its own start needs no step and gets
 // none: its `settings` lists no DISPATCH_MIGRATE_STEP, or lists it with the default `off`, and
 // server's environment does not set it to `on`.
 func Run(ctx context.Context, binary string, server *exec.Cmd) error {
@@ -31,15 +32,18 @@ func Run(ctx context.Context, binary string, server *exec.Cmd) error {
 	}
 	step := exec.CommandContext(ctx, binary, "migrate")
 	step.Dir = server.Dir
-	step.Env = without(env, "DISPATCH_LISTEN_FD")
+	step.Env = without(env, "DISPATCH_LISTEN_FD", "GOGC", "GODEBUG")
 	if output, err := step.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s migrate: %w\n%s", binary, err, output)
 	}
 	return nil
 }
 
-func without(env []string, name string) []string {
-	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
+func without(env []string, names ...string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(names, name)
+	})
 }
 
 var listings sync.Map

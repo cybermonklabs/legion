@@ -47,7 +47,7 @@ func TestTheStepOfDispatchRunsUnlessTheBuildMigratesAtItsStart(t *testing.T) {
 			binary := standInDispatch(t, row.settings, `{ pwd; env; } >"$RAN"`)
 			server := exec.Command("/bin/sh", "-c", `exec "$0"`, binary)
 			server.Dir = t.TempDir()
-			server.Env = append([]string{"RAN=" + ran, "DATABASE_URL=postgres://given", "DISPATCH_LISTEN_FD=3"}, row.env...)
+			server.Env = append([]string{"RAN=" + ran, "DATABASE_URL=postgres://given", "DISPATCH_LISTEN_FD=3", "GOGC=5", "GODEBUG=gctrace=1"}, row.env...)
 			if err := Run(testwait.Context(t), binary, server); err != nil {
 				t.Fatal(err)
 			}
@@ -61,8 +61,14 @@ func TestTheStepOfDispatchRunsUnlessTheBuildMigratesAtItsStart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the step did not run: %v", err)
 			}
-			if text := string(wrote); !strings.HasPrefix(text, server.Dir+"\n") || !strings.Contains(text, "\nDATABASE_URL=postgres://given\n") || strings.Contains(text, "DISPATCH_LISTEN_FD") {
-				t.Errorf("the step ran with\n%s\nwant the server's directory %s and its environment without DISPATCH_LISTEN_FD", text, server.Dir)
+			text := string(wrote)
+			if !strings.HasPrefix(text, server.Dir+"\n") || !strings.Contains(text, "\nDATABASE_URL=postgres://given\n") {
+				t.Errorf("the step ran with\n%s\nwant the server's directory %s and its environment", text, server.Dir)
+			}
+			for _, name := range []string{"DISPATCH_LISTEN_FD", "GOGC", "GODEBUG"} {
+				if strings.Contains(text, "\n"+name+"=") {
+					t.Errorf("the step ran with\n%s\nwant no %s", text, name)
+				}
 			}
 		})
 	}
