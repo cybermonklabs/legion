@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The run kinds of a test report (cireportwire.TestReportInput.RunKind).
@@ -517,7 +518,7 @@ const testReportMarks = `select check_states_owe(issue_key) from (
 // testReportLock is the lock of a repository's test reports, which a report's write takes before
 // the locks of the issues it appends to.
 func testReportLock(repository string) store.AdvisoryLock {
-	return store.AdvisoryLock{Key: `hashtextextended('test-report:' || lower($1), 0)`, Arg: repository}
+	return store.AdvisoryLock{Key: advisorystore.TestReportsKey, Arg: repository}
 }
 
 // storeTestReport stores the report and its bindings in one transaction, with the marks and the

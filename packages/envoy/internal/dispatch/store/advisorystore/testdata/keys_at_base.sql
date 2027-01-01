@@ -785,4 +785,14 @@ select pg_try_advisory_xact_lock(6900, 0) \g /dev/null
 \echo '# captured at 6a84389c867c (source: internal/dispatch/delivery/change_mover.go:23; standalone SQL capture on an isolated database)'
 select 'delivery-change-log', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- 9add27a3 internal/dispatch/api/test_reports.go:520,538, the lock of a repository's test reports,
+-- which a report's write takes as its turn opens (store.LockAdvisory), before the owner locks of the
+-- issues it can append to; a repository spelled in mixed case, which the key spells in lower case
+\set report_repo Example/Acme
+begin;
+select pg_advisory_xact_lock(hashtextextended('test-report:' || lower(:'report_repo'), 0)) \g /dev/null
+\echo '# captured at 9add27a3 (source: internal/dispatch/api/test_reports.go:520; standalone SQL capture on an isolated database)'
+select 'test-reports', 'exclusive', 'transaction', 'repo=' || :'report_repo', * from fixture_advisory_locks;
+rollback;
 \endif
