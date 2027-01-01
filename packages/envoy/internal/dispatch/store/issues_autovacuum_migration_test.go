@@ -41,6 +41,9 @@ func TestIssuesCarriesItsAutovacuumSettingsOnceMigrated(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if _, err := store.Pool.Exec(ctx, `alter table issues reset (autovacuum_vacuum_scale_factor, autovacuum_vacuum_threshold)`); err != nil {
+		t.Fatalf("reset the migrated issues autovacuum settings: %v", err)
+	}
 	if after := issuesStorageParameters(t, ctx, store); !slices.Equal(after, issuesMigratedStorageParameters) {
 		t.Fatalf("issues carries %v once migrated, want exactly %v", after, issuesMigratedStorageParameters)
 	}
