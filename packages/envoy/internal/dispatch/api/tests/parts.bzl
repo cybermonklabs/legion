@@ -218,6 +218,7 @@ _PARTS = {
         "one_list_indexes",
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
+        "one_list_live_mean",
         "one_list_long_texts",
         "one_list_lookup",
         "one_list_main_asks",

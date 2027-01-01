@@ -23,6 +23,9 @@
     "created_by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "delete_count": {
+      "type": "integer"
+    },
     "deleted_at": {
       "format": "date-time",
       "type": "string"
@@ -88,6 +91,9 @@
     },
     "ref_key": {
       "type": "string"
+    },
+    "retired": {
+      "type": "boolean"
     },
     "role": {
       "type": "string"
