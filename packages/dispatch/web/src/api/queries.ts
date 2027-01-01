@@ -28,7 +28,6 @@ import {
   api,
   apiErrorCodeIn,
   isFinalGitHubProxyError,
-  isReadRefusal,
   type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
@@ -585,14 +584,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-export const projectPlansQuery = (project: string, offset: number) =>
-  queryOptions({
-    queryKey: ["project-plans", project, offset],
-    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
-    meta: { discardOnAccessRefusal: true },
-    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>

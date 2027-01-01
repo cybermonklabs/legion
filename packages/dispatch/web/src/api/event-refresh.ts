@@ -9,6 +9,7 @@ import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { doneIssuesKey } from "./done-issues";
 import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
@@ -1345,7 +1346,11 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 // reads drop their data, and any answer still in flight, rather than show it until the next read.
 export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
-  { queryKey: ["project-plans"], discardData: true },
+  {
+    queryKey: ["issues", "project"],
+    matchesKey: (key) => key[3] === "done" || key[3] === "count",
+    discardData: true,
+  },
   { queryKey: ["handoffs"], discardData: true },
   { queryKey: ["handoff"], discardData: true },
   {
@@ -1449,7 +1454,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
+    return [{ queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)) }];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1545,16 +1550,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
-  }
-  if (
-    event.type === "issue.closed" ||
-    event.type === "workflow.report.accepted" ||
-    (event.type === "issue.updated" &&
-      (issueChanges(event) === undefined ||
-        issueChanges(event)?.has("status") ||
-        issueChanges(event)?.has("title")))
-  ) {
-    targets.push({ queryKey: ["project-plans", project || issueProject(key)] });
   }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });

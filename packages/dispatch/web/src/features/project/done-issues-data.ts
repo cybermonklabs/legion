@@ -1,0 +1,215 @@
+import {
+  hashKey,
+  type QueryKey,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+
+import { isMissingOrForbidden } from "../../api/client";
+import {
+  donePageQuery,
+  donePartsServedQuery,
+  everyDoneIssueQuery,
+  type FactsByKey,
+  factsOf,
+  isUnknownQueryValue,
+  planFactsQuery,
+} from "../../api/done-issues";
+import { projectsQuery } from "../../api/queries";
+import { readAfresh } from "../../api/query-client";
+import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
+import type { DoneRead, ListingRead } from "./issues-table-data";
+import { narrowsNothing, type View } from "./issues-table-model";
+import { DONE_SORT } from "./issues-table-view";
+
+const NO_FACTS: FactsByKey = {};
+const FILTERS_THAT_COUNT_NOTHING: readonly string[] = ["closed", "key", "title"];
+
+function namesEpics(view: View, openFilter: string | undefined): boolean {
+  return (
+    view.search.trim() !== "" ||
+    [
+      openFilter,
+      ...view.grouping,
+      ...view.sorting.map(({ id }) => id),
+      ...view.filters.map(({ id }) => id),
+    ].includes("epic")
+  );
+}
+
+function inServerOrder(view: View, flagged: boolean): boolean {
+  return (
+    !flagged &&
+    hashKey(view.sorting) === hashKey(DONE_SORT) &&
+    view.grouping.length === 0 &&
+    narrowsNothing({ ...view, filters: view.filters.filter(({ id }) => id !== "closed") })
+  );
+}
+
+function useClosedWindow({ filters }: View): ClosedWindow | undefined {
+  const value = filters.find(({ id }) => id === "closed")?.value;
+  return useMemo(
+    () => (value === undefined ? undefined : readWindow(String(value), Date.now())),
+    [value]
+  );
+}
+
+function useLastShown<Data, Key extends QueryKey>(
+  options: UseQueryOptions<Data, Error, Data, Key>,
+  within: string
+) {
+  const [last, setLast] = useState({ options, within });
+  const read = useQuery(options);
+  const before = useQuery({ ...last.options, enabled: false });
+  if (read.data !== undefined && hashKey(last.options.queryKey) !== hashKey(options.queryKey)) {
+    setLast({ options, within });
+  }
+  const held = last.within === within && !read.isError ? before.data : undefined;
+  return { read, shown: read.data ?? held };
+}
+
+function useStillListed(project: string, emptyAnswer: object | undefined): boolean {
+  const client = useQueryClient();
+  const [believed, setBelieved] = useState<object>();
+  useEffect(() => {
+    if (emptyAnswer === undefined) return;
+    let waiting = true;
+    const { queryKey } = projectsQuery();
+    void readAfresh(client, queryKey).then((read) => {
+      const listed = client.getQueryData(queryKey)?.some(({ key }) => key === project);
+      if (waiting && read && listed === true) setBelieved(emptyAnswer);
+    });
+    return () => {
+      waiting = false;
+    };
+  }, [client, emptyAnswer, project]);
+  return emptyAnswer !== undefined && believed === emptyAnswer;
+}
+
+function useServedUntilRefused(error: Error | null): void {
+  const client = useQueryClient();
+  const refused = isUnknownQueryValue(error);
+  useEffect(() => {
+    if (refused) client.setQueryData(donePartsServedQuery().queryKey, false);
+  }, [client, refused]);
+}
+
+function useNotReadable(error: Error | null, onNotReadable: (() => void) | undefined): void {
+  const refused = isMissingOrForbidden(error);
+  useLayoutEffect(() => {
+    if (refused) onNotReadable?.();
+  }, [onNotReadable, refused]);
+}
+
+export interface DoneIssues {
+  readonly facts: FactsByKey;
+  readonly factsServed: boolean;
+  readonly read: DoneRead | undefined;
+  readonly serverPage: { readonly rowCount: number } | undefined;
+}
+
+export function useDoneIssues(
+  project: string,
+  {
+    enabled,
+    epicShown,
+    flagged,
+    onNotReadable,
+    openFilter,
+    view,
+  }: {
+    enabled: boolean;
+    epicShown: boolean;
+    flagged: boolean;
+    onNotReadable: (() => void) | undefined;
+    openFilter: string | undefined;
+    view: View;
+  }
+): DoneIssues {
+  const window = useClosedWindow(view);
+  const impossible = holdsNoMoment(window);
+  const asks = enabled && !impossible;
+  const ordered = inServerOrder(view, flagged);
+  const served = useQuery({ ...donePartsServedQuery(), enabled: asks }).data;
+  const paging = asks && ordered && served === true;
+  const counting = openFilter !== undefined && !FILTERS_THAT_COUNT_NOTHING.includes(openFilter);
+  const readsEvery = asks && (!ordered || served === false || counting);
+
+  const { read: page, shown } = useLastShown(
+    {
+      ...donePageQuery(project, window, {
+        limit: view.pageSize,
+        offset: view.page * view.pageSize,
+      }),
+      enabled: paging,
+    },
+    hashKey([project, window])
+  );
+  const every = useQuery({ ...everyDoneIssueQuery(project, window), enabled: readsEvery });
+  const everyRow = useMemo(
+    () => every.data && { items: every.data, total: every.data.length },
+    [every.data]
+  );
+  const whole = !paging || (counting && everyRow !== undefined);
+  const source = whole ? every : page;
+  const wholeAnswer = readsEvery ? everyRow : undefined;
+  const answer = whole ? wholeAnswer : shown;
+  const error = paging || readsEvery ? source.error : null;
+  useServedUntilRefused(error);
+  useNotReadable(error, onNotReadable);
+
+  const none = answer?.total === 0 ? answer : undefined;
+  const listed = useStillListed(project, none);
+  const known = answer !== undefined && (none === undefined || listed);
+  const beyondTheLastPage = known && answer.items.length === 0 && answer.total > 0;
+  const settled = impossible || (known && !beyondTheLastPage);
+  const rows = useMemo(
+    () => (answer?.items ?? []).filter(({ status }) => status === "done"),
+    [answer]
+  );
+  const isError = error !== null && !isUnknownQueryValue(error);
+  const { refetch } = source;
+  const issues = useMemo(
+    (): ListingRead => ({
+      allIn: settled && whole,
+      data: settled ? rows : undefined,
+      isError,
+      isPending: !settled && !isError,
+      refetch: () => refetch(),
+      total: answer?.total,
+    }),
+    [answer, isError, refetch, rows, settled, whole]
+  );
+  const rowCount = whole || !known ? undefined : answer.total;
+  return {
+    facts: useMemo(
+      () => (paging && shown !== undefined ? factsOf(shown.items) : NO_FACTS),
+      [paging, shown]
+    ),
+    factsServed: served === true,
+    read: enabled ? { issues, readsEpics: epicShown || namesEpics(view, openFilter) } : undefined,
+    serverPage: useMemo(() => (rowCount === undefined ? undefined : { rowCount }), [rowCount]),
+  };
+}
+
+export function usePlanFacts(
+  project: string,
+  { facts, factsServed }: Pick<DoneIssues, "facts" | "factsServed">,
+  keys: readonly string[],
+  onNotReadable: (() => void) | undefined
+): { readonly facts: FactsByKey; readonly failed: boolean; readonly refetch: () => unknown } {
+  const asked = factsServed ? keys.filter((key) => facts[key] === undefined).sort() : [];
+  const { read, shown } = useLastShown(
+    { ...planFactsQuery(project, asked), enabled: asked.length > 0 },
+    project
+  );
+  useServedUntilRefused(read.error);
+  useNotReadable(read.error, onNotReadable);
+  return {
+    facts: useMemo(() => ({ ...shown, ...facts }), [facts, shown]),
+    failed: read.isError && !isUnknownQueryValue(read.error),
+    refetch: read.refetch,
+  };
+}

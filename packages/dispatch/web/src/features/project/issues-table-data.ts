@@ -81,39 +81,59 @@ export const listingName = (listing: IssueListing): string =>
         ...(listing.statuses ?? []),
       ].join(":");
 
+export interface DoneRead {
+  readonly issues: ListingRead;
+  readonly readsEpics: boolean;
+}
+
 export function useIssueTableItems(
   listing: IssueListing,
   {
+    done,
     openRead,
     readsRegistry,
     wantsDone,
-  }: { openRead: ListingRead | undefined; readsRegistry: boolean; wantsDone: boolean }
+  }: {
+    done: DoneRead | undefined;
+    openRead: ListingRead | undefined;
+    readsRegistry: boolean;
+    wantsDone: boolean;
+  }
 ) {
   const queryClient = useQueryClient();
+  const ofDone = done !== undefined;
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
-  const issues = doneLoaded ? everyIssue : (openRead ?? openIssues);
+  const openIssues = useListingRead(
+    listing,
+    true,
+    done === undefined ? openRead === undefined && !doneLoaded : done.readsEpics
+  );
+  const issues = done?.issues ?? (doneLoaded ? everyIssue : (openRead ?? openIssues));
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
   const text = useAgentText(all);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
+  const beside = done?.readsEpics === true ? openIssues.data : undefined;
+  const family = useMemo(() => (beside === undefined ? all : [...beside, ...all]), [all, beside]);
+  const walksParents = done === undefined ? issues.allIn : done.readsEpics && openIssues.allIn;
   const missingParents = useMemo(() => {
-    const keys = new Set(all.map((issue) => issue.key));
+    if (ofDone && !walksParents) return [];
+    const keys = new Set(family.map((issue) => issue.key));
     return [
       ...new Set(
-        all.flatMap((issue) => (issue.parent && !keys.has(issue.parent) ? [issue.parent] : []))
+        family.flatMap((issue) => (issue.parent && !keys.has(issue.parent) ? [issue.parent] : []))
       ),
     ];
-  }, [all]);
+  }, [family, ofDone, walksParents]);
   const ancestry = useQuery({
     queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
-    enabled: missingParents.length > 0 && issues.allIn,
+    enabled: missingParents.length > 0 && walksParents,
     retry: false,
     queryFn: async () => {
-      const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
+      const known = new Map<string, EpicAncestor>(family.map((issue) => [issue.key, issue]));
       const ancestors: EpicAncestor[] = [];
       const unreadable = new Set<string>();
       for (;;) {
@@ -149,12 +169,12 @@ export function useIssueTableItems(
       buildItems(
         all,
         text.label,
-        ancestry.data?.ancestors,
+        [...(beside ?? []), ...(ancestry.data?.ancestors ?? [])],
         (issue) =>
           issue.claim === null ||
           claimIsTakeable(issue.claim, registry, undefined, issue.claim_liveness)
       ),
-    [all, text, ancestry.data, registry]
+    [all, text, beside, ancestry.data, registry]
   );
   return {
     all,

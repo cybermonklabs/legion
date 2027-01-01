@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { signOutItem } from "./__tests__/account-menu";
+import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
@@ -674,12 +675,7 @@ test("project routes render the project page and a project document route", asyn
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
     }),
   ];
-  const listProjectPlans = spyOn(api, "listProjectPlans").mockResolvedValue({
-    items: [],
-    limit: 50,
-    offset: 0,
-    total: 0,
-  });
+  const done = answerDoneReads({ issues: [doneIssue(1)] });
   const renderRoute = (path: string) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -705,9 +701,12 @@ test("project routes render the project page and a project document route", asyn
     const finished = renderRoute("/projects/CORE/finished");
     const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
     expect(heading).toHaveTextContent("Core");
-    await screen.findByRole("table", { name: "Finished issues" });
-    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
-    expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0, expect.any(AbortSignal));
+    await screen.findByRole("table", { name: "Done issues table" });
+    expect(await screen.findByRole("tab", { name: "Done 1" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(pagesWithFacts(done)).toHaveLength(1);
     finished.unmount();
 
     const document = renderRoute("/projects/CORE/documents/design-notes");
@@ -718,7 +717,6 @@ test("project routes render the project page and a project document route", asyn
     );
     document.unmount();
   } finally {
-    listProjectPlans.mockRestore();
     for (const read of documentReads) read.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getInbox.mockRestore();

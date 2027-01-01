@@ -9,6 +9,7 @@ import { ClaimChip } from "../../components/list/holder";
 import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
+import { rangeWords } from "../../components/RangeFilter";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
@@ -28,6 +29,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
+import { FACT_COLUMNS, type FactColumnId } from "./done-issues-columns";
 import type { IssueListing } from "./issues-table-data";
 import {
   COLUMN_MIN,
@@ -48,6 +50,7 @@ declare module "@tanstack/react-table" {
     order?: readonly string[];
     always?: readonly string[];
     text?: boolean;
+    range?: boolean;
     numeric?: boolean;
     wrap?: boolean;
     fillsByTouch?: boolean;
@@ -65,7 +68,7 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
     </span>
   );
 }
-const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
+const inFilter: FilterFn<Item> = (row, id, value: string | string[]) =>
   matchesFilters(row.original, [{ id, value }]);
 
 const BOX_CELL =
@@ -216,6 +219,20 @@ const renderings = (
       );
     },
   },
+  closed: {
+    header: "Closed",
+    accessorFn: (item) => item.issue.closed_at ?? undefined,
+    sortUndefined: "last",
+    sortDescFirst: true,
+    sortingFn: (a, b) =>
+      compareTimestamps(a.original.issue.closed_at ?? "", b.original.issue.closed_at ?? ""),
+    cell: ({ row }) => {
+      const at = row.original.issue.closed_at;
+      return at === null ? null : (
+        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+      );
+    },
+  },
   epic: {
     header: "Epic",
     accessorFn: (item) => item.epic,
@@ -294,7 +311,7 @@ const renderings = (
   },
 });
 
-export type ListingColumnId = "project" | "advances" | "moved";
+export type ListingColumnId = "project" | "advances" | "moved" | FactColumnId;
 
 export function listingColumns(listing: IssueListing, titled: boolean): ListingColumnId[] {
   const scoped = "advances" in listing;
@@ -360,6 +377,7 @@ const LISTING_COLUMNS: readonly {
       },
     }),
   },
+  ...FACT_COLUMNS,
 ];
 
 export type IssueTableColumnId = ColumnId | ListingColumnId;
@@ -443,10 +461,12 @@ export function useIssueTableColumns(
   onMark: (key: string) => void,
   layout: LayoutColumns,
   {
+    cells,
     priorityTitles,
     wrapTitles = false,
     showTitleDetails = true,
   }: {
+    readonly cells?: Readonly<Partial<Record<ColumnId, ColumnDef<Item>["cell"]>>>;
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
     readonly showTitleDetails?: boolean;
@@ -459,32 +479,39 @@ export function useIssueTableColumns(
       place: places.get(id),
       title: priorityTitles?.get(id),
     });
-    const registered = COLUMNS.map((column): ColumnDef<Item> => {
-      const picks = column.filter?.kind === "picks" ? column.filter : undefined;
-      return {
-        ...rendering[column.id],
-        id: column.id,
-        size: column.size,
-        minSize:
-          (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
-          layout.minimums?.[column.id] ??
-          COLUMN_MIN[column.id],
-        enableResizing: column.id !== "select",
-        enableSorting: column.sortable !== false,
-        enableColumnFilter: column.filter !== undefined,
-        enableGrouping: picks?.group !== undefined,
-        ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
-        ...(column.filter === undefined ? {} : { filterFn: picks ? inPicks : "includesString" }),
-        meta: {
-          ...(column.filter?.kind === "text" ? { text: true } : {}),
-          ...(picks?.order === undefined ? {} : { order: picks.order }),
-          ...(picks?.show === undefined ? {} : { show: picks.show }),
-          ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
-          ...(column.id === "select" ? { fillsByTouch: true } : {}),
-        },
-      };
-    });
+    const registered = COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
+      (column): ColumnDef<Item> => {
+        const picks = column.filter?.kind === "picks" ? column.filter : undefined;
+        const cell = cells?.[column.id];
+        return {
+          ...rendering[column.id],
+          ...(cell === undefined ? {} : { cell }),
+          id: column.id,
+          size: column.size,
+          minSize:
+            (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
+            layout.minimums?.[column.id] ??
+            COLUMN_MIN[column.id],
+          enableResizing: column.id !== "select",
+          enableSorting: column.sortable !== false,
+          enableColumnFilter: column.filter !== undefined,
+          enableGrouping: picks?.group !== undefined,
+          ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
+          ...(column.filter === undefined
+            ? {}
+            : { filterFn: column.filter.kind === "text" ? "includesString" : inFilter }),
+          meta: {
+            ...(column.filter?.kind === "text" ? { text: true } : {}),
+            ...(column.filter?.kind === "range" ? { range: true, show: rangeWords } : {}),
+            ...(picks?.order === undefined ? {} : { order: picks.order }),
+            ...(picks?.show === undefined ? {} : { show: picks.show }),
+            ...(picks?.always === undefined ? {} : { always: picks.always }),
+            ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+            ...(column.id === "select" ? { fillsByTouch: true } : {}),
+          },
+        };
+      }
+    );
     const listing = LISTING_COLUMNS.filter(({ id }) => layout.ids.includes(id)).map(
       (column): ColumnDef<Item> => ({
         ...column.rendering(priorityOf),
@@ -497,7 +524,7 @@ export function useIssueTableColumns(
         enableGrouping: false,
       })
     );
-    const after = registered.findIndex(({ id }) => id === "title") + 1;
+    const after = registered.findIndex(({ id }) => id === "closed") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles, showTitleDetails]);
+  }, [userState, compact, onMark, layout, cells, priorityTitles, wrapTitles, showTitleDetails]);
 }

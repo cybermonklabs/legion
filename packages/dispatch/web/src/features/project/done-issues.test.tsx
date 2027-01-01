@@ -1,0 +1,355 @@
+import { afterEach, beforeEach, expect } from "bun:test";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation } from "react-router-dom";
+
+import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
+import { answerBoardReads } from "../../__tests__/board-reads";
+import {
+  answerDoneReads,
+  doneIssue,
+  doneIssues,
+  pagesWithFacts,
+  planFacts,
+} from "../../__tests__/done-reads";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { test } from "../../__tests__/unmounting-test";
+import { doneIssuesKey } from "../../api/done-issues";
+import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import type { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
+import type { DispatchEvent } from "../../api/types";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { userPreferenceStorageKey } from "../shell/userPreference";
+import { ProjectPage } from "./ProjectPage";
+
+const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
+
+const ROW_PX = 48;
+const measured = (["clientHeight", "offsetHeight"] as const).map(
+  (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const
+);
+beforeEach(() => {
+  Object.defineProperties(HTMLElement.prototype, {
+    clientHeight: {
+      configurable: true,
+      get() {
+        return this.dataset.testid === "issues-table-scroll" ? 600 : 0;
+      },
+    },
+    offsetHeight: {
+      configurable: true,
+      get() {
+        return this.dataset.issueRow === undefined ? 0 : ROW_PX;
+      },
+    },
+  });
+});
+afterEach(() => {
+  for (const [name, descriptor] of measured) {
+    if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, name);
+    else Object.defineProperty(HTMLElement.prototype, name, descriptor);
+  }
+});
+
+function LocationProbe() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="location">{`${pathname}${search}`}</output>;
+}
+
+function openProject(
+  path = "/projects/CORE/issues?view=done",
+  before?: (client: DispatchQueryClient) => void
+) {
+  const client = appQueryClient();
+  before?.(client);
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <ProjectPage />
+          <LocationProbe />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: document.body.appendChild(document.createElement("main")) }
+  );
+  return client;
+}
+
+const doneTable = () => screen.findByRole("table", { name: "Done issues table" });
+const keysShown = () =>
+  [...document.querySelectorAll("tr[data-issue-row]")].map((row) =>
+    row.getAttribute("data-issue-row")
+  );
+const rowOf = (key: string) => {
+  const row = document.querySelector<HTMLElement>(`tr[data-issue-row="${key}"]`);
+  if (row === null) throw new Error(`${key} has no row`);
+  return row;
+};
+const pagesAsked = (server: ReturnType<typeof answerDoneReads>) =>
+  pagesWithFacts(server).map((params) => [params.get("offset"), params.get("limit")]);
+
+test("one page of Done is one request that brings the facts, and the next page is one more", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  openProject();
+  const user = userEvent.setup();
+
+  await doneTable();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
+  expect(within(rowOf("CORE-60")).getByText("30m")).toBeVisible();
+  expect(pagesAsked(server)).toEqual([["0", "50"]]);
+  expect(server.wholes).toEqual([]);
+  expect(await screen.findByRole("tab", { name: "Done 60" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+
+  const held = Promise.withResolvers<void>();
+  server.hold = { pages: held.promise };
+  await user.click(screen.getByRole("button", { name: /Next/ }));
+  await waitFor(() => expect(pagesAsked(server)).toHaveLength(2));
+  expect(keysShown()[0], "the last page stays while the next one loads").toBe("CORE-60");
+  held.resolve();
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-10"));
+  expect(pagesAsked(server)).toEqual([
+    ["0", "50"],
+    ["50", "50"],
+  ]);
+});
+
+test("a page of 100 is read in parts of 50", async () => {
+  const server = answerDoneReads({ issues: doneIssues(120) });
+  openProject("/projects/CORE/issues?view=done&size=100");
+
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-120"));
+  expect(pagesAsked(server).sort()).toEqual([
+    ["0", "50"],
+    ["50", "50"],
+  ]);
+});
+
+test("every fact of a done issue can be read in its row and in what its cells open", async () => {
+  answerDoneReads({
+    facts: (key) =>
+      key === "CORE-1"
+        ? planFacts(key)
+        : planFacts(key, { attempts: 9, ended_at: null, plans: [], ratings: [] }),
+    issues: doneIssues(2),
+  });
+  openProject();
+  const user = userEvent.setup();
+
+  await doneTable();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
+  const cells = (key: string) =>
+    ["duration", "attempts", "failures", "fixes"].map((column) => {
+      const at = screen
+        .getAllByRole("columnheader")
+        .findIndex((header) => header.dataset.column === column);
+      return within(rowOf(key)).getAllByRole("cell")[at]?.textContent;
+    });
+  expect(cells("CORE-1")).toEqual(["30m", "4", "1", "2"]);
+  expect(cells("CORE-2")).toEqual(["n/a", "9", "1", "2"]);
+  expect(within(rowOf("CORE-2")).queryByRole("button", { name: /The/ })).toBeNull();
+
+  await user.click(within(rowOf("CORE-1")).getByRole("button", { name: "The plan of CORE-1" }));
+  const plan = await screen.findByRole("dialog", { name: "The plan of CORE-1" });
+  expect(plan).toHaveTextContent("Owner plan · run 2 · version 1");
+  expect(plan).toHaveTextContent("Default plan · run 1");
+  expect(plan).toHaveTextContent("verify: implementer, tester");
+  await user.keyboard("{Escape}");
+
+  await user.click(within(rowOf("CORE-1")).getByRole("button", { name: "The rating of CORE-1" }));
+  expect(await screen.findByRole("dialog", { name: "The rating of CORE-1" })).toHaveTextContent(
+    "4/5 The steps were clear."
+  );
+});
+
+test("another order reads the whole list once, and then the facts of the rows on screen", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+
+  await waitFor(() => expect(keysShown()[0]).toBe("CORE-1"));
+  await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(1));
+  expect(server.wholes.map((params) => params.getAll("status"))).toEqual([["done"]]);
+  const asked = pagesWithFacts(server)[0]?.getAll("key");
+  expect(asked).toHaveLength(25);
+  expect(asked).toEqual(expect.arrayContaining(keysShown()));
+  expect(await within(rowOf("CORE-1")).findByText("30m")).toBeVisible();
+});
+
+test.each([
+  ["a server that does not know the new values", { older: true }],
+  ["two builds that serve at once", { builds: ["/assets/index-a.js", "/assets/index-b.js"] }],
+] as const)("%s gives the done issues newest close first, and no error", async (_, server) => {
+  answerDoneReads({ issues: doneIssues(3), ...server });
+  openProject();
+
+  await doneTable();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-3", "CORE-2", "CORE-1"]));
+  expect(screen.getByRole("columnheader", { name: /Closed/ })).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Finished's address opens Done's table for a reader of the Board, who keeps the Board", async () => {
+  localStorage.setItem(VIEW_PREFERENCE, "board");
+  answerDoneReads({ issues: doneIssues(1) });
+  openProject("/projects/CORE/finished");
+
+  await doneTable();
+  expect(screen.getByTestId("location")).toHaveTextContent("/projects/CORE/issues?view=done");
+  expect(localStorage.getItem(VIEW_PREFERENCE)).toBe("board");
+});
+
+const noWordOfTheProject = () => {
+  expect(screen.queryByText(/Work \d/)).toBeNull();
+  expect(screen.queryByText("This project has no done issues.")).toBeNull();
+};
+
+test.each([403, 404] as const)(
+  "a %i of a read of Done shows Page not found, and nothing of the project",
+  async (status) => {
+    const server = answerDoneReads({ issues: doneIssues(2) });
+    const client = openProject();
+    await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
+
+    server.access = { status };
+    act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+    await screen.findByRole("heading", { name: "Page not found" });
+    noWordOfTheProject();
+    expect(screen.queryByRole("heading", { name: "Core" })).toBeNull();
+  }
+);
+
+test("a project that went out of reach is never said to have no done issues", async () => {
+  const server = answerDoneReads({ issues: doneIssues(2) });
+  const client = openProject();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2", "CORE-1"]));
+
+  const projects = Promise.withResolvers<void>();
+  const asked = server.projectReads.length;
+  server.access = "hidden";
+  server.hold = { projects: projects.promise };
+  act(() => refreshQueries(client, accessSensitiveReads));
+  noWordOfTheProject();
+  await waitFor(() => expect(server.projectReads.length).toBeGreaterThan(asked));
+  noWordOfTheProject();
+  projects.resolve();
+  await screen.findByRole("heading", { name: "Page not found" });
+  noWordOfTheProject();
+});
+
+test("a project with no done issue says so", async () => {
+  answerDoneReads();
+  openProject();
+  expect(await screen.findByText("This project has no done issues.")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Done 0" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("a project that became readable opens from a directory that lacks it", async () => {
+  answerDoneReads({ issues: doneIssues(1) });
+  openProject("/projects/CORE/issues?view=done", (client) => client.setQueryData(["projects"], []));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+});
+
+test("a failed read of Done says so, and a retry that succeeds clears it", async () => {
+  const server = answerDoneReads({ failing: true, issues: doneIssues(1) });
+  openProject();
+  const user = userEvent.setup();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load");
+
+  server.failing = false;
+  await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("an address past the last page opens the last page", async () => {
+  answerDoneReads({ issues: doneIssues(30) });
+  openProject("/projects/CORE/issues?view=done&size=25&page=9");
+  await waitFor(() => expect(keysShown()).toHaveLength(5));
+  expect(screen.getByTestId("location")).toHaveTextContent("page=2");
+});
+
+test("the tabs change the view, and an unknown view is the open issues", async () => {
+  answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject("/projects/CORE/issues?view=closed");
+  const user = userEvent.setup();
+
+  await screen.findByRole("table", { name: "Project issues table" });
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  await user.click(await screen.findByRole("tab", { name: "Done 1" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+  expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues\?view=done$/);
+  expect(screen.getByRole("tab", { name: "Done 1" })).toHaveFocus();
+  await user.click(await screen.findByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues$/);
+});
+
+test("the Board picked in Done opens the Board of the open issues", async () => {
+  answerBoardReads([]);
+  answerDoneReads({ issues: doneIssues(1) });
+  openProject();
+  const user = userEvent.setup();
+  await doneTable();
+  await user.click(screen.getByRole("button", { name: "Board" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues$/)
+  );
+  expect(localStorage.getItem(VIEW_PREFERENCE)).toBe("board");
+  expect(screen.queryByRole("table", { name: "Done issues table" })).toBeNull();
+});
+
+test("Clear filters in Done leaves every done issue, newest close first", async () => {
+  answerDoneReads({ issues: doneIssues(3) });
+  openProject("/projects/CORE/issues?view=done&q=Work+2");
+  const user = userEvent.setup();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-3", "CORE-2", "CORE-1"]));
+  expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues\?view=done$/);
+});
+
+test.each(["step.recorded", "plan.recorded"] as const)(
+  "a %s reads the facts of Done again",
+  async (type) => {
+    const server = answerDoneReads({ issues: doneIssues(1) });
+    const client = openProject();
+    await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+    server.facts = (key) => planFacts(key, { attempts: 77 });
+    const recorded = {
+      issue_key: null,
+      payload: { issue: "CORE-1" },
+      project: "CORE",
+      type,
+    } as unknown as DispatchEvent;
+    act(() => refreshQueries(client, eventRefreshTargets(recorded, "alice")));
+    expect(await within(rowOf("CORE-1")).findByText("77")).toBeVisible();
+  }
+);
+
+test("the facts come when the deployment has one build again", async () => {
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const server = answerDoneReads({
+        builds: ["/assets/index-a.js", "/assets/index-b.js"],
+        issues: doneIssues(1),
+      });
+      openProject();
+      await onRealTurns(() => keysShown().length === 1, "the issue is listed");
+      expect(pagesWithFacts(server)).toEqual([]);
+
+      server.builds = ["/assets/index-a.js"];
+      await tick(60_000);
+      await onRealTurns(
+        () => within(rowOf("CORE-1")).queryByText("30m") !== null,
+        "the duration is shown"
+      );
+    })
+  );
+});

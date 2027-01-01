@@ -49,7 +49,7 @@ export function GroupRow({
   columns: number;
   viewportWidth: number;
   epics: readonly IssueSummary[];
-  onRename: (key: string) => void;
+  onRename?: (key: string) => void;
   onMerge?: (from: string, into: string, actions: Element | null) => void;
   onStartAll: (epic: string) => void;
 }): ReactNode {
@@ -110,7 +110,7 @@ export function GroupRow({
             .join(" · ")}
         </span>
       </span>
-      {epicKey === undefined ? null : (
+      {epicKey === undefined || onRename === undefined ? null : (
         <EpicActions
           busy={busy}
           epicKey={epicKey}

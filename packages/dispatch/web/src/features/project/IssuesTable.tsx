@@ -53,6 +53,9 @@ import {
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { PlanFactsContext } from "./done-issues-columns";
+import { useDoneIssues, usePlanFacts } from "./done-issues-data";
+import { DONE_CELLS, DONE_LAYOUT, DONE_PAGE_SIZES } from "./done-issues-table";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -103,7 +106,7 @@ import {
   IssueTableToolbar,
 } from "./issues-table-page";
 import { GroupRow } from "./issues-table-rows";
-import { useTableView } from "./issues-table-view";
+import { type IssuesView, useTableView } from "./issues-table-view";
 import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
@@ -160,6 +163,24 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
   testId: "issues-table-pager",
 };
 
+const TABLES = {
+  done: {
+    cells: DONE_CELLS,
+    names: {
+      ...ISSUE_TABLE_NAMES,
+      keymap: { ...ISSUE_TABLE_NAMES.keymap, select: undefined },
+    },
+    pager: { pageSizes: DONE_PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
+    stackColumn: undefined,
+  },
+  open: {
+    cells: undefined,
+    names: ISSUE_TABLE_NAMES,
+    pager: ISSUE_TABLE_PAGER,
+    stackColumn: "title",
+  },
+} as const;
+
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
@@ -178,9 +199,12 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  */
 export function IssuesTable({
   empty,
+  issuesView = "open",
   label,
   layout: ownLayout,
   listing,
+  onCount,
+  onNotReadable,
   openRead,
   priorityTitles,
   stateKey,
@@ -190,6 +214,9 @@ export function IssuesTable({
    *  Needs you nor Unread: that its listing holds no issue, in its caller's words. Unset, or once
    *  the reader narrowed it, it says no issues match these filters. */
   empty?: string;
+  /** Which of a project's two views the table draws: its open issues, or its done ones with the
+   *  facts of their runs. */
+  issuesView?: IssuesView;
   /** What this list is called, for a reader who cannot see where it sits; by its listing when
    *  unset: a project's issues, or the issues advancing one priority. */
   label?: string;
@@ -218,6 +245,11 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
+  /** Hears how many issues the view lists under its filters, and `undefined` while that waits on
+   *  a read. Given, the pager names no total. */
+  onCount?: (count: number | undefined) => void;
+  /** Called when a read of Done says that the project is gone or is not the reader's. */
+  onNotReadable?: () => void;
   openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
    *  Given, the table has the Advances column, which names each priority a row advances by its
@@ -241,7 +273,9 @@ export function IssuesTable({
   // The sort the table opens with, which its link leaves out (`useTableView`).
   const defaultSorting = paged ? SERVER_ORDER : undefined;
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(stateKey, defaultSorting);
+    useTableView({ sorting: defaultSorting, stateKey, view: issuesView });
+  const inDone = issuesView === "done";
+  const drawn = TABLES[issuesView];
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
@@ -251,22 +285,25 @@ export function IssuesTable({
   // (`listsQueued`) and its layout does not leave them out (`rowActions`). A fault list of the
   // priorities page holds no such row and a priority's work table leaves them out, so neither
   // draws them.
-  const rowActions = listsQueued(listing) && ownLayout?.rowActions !== false;
+  const rowActions = !inDone && listsQueued(listing) && ownLayout?.rowActions !== false;
   const actions = rowActions ? ROW_ACTIONS_WIDTH : 0;
   // The columns this table has - the listing columns its listing gives a use (`listingColumns`)
   // beside the registry's - which it opens with and at which widths.
-  const columnsLayout = issueTableLayout(
-    listingColumns(listing, priorityTitles !== undefined),
-    ownLayout?.opens,
-    ownLayout?.widths,
-    actions,
-    ownLayout?.pins
-  );
-  // One stored layout per project, one per layout a caller names, and one for every other scoped
+  const columnsLayout = inDone
+    ? DONE_LAYOUT
+    : issueTableLayout(
+        listingColumns(listing, priorityTitles !== undefined),
+        ownLayout?.opens,
+        ownLayout?.widths,
+        actions,
+        ownLayout?.pins
+      );
+  // One stored layout per view of a project, one per layout a caller names, and one for every other scoped
   // table: the work advancing any priority is one table, so a reader who drags a column on it
   // drags it for every priority, and not once per priority.
+  const project = "project" in listing ? listing.project : undefined;
   const layout = useTableLayout(
-    tableStorageKey(ownLayout?.key ?? ("project" in listing ? listing.project : SCOPED_LAYOUT_KEY)),
+    tableStorageKey(inDone ? `${project}:done` : (ownLayout?.key ?? project ?? SCOPED_LAYOUT_KEY)),
     columnsLayout
   );
   const { attachAbove, boxWidth, responsive } = layout;
@@ -294,13 +331,22 @@ export function IssuesTable({
   const openedLabels = useOpenedGroups();
 
   const statusPicked = (filters.find((filter) => filter.id === "status")?.value ?? []) as string[];
-  const wantsDone = !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
+  const wantsDone =
+    !inDone && !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
   // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
   // filter asks for it: because it is picked, or because its panel is open and counting. It names
   // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
+  const done = useDoneIssues(project ?? "", {
+    enabled: inDone,
+    epicShown: layout.visibility.epic !== false,
+    flagged: flags.needsYou || flags.unread,
+    onNotReadable,
+    openFilter,
+    view,
+  });
   const {
     all,
     allItems,
@@ -312,7 +358,7 @@ export function IssuesTable({
     listingError,
     missingParents,
     registry,
-  } = useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
+  } = useIssueTableItems(listing, { done: done.read, openRead, readsRegistry, wantsDone });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -399,7 +445,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    { priorityTitles, wrapTitles: ownLayout?.wrapTitles }
+    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({
@@ -407,7 +453,7 @@ export function IssuesTable({
     columns,
     getRowId: (item) => item.issue.key,
     layout,
-    names: ISSUE_TABLE_NAMES,
+    names: drawn.names,
     state: { sorting, grouping, columnFilters: filters, globalFilter: search, pagination },
     onSortingChange: setSorting,
     onGroupingChange: setGrouping,
@@ -415,13 +461,18 @@ export function IssuesTable({
     onGlobalFilterChange: setSearch,
     onPaginationChange: setPagination,
     viewKey: params.toString(),
-    selection: { state: selection, onChange: setSelection, onMark: recordMark },
+    selection: inDone
+      ? undefined
+      : { state: selection, onChange: setSelection, onMark: recordMark },
+    serverPage: done.serverPage,
     search: { column: "title", filterFn: fuzzy },
     groupOrder: { compare: compareGroups, heading: groupValue },
   });
   const { table } = model;
   // The issues this page of the table lists, in its order: its rows, not its group headings.
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
+  const planFacts = usePlanFacts(project ?? "", done, inDone ? leaves() : [], onNotReadable);
+  const factsPress = useReadPress(false, () => planFacts.refetch());
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
   // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
@@ -660,16 +711,18 @@ export function IssuesTable({
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
+  const pagesIn =
+    done.serverPage !== undefined ||
+    ((!wantsDone || everyIssue.data !== undefined) && issues.allIn);
   // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
   // of rows names rows the first page may not reach.
   useEffect(() => {
-    if (
-      (!wantsDone || everyIssue.data !== undefined) &&
-      issues.allIn &&
-      pagination.pageIndex >= Math.max(pageCount, 1)
-    )
+    if (pagesIn && pagination.pageIndex >= Math.max(pageCount, 1))
       table.setPageIndex(Math.max(pageCount - 1, 0));
-  }, [wantsDone, everyIssue.data, issues.allIn, pagination.pageIndex, pageCount, table]);
+  }, [pagesIn, pagination.pageIndex, pageCount, table]);
+  const count =
+    done.serverPage?.rowCount ?? (counted ? table.getFilteredRowModel().rows.length : undefined);
+  useEffect(() => onCount?.(count), [count, onCount]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]
@@ -736,6 +789,14 @@ export function IssuesTable({
                 </Button>
               </p>
             ) : null}
+            {planFacts.failed ? (
+              <p className={ERROR_LINE} role="alert">
+                Could not load plans and ratings.{" "}
+                <Button onClick={factsPress.onClick} variant="link">
+                  Retry loading plans and ratings
+                </Button>
+              </p>
+            ) : null}
             {unreadableAncestors > 0 ? (
               <p className={ERROR_LINE} role="alert">
                 Could not load {unreadableAncestors}{" "}
@@ -760,16 +821,15 @@ export function IssuesTable({
                 rowsIn={issues.data?.length ?? 0}
                 total={issues.total ?? 0}
               />
-            ) : (
+            ) : inDone ? null : (
               <IssueTableStatus epics={epics} items={allItems} table={table} />
             )}
           </>
         ) : null}
 
         <IssueTableToolbar
-          defaultSorting={defaultSorting}
+          address={{ sorting: defaultSorting, stateKey, view: issuesView }}
           selection={pickedChip}
-          stateKey={stateKey}
           table={table}
           unclaimedUnchecked={
             wantsFree && registry.isError
@@ -851,93 +911,100 @@ export function IssuesTable({
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
           <OpenedLabelsContext.Provider value={openedLabels}>
-            <DataTable
-              empty={
-                waitingForRows
-                  ? pageStartsIn(view, rowsIn)
-                    ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
-                    : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
-                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-                    ? empty
-                    : "No issues match these filters."
-              }
-              filterCounted={filterCounted}
-              filterCounts={openFacets}
-              filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
-              label={`${name} table`}
-              leaving={leaving}
-              model={model}
-              noun={ISSUE_TABLE_NOUN}
-              onOpenFilterChange={setOpenFilter}
-              openFilter={openFilter}
-              pager={ISSUE_TABLE_PAGER}
-              scrollTestId="issues-table-scroll"
-              size="compact"
-              stackColumn="title"
-              trailingWidth={actions}
-              unread={unread}
-              waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
-            >
-              {({ group, index, measure, row }) =>
-                row === undefined ? (
-                  <GroupRow
-                    busy={busy}
-                    columns={visibleColumns}
-                    viewportWidth={boxWidth}
-                    continued={group.continued}
-                    epics={epics}
-                    grouping={grouping[0] ?? ""}
-                    index={index}
-                    measure={measure}
-                    onMerge={mergeEpic === undefined ? undefined : askMerge}
-                    shown={group.shown}
-                    onRename={renameEpic}
-                    onStartAll={(key) =>
-                      startNext(
-                        allItems
-                          .filter((item) => item.epicKey === key)
-                          .map((item) => item.issue.key)
-                      )
-                    }
-                    row={group.row}
-                  />
-                ) : (
-                  <IssueRow
-                    allIn={issues.allIn}
-                    busy={busy}
-                    index={index}
-                    measure={measure}
-                    moved={moved}
-                    onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                    row={row}
-                  />
-                )
-              }
-            </DataTable>
+            <PlanFactsContext.Provider value={planFacts.facts}>
+              <DataTable
+                empty={
+                  waitingForRows
+                    ? pageStartsIn(view, rowsIn)
+                      ? `Filters and sorts apply ${ISSUE_ROWS_WAIT}.`
+                      : `Page ${view.page + 1} shows ${ISSUE_ROWS_WAIT}.`
+                    : empty !== undefined &&
+                        narrowsNothing(view) &&
+                        !flags.needsYou &&
+                        !flags.unread
+                      ? empty
+                      : "No issues match these filters."
+                }
+                filterCounted={filterCounted}
+                filterCounts={openFacets}
+                filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
+                label={`${name} table`}
+                leaving={leaving}
+                model={model}
+                noun={ISSUE_TABLE_NOUN}
+                onOpenFilterChange={setOpenFilter}
+                openFilter={openFilter}
+                pager={onCount === undefined ? drawn.pager : { ...drawn.pager, total: false }}
+                scrollTestId="issues-table-scroll"
+                size="compact"
+                stackColumn={drawn.stackColumn}
+                trailingWidth={actions}
+                unread={unread}
+                waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
+              >
+                {({ group, index, measure, row }) =>
+                  row === undefined ? (
+                    <GroupRow
+                      busy={busy}
+                      columns={visibleColumns}
+                      viewportWidth={boxWidth}
+                      continued={group.continued}
+                      epics={epics}
+                      grouping={grouping[0] ?? ""}
+                      index={index}
+                      measure={measure}
+                      onMerge={mergeEpic === undefined ? undefined : askMerge}
+                      shown={group.shown}
+                      onRename={inDone ? undefined : renameEpic}
+                      onStartAll={(key) =>
+                        startNext(
+                          allItems
+                            .filter((item) => item.epicKey === key)
+                            .map((item) => item.issue.key)
+                        )
+                      }
+                      row={group.row}
+                    />
+                  ) : (
+                    <IssueRow
+                      allIn={issues.allIn}
+                      busy={busy}
+                      index={index}
+                      measure={measure}
+                      moved={moved}
+                      onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                      row={row}
+                    />
+                  )
+                }
+              </DataTable>
+            </PlanFactsContext.Provider>
           </OpenedLabelsContext.Provider>
 
-          <IssueTableSelection
-            barRef={barRef}
-            // The selected issues' rows the table draws now, by TanStack's own row selection: a
-            // row its window has not drawn is in no page, so nothing in it can be pressed.
-            marked={() =>
-              table.getSelectedRowModel().flatRows.flatMap((row) => {
-                const drawn = model.layout.scrollRef.current?.querySelector(
-                  `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
-                );
-                return drawn === null || drawn === undefined ? [] : [drawn];
-              })
-            }
-            returnFocus={returnFocus}
-            table={table}
-            epics={epics}
-            busy={busy}
-            unansweredEpic={unansweredEpic}
-            unread={unread}
-            startNext={startNext}
-            moveTo={moveTo}
-            newEpic={newEpic}
-          />
+          {inDone ? null : (
+            <IssueTableSelection
+              barRef={barRef}
+              // The selected issues' rows the table draws now, by TanStack's own row selection: a
+              // row its window has not drawn is in no page, so nothing in it can be pressed.
+              marked={() =>
+                table.getSelectedRowModel().flatRows.flatMap((row) => {
+                  const drawn = model.layout.scrollRef.current?.querySelector(
+                    `[${ISSUE_ROW_ATTRIBUTE}="${CSS.escape(row.id)}"]`
+                  );
+                  return drawn === null || drawn === undefined ? [] : [drawn];
+                })
+              }
+              returnFocus={returnFocus}
+              table={table}
+              epics={epics}
+              busy={busy}
+              unansweredEpic={unansweredEpic}
+              unread={unread}
+              startNext={startNext}
+              moveTo={moveTo}
+              newEpic={newEpic}
+            />
+          )}
           {confirming === undefined ? null : (
             <ConfirmDialog
               changes={confirming.changes}
