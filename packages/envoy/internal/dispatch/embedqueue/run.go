@@ -143,7 +143,6 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 		select {
 		case <-ctx.Done():
 		case <-hold.Lost():
-			cancel(duty.ErrHoldLost)
 		}
 	})
 	wg.Go(func() { cancel(deps.watchActive(ctx)) })

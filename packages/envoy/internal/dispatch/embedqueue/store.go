@@ -25,9 +25,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 		return err
 	}
 	defer store.RollbackDetached(ctx, tx)
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
-		return err
-	}
 	if err := write(tx); errors.Is(err, errNoRowFree) {
 		return nil
 	} else if err != nil {
@@ -39,9 +36,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	}
 	if !on {
 		return errQueueGateOff
-	}
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, true); err != nil {
-		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -382,3 +376,5 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 	}
 	return written, false
 }
+
+var _ = duty.CheckHolder
