@@ -431,7 +431,8 @@ var numbered = regexp.MustCompile(`(\.(?:glob\.|init)\.func)\d+`)
 // Numbered says whether the compiler named a function after no declaration.
 func Numbered(name string) bool { return strings.Contains(name, ".func") && numbered.MatchString(name) }
 
-// generated says whether the compiler made a function for the first values of a package's variables. Its lines are those of a variable.
+// generated says whether the compiler made a function for the first values of a package's variables. Where such a function has lines of ours, they are
+// those of the variables.
 func (p *Program) generated(f *Function) bool {
 	if !strings.HasSuffix(f.Name, ".init") && !strings.Contains(f.Name, ".map.init.") {
 		return false
@@ -480,7 +481,8 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			w.named(f)
 			continue
 		}
-		if !slices.Contains(f.Files, wraps) {
+		// What gives a package its first values stands in that file too, and holds no method: nobody says of it that it ran.
+		if !slices.Contains(f.Files, wraps) || p.generated(f) {
 			continue
 		}
 		// Where the compiler builds the method into the function that it makes, this copy is what runs, and it says so in the name of the method.

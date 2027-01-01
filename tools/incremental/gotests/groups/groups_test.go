@@ -258,7 +258,8 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		{"a first value that calls our own code", "low/low.go", `register("low")`, `register("lower")`, neither},
 		{"a first value that now has a side effect", "low/low.go", `= errors.New("unused")`, `= func() error { names = nil; return nil }()`, neither},
 		{"another order of a variable and the code that writes what it copies", "low/low.go", "var Started = start()\nvar Copied = current", "var Copied = current\nvar Started = start()", neither},
-		{"another order of a variable and the code that gets to it through an interface", "low/low.go", "var Early = texts(holder{}).text()\nvar late = errors.New(\"late\")", "var late = errors.New(\"late\")\nvar Early = texts(holder{}).text()", neither},
+		// The compiler gives late its value without any code, so Early finds it whatever the order.
+		{"another order of a variable and the code that gets to it through an interface", "low/low.go", "var Early = texts(holder{}).text()\nvar late = errors.New(\"late\")", "var late = errors.New(\"late\")\nvar Early = texts(holder{}).text()", both},
 		{"a new variable that needs no code to start", "low/low.go", "var ErrGone = errors.New(\"gone\")\n", "var ErrNew = errors.New(\"new\")\nvar ErrGone = errors.New(\"gone\")\n", both},
 		{"an init function", "m.go", `Sprint("start")`, `Sprint("go")`, neither},
 		{"a new init function", "m.go", "func Later()", "func init() { later = nil }\nfunc Later()", neither},
@@ -286,7 +287,14 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		one, why := gone.Holds(now)
 		other, whyOther := rest.Holds(now)
 		if (holds{one, other}) != c.want {
-			t.Errorf("%s: %v (%s) and %v (%s), want %+v", c.name, one, why, other, whyOther, c.want)
+			var moved []string
+			for id, code := range before.Code {
+				if now.Code[id] != code {
+					moved = append(moved, id)
+				}
+			}
+			slices.Sort(moved)
+			t.Errorf("%s: %v (%s) and %v (%s), want %+v; the start is the same: %v; other code: %q", c.name, one, why, other, whyOther, c.want, before.Start == now.Start, moved)
 		}
 		write(t, dir, c.file, files[c.file])
 	}
