@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -140,7 +141,7 @@ func priorityListingTextsOf(seen func(viewer string) string) priorityListingText
 }
 
 func (s *Server) readPriorityPage(ctx context.Context, priority string, open bool, page *IssuePage) (issues []displaymodel.IssueSummary, total int, more bool, err error) {
-	texts, viewerArgument := textsForViewer(ctx, priorityListings, priorityListingsLimited)
+	texts, viewerArgument := apiissues.TextsForViewer(ctx, priorityListings, priorityListingsLimited)
 	query, arguments := texts.atOffset, []any{priority, open, page.limit + 1, page.offset}
 	if after := page.after; after != nil {
 		query, arguments = texts.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}

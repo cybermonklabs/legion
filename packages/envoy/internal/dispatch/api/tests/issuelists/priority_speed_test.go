@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -142,7 +143,7 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 	assertSpeedPriorities(t, corpus)
 
 	readings := speedReadings{
-		advancesRead:   countSpeedPage(t, corpus, "a page's 250 issues with the advances relation read", apiissues.IssueFactsQueryForTest, keys),
+		advancesRead:   countSpeedPage(t, corpus, "a page's 250 issues with the advances relation read", lists.IssueFactsQueryForTest, keys),
 		advancesUnread: countSpeedPage(t, corpus, "the same issues with the relation read taken out", factsWithoutAdvances(t), keys),
 		scanRead:       speedScanAllocs(t, corpus, keys, true),
 		scanUnread:     speedScanAllocs(t, corpus, keys, false),
@@ -235,7 +236,7 @@ func speedPageKeys(t *testing.T, corpus speedCorpusShape) []string {
 		"", []string{}, "", (*time.Time)(nil), []string{}, true, []int16{}, false,
 		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
 	}
-	issues, total, err := api.ServerReadIssuePageForTest(corpus.server, t.Context(), (*apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))), filters, apiissues.NewIssuePageForTest(apiissues.IssuePageFieldsForTest{Limit: speedCorpusPage}), false)
+	issues, total, err := api.ServerReadIssuePageForTest(corpus.server, t.Context(), (*lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&lists.ListingTextsV1ForTest))), filters, lists.NewIssuePageForTest(apiissues.IssuePageFieldsForTest{Limit: speedCorpusPage}), false)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}
@@ -248,11 +249,11 @@ func speedPageKeys(t *testing.T, corpus speedCorpusShape) []string {
 func factsWithoutAdvances(t *testing.T) string {
 	t.Helper()
 	const between = "\n\tunion all"
-	facts := strings.Split(apiissues.IssueFactsQueryForTest, between)
-	if len(facts) != int(apiissues.IssueFactCountForTest) || apiissues.IssueFactAdvanceRevisionForTest != apiissues.IssueFactAdvanceForTest+1 {
-		t.Fatalf("a run's statement holds %d reads, want one for each of its %d kinds of value, the two of the relation beside each other", len(facts), apiissues.IssueFactCountForTest)
+	facts := strings.Split(lists.IssueFactsQueryForTest, between)
+	if len(facts) != int(lists.IssueFactCountForTest) || lists.IssueFactAdvanceRevisionForTest != lists.IssueFactAdvanceForTest+1 {
+		t.Fatalf("a run's statement holds %d reads, want one for each of its %d kinds of value, the two of the relation beside each other", len(facts), lists.IssueFactCountForTest)
 	}
-	return strings.Join(slices.Delete(facts, int(apiissues.IssueFactAdvanceForTest), int(apiissues.IssueFactAdvanceRevisionForTest)+1), between)
+	return strings.Join(slices.Delete(facts, int(lists.IssueFactAdvanceForTest), int(lists.IssueFactAdvanceRevisionForTest)+1), between)
 }
 
 func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, factsQuery string, keys []string) apitest.SpeedWork {
@@ -263,7 +264,7 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, factsQuery stri
 	}
 	defer connection.Release()
 	facts := countSpeedStatement(t, connection.Conn(), name, factsQuery, []any{keys}, false)
-	rows := countSpeedStatement(t, connection.Conn(), name, apiissues.IssueRowsQueryForTest, []any{keys, false}, false)
+	rows := countSpeedStatement(t, connection.Conn(), name, lists.IssueRowsQueryForTest, []any{keys, false}, false)
 	if rows.Answered != float64(len(keys)) {
 		t.Fatalf("%s answered %.0f rows over %d plan nodes, want the page's %d rows answered: the plan was not read, so nothing was measured",
 			name, rows.Answered, rows.Nodes, len(keys))

@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
