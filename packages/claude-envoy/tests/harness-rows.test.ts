@@ -1,0 +1,464 @@
+import { describe, expect, test } from "bun:test"
+import { basename } from "node:path"
+import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
+import {
+  mockScheduledFileSystem,
+  mockScheduledFileWatch,
+  mockScheduledTimers,
+} from "@legion/envoy-client/test/harness-scheduler"
+import {
+  type Arrival,
+  createListenerModel,
+  UNFOLLOW_APPLIED_WITHIN_MS,
+} from "@legion/envoy-client/test/listener-model"
+import { readReplayState, replayStateFile } from "../src/replay-state"
+import { FakeNotifier, useScratchState } from "./channel-session-harness"
+import { isolatePaneEnvironment } from "./pane-environment"
+import {
+  act,
+  acted,
+  type ClaudeProduct,
+  choicesOf,
+  dispatchRemoval,
+  mail,
+  started,
+  stopped,
+  takeDueTimers,
+  takeFrame,
+  takeHandoffPoll,
+  useScheduledClaude,
+} from "./scheduled-claude"
+
+function replayStateCommit(name: string, args: readonly unknown[]): string | undefined {
+  if (name !== "rename") return undefined
+  const file = basename(String(args[1]))
+  return file.startsWith("replay-") ? `replay state ${file}` : undefined
+}
+
+mockScheduledFileSystem(replayStateCommit)
+mockScheduledFileWatch()
+mockScheduledTimers()
+const { startChannelSession } = await import("../src/envoy-channel-server")
+const { SessionIdentity } = await import("../src/session-identity")
+const product: ClaudeProduct = {
+  startChannelSession,
+  identity: (sessionID) => new SessionIdentity(sessionID, "/tmp"),
+}
+
+isolatePaneEnvironment()
+
+const scratchState = useScratchState()
+
+const scheduledClaude = useScheduledClaude()
+
+const HEARTBEAT_MS = 60_000
+
+const removalsOf = (log: readonly Arrival[]) =>
+  log.filter(({ op }) => op === "unsubscribe").map(({ topics }) => topics)
+
+const removes =
+  (topic: string) =>
+  ({ op, topics }: Arrival): boolean =>
+    op === "unsubscribe" && topics.includes(topic)
+
+describe("what a Claude session follows, at the listener and across a restart", () => {
+  test("a crash between the two writes of one follow, in a session without records, loses neither the follow nor a message that is sent while no process runs", async () => {
+    const sessionID = "ses_rows_crash_between_writes"
+    const topic = "notifications.team.rows-crash-between-writes"
+    const label = "rows-crash-between-writes-mail"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 61, product })
+    const claude = start("p1", { offset: 1_000, records: false })
+    const session = await started(scheduler, claude, stateDirectory, sessionID)
+    const nextWrite = () => scheduler.choices().find(choicesOf("p1", "write"))
+    for (let write = nextWrite(); write !== undefined; write = nextWrite()) {
+      await scheduler.take(write.id)
+    }
+    await act(scheduler, claude, "follow", () => session.follow([topic]))
+    await scheduler.take(nextWrite()?.id ?? "no first write of the follow")
+    const { state, consumer } = await readReplayState(replayStateFile(stateDirectory, sessionID))
+    const atTheCrash = {
+      ledger: state?.topics.includes(topic),
+      consumer: Object.hasOwn(consumer?.follows ?? {}, topic),
+      secondWriteWaits: nextWrite() !== undefined,
+      registered: listener.row(sessionID)?.topics.includes(topic),
+    }
+    kill(claude)
+    await scheduler.advance(20 * 60_000)
+    const notifier = new FakeNotifier()
+    const restart = start("p2", { offset: 2_000, records: false })
+    const restarted = await started(scheduler, restart, stateDirectory, sessionID, { notifier })
+    try {
+      const sentAt = restart.process.now() - 10 * 60_000
+      await scheduler.inject("p2:mail", () => mail(restart, sessionID, label, 1, sentAt, topic))
+      await takeFrame(scheduler, restart)
+
+      expect(atTheCrash).toEqual({
+        ledger: true,
+        consumer: false,
+        secondWriteWaits: true,
+        registered: true,
+      })
+      expect({
+        followed: restarted.topics().includes(topic),
+        registered: listener.row(sessionID)?.topics.includes(topic),
+        shown: notifier.notifications.filter(({ content }) => content.includes(label)).length,
+      }).toEqual({ followed: true, registered: true, shown: 1 })
+    } finally {
+      await stopped(scheduler, restart, restarted)
+    }
+  })
+
+  test("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
+    const sessionID = "ses_rows_heartbeat_wildcard"
+    const base = "notifications.dispatch.issue.INFRA-31"
+    const wildcard = "notifications.dispatch.issue.INFRA.INFRA-31.>"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 62, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([base]))
+      listener.seedRow(sessionID, [...(listener.row(sessionID)?.topics ?? []), wildcard])
+      scheduler.hold(({ op }) => op === "unsubscribe", "after-apply")
+      await scheduler.advance(HEARTBEAT_MS)
+      while (removalsOf(listener.log()).length === 0) {
+        const next = scheduler.choices().find(choicesOf("p1", "timer"))
+        await scheduler.take(next?.id ?? "no heartbeat release at the listener")
+      }
+      const registered = listener.row(sessionID)?.topics
+      const held = scheduler.choices().find(({ id }) => id.endsWith(":release"))
+      await scheduler.take(held?.id ?? "no held release")
+
+      expect({
+        followed: session.topics().includes(base),
+        registered: registered?.includes(base),
+      }).toEqual({ followed: true, registered: true })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test.failing("a Dispatch removal of a topic and its wildcard, stored before the topic was followed again, removes only the wildcard, here and at the listener", async () => {
+    const sessionID = "ses_rows_stale_wildcard"
+    const base = "notifications.dispatch.issue.INFRA-32"
+    const wildcard = `${base}.>`
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 63, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    try {
+      const followedAt = claude.process.now()
+      await acted(scheduler, claude, "follow-wildcard", () => session.follow([wildcard]))
+      await acted(scheduler, claude, "unfollow-base", () => session.unfollow([base]))
+      await scheduler.advance(20 * 60_000)
+      await acted(scheduler, claude, "follow-base", () => session.follow([base]))
+      await scheduler.inject("p1:stale-removal", () =>
+        dispatchRemoval(claude, sessionID, "stale", followedAt + 10 * 60_000, [base, wildcard]),
+      )
+      await takeFrame(scheduler, claude)
+
+      expect({
+        followed: [base, wildcard].map((topic) => session.topics().includes(topic)),
+        registered: [base, wildcard].map((topic) =>
+          listener.row(sessionID)?.topics.includes(topic),
+        ),
+      }).toEqual({
+        followed: [true, false],
+        registered: [true, false],
+      })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test.failing("a topic followed again while its removal waits at the listener stays followed, though an older Dispatch removal of it arrives in between", async () => {
+    const sessionID = "ses_rows_held_refollow"
+    const topic = "notifications.dispatch.issue.INFRA-33"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 64, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    const held = listener.holdNext(removes(topic), "before-apply")
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([topic]))
+      await scheduler.advance(10 * 60_000)
+      const removedAt = claude.process.now()
+      const { pending: removing } = await act(scheduler, claude, "unfollow", () =>
+        session.unfollow([topic]),
+      )
+      await scheduler.advance(4_000)
+      const { pending: following } = await act(scheduler, claude, "follow-again", () =>
+        session.follow([topic]),
+      )
+      const followedWhileHeld = session.topics().includes(topic)
+      await scheduler.inject("p1:stale-removal", () =>
+        dispatchRemoval(claude, sessionID, "stale", removedAt + 1_000, [topic]),
+      )
+      await takeFrame(scheduler, claude)
+      await held.reached
+      held.release()
+      const removed = await scheduler.settled("p1's unfollow", removing)
+      await scheduler.settled("p1's follow again", following)
+
+      expect({
+        followedWhileHeld,
+        removed,
+        followed: session.topics().includes(topic),
+        registered: listener.row(sessionID)?.topics.includes(topic),
+      }).toEqual({
+        followedWhileHeld: true,
+        removed: { removed: [topic], kept: [] },
+        followed: true,
+        registered: true,
+      })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test("an unfollow that the listener applies after the client gave it up and the topic was followed again takes the topic off the row only until the next heartbeat", async () => {
+    const sessionID = "ses_rows_late_unfollow"
+    const topic = "notifications.team.rows-late-unfollow"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 65, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    let toHold = 1
+    scheduler.hold((arrival) => removes(topic)(arrival) && toHold-- > 0, "before-apply")
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([topic]))
+      const { pending } = await act(scheduler, claude, "unfollow", () => session.unfollow([topic]))
+      const removed = await scheduler.drive(
+        "p1's unfollow",
+        pending,
+        ({ kind, process }) => kind === "advance" || (kind === "timer" && process === "p1"),
+      )
+      await acted(scheduler, claude, "follow-again", () => session.follow([topic]))
+      const registered = [listener.row(sessionID)?.topics.includes(topic)]
+      const late = scheduler.choices().find(({ id }) => id.endsWith(":release"))
+      if (late !== undefined) await scheduler.take(late.id)
+      registered.push(listener.row(sessionID)?.topics.includes(topic))
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+      registered.push(listener.row(sessionID)?.topics.includes(topic))
+
+      expect({
+        removed,
+        ends: listener
+          .log()
+          .filter(removes(topic))
+          .map(({ end }) => end),
+      }).toEqual({ removed: { removed: [topic], kept: [] }, ends: ["aborted", "answered"] })
+      expect({ registered, followed: session.topics().includes(topic) }).toEqual({
+        registered: [true, UNFOLLOW_APPLIED_WITHIN_MS < LISTENER_CALL_TIMEOUT_MS, true],
+        followed: true,
+      })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test("a Dispatch removal of a wildcard removes the wildcard and its base topic, and a restart follows neither again", async () => {
+    const sessionID = "ses_rows_wildcard_removed"
+    const wildcard = "notifications.dispatch.issue.INFRA-13.>"
+    const base = "notifications.dispatch.issue.INFRA-13"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 70, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, stateDirectory, sessionID)
+    await acted(scheduler, claude, "follow", () => session.follow([wildcard]))
+    await scheduler.inject("p1:wildcard-removal", () =>
+      dispatchRemoval(claude, sessionID, "removal", claude.process.now(), [wildcard]),
+    )
+    await takeFrame(scheduler, claude)
+    const kept = (topics: readonly string[] | undefined) =>
+      topics?.filter((topic) => topic === base || topic === wildcard)
+    const afterRemoval = [kept(session.topics()), kept(listener.row(sessionID)?.topics)]
+    kill(claude)
+    const restart = start("p2", { offset: 2_000 })
+    const restarted = await started(scheduler, restart, stateDirectory, sessionID)
+    try {
+      expect(afterRemoval).toEqual([[], []])
+      expect({
+        followed: kept(restarted.topics()),
+        registered: kept(listener.row(sessionID)?.topics),
+      }).toEqual({ followed: [], registered: [] })
+    } finally {
+      await stopped(scheduler, restart, restarted)
+    }
+  })
+
+  test("an unfollow that failed is sent again by the process that restarts after a crash, so the listener's row loses the topic", async () => {
+    const sessionID = "ses_rows_owed_at_restart"
+    const topic = "notifications.team.rows-owed-at-restart"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 67, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, stateDirectory, sessionID)
+    await acted(scheduler, claude, "follow", () => session.follow([topic]))
+    const failing = listener.holdNext(removes(topic), "before-apply")
+    const { pending } = await act(scheduler, claude, "unfollow", () => session.unfollow([topic]))
+    await failing.reached
+    failing.fail(400)
+    const failed = await scheduler.settled("p1's unfollow", pending)
+    const registeredAtTheCrash = listener.row(sessionID)?.topics.includes(topic)
+    kill(claude)
+    const restart = start("p2", { offset: 2_000 })
+    const restarted = await started(scheduler, restart, stateDirectory, sessionID)
+    try {
+      expect({ failed, registeredAtTheCrash }).toEqual({
+        failed: {
+          removed: [topic],
+          kept: [],
+          registration_error: expect.stringContaining("failed this call with status 400"),
+        },
+        registeredAtTheCrash: true,
+      })
+      expect({
+        followed: restarted.topics().includes(topic),
+        registered: listener.row(sessionID)?.topics.includes(topic),
+      }).toEqual({ followed: false, registered: false })
+    } finally {
+      await stopped(scheduler, restart, restarted)
+    }
+  })
+
+  test.failing("a topic that the user unfollows while its wildcard stays followed stays gone, here and at the listener, before and after a restart", async () => {
+    const sessionID = "ses_rows_wildcard_only"
+    const base = "notifications.dispatch.issue.INFRA-34"
+    const wildcard = `${base}.>`
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 68, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, stateDirectory, sessionID)
+    const seen = (topics: readonly string[] = []) =>
+      topics.filter((topic) => topic === base || topic === wildcard)
+    await acted(scheduler, claude, "follow", () => session.follow([wildcard]))
+    await acted(scheduler, claude, "unfollow-base", () => session.unfollow([base]))
+    await scheduler.advance(HEARTBEAT_MS)
+    await takeDueTimers(scheduler, "p1")
+    const beforeTheRestart = {
+      followed: seen(session.topics()),
+      registered: seen(listener.row(sessionID)?.topics),
+    }
+    await stopped(scheduler, claude, session)
+    const restart = start("p2", { offset: 2_000 })
+    const restarted = await started(scheduler, restart, stateDirectory, sessionID)
+    try {
+      const afterTheRestart = {
+        followed: seen(restarted.topics()),
+        registered: seen(listener.row(sessionID)?.topics),
+      }
+
+      expect({ beforeTheRestart, afterTheRestart }).toEqual({
+        beforeTheRestart: { followed: [wildcard], registered: [wildcard] },
+        afterTheRestart: { followed: [wildcard], registered: [wildcard] },
+      })
+    } finally {
+      await stopped(scheduler, restart, restarted)
+    }
+  })
+
+  test.failing("an unfollow of a Dispatch topic in one spelling ends a follow in the other one, here and at the listener", async () => {
+    const sessionID = "ses_rows_two_spellings"
+    const legacy = "notifications.dispatch.issue.INFRA-35"
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-35"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 69, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    const seen = (topics: readonly string[] = []) =>
+      topics.filter((topic) => topic === legacy || topic === qualified)
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([legacy, qualified]))
+      await acted(scheduler, claude, "unfollow", () => session.unfollow([qualified]))
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+
+      expect({
+        followed: seen(session.topics()),
+        registered: seen(listener.row(sessionID)?.topics),
+      }).toEqual({ followed: [], registered: [] })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
+    const sessionID = "ses_rows_followed_in_twin"
+    const legacy = "notifications.dispatch.issue.INFRA-36"
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-36"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 71, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    const isRegistered = () =>
+      listener.row(sessionID)?.topics.some((topic) => topic === legacy || topic === qualified)
+    try {
+      await acted(scheduler, claude, "follow-wildcard", () => session.follow([`${legacy}.>`]))
+      await acted(scheduler, claude, "unfollow", () => session.unfollow([legacy]))
+      await acted(scheduler, claude, "follow-again", () => session.follow([qualified]))
+      const beforeTheHeartbeat = isRegistered()
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p1")
+
+      expect({
+        followed: session.topics().includes(qualified),
+        beforeTheHeartbeat,
+        afterTheHeartbeat: isRegistered(),
+      }).toEqual({ followed: true, beforeTheHeartbeat: true, afterTheHeartbeat: true })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
+  test("a removal that waits behind a held call when a /clear gives the session a new id sends nothing for the new id", async () => {
+    const sessionID = "ses_rows_waiting_clear"
+    const cleared = "ses_rows_waiting_clear_b"
+    const topic = "notifications.team.rows-waiting-clear"
+    const other = "notifications.team.rows-waiting-clear-other"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 66, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, stateDirectory, sessionID, {
+      handoffPid: claude.pid,
+    })
+    const blocking = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(other),
+      "before-apply",
+    )
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([topic]))
+      const { pending: following } = await act(scheduler, claude, "follow-other", () =>
+        session.follow([other]),
+      )
+      await blocking.reached
+      const { pending: removing } = await act(scheduler, claude, "unfollow", () =>
+        session.unfollow([topic]),
+      )
+      const sentBeforeTheClear = removalsOf(listener.log())
+      await act(scheduler, claude, "clear", () => claude.handOff(stateDirectory, cleared))
+      await scheduler.advance(250)
+      await takeHandoffPoll(scheduler, claude)
+      blocking.release()
+      await scheduler.settled("p1's waiting acts", Promise.allSettled([following, removing]))
+
+      expect({
+        sentBeforeTheClear,
+        removedForTheNewID: listener
+          .log()
+          .filter(({ op, session: named }) => op === "unsubscribe" && named === cleared)
+          .map(({ topics }) => topics),
+        registered: listener.row(cleared)?.topics.includes(topic),
+      }).toEqual({ sentBeforeTheClear: [], removedForTheNewID: [], registered: false })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+})

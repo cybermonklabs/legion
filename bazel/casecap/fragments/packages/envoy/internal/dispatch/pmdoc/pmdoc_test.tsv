@@ -93,7 +93,6 @@
 ["TestASnippetMarksAMatchInsideHTML"]	300
 ["TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne"]	300
 ["TestASpliceAfterAListItemsTextWritesNoEmptyParagraph"]	300
-["TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters"]	300
 ["TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute"]	300
 ["TestAStoredPlanTaskSizeIsKeptBeforeTheRaise"]	300
 ["TestAStoredTextReadsAsAnotherSpellingOfTheSameTree"]	300
@@ -172,7 +171,6 @@
 ["TestBrowserListSpacingRefusesWhatItCannotRead"]	300
 ["TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds"]	300
 ["TestCRLFOffsetsCountTheStoredBytes"]	300
-["TestCanonicalRenderingIsUnchangedByExchangeSupport"]	300
 ["TestCarriedAttributeListsAndMapsCountTowardTheHeap"]	300
 ["TestCheckBlockPointersRefusesATargetItMayNotName"]	300
 ["TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion"]	300
@@ -239,19 +237,6 @@
 ["TestEveryNodeOfTheSchemaWeighsWhatItMakes"]	300
 ["TestEveryReaderReadsNulAsReplacement"]	300
 ["TestEveryWriterKeepsAttributeValuesWithinYgosDepth"]	300
-["TestExchangeCarriesTheSpansTheEditorStores"]	300
-["TestExchangeHoldsEachBuiltInBlockAttributeToItsShape"]	300
-["TestExchangeInventoryCoversEverySchemaBlockAndAttribute"]	300
-["TestExchangeKeepsAHardBreakBeforeInlineHTML"]	300
-["TestExchangeKeepsCarriageReturnText"]	300
-["TestExchangeKeepsExactBodyLineEndings"]	300
-["TestExchangeMetadataIsDataNotAuthority"]	300
-["TestExchangeNamesTheFirstFaultyAttributeInByteOrder"]	300
-["TestExchangePreservesAllIdentifiedStructuralNodes"]	300
-["TestExchangeReadsInlineContentBackAsItsCanonicalProjection"]	300
-["TestExchangeRenderParseRenderIsByteStable"]	300
-["TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode"]	300
-["TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack"]	300
 ["TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent"]	300
 ["TestFencedCodeMayQuoteUnsupportedDirectiveSyntax"]	300
 ["TestFindDecisionCardAnswersWhatTheParsedTreeHolds"]	300
@@ -264,7 +249,6 @@
 ["TestFindHeadingMatchesTitleAcrossLevels"]	300
 ["TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun"]	300
 ["TestFindMarkSpansTextblocks"]	300
-["TestFindMarksMatchesFindMarkOnAnchorCorpus"]	300
 ["TestFindMarksMatchesFindMarkOnCorpus"]	300
 ["TestFindMarksMatchesFindMarkOnHandBuiltTrees"]	300
 ["TestFindMarksMatchesFindMarkOnRealSizeDocuments"]	300
@@ -288,7 +272,6 @@
 ["TestHardBreaksWeighAsTheirTextAndABlock"]	300
 ["TestHeavyBodiesCountedHelper"]	300
 ["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300
-["TestIncrementalRenderCorpus"]	300
 ["TestIncrementalRenderGuards"]	300
 ["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300
 ["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300
@@ -433,14 +416,12 @@
 ["TestReadUnsharedTextOwnsItsString"]	300
 ["TestReadsInAViewEqualTheLockingReads"]	300
 ["TestReanchorReuseMatchesPerCall"]	300
-["TestReanchorReuseMatchesPerCallOnAnchorCorpus"]	300
 ["TestReferenceSpellingsThatReadBackRenderUnchanged"]	300
 ["TestReferencesInEveryValueRenderAndReadBackInBothParsers"]	300
 ["TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn"]	300
 ["TestRenderAndReadBackLeaveTheirInputUntouched"]	300
 ["TestRenderAutolinkBackslash"]	300
 ["TestRenderBareURLLinkAsAutolinkLiteral"]	300
-["TestRenderBlocks"]	300
 ["TestRenderBoundsAbsurdTableSpans"]	300
 ["TestRenderDoesNotEscapeExplicitURLLinkLabel"]	300
 ["TestRenderEmphasisAndEmoji"]	300
@@ -657,7 +638,6 @@
 ["TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel"]	300
 ["TestWriteBackKeepsCarriageReturnsInLinksAndImages"]	300
 ["TestWrittenMarksDoesNotAliasABareURLsMarks"]	300
-["TestYTextRangesMatchesFrozenOnAnchorCorpus"]	300
 ["TestYTextRangesMatchesFrozenOnDocuments"]	300
 ["TestYTextRangesMatchesFrozenOnRefusals"]	300
 ["TestYattrToMarkNameDropsARecordMarksDigest"]	300

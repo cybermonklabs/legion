@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -22,8 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:workflow-wait",
 		IDs:       &core.IdRoute{Reason: "the full UUID of the exact wait this acknowledgement settles"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.AskInvalidRefusal,
-			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportConflictRefusal,
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.AskInvalidRefusal,
+			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			{Condition: apicode.WorkflowWaitAbsent, Code: apicode.WorkflowWaitMissing},
 			{Condition: apicode.WorkflowWaitCallerWrong, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.WorkflowWaitChanged, Code: apicode.IssueChanged},

@@ -196,6 +196,12 @@ describe("inbound delivery policy", () => {
       "ses_human"
     );
     expect(senderLabel(envelope({ source: "github" }))).toBe("github");
+    expect(
+      senderLabel(envelope({ source: "agent", sender: { session_id: "legion-daemon:INFRA" } }))
+    ).toBe("legion-daemon:INFRA");
+    expect(senderLabel(envelope({ source: "agent", sender: { session_id: "github" } }))).toBe(
+      "agent"
+    );
     expect(senderLabel(envelope({ source: "agent" }))).toBe("agent");
     expect(senderLabel(envelope({ source: "human" }))).toBe("human");
   });
@@ -3370,6 +3376,119 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  test("preserves contradictory same-named check runs through generic TOON rendering", () => {
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          event_id: "github-same-name-checks",
+          source: "github",
+          source_event_id: "github.checks.43",
+          topic: "notifications.github.example-org.example-repo.pr.43.checks",
+          payload_summary: "Checks settled.",
+          payload: JSON.stringify({
+            kind: "checks",
+            repo: "example-org/example-repo",
+            number: "43",
+            sha: "3333333333333333333333333333333333333333",
+            check_runs: [{ name: "test", id: 102 }],
+            check_run_details: [
+              {
+                name: "test",
+                id: 101,
+                status: "completed",
+                conclusion: "failure",
+                group: "failed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "501",
+                workflow: "experiment-tests",
+                workflow_path: ".github/workflows/experiment-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "701",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/101",
+              },
+              {
+                name: "test",
+                id: 102,
+                status: "completed",
+                conclusion: "success",
+                group: "passed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "502",
+                workflow: "grade-tests",
+                workflow_path: ".github/workflows/grade-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "702",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/102",
+              },
+            ],
+            run_counts: {
+              passed: 1,
+              failed: 1,
+              cancelled: 0,
+              skipped: 0,
+              queued: 0,
+              running: 0,
+              unresolved: 0,
+            },
+          }),
+        })
+      ),
+      reader
+    );
+
+    const card = decode(rendered.content) as { envoy: { message: Record<string, unknown> } };
+    expect(rendered.skip).toBe(false);
+    expect(rendered.payloadShownAsText).toBeUndefined();
+    expect(card.envoy.message.check_runs).toEqual([{ name: "test", id: 102 }]);
+    expect(card.envoy.message.check_run_details).toEqual([
+      {
+        name: "test",
+        id: 101,
+        status: "completed",
+        conclusion: "failure",
+        group: "failed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "501",
+        workflow: "experiment-tests",
+        workflow_path: ".github/workflows/experiment-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "701",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/101",
+      },
+      {
+        name: "test",
+        id: 102,
+        status: "completed",
+        conclusion: "success",
+        group: "passed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "502",
+        workflow: "grade-tests",
+        workflow_path: ".github/workflows/grade-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "702",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/102",
+      },
+    ]);
+    expect(card.envoy.message.run_counts).toEqual({
+      passed: 1,
+      failed: 1,
+      cancelled: 0,
+      skipped: 0,
+      queued: 0,
+      running: 0,
+      unresolved: 0,
+    });
+  });
+
   describe("a payload the card cannot lay out", () => {
     const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`;
     const deeper = objectChainPastTheEncoder;
@@ -3906,6 +4025,32 @@ describe("renderInbound non-dispatch envelopes", () => {
 
     expect(rendered.content).toContain("  summary: A comment was created on issue 43.");
     expect(rendered.content).toContain("    body: A comment was created");
+  });
+
+  test.each([
+    ["the daemon that only the sign-in proves", "legion-daemon:INFRA", "legion-daemon:INFRA"],
+    ["the source where the stamp names no daemon", "github", "agent"],
+  ])("a note on a foreign session names %s", (_, stamp, from) => {
+    const foreign = "01a0cccc-dddd-7eee-ffff-0123456789ab";
+    const rendered = renderInbound(
+      JSON.stringify({
+        event_id: "daemon-notice-foreign-session",
+        source: "agent",
+        sender: { session_id: stamp },
+        topic: "notifications.role.reviewer",
+        dedupe_key: "legion-notice:foreign-session",
+        issued_at: Date.parse("2026-09-07T04:41:12Z"),
+        payload_summary: `Ask ${foreign} to confirm the release.`,
+      }),
+      reader
+    );
+
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        from,
+        note: `body names session ${foreign}; the sender is ${from}`,
+      },
+    });
   });
 
   test("notes a foreign session named only in a payload", () => {

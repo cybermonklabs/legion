@@ -17,13 +17,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"revoked already. Needs the person and approve scopes; a credential scoped to one project is refused. " +
 			"400 SIGNIN_ID_INPUT for an id that is no UUID, 404 SIGNIN_NOT_FOUND for a UUID that is no sign-in of the " +
 			"caller's, anyone else's among them, and " +
-			core.BrokerRelayText + ".",
+			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).revokeSignInV2,
 		Resource: "signins", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: core.BrokerRefusalAnswers(brokerRevokeSignInCall)},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: BrokerRefusalAnswers(brokerRevokeSignInCall)},
+		ApproveOnly: true,
 		Scope:       core.ScopeDeploymentForAPI,
 		IDs:         &core.IdRoute{Reason: "a sign-in id at the secrets broker"},
-		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
+		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
 		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -102,8 +102,8 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the launch try's bound of 500ms ran out") {
 		t.Fatalf("the launch ended with %v, want the last try's error naming the bound", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != 3 || got.Generation != 3 {
-		t.Fatalf("claim after the launch = %s at generation %d with %d launch failures, want failed at 3 with 3", got.State, got.Generation, got.Budgets.LaunchFailures)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Generation != 3 {
+		t.Fatalf("claim after the launch = %s at generation %d with %d launch failures, want exhausted at 3 with 3", got.State, got.Generation, got.Budgets.LaunchFailures)
 	}
 	if g.ctx.Err() != nil {
 		t.Fatalf("the caller's context ended with the tries: %v", g.ctx.Err())

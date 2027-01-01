@@ -20,12 +20,13 @@ import {
 import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { liveTextQueryOptions, useTextAgainOnFocus } from "../doc/live-text";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
-  liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
@@ -35,7 +36,6 @@ import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -173,6 +173,7 @@ export interface DocumentAtBlock {
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
   readonly isClosed: boolean;
+  readonly onBusy: () => void;
   readonly onUnavailable: () => void;
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
@@ -224,10 +225,24 @@ function useDocumentAtBlock({
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
+  const [busy, setBusy] = useState<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
+  const refused = unavailable === artifactId;
   const failed =
-    failedUnread(artifactQuery) || failedUnread(textQuery) || unavailable === artifactId;
+    busy === artifactId ||
+    failedUnread(artifactQuery) ||
+    failedUnread(textQuery) ||
+    (refused && textQuery.isError);
   const showsDocument = !failed && artifact !== undefined;
+  useEffect(() => {
+    if (refused && !textQuery.isError) setUnavailable(undefined);
+  }, [refused, textQuery.isError]);
+  useTextAgainOnFocus({
+    artifact,
+    artifactId,
+    failed: textQuery.isError,
+    watches: settled && textQuery.data !== undefined,
+  });
 
   useEffect(() => {
     setSectionBar(undefined);
@@ -290,12 +305,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
       cancelBlockScroll();
+      setBusy(undefined);
     };
   }, [item, openAt]);
 
@@ -309,6 +325,7 @@ function useDocumentAtBlock({
 
   const queryClient = useQueryClient();
   const retry = () => {
+    setBusy(undefined);
     setUnavailable(undefined);
     void queryClient.refetchQueries({
       predicate: ({ state }) => state.status === "error",
@@ -328,6 +345,7 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
+    onBusy: () => setBusy(artifactId),
     onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
     ready:
@@ -368,6 +386,7 @@ function PaneDocument({
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
+      onBusy={document.onBusy}
       onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={

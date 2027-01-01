@@ -152,7 +152,7 @@ func convertPremortem(ctx context.Context, database *store.Store, issue, artifac
 	var report documents.PremortemReport
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		report, _, err = documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
+		report, _, err = documents.ConvertPremortem(ctx, tx, events.NewBroker(), documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, issue, artifact, entries, dryRun)
 		return err
 	})
 	return report, err

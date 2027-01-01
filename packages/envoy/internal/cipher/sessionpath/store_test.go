@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -669,6 +671,46 @@ func shownPlace(place *int64) string {
 	return strconv.FormatInt(*place, 10)
 }
 
+func inAZoneWhoseSummerTimeEndedTenDaysAgo(t *testing.T, s Store) Store {
+	t.Helper()
+	dayWithoutLeapDay := func(ago time.Duration) int {
+		at := time.Now().Add(-ago)
+		return time.Date(2001, at.Month(), min(at.Day(), 28), 0, 0, 0, 0, time.UTC).YearDay()
+	}
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams["timezone"] = fmt.Sprintf("WWW0SSS,J%d,J%d", dayWithoutLeapDay(120*24*time.Hour), dayWithoutLeapDay(10*24*time.Hour))
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	there := Store{Pool: pool, Schema: s.Schema}
+	var longer bool
+	scan(t, there, &longer, `select now() - interval '33 days' = now() - interval '793 hours'`)
+	if !longer {
+		t.Fatal("33 days are 792 hours in this zone, so this run shows nothing")
+	}
+	return there
+}
+
+func TestAnOldPathLapsesAfterTheSameTimeInEachTimeZone(t *testing.T) {
+	const session = "example-session"
+	s := fixture(t)
+	link := connect(t, s, session, Legacy).Link
+	there := inAZoneWhoseSummerTimeEndedTenDaysAgo(t, s)
+	for span, want := range map[string]string{"791:30:00": string(Legacy), "792:30:00": StoredNone} {
+		away(t, s, session, span)
+		if got := read(t, there, session); got.Path != want {
+			t.Errorf("%s after its last use the path is read as %q, want %q", span, got.Path, want)
+		}
+		if got, err := there.Stored(t.Context(), offered, Login{Session: session}); err != nil || got.Path != want {
+			t.Errorf("%s after its last use the path is told as %q (%v), want %q", span, got.Path, err, want)
+		}
+	}
+	away(t, s, session, "792:30:00")
+	refuseExactly(t, there, offered, forANewLink(session, Legacy, link), RefusedNoPath)
+}
+
 func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	s := fixture(t)
 	for session, path := range map[string]Path{"example-lapsed": Legacy, "example-live": Legacy, "example-native": Native} {
@@ -860,6 +902,39 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 	if told := tell(t, s, offered, request); told != (Told{Path: Native}) {
 		t.Fatalf("once the older session's path is known Tell = %+v, want native", told)
 	}
+}
+
+func TestASessionThatNativeCannotNameStaysOnLegacy(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-native", Native)
+	for _, row := range []struct {
+		name    string
+		rules   Rules
+		request TokenRequest
+	}{
+		{"a-new-session", Rules{Offer: Offered, NewSessions: Native}, TokenRequest{Session: "example:new", Holder: owner, Programs: both}},
+		{"an-actor", offered, TokenRequest{Session: "example@actor", Holder: "service:example-actor", Actor: true}},
+		{"a-successor-of-one-on-native", offered, TokenRequest{Session: "example+successor", Holder: owner, Programs: both, Replaces: []string{"example-native"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := row.request.Session
+			told := tell(t, s, row.rules, row.request)
+			if told != (Told{Path: Legacy}) {
+				t.Fatalf("Tell = %+v, want legacy", told)
+			}
+			got := admit(t, s, row.rules, Login{Session: session, Holder: row.request.Holder, Told: told, Programs: row.request.Programs, Actor: row.request.Actor})
+			if got.Path != Legacy || got.TwoSubscribes {
+				t.Fatalf("Admit = %+v, want all of legacy", got)
+			}
+			refuseChange(t, s, row.rules, change(session, 1, Legacy, Native), RefusedNotOffered)
+		})
+	}
+	t.Run("a-restore", func(t *testing.T) {
+		restoring := Rules{Offer: Restoring}
+		refuseExactly(t, s, restoring, restore("example:restored", 0, 0, Native), RefusedInvalid)
+		refuseExactly(t, s, restoring, restore("example:restored", 1, 1, Native), RefusedInvalid)
+		move(t, s, restoring, restore("example:restored", 0, 0, Legacy))
+	})
 }
 
 func TestAnOfferHoldsForTheSessionsThatItNames(t *testing.T) {

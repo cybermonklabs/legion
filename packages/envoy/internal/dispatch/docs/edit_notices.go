@@ -73,8 +73,9 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 
 const EditNoticesChannel = "dispatch_edit_notices"
 
+const EditNoticesLease = "edit-notices"
+
 const (
-	editNoticeLease     = "edit-notices"
 	editNoticeBatch     = 20
 	editNoticeDiffBytes = 4096
 )
@@ -115,7 +116,7 @@ func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  editNoticeLease,
+		Lease:  EditNoticesLease,
 		Leases: leases,
 		Logger: s.logger,
 		Wake:   wake,
@@ -153,7 +154,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 }
 
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
-	ctx = poolguard.WithTransactionTracking(ctx)
+	ctx = store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx))
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)
@@ -162,9 +163,7 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)
 	}
-	if s.afterEditNoticeIDs != nil {
-		s.afterEditNoticeIDs(ids)
-	}
+	s.serviceSeams.runAfterEditNoticeIDs(ids)
 	sent := 0
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -192,31 +191,40 @@ func ignoreUnclaimed(err error) error {
 }
 
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
+	var owner artifactOwner
+	var open, gone, sent bool
+	err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if gone = errors.Is(err, pgx.ErrNoRows); gone {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			defer tx.Rollback(ctx)
+			if !gone {
+				sent, err = s.sendEditNoticeTx(ctx, tx, artifactID, owner, open)
+			}
+			return err
+		},
+	})
+	return sent, err
+}
+
+func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, open bool) (bool, error) {
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin edit notice transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
 	var payload model.ArtifactHumanEditedEventPayload
 	var editors, lastEditor []byte
-	err = tx.QueryRow(ctx, dueEditNotice, artifactID).Scan(&payload.FromVersion, &payload.ToVersion, &editors, &lastEditor)
+	err := tx.QueryRow(ctx, dueEditNotice, artifactID).Scan(&payload.FromVersion, &payload.ToVersion, &editors, &lastEditor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read due edit notice: %w", err)
 	}
-	if s.afterEditNoticeRead != nil {
-		s.afterEditNoticeRead(artifactID)
-	}
+	s.serviceSeams.runAfterEditNoticeRead(artifactID)
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)
@@ -234,6 +242,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	drop := func() (bool, error) {
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)
+		}
+		if schemaMovedFrom(schema) != nil {
+			return false, nil
 		}
 		return false, tx.Commit(ctx)
 	}
@@ -256,11 +267,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	if beforeFound && afterFound {
-		stateOnly := serverStateOnly(before, after)
-		if schemaMovedFrom(schema) != nil {
-			return false, nil
-		}
-		if stateOnly {
+		if serverStateOnly(before, after) {
 			return drop()
 		}
 		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
@@ -277,6 +284,9 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return nil
 	}); err != nil {
 		return false, ignoreUnclaimed(err)
+	}
+	if schemaMovedFrom(schema) != nil {
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit edit notice: %w", err)

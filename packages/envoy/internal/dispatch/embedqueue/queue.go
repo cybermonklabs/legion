@@ -87,7 +87,7 @@ func (d Deps) embedDocuments(ctx context.Context, texts []string) ([][]float32, 
 	var vectors [][]float32
 	var err error
 	if d.pace != nil {
-		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, d.clock().Sleep)
+		vectors, err = d.pace.Embed(ctx, texts, embed.InputDocument)
 	} else {
 		vectors, err = embed.Bounded(d.Embedder, callBound, d.clock()).Embed(ctx, texts, embed.InputDocument)
 	}
@@ -134,16 +134,26 @@ var errQueueGateOff = errors.New("the embedding queue gate is off")
 
 var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
 
-func (d Deps) batchReady(ctx context.Context) (bool, error) {
-	gate, err := upkeep.ReadGate(ctx, d.Store.Pool)
-	if err != nil || !gate.On {
-		return false, err
+func (d Deps) askMayRun(ctx context.Context, db upkeep.Leases) error {
+	gate, err := upkeep.ReadGate(ctx, db)
+	if err != nil {
+		return err
 	}
-	if err := duty.CheckHolder(ctx, d.Store.Pool, HoldName, d.Holder, false); err != nil {
-		return false, err
+	if !gate.On {
+		return errQueueGateOff
 	}
-	active, _, err := d.embedderActive(ctx)
-	return active, err
+	if err := duty.CheckHolder(ctx, db, HoldName, d.Holder, false); err != nil {
+		return err
+	}
+	own := d.Embedder.Identity()
+	active, err := activeIdentity(ctx, db, own)
+	if err != nil {
+		return err
+	}
+	if active != own {
+		return errIdentityInactive
+	}
+	return nil
 }
 
 func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, failed int, blocked, throttled bool, err error) {
