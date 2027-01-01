@@ -152,6 +152,13 @@ func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 		defer k.profile.begin("close fresh store")()
 		third.Pool.Close()
 	}()
+	if k.measureInbox {
+		var joins string
+		if err := third.Pool.QueryRow(k.t.Context(), `select current_setting('join_collapse_limit')`).Scan(&joins); err != nil || joins != "1" {
+			k.t.Fatalf("kept count fresh connection join collapse=%q: %v", joins, err)
+		}
+		k.t.Logf("kept count join search: connection=fresh limit=%s", joins)
+	}
 	finish = k.profile.begin("start fresh server")
 	started, _, _, stop := testserver.NewStoppableTestServer(k.t, testserver.TestServerOptions{Store: third})
 	finish()
@@ -679,12 +686,16 @@ func (k *keptServers) profileProtocol() {
 	if _, err := k.database.Pool.Exec(ctx, `alter database `+pgx.Identifier{db}.Sanitize()+` set log_min_duration_statement = 0`); err != nil {
 		k.t.Fatalf("enable protocol logging for fixture database %s: %v", db, err)
 	}
+	if _, err := k.database.Pool.Exec(ctx, `alter database `+pgx.Identifier{db}.Sanitize()+` set join_collapse_limit = 1`); err != nil {
+		k.t.Fatalf("set join search for fixture database %s: %v", db, err)
+	}
 	for _, worker := range k.workers {
 		worker.Pool.Reset()
-		var logged, actual string
-		if err := worker.Pool.QueryRow(ctx, `select current_setting('log_min_duration_statement'), current_database()`).Scan(&logged, &actual); err != nil || logged != "0" || actual != db {
-			k.t.Fatalf("kept count protocol settings: database=%s duration=%q error=%v", actual, logged, err)
+		var logged, actual, joins string
+		if err := worker.Pool.QueryRow(ctx, `select current_setting('log_min_duration_statement'), current_database(), current_setting('join_collapse_limit')`).Scan(&logged, &actual, &joins); err != nil || logged != "0" || actual != db || joins != "1" {
+			k.t.Fatalf("kept count protocol settings: database=%s duration=%q join collapse=%q error=%v", actual, logged, joins, err)
 		}
+		k.t.Logf("kept count join search: connection=original limit=%s", joins)
 	}
 	k.measureInbox = true
 	k.t.Logf("kept count protocol database=%s", db)
