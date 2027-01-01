@@ -731,6 +731,37 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The size limits of web/src (biome.limits.jsonc), held to lint/biome-limits/dispatch-web.json,
+# which only shrinks against the change base (web/scripts/check-limits.ts).
+bun_script_test(
+    name = "check_limits",
+    size = "small",
+    timeout = "moderate",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-limits.ts",
+    ],
+    data = [
+        "web/scripts/check-limits.ts",
+        ":design_lint_sources",
+        "//:biome.limits.jsonc",
+        "//lint/biome-limits:dispatch-web.json",
+        "@dispatch_limits_base//:base",
+    ],
+    directory = "",
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_limits_base//:base)"},
+    tools = ["node"],
+)
+
+bun_test(
+    name = "check_limits_test",
+    size = "small",
+    srcs = ["web/scripts/check-limits.test.ts"],
+    bun_args = ["web/scripts/check-limits.test.ts"],
+    data = ["web/scripts/check-limits.ts"],
+    script = "test:harness",
+)
+
 bun_script_test(
     name = "lint",
     size = "small",
