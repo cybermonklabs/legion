@@ -5440,10 +5440,19 @@ scored_attempt forward-only head retro-defect 1`,
     const evidence = freshDir("forward-script-logs");
     writeFileSync(path.join(run, "daemon-request.json"), JSON.stringify({ issue: "ACME-1" }));
     const topic = "notifications.role.legion-acme-acme-1-architect";
-    const identity = { run: "task-attempt", launch: 1, binding_id: "binding", report_write_route: "reports" };
+    const identity = {
+      run: "task-attempt",
+      launch: 1,
+      binding_id: "binding",
+      report_write_route: "reports",
+    };
     writeFileSync(
       path.join(run, "session.jsonl"),
-      JSON.stringify({ message: { content: `Work on the task.\nTask report identity: ${JSON.stringify(identity)}` } })
+      JSON.stringify({
+        message: {
+          content: `Work on the task.\nTask report identity: ${JSON.stringify(identity)}`,
+        },
+      })
     );
     writeFileSync(
       path.join(run, "ready.json"),
@@ -5462,7 +5471,10 @@ scored_attempt forward-only head retro-defect 1`,
     expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
     expect(existsSync(path.join(run, "standin-script.json"))).toBe(false);
     const script = JSON.parse(readFileSync(path.join(evidence, "standin-script.json"), "utf8"));
-    expect(script.calls.map((call: { tool: string }) => call.tool)).toEqual(["envoy_publish", "legion"]);
+    expect(script.calls.map((call: { tool: string }) => call.tool)).toEqual([
+      "envoy_publish",
+      "legion",
+    ]);
     expect(script.calls[0].input).toEqual({
       topic,
       message: "ACME-1 generated/retro/1/work c0ffee a scripted defect",

@@ -102,7 +102,9 @@ test("a role's agents for its configuration directory name no plugin of the role
     expect(names, row).toEqual((await readdir(inPlugin)).sort())
     for (const name of names) {
       const text = await readFile(join(linked, name), "utf8")
-      expect(text, `${row}/${name}`).not.toMatch(/^skills:.*\b(legion|superpowers|compound-engineering):/m)
+      expect(text, `${row}/${name}`).not.toMatch(
+        /^skills:.*\b(legion|superpowers|compound-engineering):/m,
+      )
       expect(text, `${row}/${name}`).toBe(
         (await readFile(join(inPlugin, name), "utf8")).replace(/^skills:.*$/m, (line) =>
           line.replaceAll("legion:", ""),
