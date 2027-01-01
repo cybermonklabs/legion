@@ -639,6 +639,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
   The inbox, transcript and Codex queue still use the recipient thread's Codex id.
 
+- The plugin server that owns a Codex process serves the Envoy tools of the process's other threads on a socket in a `codex-envoy-tools-XXXXXX` directory under the temporary directory, which it locks with an exclusive `flock(2)` before it binds and holds locked until it ends (`src/codex/codex-tool-link.ts`).
+  The kernel lets that lock go however the owner ends and in whatever PID namespace it runs, so an owner that starts removes only a directory whose lock it takes itself and whose path still names the directory it locked.
+  It keeps a directory that it cannot open or lock, an entry that is not a directory, and each `codex-envoy-XXXXXX` directory of an earlier version, which holds no such lock.
+  An owner whose new directory another owner's sweep took before it locked it makes another.
+
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.
   `bin/envoy-channel.ts` installs the signal handlers once, for the Codex modes alone, before the server's or the standby's first read, and they stay until the process exits: a signal once the stop has begun ends the process by that signal as soon as those `ps` have exited.

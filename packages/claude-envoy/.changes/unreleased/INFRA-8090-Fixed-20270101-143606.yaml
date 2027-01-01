@@ -1,8 +1,11 @@
 kind: Fixed
 body: |-
-  The Codex plugin no longer leaves a `codex-envoy-*` directory in the temporary directory each time
-  its server is killed. When a plugin server starts to serve the Envoy tools of a shared Codex app
-  server, it removes each such directory whose server has ended, or whose socket no server listens on.
+  The Codex plugin server that serves the Envoy tools of a Codex process's other threads now makes its
+  socket directory in the temporary directory as `codex-envoy-tools-XXXXXX`, and holds a lock on it
+  while it runs. Once such a server serves, it removes each `codex-envoy-tools-*` directory in its
+  temporary directory whose lock no process holds, so a killed server's directory stays only until the
+  next such server with that temporary directory serves. It leaves the `codex-envoy-XXXXXX` directories
+  of earlier versions as they are.
 time: 2027-01-01T14:36:06Z
 custom:
   Issue: INFRA-8090

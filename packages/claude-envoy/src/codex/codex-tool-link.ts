@@ -1,11 +1,12 @@
+import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
-import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
+import { LOCK_EX, LOCK_NB, lockCalls, wouldBlock } from "../advisory-lock"
 import { writeAtomicStateFile } from "../session-state"
-import { type CodexServerEntry, currentOwner, serverAlive } from "./codex-owner"
+import { type CodexServerEntry, currentOwner } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
 
 const ToolCall = z.object({
@@ -17,44 +18,63 @@ const ToolCall = z.object({
 type ToolCall = z.infer<typeof ToolCall>
 type ToolAnswer = { result: unknown } | { error: string }
 
-const SOCKET_DIRECTORY = /^codex-envoy-[A-Za-z0-9]{6}$/
+const SOCKET_DIRECTORY_PREFIX = "codex-envoy-tools-"
+const SOCKET_DIRECTORY = /^codex-envoy-tools-[A-Za-z0-9]{6}$/
 const SOCKET = "tools.sock"
-const OWNER = "owner.json"
-
-const SocketOwner = z.object({ pid: z.number(), started: z.string().nullable() })
+const DIRECTORY =
+  constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 
 function endpoint(directory: string, owner: CodexServerEntry): string {
   return join(directory, `${owner.seq}.${owner.pid}.socket`)
 }
 
-function served(socket: string): Promise<boolean> {
-  return new Promise((done) => {
-    const connection = createConnection(socket)
-    connection.once("connect", () => {
-      connection.destroy()
-      done(true)
-    })
-    connection.once("error", (error) => done(!hasErrnoCode(error, "ECONNREFUSED")))
-  })
-}
-
-async function ownerGone(directory: string): Promise<boolean> {
-  const text = await readFile(join(directory, OWNER), "utf8").catch(() => undefined)
-  if (text === undefined) return !(await served(join(directory, SOCKET)))
-  let owner: z.infer<typeof SocketOwner>
+function lockedDirectory(directory: string): number | undefined {
+  const fd = openSync(directory, DIRECTORY)
+  let locked = false
   try {
-    owner = SocketOwner.parse(JSON.parse(text))
-  } catch {
-    return false
+    const system = lockCalls()
+    if (system.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+      const errno = system.errno()
+      if (wouldBlock(errno)) return undefined
+      throw new Error(`Cannot lock the socket directory ${directory}: errno ${errno}`)
+    }
+    const named = lstatSync(directory, { throwIfNoEntry: false })
+    const opened = fstatSync(fd)
+    locked = named?.dev === opened.dev && named.ino === opened.ino
+    return locked ? fd : undefined
+  } finally {
+    if (!locked) closeSync(fd)
   }
-  return !serverAlive(owner)
 }
 
-async function removeGoneSocketDirectories(parent: string): Promise<void> {
+async function heldSocketDirectory(parent: string): Promise<{ path: string; lock: number }> {
+  for (;;) {
+    const path = await mkdtemp(join(parent, SOCKET_DIRECTORY_PREFIX))
+    try {
+      const lock = lockedDirectory(path)
+      if (lock !== undefined) return { path, lock }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        await rm(path, { recursive: true, force: true })
+        throw error
+      }
+    }
+  }
+}
+
+async function removeUnheldSocketDirectories(parent: string): Promise<void> {
   const names = await readdir(parent).catch(() => [])
   for (const name of names.filter((each) => SOCKET_DIRECTORY.test(each))) {
     const directory = join(parent, name)
-    if (await ownerGone(directory)) await rm(directory, { recursive: true, force: true })
+    let lock: number | undefined
+    try {
+      lock = lockedDirectory(directory)
+    } catch {
+      continue
+    }
+    if (lock === undefined) continue
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+    closeSync(lock)
   }
 }
 
@@ -64,22 +84,27 @@ export async function serveSharedCodexTools(
   call: (request: ToolCall) => Promise<unknown>,
 ): Promise<() => Promise<void>> {
   const parent = tmpdir()
-  const socketDirectory = await mkdtemp(join(parent, "codex-envoy-"))
-  const unix = join(socketDirectory, SOCKET)
   const pointer = endpoint(directory, owner)
+  const socketDirectory = await heldSocketDirectory(parent)
+  const unix = join(socketDirectory.path, SOCKET)
   let server: ReturnType<typeof Bun.serve> | undefined
   let swept: Promise<void> | undefined
-  const close = async (): Promise<void> => {
-    await swept
-    await server?.stop(true)
-    await rm(pointer, { force: true })
-    await rm(socketDirectory, { recursive: true, force: true })
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => {
+    closing ??= (async () => {
+      try {
+        await swept
+        await server?.stop(true)
+        await rm(pointer, { force: true })
+      } finally {
+        await rm(socketDirectory.path, { recursive: true, force: true }).finally(() =>
+          closeSync(socketDirectory.lock),
+        )
+      }
+    })()
+    return closing
   }
   try {
-    await writeAtomicStateFile(
-      join(socketDirectory, OWNER),
-      JSON.stringify({ pid: owner.pid, started: owner.started }),
-    )
     server = Bun.serve({
       unix,
       async fetch(request, peer) {
@@ -94,10 +119,10 @@ export async function serveSharedCodexTools(
       },
     })
     await writeAtomicStateFile(pointer, unix)
-    swept = removeGoneSocketDirectories(parent).catch(() => undefined)
+    swept = removeUnheldSocketDirectories(parent).catch(() => undefined)
     return close
   } catch (error) {
-    await close()
+    await close().catch(() => undefined)
     throw error
   }
 }

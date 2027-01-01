@@ -1,40 +1,89 @@
+import { dlopen, FFIType } from "bun:ffi"
 import { afterEach, beforeAll, expect, test } from "bun:test"
-import { type ChildProcessByStdio, spawn } from "node:child_process"
+import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { createServer, type Server } from "node:net"
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { createConnection } from "node:net"
 import { join } from "node:path"
 import type { Readable, Writable } from "node:stream"
+import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
+import { serverAlive } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
+import { serveSharedCodexTools } from "../src/codex/codex-tool-link"
+import { processReads } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 type Owner = ChildProcessByStdio<Writable, Readable, null>
+type Report = { pid: number; ns: string; sees: string }
+type Started = { owner: Owner; state: string; output: () => string }
+type Served = { owner: Owner; report: Report; socket: string; output: () => string }
+
+const onLinux = process.platform === "linux"
+const readsAnything = process.getuid?.() === 0
+const namespaces = onLinux && spawnSync("unshare", ["-Urpf", "--kill-child", "true"]).status === 0
+const libc = onLinux
+  ? dlopen("libc.so.6", {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      socket: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      bind: { args: [FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+      listen: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      close: { args: [FFIType.i32], returns: FFIType.i32 },
+    }).symbols
+  : undefined
 
 const root = temporaryDirectory("codex-tool-link")
 const socketPrefix = "codex-tool-link"
 const makeSockets = temporaryDirectories(socketPrefix, {
   root: socketRoot("codex-tool-link.test.ts's tool sockets", (parent) =>
-    socketPathRefusal(join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-XXXXXX", "tools.sock")),
+    socketPathRefusal(
+      join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-tools-XXXXXX", "tools.sock"),
+    ),
   ),
 })
 const program = join(root, "owner.ts")
+const steps = join(import.meta.dir, "codex-tool-link-steps.ts")
 beforeAll(() => {
   writeFileSync(
     program,
-    `import { processStarted } from ${JSON.stringify(join(import.meta.dir, "..", "src", "codex", "codex-process-reads.ts"))}
+    `import { existsSync, readlinkSync } from "node:fs"
+import { processStarted } from ${JSON.stringify(join(import.meta.dir, "..", "src", "codex", "codex-process-reads.ts"))}
 import { serveSharedCodexTools } from ${JSON.stringify(join(import.meta.dir, "..", "src", "codex", "codex-tool-link.ts"))}
+const [state, foreign] = process.argv.slice(2)
+let sees = "-"
+if (foreign !== undefined) {
+  try {
+    process.kill(Number(foreign), 0)
+    sees = "yes"
+  } catch (error) {
+    sees = String(error.code)
+  }
+}
 const close = await serveSharedCodexTools(
-  process.argv[2],
+  state,
   { seq: 1, pid: process.pid, started: processStarted(process.pid) ?? null },
   async () => "ok",
 )
-process.stdout.write("served\\n")
+const ns = existsSync("/proc/self/ns/pid") ? readlinkSync("/proc/self/ns/pid") : "-"
+process.stdout.write("served " + JSON.stringify({ pid: process.pid, ns, sees }) + "\\n")
 process.stdin.on("end", () => void close().then(() => process.exit(0)))
 process.stdin.resume()
 `,
@@ -42,17 +91,15 @@ process.stdin.resume()
 })
 
 const owners: Owner[] = []
-const servers: Server[] = []
+const cleanups: (() => void)[] = []
 
 afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
   for (const owner of owners.splice(0)) {
     if (owner.exitCode === null && owner.signalCode === null) {
       owner.kill("SIGKILL")
       await once(owner, "exit")
     }
-  }
-  for (const server of servers.splice(0)) {
-    await new Promise((done) => server.close(done))
   }
 })
 
@@ -62,11 +109,28 @@ function socketDirectories(sockets: string): string[] {
     .sort()
 }
 
-async function serve(sockets: string): Promise<Owner> {
-  const directory = join(root, `servers-${crypto.randomUUID()}`)
-  mkdirSync(directory)
-  const owner = spawn(process.execPath, [program, directory], {
-    env: { ...process.env, ...NO_TRANSPILER_CACHE, TMPDIR: sockets },
+function start(
+  sockets: string,
+  options: { step?: string; namespace?: boolean; foreign?: number } = {},
+): Started {
+  const state = join(root, `servers-${crypto.randomUUID()}`)
+  mkdirSync(state)
+  const args = [
+    ...(options.step === undefined ? [] : ["--preload", steps]),
+    program,
+    state,
+    ...(options.foreign === undefined ? [] : [String(options.foreign)]),
+  ]
+  const [command, ...rest] = options.namespace
+    ? ["unshare", "-Urpf", "--kill-child", process.execPath, ...args]
+    : [process.execPath, ...args]
+  const owner = spawn(command ?? process.execPath, rest, {
+    env: {
+      ...process.env,
+      ...NO_TRANSPILER_CACHE,
+      TMPDIR: sockets,
+      CODEX_TOOL_LINK_STEP: options.step ?? "",
+    },
     stdio: ["pipe", "pipe", "inherit"],
   })
   owners.push(owner)
@@ -74,65 +138,357 @@ async function serve(sockets: string): Promise<Owner> {
   owner.stdout.on("data", (chunk: Buffer) => {
     out += chunk.toString()
   })
-  await until(
-    "the owner to serve its Envoy tools",
-    () => out.includes("served") || owner.exitCode !== null,
-  )
-  expect(out).toContain("served")
-  return owner
+  return { owner, state, output: () => out }
 }
 
-async function killed(owner: Owner): Promise<void> {
-  owner.kill("SIGKILL")
-  await once(owner, "exit")
+async function servedBy(started: Started): Promise<Served> {
+  const { owner, state, output } = started
+  await until(
+    "the owner to serve its Envoy tools",
+    () => output().includes("served ") || owner.exitCode !== null,
+  )
+  const line = output()
+    .split("\n")
+    .find((each) => each.startsWith("served "))
+  expect(line).toBeDefined()
+  const report = JSON.parse(`${line}`.slice("served ".length)) as Report
+  const socket = readFileSync(join(state, `1.${report.pid}.socket`), "utf8")
+  return { owner, report, socket, output }
+}
+
+function served(
+  sockets: string,
+  options: { namespace?: boolean; foreign?: number } = {},
+): Promise<Served> {
+  return servedBy(start(sockets, options))
 }
 
 async function closed(owner: Owner): Promise<number | null> {
   owner.stdin.end()
-  const [code] = (await once(owner, "exit")) as [number | null]
+  const [code] = (await settled("the owner to close", once(owner, "exit"))) as [number | null]
   return code
+}
+
+async function swept(sockets: string): Promise<void> {
+  expect(await closed((await served(sockets)).owner)).toBe(0)
+}
+
+async function killedAt(sockets: string, step: string): Promise<void> {
+  const { owner, output } = start(sockets, { step: `${step}:kill` })
+  const ended = (): boolean => owner.exitCode !== null || owner.signalCode !== null
+  await until(`the owner to die at ${step} or serve`, () => ended() || output().includes("served "))
+  owner.stdin.end()
+  await until(`the owner to end at ${step} or close`, ended)
+  expect(output()).toMatch(new RegExp(`^${step} `, "m"))
+  expect(owner.signalCode).toBe("SIGKILL")
+}
+
+async function pausedAt(sockets: string, step: string): Promise<Started> {
+  const paused = start(sockets, { step: `${step}:pause` })
+  await until(
+    `the owner to pause at ${step}`,
+    () =>
+      paused.output().startsWith(`${step} `) ||
+      paused.output().includes("served ") ||
+      paused.owner.exitCode !== null,
+  )
+  expect(paused.output()).toStartWith(`${step} `)
+  return paused
+}
+
+function connects(path: string): Promise<string> {
+  const { promise, resolve } = Promise.withResolvers<string>()
+  const client = createConnection(path)
+  client.once("connect", () => {
+    client.destroy()
+    resolve("connected")
+  })
+  client.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message))
+  return promise
+}
+
+function hold(directory: string): () => void {
+  const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY)
+  expect(libc?.flock(fd, 2 | 4)).toBe(0)
+  let held = true
+  const release = (): void => {
+    if (held) closeSync(fd)
+    held = false
+  }
+  cleanups.push(release)
+  return release
+}
+
+function bindOnly(path: string): { listen: () => void } {
+  const fd = Number(libc?.socket(1, 1, 0))
+  expect(fd).toBeGreaterThanOrEqual(0)
+  const address = new Uint8Array(110)
+  new DataView(address.buffer).setUint16(0, 1, true)
+  address.set(new TextEncoder().encode(path), 2)
+  cleanups.push(() => void libc?.close(fd))
+  expect(libc?.bind(fd, address, address.length)).toBe(0)
+  return { listen: () => expect(libc?.listen(fd, 16)).toBe(0) }
+}
+
+async function servedHere(sockets: string, state = join(root, `here-${crypto.randomUUID()}`)) {
+  const restore = captureEnvironment(["TMPDIR"])
+  process.env["TMPDIR"] = sockets
+  try {
+    return await serveSharedCodexTools(
+      state,
+      { seq: 1, pid: process.pid, started: null },
+      async () => "ok",
+    )
+  } finally {
+    restore()
+  }
 }
 
 test("a killed owner's socket directory is gone once the next owner has served and closed", async () => {
   const sockets = makeSockets()
-  await killed(await serve(sockets))
+  const { owner } = await served(sockets)
+  owner.kill("SIGKILL")
+  await once(owner, "exit")
   const [left, ...more] = socketDirectories(sockets)
   expect(more).toEqual([])
   expect(existsSync(join(sockets, `${left}`, "tools.sock"))).toBe(true)
-  expect(await closed(await serve(sockets))).toBe(0)
+  await swept(sockets)
   expect(socketDirectories(sockets)).toEqual([])
 })
 
-test.skipIf(!existsSync("/proc/self/stat"))(
-  "the next owner removes the socket directories of owners gone or restarted and of sockets no one serves, and keeps the rest",
+for (const [step, done] of [
+  ["made", "made its socket directory"],
+  ["locked", "locked its socket directory"],
+  ["bound", "bound its socket"],
+  ["published", "published its endpoint"],
+] as const) {
+  test(`an owner killed once it has ${done} leaves no directory once the next owner has served and closed`, async () => {
+    const sockets = makeSockets()
+    await killedAt(sockets, step)
+    expect(socketDirectories(sockets)).toHaveLength(1)
+    await swept(sockets)
+    expect(socketDirectories(sockets)).toEqual([])
+  })
+}
+
+test("an owner killed while its sweep holds a stale directory's lock leaves neither directory once the next owner has served and closed", async () => {
+  const sockets = makeSockets()
+  await killedAt(sockets, "bound")
+  await killedAt(sockets, "sweeping")
+  expect(socketDirectories(sockets)).toHaveLength(2)
+  await swept(sockets)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test.skipIf(!namespaces)(
+  "a sweep from a second PID namespace that shares the temporary directory keeps a live owner's socket",
   async () => {
     const sockets = makeSockets()
-    await killed(await serve(sockets))
-    const [dead] = socketDirectories(sockets)
-    rmSync(join(sockets, `${dead}`, "owner.json"), { force: true })
-    renameSync(join(sockets, `${dead}`), join(sockets, "codex-envoy-orphan"))
-    const place = (name: string, owner?: object): string => {
-      const directory = join(sockets, name)
-      mkdirSync(directory)
-      if (owner !== undefined) writeFileSync(join(directory, "owner.json"), JSON.stringify(owner))
-      return directory
-    }
-    const started = processStarted(process.pid)
-    expect(started).toBeDefined()
-    place("codex-envoy-living", { pid: process.pid, started })
-    place("codex-envoy-reused", { pid: process.pid, started: `${started}-before` })
-    place("codex-envoy-making")
-    place("codex-envoy-packed-unused")
-    const served = createServer()
-    servers.push(served)
-    served.listen(join(place("codex-envoy-served"), "tools.sock"))
-    await once(served, "listening")
-    expect(await closed(await serve(sockets))).toBe(0)
-    expect(socketDirectories(sockets)).toEqual([
-      "codex-envoy-living",
-      "codex-envoy-making",
-      "codex-envoy-packed-unused",
-      "codex-envoy-served",
-    ])
+    const live = await served(sockets)
+    const nested = await served(sockets, { namespace: true, foreign: live.report.pid })
+    expect(nested.report.ns).not.toBe(live.report.ns)
+    expect(nested.report.sees).toBe("ESRCH")
+    expect(await closed(nested.owner)).toBe(0)
+    expect(live.owner.exitCode).toBeNull()
+    expect(await connects(live.socket)).toBe("connected")
   },
 )
+
+test.skipIf(!namespaces)(
+  "an owner in a second PID namespace keeps its directory while it lives and loses it once it is killed",
+  async () => {
+    const sockets = makeSockets()
+    const nested = await served(sockets, { namespace: true })
+    await swept(sockets)
+    expect(await connects(nested.socket)).toBe("connected")
+    nested.owner.kill("SIGKILL")
+    await once(nested.owner, "exit")
+    await until(
+      "the owner in the second PID namespace to end with the unshare that started it",
+      async () => (await connects(nested.socket)) === "ECONNREFUSED",
+    )
+    await swept(sockets)
+    expect(socketDirectories(sockets)).toEqual([])
+  },
+)
+
+test.skipIf(!existsSync("/proc/self/stat"))(
+  "a start time cached for a live owner's PID from an earlier process does not remove its socket",
+  async () => {
+    const sockets = makeSockets()
+    const live = await served(sockets)
+    const pid = live.report.pid
+    const started = processStarted(pid)
+    expect(started).toBeDefined()
+    const older = String(Number(started) - 1)
+    const fake = join(root, `proc-${crypto.randomUUID()}`)
+    mkdirSync(join(fake, String(pid)), { recursive: true })
+    const stat = Array(20).fill("0")
+    stat[19] = older
+    writeFileSync(join(fake, String(pid), "stat"), `${pid} (fixture) ${stat.join(" ")} 0\n`)
+    const proc = processReads.proc
+    processReads.proc = fake
+    try {
+      expect(serverAlive({ pid, started: older })).toBe(true)
+    } finally {
+      processReads.proc = proc
+    }
+    expect(processStarted(pid)).toBe(started)
+    await (await servedHere(sockets))()
+    expect(await connects(live.socket)).toBe("connected")
+  },
+)
+
+test.skipIf(!onLinux)(
+  "a starting owner's directory whose lock it holds is kept while its bound socket does not yet listen",
+  async () => {
+    const sockets = makeSockets()
+    const directory = join(sockets, "codex-envoy-tools-starts")
+    mkdirSync(directory, { mode: 0o700 })
+    hold(directory)
+    const socket = join(directory, "tools.sock")
+    const starting = bindOnly(socket)
+    expect(await connects(socket)).toBe("ECONNREFUSED")
+    await swept(sockets)
+    starting.listen()
+    expect(await connects(socket)).toBe("connected")
+  },
+)
+
+for (const owned of ["missing", "unreadable"] as const) {
+  test.skipIf(!onLinux || (owned === "unreadable" && readsAnything))(
+    `an earlier version's directory whose bound socket does not yet listen is kept, with its owner file ${owned}`,
+    async () => {
+      const sockets = makeSockets()
+      const directory = join(sockets, "codex-envoy-starts")
+      mkdirSync(directory, { mode: 0o700 })
+      const socket = join(directory, "tools.sock")
+      const starting = bindOnly(socket)
+      const record = join(directory, "owner.json")
+      if (owned === "unreadable") {
+        writeFileSync(
+          record,
+          JSON.stringify({ pid: process.pid, started: processStarted(process.pid) ?? null }),
+          { mode: 0o000 },
+        )
+      }
+      expect(() => readFileSync(record)).toThrow(owned === "missing" ? "ENOENT" : "EACCES")
+      expect(await connects(socket)).toBe("ECONNREFUSED")
+      await swept(sockets)
+      starting.listen()
+      expect(await connects(socket)).toBe("connected")
+    },
+  )
+}
+
+test("an owner whose new directory a sweep removed before it opened it serves from another", async () => {
+  const sockets = makeSockets()
+  const racing = await pausedAt(sockets, "made")
+  const [made] = socketDirectories(sockets)
+  await swept(sockets)
+  expect(existsSync(join(sockets, `${made}`))).toBe(false)
+  racing.owner.stdin.write("\n")
+  const live = await servedBy(racing)
+  expect(await connects(live.socket)).toBe("connected")
+  expect(await closed(live.owner)).toBe(0)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test("an owner whose new directory a sweep removed before it locked it serves from another", async () => {
+  const sockets = makeSockets()
+  const racing = await pausedAt(sockets, "locking")
+  const [made] = socketDirectories(sockets)
+  await swept(sockets)
+  expect(existsSync(join(sockets, `${made}`))).toBe(false)
+  racing.owner.stdin.write("\n")
+  const live = await servedBy(racing)
+  expect(await connects(live.socket)).toBe("connected")
+  expect(await closed(live.owner)).toBe(0)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test.skipIf(!onLinux)(
+  "an owner whose new directory another process locked first serves from another, which no sweep removes",
+  async () => {
+    const sockets = makeSockets()
+    const racing = await pausedAt(sockets, "locking")
+    const [made] = socketDirectories(sockets)
+    const release = hold(join(sockets, `${made}`))
+    racing.owner.stdin.write("\n")
+    const live = await servedBy(racing)
+    release()
+    await swept(sockets)
+    expect(existsSync(join(sockets, `${made}`))).toBe(false)
+    expect(await connects(live.socket)).toBe("connected")
+    expect(await closed(live.owner)).toBe(0)
+    expect(socketDirectories(sockets)).toEqual([])
+  },
+)
+
+test("an owner that cannot publish its endpoint removes its socket directory", async () => {
+  const sockets = makeSockets()
+  const state = join(root, `here-${crypto.randomUUID()}`)
+  mkdirSync(join(state, `1.${process.pid}.socket`), { recursive: true })
+  await expect(servedHere(sockets, state)).rejects.toThrow()
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test("an owner closed more than once removes its directory and lets go of its lock once", async () => {
+  const sockets = makeSockets()
+  const close = await servedHere(sockets)
+  expect(socketDirectories(sockets)).toHaveLength(1)
+  await Promise.all([close(), close()])
+  await close()
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test.skipIf(readsAnything)(
+  "a stale directory the sweep cannot remove does not keep it from removing the others",
+  async () => {
+    const sockets = makeSockets()
+    for (let each = 0; each < 3; each++) await killedAt(sockets, "bound")
+    const [first, ...others] = readdirSync(sockets).filter((name) =>
+      name.startsWith("codex-envoy-"),
+    )
+    expect(others).toHaveLength(2)
+    const refusing = join(sockets, `${first}`)
+    chmodSync(refusing, 0o500)
+    try {
+      await swept(sockets)
+      expect(socketDirectories(sockets)).toEqual([`${first}`])
+    } finally {
+      chmodSync(refusing, 0o700)
+    }
+    await swept(sockets)
+    expect(socketDirectories(sockets)).toEqual([])
+  },
+)
+
+test("a stale directory that holds a named pipe is removed without blocking the next owner's close", async () => {
+  const sockets = makeSockets()
+  await killedAt(sockets, "bound")
+  const [stale] = socketDirectories(sockets)
+  const pipe = join(sockets, `${stale}`, "owner.json")
+  rmSync(pipe, { force: true })
+  expect(spawnSync("mkfifo", [pipe]).status).toBe(0)
+  await swept(sockets)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test("an entry named as a socket directory that is not a directory is kept, and the sweep does not block on it", async () => {
+  const sockets = makeSockets()
+  const pipe = join(sockets, "codex-envoy-tools-pipe00")
+  expect(spawnSync("mkfifo", [pipe]).status).toBe(0)
+  const file = join(sockets, "codex-envoy-tools-file00")
+  writeFileSync(file, "")
+  const elsewhere = join(sockets, "elsewhere")
+  mkdirSync(elsewhere)
+  writeFileSync(join(elsewhere, "kept"), "")
+  const link = join(sockets, "codex-envoy-tools-link00")
+  symlinkSync(elsewhere, link)
+  await swept(sockets)
+  expect(lstatSync(pipe).isFIFO()).toBe(true)
+  expect(lstatSync(file).isFile()).toBe(true)
+  expect(lstatSync(link).isSymbolicLink()).toBe(true)
+  expect(existsSync(join(elsewhere, "kept"))).toBe(true)
+})

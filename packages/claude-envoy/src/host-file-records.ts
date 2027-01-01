@@ -1,4 +1,3 @@
-import { dlopen, FFIType, read as ffiRead } from "bun:ffi"
 import { createHash, type Hash, randomBytes, randomUUID } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, mkdir, open, stat } from "node:fs/promises"
@@ -29,6 +28,7 @@ import {
   sameBinding,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
+import { lockCalls } from "./advisory-lock"
 
 export interface HostFileRecordsOptions {
   readonly file: string
@@ -53,34 +53,6 @@ export interface HostFileRecords extends ConfirmedHostRecords {
 }
 
 const OPEN = constants.O_NONBLOCK | constants.O_NOFOLLOW
-let calls: { flock(fd: number, operation: number): number; errno(): number } | undefined
-
-function lockCalls(): NonNullable<typeof calls> {
-  if (calls !== undefined) return calls
-  const symbols = { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } } as const
-  const readErrno = (locate: () => Parameters<typeof ffiRead.i32>[0] | null): number => {
-    const pointer = locate()
-    if (pointer === null) throw new Error("Could not locate errno pointer")
-    return ffiRead.i32(pointer)
-  }
-  if (process.platform === "linux") {
-    const libc = dlopen("libc.so.6", {
-      ...symbols,
-      __errno_location: { args: [], returns: FFIType.ptr },
-    })
-    calls = {
-      flock: libc.symbols.flock,
-      errno: () => readErrno(() => libc.symbols.__errno_location()),
-    }
-  } else if (process.platform === "darwin") {
-    const libc = dlopen("/usr/lib/libSystem.B.dylib", {
-      ...symbols,
-      __error: { args: [], returns: FFIType.ptr },
-    })
-    calls = { flock: libc.symbols.flock, errno: () => readErrno(() => libc.symbols.__error()) }
-  } else throw new Error("Host record advisory locking requires Linux or macOS")
-  return calls
-}
 
 async function syncDirectory(path: string): Promise<void> {
   const directory = await open(path, constants.O_RDONLY | OPEN)
