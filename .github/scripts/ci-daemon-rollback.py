@@ -768,7 +768,7 @@ def closure_changes(base, merge, paths):
     selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
         beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
-        for commit in (merge, base):
+        for commit in (merge,):
             tree = os.path.join(scratch, commit)
             try:
                 extract(commit, tree, beside, deadline)
