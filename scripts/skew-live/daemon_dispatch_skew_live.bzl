@@ -51,6 +51,7 @@ def daemon_dispatch_skew_live_test(name):
             "//scripts:e2e/daemon-dispatch-skew-docker.sh",
             "//scripts:e2e/daemon-dispatch-skew-event.jq",
             "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",
+            "//scripts:e2e/daemon-dispatch-skew-live-go.sh",
             "//scripts:e2e/daemon-dispatch-skew.sh",
             "//scripts:e2e/import-daemon-dispatch-skew-pack.sh",
             _PACK_STATE,

@@ -256,6 +256,97 @@ done
   { echo 'the failure record does not say that each long block left out 40 lines' >&2; exit 1; }
 [[ ${long%%$'\n'*} == "RESULT $event_name FAIL" ]] ||
   { echo 'the failure record does not start with its one-line summaries' >&2; exit 1; }
+# An events file that holds no event of a package or a build gives way to the script log, as no file does.
+: >"$work/events-empty"
+record_has setup "$work/events-empty" "FAIL${tab}$event_package [setup failed]"
+printf 'FAIL\t%s [setup failed]\n' "$event_package" >"$work/events-text"
+record_has setup "$work/events-text" "FAIL${tab}$event_package [setup failed]"
+
+# The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
+# each pack's module tree, the Go environment, and the arm's go-failures.txt and go-test-stderr.txt.
+live_go=$root/scripts/e2e/daemon-dispatch-skew-live-go.sh
+live=$work/live
+bash "$make_pack" "$work/src" "$second" "$work/second.pack"
+for tree_dir in daemon-modules dispatch-modules 'comma,modules'; do
+  mkdir -p "$live/$tree_dir/example.com/m/@v"
+  : >"$live/$tree_dir/example.com/m/@v/v1.0.0.zip"
+done
+mkdir -p "$live/empty-modules"
+printf '%s %s\n' "$commit" "$tree" >"$live/daemon-commit"
+printf '%s %s\n' "$second" "$second_tree" >"$live/dispatch-commit"
+# live_go_env <name> <daemon-modules> <daemon-commit-file> <dispatch-modules> [<daemon-pinned-commit>]
+live_go_env() {
+  local name=$1
+  git init -q --template= --object-format=sha1 "$live/repo-$name"
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$live_go"
+    add_pack_proxy daemon "$live/repo-$name" "$work/good.pack" "${5:-$commit}" "$tree" "$live/$2" "$live/$3" "$live/sources-$name"
+    add_pack_proxy dispatch "$live/repo-$name" "$work/second.pack" "$second" "$second_tree" "$live/$4" "$live/dispatch-commit" \
+      "$live/sources-$name"
+    export_go_env "$live/go-$name" "$live/sources-$name"
+    env | LC_ALL=C sort | grep -E '^GO(PROXY|FLAGS|SUMDB|ENV|TOOLCHAIN|MODCACHE|CACHE|PATH|WORK)='
+  ) >"$live/env-$name" 2>&1
+}
+live_go_env good daemon-modules daemon-commit dispatch-modules ||
+  { printf 'the Go side refused the right packs and trees:\n' >&2; cat "$live/env-good" >&2; exit 1; }
+cat "$live/env-good"
+want_env=$(printf '%s\n' "GOCACHE=$live/go-good/cache" 'GOENV=off' 'GOFLAGS=-modcacherw -mod=readonly' \
+  "GOMODCACHE=$live/go-good/modcache" "GOPATH=$live/go-good/path" \
+  "GOPROXY=file://$live/daemon-modules,file://$live/dispatch-modules" 'GOSUMDB=off' 'GOTOOLCHAIN=local' 'GOWORK=')
+[[ $(grep -E '^GO' "$live/env-good") == "$want_env" ]] ||
+  { printf 'the Go environment is not the daemon tree, then the Dispatch tree, offline:\n%s\n' "$want_env" >&2; exit 1; }
+grep -Fx "skew pack: 1 module zips for commit $second, from its own go.work, go.work.sum, go.mod and go.sum files, in $live/dispatch-modules" \
+  "$live/sources-good"
+live_refused() {
+  local name=$1 want=$2
+  shift 2
+  if live_go_env "$name" "$@"; then printf 'the Go side accepted %s:\n' "$name" >&2; cat "$live/env-$name" >&2; exit 1; fi
+  grep -F -- "$want" "$live/env-$name" || { printf 'the Go side refused %s without %s:\n' "$name" "$want" >&2; cat "$live/env-$name" >&2; exit 1; }
+  ! grep -q '^GOPROXY=' "$live/env-$name" || { echo "the Go side set GOPROXY for $name" >&2; exit 1; }
+}
+live_refused swapped-commit "fail: the Go modules of daemon-pack come from '$second $second_tree', not from commit $commit tree $tree" \
+  daemon-modules dispatch-commit dispatch-modules
+live_refused no-zip "fail: $live/empty-modules, the Go modules of daemon-pack, holds no module zip" \
+  empty-modules daemon-commit dispatch-modules
+live_refused comma 'or its path holds a character that a GOPROXY file URL would split or decode' \
+  'comma,modules' daemon-commit dispatch-modules
+live_refused wrong-pin "fail: cannot import daemon-pack at commit $second tree $tree" \
+  daemon-modules daemon-commit dispatch-modules "$second"
+mkdir -p "$live/kept"
+printf 'go: downloading example.com/m v1.0.0\nconnecting to postgres://postgres:fixturepassword@192.0.2.2:5432/postgres\n' >"$live/stderr"
+(
+  # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+  fail() { printf 'fail: %s\n' "$*"; exit 1; }
+  # shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+  source "$live_go"
+  keep_go_output "$work/script-setup.log" "$live/stderr" "$live/kept" "$work/events-setup"
+) || { echo 'keep_go_output failed on the setup failure' >&2; exit 1; }
+cat "$live/kept/go-failures.txt" "$live/kept/go-test-stderr.txt"
+[[ $(head -n 1 "$live/kept/go-failures.txt") == "FAILED package $event_package, at the build of $dependency" ]] ||
+  { echo "the arm's go-failures.txt does not start with the setup failure from go test's events" >&2; exit 1; }
+grep -Fx "FAIL${tab}$event_package [setup failed]" "$live/kept/go-failures.txt"
+[[ $(<"$live/kept/go-test-stderr.txt") == 'connecting to postgres://postgres:[redacted]@192.0.2.2:5432/postgres' ]] ||
+  { echo "the arm's go-test-stderr.txt keeps a go: downloading line or the password" >&2; exit 1; }
+# A record of more than 400 lines keeps its first 400 and counts the rest.
+for ((build = 1; build <= 20; build++)); do
+  for ((line = 1; line <= 100; line++)); do build_output "example.com/b$build" "build $build line $line."; done
+  printf '{"ImportPath":"example.com/b%s","Action":"build-fail"}\n' "$build"
+done >"$work/events-many"
+(
+  # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+  fail() { printf 'fail: %s\n' "$*"; exit 1; }
+  # shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+  source "$live_go"
+  keep_go_output "$work/script-pass.log" "$live/stderr" "$live/kept" "$work/events-many"
+) || { echo 'keep_go_output failed on 20 failed builds' >&2; exit 1; }
+[[ $(wc -l <"$live/kept/go-failures.txt") == 401 && $(head -n 1 "$live/kept/go-failures.txt") == 'FAILED build of example.com/b1' &&
+  $(sed -n 20p "$live/kept/go-failures.txt") == 'FAILED build of example.com/b9' &&
+  $(tail -n 1 "$live/kept/go-failures.txt") =~ ^…\ [0-9]+\ more\ lines\ of\ the\ failure\ record\ left\ out$ ]] ||
+  { printf "the arm's go-failures.txt of 20 failed builds is not its first 400 lines and a count:\n" >&2; head -n 25 "$live/kept/go-failures.txt" >&2; exit 1; }
+
 
 # Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
 # fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.
@@ -386,5 +477,6 @@ grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
-printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no go test events, started each record with one line for each failure, and kept the first and last 30 lines of each long block\n'
+printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, and kept the first and last 30 lines of each long block\n'
+printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, and the first 400 lines and a count of a longer record\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download\n'

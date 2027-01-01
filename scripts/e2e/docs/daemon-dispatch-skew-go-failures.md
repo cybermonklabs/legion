@@ -17,11 +17,11 @@ The record first has one line for each failure:
 
 - each `RESULT` line of the script's log, which the script writes for each test that did not pass;
 
-- when `<go-test.json>` exists, `FAILED package <package>` for each failed package, with `, at the build of <import path>` when its `fail` event names its `FailedBuild`, and `FAILED build of <import path>` for each `build-fail` event;
+- when `<go-test.json>` holds an event of a package (a `Package` with no `Test`) or of a build (`build-output` or `build-fail`), `FAILED package <package>` for each failed package, with `, at the build of <import path>` when its `fail` event names its `FailedBuild`, and `FAILED build of <import path>` for each `build-fail` event;
 
-- when `<go-test.json>` does not exist, each line of the script's log that is go's summary line of a package, which the script copies from go's package output.
+- otherwise, when `<go-test.json>` does not exist or holds no such event, each line of the script's log that is go's summary line of a package, which the script copies from go's package output.
 
-It then has a block for each failure:
+It then has a block for each failure, the first two kinds only from a `<go-test.json>` that holds such an event:
 
 - for each failed package, `=== package <package> failed`, with the same `FailedBuild` text, the `Output` of each `output` event of that package with no `Test`, and `=== end of package <package>`;
 
@@ -35,4 +35,4 @@ A passing run gives an empty record.
 
 `//scripts:daemon_dispatch_skew_packs_test` runs the script on event streams with a setup failure, the same stream cut before its `fail` event, a build failure, a package that failed with no failed test beside a passing test, a passing run, a package that printed lines that start with `FAIL` and a tab and then passed, a failed test, and a build and a test with 100 lines of output each.
 It checks that each failure is in the record with go's output for it, that the passing test's output is not, that both passing runs give an empty record, that the record starts with its one-line summaries, and that each long block keeps its first and last 30 lines.
-With run 3's script log and no events file, the record holds the log's `FAIL <package> [setup failed]` line.
+With run 3's script log and no events file, an empty events file, or an events file that holds only that line as text, the record holds the log's `FAIL <package> [setup failed]` line.

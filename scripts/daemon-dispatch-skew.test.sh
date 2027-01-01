@@ -371,13 +371,22 @@ done
 mode=pass
 
 mode=sums-changed
-case_name='a go test that added a sum to the Dispatch worktree'
-run --daemon-ref historical --dispatch-ref current --group 2
-expect_status 1
-check "$case_name: says a build read a module that its own commit does not pin" "$(is "$(said 'go test changed these sums files, so a build read a module that its own commit does not pin:')" 1)"
-check "$case_name: names the Dispatch worktree's new go.work.sum" "$(is "$(said '?? go.work.sum')" 1)"
-check "$case_name: prints SKEW FAIL once" "$(is "$(said 'SKEW FAIL')" 1)"
-check "$case_name: prints no SKEW PASS" "$(is "$(said 'SKEW PASS')" 0)"
+# The repository's own Git settings must not hide the new file: this one hides untracked files.
+git -C "$repo" config status.showUntrackedFiles no
+mkdir -p "$repo/.git/info"
+for hidden in untracked ignored; do
+  case_name="a go test that added a sum to the Dispatch worktree, $hidden"
+  [ "$hidden" = untracked ] || printf 'go.work.sum\n' >>"$repo/.git/info/exclude"
+  run --daemon-ref historical --dispatch-ref current --group 2
+  expect_status 3
+  check "$case_name: says a build read a module that its own commit does not pin" "$(is "$(said 'daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:')" 1)"
+  if [ "$hidden" = untracked ]; then want='dispatch: ?? go.work.sum'; else want='dispatch: !! go.work.sum'; fi
+  check "$case_name: names the Dispatch worktree's new go.work.sum" "$(is "$(said "$want")" 1)"
+  check "$case_name: fails with exit 3, not the verdict of a run whose tests failed" "$(is "$(said 'SKEW FAIL (exit 3)')" 1)"
+  check "$case_name: prints no SKEW PASS" "$(is "$(said 'SKEW PASS')" 0)"
+done
+git -C "$repo" config --unset status.showUntrackedFiles
+rm -f -- "$repo/.git/info/exclude"
 mode=pass
 
 mode=leak
