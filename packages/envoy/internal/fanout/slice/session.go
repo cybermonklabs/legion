@@ -219,6 +219,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 			s.open = s.open[1:]
 		}
 		if r.Damaged != 0 {
+			c.entries.listed(r.Damaged)
 			c.entries.judgedMissing(c.ctx, r.Damaged, nil)
 			if o.gap().Reason != native.FanoutGapRowLost {
 				c.tellDamaged(s, due{work: o.work, owed: o.owed})

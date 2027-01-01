@@ -164,7 +164,9 @@ func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*na
 			return nil
 		})
 	}
-	err = gets.Wait()
+	if err = gets.Wait(); err == nil {
+		err = ctx.Err()
+	}
 	slices.Sort(missing)
 	return missing, err
 }
