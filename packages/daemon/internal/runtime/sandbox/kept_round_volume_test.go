@@ -516,6 +516,21 @@ func scopedCodexIssueInANewTree(t *testing.T, ready, carried bool) {
 			t.Errorf("Resume sent a Start for generation %d before the pod could hold the new repository", start.Generation)
 		}
 		assertRetained(old.Sandbox.PodUID, sandboxTree, testTree, from)
+		if carried && ready {
+			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &old}, stillDue); err != nil {
+				t.Fatalf("the round for the new repository: %v", err)
+			}
+			spec = nextGeneration(spec, 3)
+			after, err := g.r.Resume(g.ctx, &old, spec)
+			if err != nil || after.Sandbox == nil || after.Sandbox.PodUID == old.Sandbox.PodUID {
+				t.Fatalf("the launch after the round = %+v, %v, want a new pod", after, err)
+			}
+			assertRetained(after.Sandbox.PodUID, spec.Tree, spec.Tree, to)
+			g.eventually("the new pod's launcher to accept the resumed generation", func() bool {
+				state, connected := g.r.launchers.State(spec.Claim, after.Sandbox.PodUID)
+				return connected && state.Child != nil && state.Child.Generation == spec.Generation
+			})
+		}
 		return
 	}
 
@@ -527,6 +542,9 @@ func scopedCodexIssueInANewTree(t *testing.T, ready, carried bool) {
 		if write.name == name && write.resource == "sandboxes" && write.verb == "patch" &&
 			modePatched(t, write.patch, modeSuspended) && strings.Contains(write.patch, labelPatchPath(labelTree)) {
 			relabels++
+			if !strings.Contains(write.patch, `{"op":"test","path":"/metadata/resourceVersion"`) {
+				t.Errorf("the relabel-and-suspend patch %s tests no resourceVersion, want it fenced to the Sandbox it read", write.patch)
+			}
 		}
 	}
 	if relabels != 1 {

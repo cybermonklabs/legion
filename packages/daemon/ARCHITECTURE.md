@@ -954,7 +954,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task text follows the receiving pod's recorded checkout.
   For a scoped issue, the daemon waits for the ready owner's verified checkout before saving the first acceptance notice.
   Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache.
-  This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
+  This includes replacement for a changed worker stream, and the relabel of a Sandbox whose issue has no home tree.
   An unavailable repository cache holds the replacement too if the new pod needs it.
   A role that needs a different checkout waits for that pod's update round before it starts.
 
@@ -979,10 +979,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   If the Event write fails in another way, or the mark cannot be written, a later daemon tells the refusal again.
   A launch under `codex_issues` that waits at the limit adds one to the counter `legion_kept_volume_limit_refusals_total` once for each wait, not at each try.
 
+- An issue's Sandbox belongs to the tree where the issue lives now (`sandboxHome`, `internal/runtime/sandbox/cleanup.go`).
+  The cleanup of the tree that the issue left keeps that Sandbox, with its pod and its disk.
+  The Sandbox gets the new tree's label only once no worker of the issue can still run outside that tree.
+  A Sandbox labelled with its issue's own key while no tree of that key is live has no old tree to wait for, so it gets the label at once.
+  A root that is back in todo and waits for its slot keeps its tree's Sandboxes, also after that tree's last cleanup is confirmed.
+  If it leaves that wait for backlog, icebox or a close, the orphan sweep deletes them once that cleanup is confirmed.
+  A launch that still names the old tree is refused before it takes, makes or relabels a Sandbox (`refuseLeftTree` and `launchOfLeftTree`, `internal/runtime/sandbox/relaunch.go`).
+
 - No pod is released for idle time.
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running (`leave`, `beginLinger`, `internal/workflow/linger.go`).
-  At verified close, a retro or an agent still running a previously taken Dispatch production task can keep its pod to finish and report.
+  A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless it keeps an agent running or a retro that has yet to start (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+  After any close a retro can keep its pod to finish and report, and after a verified close so can an agent still running a previously taken Dispatch production task.
   A close as `done` closes any open production check in the daemon as `not_run`.
   A merged child leaving the workflow without closing can still have a worker for an open daemon check.
   A separate cleanup pass closes such a pod that still stands while the child's tree runs on, and the pod of each issue that closed in a tree that lingers, without reading its workspace either.
