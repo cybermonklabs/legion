@@ -31,8 +31,8 @@ Each target starts two hubs.
   The listener beside Dispatch is also started there under a `dispatch` entry, where it must end at its start and say that it may not read who serves a group of roles.
 
 - **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
-  There the process must serve and do its work, also with a grant that names no other store but `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`.
-  A listener does not start without the right to read those two, which say who serves a role, and it starts where the hub lacks them.
+  There the process must serve and do its work, also with a grant that names no other store but those of the role service (`natsgrant.RoleServiceStores`).
+  A listener asks those whether the hub has a role service: it serves in full where the hub lacks them, and not where it may not ask.
 
 Run one target on the build cluster, at a pushed commit:
 

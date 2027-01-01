@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -59,7 +60,7 @@ var startStores = []string{
 	"KV_envoy_interests", "KV_envoy_listener", "KV_envoy_roles", "KV_envoy_sessions",
 }
 
-var reducedGrantStores = append([]string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}, startStores...)
+var reducedGrantStores = append(natsgrant.RoleServiceStores(), startStores...)
 
 var loweredAges = map[string]time.Duration{
 	"KV_envoy_merge_state": time.Hour,
