@@ -20,7 +20,7 @@ func RequestKeyExpired(lifetime string) string {
 	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
 		and not exists (
 			select 1 from issues i
-			where i.key = request_keys.recovery->>'admission_issue'
+			where i.key = ` + core.RecoveryPointAdmits + `
 			  and i.status = 'in_progress' and i.closed_at is null
 		)`
 }
