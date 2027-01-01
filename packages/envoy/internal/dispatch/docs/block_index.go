@@ -487,9 +487,6 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if err != nil && !errors.As(err, &reason) {
 		return false, err
 	}
-	if reason != "" && source.judged == liveIsHeldByRoom {
-		return false, nil
-	}
 	if reason != "" {
 		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(err))
 	}
