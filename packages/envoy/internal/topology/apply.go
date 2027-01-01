@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -19,13 +20,33 @@ type Change struct {
 	Consumer string
 	Field    string
 	From, To string
+	// Owed is why Apply left the store, or the consumer of it, unmade.
+	Owed string
 }
 
 func (c Change) String() string {
-	if c.Field == "" {
+	switch {
+	case c.Owed != "":
+		return "left " + named(c.Stream, c.Consumer) + " unmade: " + c.Owed
+	case c.Field == "":
 		return "made " + named(c.Stream, c.Consumer)
 	}
 	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, c.To)
+}
+
+// AwaitedAccounts is the Owed of a store that waits for the hub's accounts and of its consumers.
+const AwaitedAccounts = "waiting for the hub's accounts: in $G, or where the server names no account, a run makes only the stores marked for $G and those ENVOY_NEW_STORES_IN_GLOBAL names"
+
+// Options are how Apply and Check treat the table's rows beyond their settings.
+type Options struct {
+	// AwaitsAccounts, where set, is asked for each row whose stream the hub lacks. Apply sends no create of
+	// one that waits for the hub's accounts, and returns it and each of its declared consumers owed. A row
+	// the hub holds is not asked for: it is a row like any other.
+	AwaitsAccounts func(topology.Store) bool
+}
+
+func awaitsAccounts(options []Options, store topology.Store) bool {
+	return slices.ContainsFunc(options, func(o Options) bool { return o.AwaitsAccounts != nil && o.AwaitsAccounts(store) })
 }
 
 type Refusal struct {
@@ -35,6 +56,16 @@ type Refusal struct {
 
 func (r *Refusal) Error() string {
 	return r.String() + ": " + r.Reason
+}
+
+// OnlyRefusals reports whether err, an error of Apply or ApplyReaders, holds nothing but Refusals: the
+// call then went through each of its stores or readers.
+func OnlyRefusals(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !OnlyRefusals(one) })
+	}
+	var refusal *Refusal
+	return err == nil || errors.As(err, &refusal)
 }
 
 type UnansweredWrite struct {
@@ -55,7 +86,9 @@ func unansweredWrite(err error, changes ...Change) error {
 }
 
 // Apply makes, through conn, each stream of stores and each declared consumer the hub lacks, a
-// stream before its consumers, and returns one change for each it made. For a stream or consumer
+// stream before its consumers, and returns one change for each it made. A store the hub lacks that
+// waits for the hub's accounts (Options.AwaitsAccounts) it leaves unmade, and returns one change with
+// Owed for it and for each of its declared consumers. For a stream or consumer
 // the hub holds, it reads the raw configuration nats-server returns and compares every key of it
 // as Check does. Where some key differs that Apply may set, it sends one update: the
 // hub's raw configuration with each declared field at its row's value and each other differing
@@ -111,11 +144,11 @@ func unansweredWrite(err error, changes ...Change) error {
 // limit and checks that it leads the meta group only when it handles one, so a member that leads
 // by then can make the request after another member answered it (nats-server v2.15.4,
 // server/jetstream_api.go: processJSAPIRoutedRequests, and each create and update handler).
-func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
+func Apply(ctx context.Context, conn Requester, stores []topology.Store, options ...Options) ([]Change, error) {
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
-		made, refused, err := applyStore(ctx, conn, store)
+		made, refused, err := applyStore(ctx, conn, store, options)
 		changes = append(changes, made...)
 		refusals = append(refusals, refused...)
 		if err != nil {
@@ -125,12 +158,19 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Chan
 	return changes, errors.Join(refusals...)
 }
 
-func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Change, []error, error) {
+func applyStore(ctx context.Context, conn Requester, store topology.Store, options []Options) ([]Change, []error, error) {
 	name := store.Name()
 	held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 	eventline.APIErrorCode("applyStore", "STREAM.INFO", code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
+	}
+	if !found && awaitsAccounts(options, store) {
+		owed := []Change{{Stream: name, Owed: AwaitedAccounts}}
+		for _, consumer := range store.Consumers {
+			owed = append(owed, Change{Stream: name, Consumer: consumer.Config.Durable, Owed: AwaitedAccounts})
+		}
+		return owed, nil, nil
 	}
 	if !found {
 		err := makeStream(ctx, conn, newStream(store))
