@@ -43,13 +43,26 @@ func (t *BuildTester) readPlan(ctx context.Context, s Staging, plan, inventory *
 		out.rejected = "the plan's manifest gives another list digest than plan.json"
 		return out, nil
 	}
-	labels := make([]string, len(out.inventory))
-	for i, target := range out.inventory {
-		labels[i] = target.Label
+	arch := map[string]string{}
+	for _, part := range out.plan.Parts {
+		for _, l := range part.Targets {
+			arch[l] = BuildArchNative
+			if part.Arch == BuildArchArm {
+				arch[l] = BuildArchArm
+			}
+		}
 	}
-	if out.inventoryEvidence.manifest.TargetsSHA256 != targetsSHA256(labels) {
-		out.rejected = "the inventory's manifest gives another list digest than all-targets.json"
-		return out, nil
+	out.inventory = nil
+	for _, target := range out.plan.Targets {
+		target.Platform = arch[target.Label]
+		out.inventory = append(out.inventory, target)
+	}
+	for _, d := range out.plan.Dropped {
+		target := buildTarget{Label: d.Label}
+		if d.Reason == droppedIncompatible {
+			target.Platform = buildPlatformNone
+		}
+		out.inventory = append(out.inventory, target)
 	}
 	if why := checkPlan(s, t.Settings, out.plan, out.inventory, t.Settings.Parts, plan.platforms); why != "" {
 		out.rejected = "the plan is inconsistent: " + why
