@@ -25,7 +25,13 @@ import {
   servesThisTree,
   webDistOf,
 } from "./harness-processes";
-import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
+import {
+  directoryKey,
+  keptWithin,
+  reaperStarted,
+  reapIfAbandoned,
+  stopReaping,
+} from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
@@ -409,15 +415,28 @@ function clearRunDir(keepLogs: boolean): void {
 }
 
 // Removes each of `paths`, also after another removal failed, and then ends the reaper's watch on
-// `root` only if every removal succeeded: the reaper removes what is left once this process is
-// gone (reapRunDir). Throws each failure.
+// `root` only if every path went: the reaper removes what is left once this process is gone
+// (reapRunDir). A path that a held reaper entry's commands still read (keptWithin), such as the
+// data of a Postgres whose stop failed, stays with the directories that lead to it, and the rest
+// around it goes. Throws each failure and each path that stayed.
 export function clearDirectory(
   root: string,
   paths: readonly string[],
   remove: (path: string) => void = (path) => rmSync(path, { force: true, recursive: true }),
   release: (root: string) => void = (directory) => stopReaping(directoryKey(directory))
 ): void {
-  const failures = paths.flatMap((path) => {
+  const failures = paths.flatMap((path) => removeAround(path, remove));
+  const [first, ...rest] = failures;
+  if (failures.length > 0) throw joinErrors(first, rest, `${root} was not cleared`);
+  release(root);
+}
+
+// Removes `path`, or, when a held reaper entry still reads a path at or below it, everything in
+// it except that path and the directories that lead to it. Returns each failure and each path
+// that stayed.
+function removeAround(path: string, remove: (path: string) => void): Error[] {
+  const held = keptWithin(path);
+  if (held.length === 0) {
     try {
       remove(path);
       return [];
@@ -428,10 +447,25 @@ export function clearDirectory(
         }),
       ];
     }
-  });
-  const [first, ...rest] = failures;
-  if (failures.length > 0) throw joinErrors(first, rest, `${root} was not cleared`);
-  release(root);
+  }
+  const here = held.filter((entry) => resolve(entry.path) === resolve(path));
+  if (here.length > 0) {
+    return here.map(
+      ({ key }) => new Error(`${path} stays on disk: the reaper still needs it for "${key}"`)
+    );
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return [
+      new Error(`${path} could not be listed, so the reaper keeps it: ${messageOf(error)}`, {
+        cause: error,
+      }),
+    ];
+  }
+  return entries.flatMap((entry) => removeAround(join(path, entry), remove));
 }
 
 function entriesOf(root: string): string[] | undefined {

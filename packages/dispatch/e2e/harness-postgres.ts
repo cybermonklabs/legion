@@ -462,14 +462,16 @@ async function startCluster(
       join(dir, "pg_ctl.log"),
       { env: server, killSignal: "SIGINT", signal }
     );
+    // `pg_ctl -D` reads the data directory's postmaster.pid, so the run keeps it while this is held.
     reapIfAbandoned(clusterKey(data), {
       awaits: starting.pid,
       commands: [stop],
+      keeps: data,
       needs: join(data, "postmaster.pid"),
       start: startTimeOf(starting.pid),
     });
     await starting.ended;
-    reapIfAbandoned(clusterKey(data), { commands: [stop] });
+    reapIfAbandoned(clusterKey(data), { commands: [stop], keeps: data });
   } catch (error) {
     const stopFailure = await execFileAsync(pgCtl, stopArgs).then(
       () => undefined,

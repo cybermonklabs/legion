@@ -590,6 +590,8 @@ bun_test(
     bun_args = ["e2e/harness-restart.test.ts"],
     data = _LANE_DATA + ["//scripts/e2e/lib:reads_dispatch"],
     script = "test:harness",
+    # A real PostgreSQL for the case whose reaper stops a server a failed stop left running.
+    tools = ["postgresql_server"],
 )
 
 bun_test(

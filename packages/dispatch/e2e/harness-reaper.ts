@@ -9,7 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface Cleanup {
@@ -19,6 +19,9 @@ export interface Cleanup {
   readonly start?: string;
   readonly needs?: string;
   readonly commands?: readonly (readonly string[])[];
+  // A path the commands read, such as the data directory `pg_ctl -D` stops. The harness leaves it
+  // on disk while the entry is held (keptWithin); e2e/reaper.ts does not read it.
+  readonly keeps?: string;
 }
 
 export interface ProcStat {
@@ -154,4 +157,14 @@ export function groupKey(pgid: number): string {
 
 export function directoryKey(path: string): string {
   return `directory ${path}`;
+}
+
+// Each path at or below `path` that a held entry's commands still read, with that entry's key.
+export function keptWithin(path: string): { readonly key: string; readonly path: string }[] {
+  return [...held].flatMap(([key, { keeps }]) => {
+    if (keeps === undefined) return [];
+    const below = relative(path, keeps);
+    const outside = below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below);
+    return outside ? [] : [{ key, path: keeps }];
+  });
 }
