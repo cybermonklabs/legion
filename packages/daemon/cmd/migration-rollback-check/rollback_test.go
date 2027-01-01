@@ -3711,7 +3711,9 @@ func runFunctionNameCases(t *testing.T, cases []functionNameCase) {
 // fails when one part of the rule is broken: an assignment's value, the retry of an assignment's
 // split, a qualifier that names a FROM item of an outer level, a nearer item of another table, a
 // joined item or an UPDATE's target, a column RENAME's old and new names, SET SCHEMA, ADD COLUMN IF
-// NOT EXISTS of a new column, DROP COLUMN, and a PL/pgSQL body that does not parse.
+// NOT EXISTS of a new column, DROP COLUMN, and a PL/pgSQL body that does not parse. The row for a
+// SET SCHEMA swap whose new table has the old table's columns comes from the review; it fails when
+// each column of a table that the candidate creates counts as new, although the table it replaces had it.
 func TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog(t *testing.T) {
 	const mark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
 	const issueKey = "alter table issues add column issue_key text;"
@@ -3744,6 +3746,10 @@ func TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog(t *testing.T) 
 			previous:  "create table probe_items (key text, issue_key text); create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
 			candidate: one("create schema probe_s;\nalter table probe_items set schema probe_s;\nalter table probe_s.probe_items add column if not exists issue_key text;"),
 			wants:     []string{"cannot classify migration statement: alter table probe_items set schema probe_s;"}, not: "a name that function probe_open() writes"},
+		{name: "control: a SET SCHEMA swap whose new table has the columns of the table it replaces",
+			previous:  "create table probe_items (key text, title text);\ncreate function probe_open() returns bigint language sql as $$ select count(*) from probe_items where title = 'x' $$;",
+			candidate: one("create schema probe_new;\ncreate table probe_new.probe_items (key text, title text);\ncreate schema probe_old;\nalter table probe_items set schema probe_old;\nalter table probe_new.probe_items set schema public;"),
+			wants:     []string{"cannot classify migration statement: alter table probe_items set schema probe_old;"}, not: "a name that function probe_open() writes"},
 		{name: "ADD COLUMN IF NOT EXISTS of a new column",
 			previous: mark, candidate: one("alter table issues add column if not exists issue_key text;"), wants: []string{refusal}},
 		{name: "control: a column dropped in the migration that adds it",
@@ -3792,7 +3798,8 @@ func wayBackName(c, function string) string {
 // function fails the way back, where the function writes the column's name without a table name. The
 // refusal has a finding that a record can accept, since the candidate cannot change the previous
 // release's way back. A qualified function, and a function in a header paragraph that is not the way
-// back, pass.
+// back, pass. A way back that does not parse stops the check when it names a function, which the check
+// then cannot read, and is skipped when it names none.
 func TestAFunctionThatAWayBackCreatesAgainRefusesANewColumnWhoseNameItWrites(t *testing.T) {
 	const issueKey = "alter table issues add column issue_key text;\n"
 	const live = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
@@ -3810,6 +3817,11 @@ func TestAFunctionThatAWayBackCreatesAgainRefusesANewColumnWhoseNameItWrites(t *
 			previous: "-- Probe.\n--\n-- " + strings.Replace(plpgsql, "= issue_key", "= probe_mark.issue_key", 1) + "\n" + live, candidate: candidate},
 		{name: "control: a function in a header paragraph that is not the way back",
 			previous: "-- " + plpgsql + "\n--\n-- This migration carries no way back.\n" + live, candidate: candidate},
+		{name: "a way back that does not parse and names a function",
+			previous: "-- Probe.\n--\n-- create function probe_broken( returns void;\ncreate table issues (key text primary key, title text);\n" + live, candidate: candidate,
+			wants: []string{"parse the way back of the previous release's migration " + probeFunctionPath + ": syntax error"}},
+		{name: "control: a way back that does not parse and names no function",
+			previous: "-- Probe.\n--\n-- update issues set title = ;\ncreate table issues (key text primary key, title text);\n" + live, candidate: candidate},
 	})
 }
 
