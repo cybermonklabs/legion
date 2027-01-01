@@ -14,6 +14,8 @@ import type { TextSource } from "./text-references";
 export const REF_PICKER_KINDS = [
   "issue",
   "document",
+  "requirement",
+  "check",
   "document-block",
   "ask",
   "ask-part",
@@ -33,7 +35,7 @@ const REF_PICKER_PARTY_KINDS = ["person", "agent", "role"] as const;
 
 export type RefPickerPartyKind = (typeof REF_PICKER_PARTY_KINDS)[number];
 
-function isPartyKind(kind: RefPickerKind): kind is RefPickerPartyKind {
+function isPartyKind(kind: RefPickerRow["kind"]): kind is RefPickerPartyKind {
   return REF_PICKER_PARTY_KINDS.some((party) => party === kind);
 }
 
@@ -55,6 +57,7 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   agent: "Agent",
   ask: "Ask",
   "ask-part": "Ask part",
+  check: "Check",
   comment: "Comment",
   "comment-block": "Comment block",
   component: "Component",
@@ -64,6 +67,7 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   message: "Message",
   "message-block": "Message block",
   person: "Person",
+  requirement: "Requirement",
   role: "Role",
 };
 
@@ -80,8 +84,11 @@ export const REF_PICKER_TRIGGERS: readonly {
   { chars: "#", door: "issues" },
 ];
 
-export function matchesPickerDoor(kind: RefPickerKind, door: RefPickerDoor): boolean {
-  return door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind));
+export function matchesPickerDoor(kind: RefPickerRow["kind"], door: RefPickerDoor): boolean {
+  return (
+    kind !== "date" &&
+    (door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind)))
+  );
 }
 
 export type RefPickerParts =
@@ -96,7 +103,7 @@ export interface RefPickerAgent {
 
 export interface RefPickerRow {
   readonly id: string;
-  readonly kind: RefPickerKind;
+  readonly kind: RefPickerKind | "date";
   readonly label: string;
   readonly detail: string;
   readonly seen?: string;
@@ -112,7 +119,7 @@ export interface RefPickerRow {
   readonly agent?: RefPickerAgent;
 }
 
-function pickerName(value: string, kind?: RefPickerKind): string {
+function pickerName(value: string, kind?: RefPickerRow["kind"]): string {
   const name = kind === "document" ? value.replace(/\.[a-z0-9]+$/iu, "") : value;
   return name
     .toLocaleLowerCase()
@@ -280,6 +287,7 @@ export type RefPickerKeyResult =
   | { readonly action: "ignored" }
   | { readonly action: "moved" }
   | { readonly action: "closed" }
+  | { readonly action: "opened-date" }
   | { readonly action: "opened-parts" }
   | { readonly action: "took"; readonly insertion: RefPickerInsertion };
 

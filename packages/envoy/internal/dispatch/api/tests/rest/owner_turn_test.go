@@ -1,0 +1,537 @@
+//go:build testhooks
+
+package rest_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const turnWriters = 30
+
+func turnProject(t *testing.T, handler http.Handler, key string) {
+	t.Helper()
+	apitest.Created(t, "create project "+key, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": key, "name": key}, "alice"))
+}
+
+func turnIssue(t *testing.T, handler http.Handler, project, title, spec string) model.Issue {
+	t.Helper()
+	return apitest.DecodeBody[model.Issue](t, apitest.Created(t, "create issue "+title, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": title, "spec": spec, "force": true}, "alice")))
+}
+
+func turnIssueDocument(t *testing.T, handler http.Handler, issue, name, content string) string {
+	t.Helper()
+	return apitest.DecodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, apitest.Created(t, "add document "+name, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		map[string]any{"name": name, "content": content}, "alice"))).Artifact.ID
+}
+
+func turnParagraph(index int) string { return fmt.Sprintf("paragraph %02d", index) }
+
+func turnParagraphs(count int) string {
+	var text strings.Builder
+	for index := range count {
+		text.WriteString(turnParagraph(index) + "\n\n")
+	}
+	return text.String()
+}
+
+func turnEdits(t *testing.T, handler http.Handler, artifactID string, count int) []turnRequest {
+	t.Helper()
+	blocks := apitest.ReadDocumentPreconditionBlocks(t, handler, artifactID)
+	if len(blocks) != count {
+		t.Fatalf("document %s holds %d blocks, want one for each of its %d edits", artifactID, len(blocks), count)
+	}
+	return turnRequests(count, func(i int) turnRequest {
+		edit := turnEdit(artifactID, turnParagraph(i))
+		if i%2 == 1 {
+			edit.name = "conditional " + edit.name
+			edit.body.(map[string]any)["precondition"] = map[string]any{
+				"blocks": []map[string]string{{"id": blocks[i].ID, "token": blocks[i].Token}},
+			}
+		}
+		return edit
+	})
+}
+
+func breakTurnDocument(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	for _, statement := range []string{
+		`delete from doc_checkpoints where artifact_id = $1`,
+		`delete from doc_updates where artifact_id = $1 and version < (select max(version) from doc_updates where artifact_id = $1)`,
+		`update doc_updates set update = decode('deadbeef', 'hex') where artifact_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(testwait.Context(t), statement, artifactID); err != nil {
+			t.Fatalf("break the history of document %s: %s: %v", artifactID, statement, err)
+		}
+	}
+}
+
+type turnScene struct {
+	holds, free turnRequest
+	wait        []turnRequest
+}
+
+// If this test fails because it is brittle, delete it.
+func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		scene func(t *testing.T, process *turnProcess) turnScene
+	}{
+		{"an issue's comments, asks, messages and reviews", func(t *testing.T, process *turnProcess) turnScene {
+			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
+			return turnScene{
+				holds: turnComment(busy.Key, "the comment that holds the issue"),
+				wait: slices.Concat(
+					turnRequests(9, func(i int) turnRequest { return turnComment(busy.Key, fmt.Sprintf("comment %d", i)) }),
+					turnRequests(9, func(i int) turnRequest { return turnAsk(busy.Key, fmt.Sprintf("Question %d?", i)) }),
+					turnRequests(9, func(i int) turnRequest { return turnMessage(busy.Key, fmt.Sprintf("message %d", i)) }),
+					turnRequests(3, func(i int) turnRequest { return turnReview(busy.PrimaryArtifactID, fmt.Sprintf("review %d", i)) }),
+				),
+			}
+		}},
+		{"a project's document", func(t *testing.T, process *turnProcess) turnScene {
+			document := testserver.CreateProjectDocument(t, process.handler, "TEST", "handbook.md", "alpha\n").ID
+			return turnScene{
+				holds: turnDocumentComment(document, "the comment that holds the document"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnDocumentComment(document, fmt.Sprintf("comment %d", i))
+				}),
+			}
+		}},
+		{"the edits of an issue's two documents, and its comments", func(t *testing.T, process *turnProcess) turnScene {
+			busy := turnIssue(t, process.handler, "TEST", "Busy", turnParagraphs(10))
+			notes := turnIssueDocument(t, process.handler, busy.Key, "notes.md", turnParagraphs(10))
+			return turnScene{
+				holds: turnComment(busy.Key, "the comment that holds the issue"),
+				wait: slices.Concat(
+					turnEdits(t, process.handler, busy.PrimaryArtifactID, 10),
+					turnEdits(t, process.handler, notes, 10),
+					turnRequests(10, func(i int) turnRequest { return turnComment(busy.Key, fmt.Sprintf("comment %d", i)) }),
+				),
+			}
+		}},
+		{"the edits and named versions of a project's document, and its comments", func(t *testing.T, process *turnProcess) turnScene {
+			document := testserver.CreateProjectDocument(t, process.handler, "TEST", "handbook.md", turnParagraphs(15)).ID
+			edits := turnEdits(t, process.handler, document, 15)
+			return turnScene{
+				holds: edits[0],
+				wait: slices.Concat(
+					edits[1:],
+					turnRequests(6, func(i int) turnRequest { return turnVersion(document, fmt.Sprintf("version %d", i)) }),
+					turnRequests(10, func(i int) turnRequest { return turnDocumentComment(document, fmt.Sprintf("comment %d", i)) }),
+				),
+			}
+		}},
+		{"the uploads to a project's documents, and their renames", func(t *testing.T, process *turnProcess) turnScene {
+			const project = "/api/v1/projects/TEST"
+			testserver.CreateProjectDocument(t, process.handler, "TEST", "handbook.md", "alpha\n")
+			renamed := make([]string, 6)
+			for index := range renamed {
+				renamed[index] = testserver.CreateProjectDocument(t, process.handler, "TEST", fmt.Sprintf("draft-%d.md", index), "alpha\n").ID
+			}
+			return turnScene{
+				holds: turnUpload(project, "handbook.md", "the text that holds the documents\n"),
+				wait: slices.Concat(
+					turnRequests(12, func(i int) turnRequest {
+						return turnUpload(project, fmt.Sprintf("new-%d.md", i), fmt.Sprintf("text %d\n", i))
+					}),
+					turnRequests(12, func(i int) turnRequest { return turnUpload(project, "handbook.md", fmt.Sprintf("text %d\n", i)) }),
+					turnRequests(6, func(i int) turnRequest { return turnRename(renamed[i], fmt.Sprintf("title-%d.md", i)) }),
+				),
+			}
+		}},
+		{"the uploads to an issue, its named versions and renames", func(t *testing.T, process *turnProcess) turnScene {
+			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
+			target := "/api/v1/issues/" + busy.Key
+			notes := turnIssueDocument(t, process.handler, busy.Key, "notes.md", "alpha\n")
+			renamed := make([]string, 6)
+			for index := range renamed {
+				renamed[index] = turnIssueDocument(t, process.handler, busy.Key, fmt.Sprintf("draft-%d.md", index), "alpha\n")
+			}
+			return turnScene{
+				holds: turnUpload(target, "notes.md", "the text that holds the issue\n"),
+				wait: slices.Concat(
+					turnRequests(8, func(i int) turnRequest {
+						return turnUpload(target, fmt.Sprintf("new-%d.md", i), fmt.Sprintf("text %d\n", i))
+					}),
+					turnRequests(8, func(i int) turnRequest { return turnUpload(target, "notes.md", fmt.Sprintf("text %d\n", i)) }),
+					turnRequests(8, func(i int) turnRequest { return turnVersion(notes, fmt.Sprintf("version %d", i)) }),
+					turnRequests(6, func(i int) turnRequest { return turnRename(renamed[i], fmt.Sprintf("title-%d.md", i)) }),
+				),
+			}
+		}},
+		{"the files of an agent's conversation", func(*testing.T, *turnProcess) turnScene {
+			return turnScene{
+				holds: turnFile("the-file-that-holds-the-conversation.txt"),
+				wait:  turnRequests(turnWriters, func(i int) turnRequest { return turnFile(fmt.Sprintf("file-%d.txt", i)) }),
+			}
+		}},
+		{"the rebuilds of an issue's documents", func(t *testing.T, process *turnProcess) turnScene {
+			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
+			broken := make([]string, 12)
+			for index := range broken {
+				broken[index] = turnIssueDocument(t, process.handler, busy.Key, fmt.Sprintf("broken-%d.md", index), "alpha\n")
+				breakTurnDocument(t, process.seen, broken[index])
+			}
+			return turnScene{
+				holds: turnComment(busy.Key, "the comment that holds the issue"),
+				wait: turnRequests(len(broken), func(i int) turnRequest {
+					rebuild := turnRebuild(broken[i], "the rebuild of "+broken[i])
+					if i%2 == 1 {
+						rebuild.body = map[string]any{"markdown": "beta\n"}
+					}
+					return rebuild
+				}),
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			turnProject(t, process.handler, "TEST")
+			turnProject(t, process.handler, "FREE")
+			scene := test.scene(t, process)
+			free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
+			requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
+			scene.free = turnComment(free, "the comment on a free issue")
+
+			holder := process.sendHeld(t, scene.holds)
+			waiting := process.sendAll(t, scene.wait)
+			count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
+			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
+				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
+			}
+			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
+				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
+			}
+			process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
+			holder.holds.release()
+			requireTurnsSucceed(t, append(waiting, holder)...)
+		})
+	}
+}
+
+// The writers wait past the longest wait and the longest queue that a request may be refused for
+// once each write waits here. Until then none is refused.
+func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
+	t.Parallel()
+	const writers, longestWait = turnQueue + 8, 10 * time.Second
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-one", writers+turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
+	other := apitest.HoldIssueElsewhere(t, database, busy.Key)
+
+	waiting := process.sendAll(t, turnRequests(writers, func(i int) turnRequest {
+		request := turnComment(busy.Key, fmt.Sprintf("comment %d", i))
+		request.key = fmt.Sprintf("behind-another-process-%d", i)
+		return request
+	}))
+	requireOneStands := func(when string) {
+		t.Helper()
+		count := process.awaitPlaces(t, "each writer of the busy issue to wait somewhere", waiting...)
+		if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != writers-1 {
+			t.Errorf("%s, of %d writers behind another process's lock, %s; want 1 at the lock and %d in memory", when, writers, count, writers-1)
+		}
+		if standing := lockWaitersOf(t, other, process); standing != 1 {
+			t.Errorf("%s, pg_stat_activity shows %d connections of the process at the lock, want 1", when, standing)
+		}
+	}
+	requireOneStands("at once")
+	testwait.Span(t, longestWait+time.Second, "the wait is the one that no writer may be refused for")
+	requireOneStands(fmt.Sprintf("after more than %s", longestWait))
+	other.Release()
+	requireTurnsSucceed(t, waiting...)
+	for _, call := range waiting {
+		if stored := apitest.CommentsNamed(t, process.seen, busy.Key, call.name); stored != 1 {
+			t.Errorf("%s is stored %d times, want once", call.name, stored)
+		}
+	}
+}
+
+func whoWaitsForWhom(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var waits string
+	if err := database.Pool.QueryRow(testwait.ReadingContext(t), `
+		select coalesce(string_agg(format('%s waits on %s for %s, whose last statement is %s', w.pid, w.query, b.pid, b.query), E'\n'), '')
+		from pg_stat_activity w, unnest(pg_blocking_pids(w.pid)) blocker join pg_stat_activity b on b.pid = blocker
+		where w.datname = current_database() and w.wait_event_type = 'Lock'`).Scan(&waits); err != nil {
+		t.Fatalf("read who waits for whom: %v", err)
+	}
+	return waits
+}
+
+func lockWaitersOf(t *testing.T, hold *lockstep.Hold, process *turnProcess) int {
+	t.Helper()
+	standing, err := storetest.LockWaitersFrom(testwait.ReadingContext(t), hold.Tx, process.application)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return standing
+}
+
+const (
+	turnPlaces     = 8
+	turnBusyIssues = 20
+)
+
+// If this test fails because it is brittle, delete it.
+func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	turnProject(t, process.handler, "FREE")
+	free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n")
+	keys := make([]string, turnBusyIssues)
+	for index := range keys {
+		keys[index] = turnIssue(t, process.handler, "TEST", fmt.Sprintf("Busy %d", index), "alpha\n").Key
+	}
+	other := apitest.HoldIssueElsewhere(t, database, keys...)
+
+	requests := turnRequests(2*turnBusyIssues, func(i int) turnRequest {
+		return turnComment(keys[i%turnBusyIssues], fmt.Sprintf("comment %d", i))
+	})
+	waiting := process.sendAll(t, requests)
+	process.awaitPlaces(t, "each write to a busy issue to wait somewhere", waiting...)
+	standing := testwait.Until(t, "the process to stand at the busy issues' locks", func() (int, bool) {
+		standing := lockWaitersOf(t, other, process)
+		return standing, standing >= turnPlaces
+	})
+	if standing != turnPlaces {
+		t.Errorf("%d connections of the process wait at a lock for %d busy issues, want %d", standing, turnBusyIssues, turnPlaces)
+	}
+	process.requireAnswered(t, process.send(t, turnComment(free.Key, "the comment on a free issue")), fmt.Sprintf("while %d issues are busy", turnBusyIssues))
+	other.Release()
+	requireTurnsSucceed(t, waiting...)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsDocument(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	issue := turnIssue(t, process.handler, "TEST", "Marked", "alpha\n")
+	document := issue.PrimaryArtifactID
+	if err := process.documents.ArmLiveWritePause(document, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("arm the pause before the publish: %v", err)
+	}
+	release := func() (bool, error) { return process.documents.ReleaseLiveWritePause(document, docs.PauseAfterCommit) }
+	testcleanup.Add(t, func() { _, _ = release() })
+	marks := turnComment(issue.Key, "the comment that marks the document")
+	marks.body = map[string]any{"body": marks.name, "anchor": map[string]any{"artifact": "spec", "quote": "alpha"}}
+	marking := process.send(t, marks)
+	if err := process.documents.AwaitLiveWriteParked(testwait.Context(t), document, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("the comment never came to publish its mark: %v", err)
+	}
+	next := process.send(t, turnComment(issue.Key, "the next comment"))
+	if place := process.awaitPlaces(t, "the next writer to answer or to wait", next); place.InMemory != 1 {
+		t.Errorf("while the document is still to publish, its next writer is not in memory: %s", place)
+	}
+	if _, err := release(); err != nil {
+		t.Fatalf("let the document publish: %v", err)
+	}
+	requireTurnsSucceed(t, marking, next)
+}
+
+func (p *turnProcess) suggest(t *testing.T, issue, quote, with string) (accept turnRequest) {
+	t.Helper()
+	suggests := turnComment(issue, "the suggestion of "+with)
+	suggests.body = map[string]any{
+		"body": suggests.name, "anchor": map[string]any{"artifact": "spec", "quote": quote},
+		"suggestion": map[string]string{"replace_with": with},
+	}
+	suggestion := p.send(t, suggests)
+	requireTurnsSucceed(t, suggestion)
+	return turnRequest{
+		name: "the accept of " + with, method: http.MethodPost, body: map[string]any{},
+		target: "/api/v1/comments/" + apitest.DecodeBody[model.Comment](t, suggestion.response).ID + "/accept",
+	}
+}
+
+func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsSecondDocument(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	documents := make([]string, 2)
+	owners := make([]store.Owner, len(documents))
+	for index := range documents {
+		documents[index] = testserver.CreateProjectDocument(t, process.handler, "TEST", fmt.Sprintf("document-%d.md", index), turnParagraphs(2)).ID
+		owners[index] = store.ArtifactOwner(documents[index])
+	}
+	second := documents[1]
+	if err := process.documents.ArmLiveWritePause(second, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("arm the pause before the second publish: %v", err)
+	}
+	release := func() (bool, error) { return process.documents.ReleaseLiveWritePause(second, docs.PauseAfterCommit) }
+	wrote := make(chan error, 1)
+	testcleanup.Add(t, func() { _, _ = release() })
+	go func() {
+		wrote <- func() error {
+			ctx := testwait.Context(t)
+			tx, err := process.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwners(ctx, tx, owners...)
+			})
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := process.documents.Join(ctx, tx)
+			defer ledger.Discard()
+			for _, document := range documents {
+				edit := []model.EditOp{{Op: "replace", Find: turnParagraph(0), With: "both changed"}}
+				if _, err := process.documents.ApplyOps(joined, document, edit, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+					return err
+				}
+			}
+			return ledger.Commit(ctx)
+		}()
+	}()
+	if err := process.documents.AwaitLiveWriteParked(testwait.Context(t), second, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("the write of both documents never came to publish the second: %v", err)
+	}
+	next := process.send(t, turnEdit(second, turnParagraph(1)))
+	if place := process.awaitPlaces(t, "the next writer of the second document to answer or to wait", next); place.InMemory != 1 {
+		t.Errorf("while the second document is still to publish, its next writer is not in memory: %s", place)
+	}
+	if used := process.store.Pool.Stat().AcquiredConns(); used != 0 {
+		t.Errorf("%d connections are in use while the only work left is a publish, want none", used)
+	}
+	if _, err := release(); err != nil {
+		t.Fatalf("let the second document publish: %v", err)
+	}
+	if err := testwait.Receive(t, "the write of both documents to return", wrote); err != nil {
+		t.Errorf("write both documents: %v", err)
+	}
+	requireTurnsSucceed(t, next)
+}
+
+const turnQueue = 32
+
+func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names string) {
+	t.Helper()
+	const full = "EDIT_QUEUE_FULL"
+	if code := apitest.RefusalCode(call.response.Body.Bytes()); call.response.Code != http.StatusTooManyRequests || code != full {
+		t.Errorf("%s answered %s, want 429 %s", call.name, call.answer(), full)
+	}
+	if body := call.response.Body.String(); !strings.Contains(body, names) {
+		t.Errorf("%s answered %s, want a text that names %s", call.name, body, names)
+	}
+	if after := call.response.Header().Get("Retry-After"); after != "1" && after != "2" && after != "3" {
+		t.Errorf("%s carries Retry-After %q, want 1 to 3 seconds", call.name, after)
+	}
+	counted := fmt.Sprintf("error=%q} 1\n", full)
+	if served := string(p.metrics.Text(accesslog.OverloadRefusalsMetric)); strings.Count(served, counted) != 1 {
+		t.Errorf("the count of refused answers after %s is not one %s:\n%s", call.name, full, served)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	limits := process.store.Pool.TurnLimits()
+	limits.Requests = turnQueue
+	process.store.Pool.SetTurnLimitsForTest(limits)
+	turnProject(t, process.handler, "TEST")
+	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
+	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
+	sent := process.sendAll(t, turnRequests(turnQueue+1, func(i int) turnRequest {
+		request := turnComment(busy.Key, fmt.Sprintf("comment %d", i))
+		request.key = fmt.Sprintf("past-the-queue-%d", i)
+		return request
+	}))
+	testwait.Until(t, "one comment to be refused and the others to wait in memory (where each stood)", func() (turnCount, bool) {
+		count := process.count(t, sent)
+		return count, count.Answered == 1 && count.InMemory == turnQueue
+	})
+	var refused *turnCall
+	waiting := slices.DeleteFunc(slices.Clone(sent), func(call *turnCall) bool {
+		if call.answered() && refused == nil {
+			refused = call
+			return true
+		}
+		return false
+	})
+	if refused == nil {
+		t.Fatal("no writer is refused")
+	}
+	process.requireToldToTryAgain(t, refused, "issue "+busy.Key)
+	holder.holds.release()
+	requireTurnsSucceed(t, append(waiting, holder)...)
+	requireTurnsSucceed(t, process.send(t, refused.turnRequest))
+	for _, call := range sent {
+		if stored := apitest.CommentsNamed(t, process.seen, busy.Key, call.name); stored != 1 {
+			t.Errorf("%s is stored %d times, want once", call.name, stored)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAWriterThatWaitsPastTheLimitIsToldToTryAgain(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		hold func(t *testing.T, process *turnProcess, issue string) (release func())
+	}{
+		{"in memory, behind a writer of its process", func(t *testing.T, process *turnProcess, issue string) func() {
+			return process.sendHeld(t, turnComment(issue, "the comment that holds the issue")).holds.release
+		}},
+		{"in line, behind another process", func(t *testing.T, process *turnProcess, issue string) func() {
+			return apitest.HoldIssueElsewhere(t, process.seen, issue).Release
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			limits := process.store.Pool.TurnLimits()
+			limits.Wait = time.Second
+			process.store.Pool.SetTurnLimitsForTest(limits)
+			turnProject(t, process.handler, "TEST")
+			issue := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
+			release := test.hold(t, process, issue)
+			waits := turnComment(issue, "the comment that waits")
+			waits.key = "waits-past-the-limit"
+			began := time.Now()
+			refused := process.send(t, waits)
+			testwait.Receive(t, "the writer past the limit to be refused", refused.done)
+			if waited := time.Since(began); waited < limits.Wait {
+				t.Errorf("%s was refused after %s, before its limit of %s", waits.name, waited, limits.Wait)
+			}
+			process.requireToldToTryAgain(t, refused, "issue "+issue)
+			if stored := apitest.CommentsNamed(t, process.seen, issue, waits.name); stored != 0 {
+				t.Errorf("a refused comment is stored %d times", stored)
+			}
+			release()
+			for range 2 {
+				requireTurnsSucceed(t, process.send(t, waits))
+			}
+			if stored := apitest.CommentsNamed(t, process.seen, issue, waits.name); stored != 1 {
+				t.Errorf("a comment sent again under its key is stored %d times, want once", stored)
+			}
+		})
+	}
+}

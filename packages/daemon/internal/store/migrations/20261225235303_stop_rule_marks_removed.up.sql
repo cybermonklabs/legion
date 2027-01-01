@@ -9,8 +9,8 @@
 -- with it.
 --
 -- Run the way back with every daemon sharing the database stopped, in its place among the ways back
--- the store's recorded application order determines ("The ways back a rollback runs" in
--- docs/kubernetes.md). It puts the sequence and both columns back: the outbox's rows take fresh
+-- the store's recorded application order determines.
+-- It puts the sequence and both columns back: the outbox's rows take fresh
 -- numbers, and every claim reads as one that has never retired, which is the release before's own
 -- safe direction (its 20261109191929_outbox_write_mark says why).
 --

@@ -1,7 +1,10 @@
 import {
+  ENVOY_LISTENERS_KEY,
   ENVOY_READ_SERVICE_KEY,
   ENVOY_READ_SERVICE_PROTOCOL,
   HEARTBEAT_ANSWER_WAIT_MS,
+  HEARTBEAT_MAIL_RETRY_MS,
+  HEARTBEAT_MAIL_STATES,
   HEARTBEAT_PAUSE_MAX_MS,
   HEARTBEAT_PRESENCES,
   HEARTBEAT_REFUSAL_CODES,
@@ -24,6 +27,11 @@ const HeartbeatVerb = ${JSON.stringify(ENVOY_HEARTBEAT_VERB)}
 // Generated from ENVOY_READ_SERVICE_KEY.
 const ReadServiceKey = ${JSON.stringify(ENVOY_READ_SERVICE_KEY)}
 
+// ListenersKey is the key beside ReadServiceKey that all listeners of a stack share. Each one writes a
+// ReadServiceRecord there while it runs and reaches the store, also with no session, so their stop shows
+// beside a read service that goes on writing. Generated from ENVOY_LISTENERS_KEY.
+const ListenersKey = ${JSON.stringify(ENVOY_LISTENERS_KEY)}
+
 // ReadServiceProtocol is the version that the record carries. Generated from
 // ENVOY_READ_SERVICE_PROTOCOL.
 const ReadServiceProtocol = ${ENVOY_READ_SERVICE_PROTOCOL}
@@ -36,6 +44,12 @@ const HeartbeatAnswerWaitMs = ${HEARTBEAT_ANSWER_WAIT_MS}
 // names: a session takes a RetryAfterMs above it as HeartbeatPauseMaxMs. Generated from
 // HEARTBEAT_PAUSE_MAX_MS.
 const HeartbeatPauseMaxMs = ${HEARTBEAT_PAUSE_MAX_MS}
+
+// HeartbeatMailRetryMs is the service's wait after unreadable request mail; the valid presence is still stored.
+// Generated from HEARTBEAT_MAIL_RETRY_MS.
+const HeartbeatMailRetryMs = ${HEARTBEAT_MAIL_RETRY_MS}
+
+${goWordList("HeartbeatMailState", "heartbeatMailStates", "state", "HEARTBEAT_MAIL_STATES", HEARTBEAT_MAIL_STATES)}
 
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.

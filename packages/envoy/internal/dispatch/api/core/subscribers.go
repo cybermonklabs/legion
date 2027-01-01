@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -50,13 +52,14 @@ func mergedTopics(topics, more []string) []string {
 }
 
 func exactTopics(topics []string, subjects ...EventSubject) []string {
+	var whole []string
+	for _, subject := range subjects {
+		every := subject.everyEvent()
+		whole = append(whole, every, strings.TrimSuffix(every, ".>"))
+	}
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
-			return slices.ContainsFunc(subjects, func(subject EventSubject) bool {
-				return strings.TrimSuffix(form, ".>") == strings.TrimSuffix(subject.everyEvent(), ".>")
-			})
-		}) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(whole, form) }) {
 			exact = append(exact, topic)
 		}
 	}
@@ -96,12 +99,7 @@ func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 	return project, true
 }
 
-type seenDocumentKey struct{}
-
 func (s *Server) PathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if artifact, carried := r.Context().Value(seenDocumentKey{}).(model.Artifact); carried && artifact.ID == r.PathValue("id") {
-		return artifact, true
-	}
 	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -262,7 +260,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
 		if err == nil {
-			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+			err = PathSessionPersonRefusal(r.Context(), s.Database(), acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -287,14 +285,6 @@ func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (
 		return model.Actor{}, false
 	}
 	return s.SubscriptionRemover(w, r, input.Actor)
-}
-
-type SubscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id"`
-	By             model.Actor `json:"by"`
-	Topics         []string    `json:"topics"`
-	RequestEventID int64       `json:"request_event_id,omitempty"`
-	Reported       bool        `json:"reported,omitempty"`
 }
 
 type UnsubscribeAnswer struct{}
@@ -362,7 +352,7 @@ func (s *Server) recordUnsubscribeRequest(
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
 		return model.Event{}, err
 	}
 	requests, err := UnsubscribeRequests(ctx, tx, column, value)
@@ -378,8 +368,8 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, own.Event("subscription.remove_requested", actor,
-		SubscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: topics}))
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event(actor), actor,
+		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -413,12 +403,14 @@ func (s *Server) UnsubscribeSession(
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
-			"session_id", sessionID, "event_id", request.ID, "error", refusal)
+			append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID},
+				apirefusal.LogFields(refusal)...)...)
 	}
 	if len(listed) > 0 {
 		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
+				append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+					apirefusal.LogFields(err)...)...)
 		}
 	}
 	WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
@@ -456,6 +448,8 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own Owner, requestI
 	}), nil
 }
 
+const listenerUnansweredMessage = "the Envoy listener did not answer"
+
 func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
 	var refilling *envoy.RefillingError
 	if errors.As(err, &refilling) {
@@ -463,7 +457,11 @@ func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().Warn("dispatch: the Envoy listener did not answer",
+				append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		}
+		WriteError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -474,4 +472,11 @@ const EnvoyRefillingRetryAfter = "5"
 func WriteEnvoyRefilling(w http.ResponseWriter, r *http.Request, retryAfter string) {
 	w.Header().Set("Retry-After", cmp.Or(retryAfter, EnvoyRefillingRetryAfter))
 	WriteError(w, r, apicode.EnvoyRefilling, "The agent list is refilling. Try again in a moment.")
+}
+
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own Owner, subjects ...EventSubject) ([]Subscriber, bool) {
+	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
+		visibility, err := s.AgentRosterVisibility(ctx, ids, false)
+		return visibility.Seen, err
+	}, subjects...)
 }

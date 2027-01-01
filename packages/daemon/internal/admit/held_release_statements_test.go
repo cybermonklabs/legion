@@ -72,7 +72,7 @@ func recoverHolding(t *testing.T, pool *pgxpool.Pool, admission *Admission, list
 			return err
 		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
-		if _, err := admission.Recover(ctx, tx, listed, target, intake.DispatchConsumerPosition{}); err != nil {
+		if _, err := admission.Recover(ctx, tx, listed, intake.BarrierAt(heldSource, target), intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
@@ -113,6 +113,7 @@ func TestTheReleaseOfHeldClosedSummariesAddressesNoIssueOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const prefix = "LEGION-84"
 	const held = 128
+	const target = 5
 	pool := migratedPool(t)
 	counted := &keyStatements{prefix: prefix}
 	traced := tracedPool(t, pool, counted)
@@ -122,18 +123,19 @@ func TestTheReleaseOfHeldClosedSummariesAddressesNoIssueOfItsOwn(t *testing.T) {
 		listed = append(listed, intake.DispatchIssue{Key: fmt.Sprintf("%s%03d", prefix, n), Seq: 3,
 			Status: record.DoneStatus, Listed: true})
 	}
-	recoverHolding(t, traced, admission, listed, 5)
+	recoverHolding(t, traced, admission, listed, target)
 
 	if !admission.HoldsIssue(listed[0].Key) || !admission.HoldsIssue(listed[held-1].Key) {
-		t.Fatalf("the recovery holds %d summaries, want the %d it listed: the release would read nothing", admission.Holds(), held)
+		t.Fatalf("the recovery does not hold the %d summaries it listed: the release would read nothing", held)
 	}
 	if made := counted.count(); made != 0 {
 		t.Logf("the holds themselves sent %d statements addressed to one issue", made)
 	}
 	counted.reset()
 
-	version, target := admission.HoldTarget()
-	applyPosition(t, traced, admission, intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version})
+	caughtUp := consumerAt(admission, 0, false)
+	caughtUp.CoveredThrough = target
+	applyPosition(t, traced, admission, caughtUp)
 
 	if admission.HoldsIssue(listed[0].Key) {
 		t.Fatalf("%s is still held after the consumer caught up, so the release ran nothing", listed[0].Key)

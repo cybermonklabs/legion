@@ -44,9 +44,13 @@ func init() {
 	os.Exit(0)
 }
 
-const ompProofSpan = 20 * time.Minute
+const (
+	ompProofSpan   = 20 * time.Minute
+	ompProofDrain  = 10 * time.Second
+	ompProofReport = 2 * time.Second
+)
 
-func runOwnedOmpProof(t *testing.T, proof func(string)) {
+func runOwnedOmpProof(t *testing.T, proof func(string), env ...string) {
 	t.Helper()
 	if ompProofHome != "" {
 		proof(ompProofHome)
@@ -57,13 +61,14 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
-	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin())
+	remaining := testwait.Bounded(t, ompProofSpan, ompProofDrain+ompProofReport)
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}
 	args = append(args, "-test.timeout="+remaining.String())
 	cmd := exec.Command(self, args...)
 	cmd.Env = append(os.Environ(), ompProofSupervisorEnv+"=1", "GO_TEST_RUN_FROM_BAZEL=", "LEGION_E2E_STEP_MODELS_EVIDENCE=")
+	cmd.Env = append(cmd.Env, env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -83,7 +88,7 @@ func superviseOmpProof() error {
 	worker.Env = append(os.Environ(), ompProofSupervisorEnv+"=", ompProofHomeEnv+"="+home)
 	worker.Stdout, worker.Stderr = os.Stdout, os.Stderr
 	proofErr := worker.Run()
-	if err := drainOmpProofChildren(time.Now().Add(10 * time.Second)); err != nil {
+	if err := drainOmpProofChildren(time.Now().Add(ompProofDrain)); err != nil {
 		return errors.Join(proofErr, fmt.Errorf("leave Oh My Pi home %s in place: %w", home, err))
 	}
 	if err := os.RemoveAll(home); err != nil {

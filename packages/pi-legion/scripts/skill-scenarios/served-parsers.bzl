@@ -180,5 +180,5 @@ repository_parsers = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "This checkout's parser and the ask oracle in its nodes form, built once and offline (served-parsers.ts).",
+    doc = "This checkout's parser and the ask oracle in its ownType form, built once and offline (served-parsers.ts).",
 )

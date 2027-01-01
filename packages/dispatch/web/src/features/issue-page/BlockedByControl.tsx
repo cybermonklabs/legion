@@ -2,13 +2,14 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
-import { FormActions, formBox } from "./IssueFieldForms";
+import { FormActions, formHelp } from "./IssueFieldForms";
 import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
@@ -108,7 +109,8 @@ export function BlockedByControl({
           ref={editorLeft}
         >
           <PageField
-            {...formBox("issue-blocked-by-help", closedId)}
+            {...heldField(isClosed)}
+            describedBy={formHelp("issue-blocked-by-help", closedId)}
             label={`Issues ${issue.key} waits on`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
@@ -160,7 +162,7 @@ export function IssueLine({
   return (
     <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
       <Link
-        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
+        className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} ${pageInkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >

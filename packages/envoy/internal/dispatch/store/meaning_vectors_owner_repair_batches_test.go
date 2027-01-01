@@ -82,6 +82,7 @@ func TestAnErrorOfOneOwnerIsToldAndHoldsUpNoOther(t *testing.T) {
 	for _, refusal := range []struct{ name, seconds, before string }{
 		{"a statement at its limit", "6", ""},
 		{"a vector that cannot be copied", "0", "raise exception 'this vector cannot be copied';"},
+		{"a vector that breaks a constraint", "0", "raise exception 'this vector breaks a constraint' using errcode = 'check_violation', constraint = 'a_constraint';"},
 	} {
 		t.Run(refusal.name, func(t *testing.T) {
 			t.Parallel()
@@ -209,12 +210,12 @@ func TestAMoveOfTheOwnerDuringItsRepairLeavesNoCopyBehind(t *testing.T) {
 	}
 	defer func() { _ = mover.Rollback(context.WithoutCancel(ctx)) }()
 	readerSQL(t, mover, `update artifacts set project_key = 'MVTO' where id = '`+repairedDocument+`'`)
-	one, pid := singleConnection(t, db)
+	one, pid := unhurriedConnection(t, db)
 	go func() {
-		_, err := RepairMeaningVectorOwners(ctx, one.Pool, 10)
+		_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Minute, pass: time.Minute}.run(ctx, 10)
 		ended <- err
 	}()
-	if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+	if err, early := awaitBlockedBy(t, db, BackendPID(holder), pid, ended); early {
 		t.Fatalf("the pass answers %v before it stands in the write of the third copy", err)
 	}
 	if err := errors.Join(mover.Commit(ctx), holder.Rollback(ctx)); err != nil {
@@ -256,7 +257,7 @@ func TestARepairLeavesTheOwnerOfAnOpenWriteForALaterPass(t *testing.T) {
 		repaired, err := RepairMeaningVectorOwners(ctx, one.Pool, 10)
 		ended <- result{repaired, err}
 	}()
-	r, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), pid, ended)
+	r, early := awaitBlockedBy(t, db, BackendPID(writer), pid, ended)
 	if !early {
 		t.Error("the repair of an owner under a write waits for the writer, want it to leave the owner alone")
 	}
@@ -502,12 +503,12 @@ func TestARepairLeavesACopyThatGoesToAnotherOwnerMeanwhile(t *testing.T) {
 	}
 	defer func() { _ = giver.Rollback(context.WithoutCancel(ctx)) }()
 	readerSQL(t, giver, `update meaning_vectors set owner_id = '`+documentBehind+`' where project_key = 'MVTO' and id = '`+repairedDocument+`#w0000'`)
-	one, pid := singleConnection(t, db)
+	one, pid := unhurriedConnection(t, db)
 	go func() {
-		_, err := meaningVectorOwnerRepairs{pool: one.Pool, clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
+		_, err := meaningVectorOwnerRepairs{pool: one, clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
 		ended <- err
 	}()
-	if err, early := awaitBlockedBy(t, db, holder.Conn().PgConn().PID(), pid, ended); early {
+	if err, early := awaitBlockedBy(t, db, BackendPID(holder), pid, ended); early {
 		t.Fatalf("the repair answers %v before it stands in its delete", err)
 	}
 	if err := errors.Join(giver.Commit(ctx), holder.Rollback(ctx)); err != nil {

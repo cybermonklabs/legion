@@ -7,7 +7,6 @@ _UNITTEST_INPUTS = glob(
     exclude = ["unittest.test.sh"],
 ) + [
     "//packages/envoy/scripts:reads_scripts_search_measure",
-    "//scripts/e2e/lib:reads_scripts_search_measure",
     # dispatch_read_test reads the server's own codes, so that a 5xx code the server adds
     # cannot quietly become a refusal the client never tries again.
     "//packages/envoy/internal/dispatch/api/apicode:sources",
@@ -18,28 +17,12 @@ _UNITTEST_INPUTS = glob(
 test_suite(
     name = "unittest_test",
     tests = [
-        ":unittest_copy_job_test",
-        ":unittest_copy_test",
+        ":unittest_gate_sides_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
         ":unittest_quality_test",
+        ":unittest_sides_test",
     ],
-)
-
-harness_test(
-    name = "unittest_copy_job_test",
-    size = "small",
-    src = "unittest.test.sh",
-    args = ["copy-job"],
-    data = _UNITTEST_INPUTS,
-)
-
-harness_test(
-    name = "unittest_copy_test",
-    size = "small",
-    src = "unittest.test.sh",
-    args = ["copy"],
-    data = _UNITTEST_INPUTS,
 )
 
 harness_test(
@@ -58,12 +41,29 @@ harness_test(
     data = _UNITTEST_INPUTS,
 )
 
+harness_test(
+    name = "unittest_sides_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["sides"],
+    data = _UNITTEST_INPUTS,
+)
+
+harness_test(
+    name = "unittest_gate_sides_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["gate_sides"],
+    data = _UNITTEST_INPUTS,
+)
+
 tool_harness_test(
     name = "unittest_measure_test",
     size = "small",
     src = "unittest.test.sh",
     args = ["measure"],
     data = _UNITTEST_INPUTS + [
+        "//packages/contracts:api_documents",
         "//packages/envoy/internal/dispatch/store:reads_scripts_search_measure",
     ],
     services = ["postgres"],

@@ -112,8 +112,6 @@
 // process's pass is what the App's budget pays for in a period however many processes run, and
 // the pass's give-ups and the ends of its whole-read requests commit only while that lease's
 // generation stands.
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -126,6 +124,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -216,8 +215,7 @@ type Reconciler struct {
 	PassDeadline clock.Deadline
 	// Instance answers this process's row in the registry of live server processes, the id
 	// processes.Register gave it, and "" while the process holds none yet. It is what each pass
-	// records its row under (beginPass), and the registry row it names is what says later
-	// whether a pass with no end time is still running (RecentPasses).
+	// records its row under (beginPass).
 	//
 	// It is a function rather than the id itself because cmd/dispatch starts the loops before it
 	// registers the process: registration waits out a live peer whose signing keys do not match
@@ -240,9 +238,7 @@ type Reconciler struct {
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
 	verifyStartedAt time.Time
-	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
-	// Reconciler but a test's.
-	hooks *passHooks
+	hooks           passHooks
 	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
 	headWriteLimit time.Duration
 	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
@@ -277,13 +273,12 @@ type Reconciler struct {
 	servedAt      time.Time
 	servingSince  time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). startRead says
+	// (learnGitHubName), keyed by the row's name. startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. Only Pass touches them.
-	githubNames  map[string]string
-	appCheckedAt time.Time
-	startRead    bool
+	githubNames map[string]string
+	appCoverage delivery.ProjectAppCoverage
+	startRead   bool
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
@@ -311,8 +306,8 @@ func (s *stop) ended(where string) error {
 
 // endedThe is the failure of what this limit ended: the limit's scope and end, and what.
 func (s *stop) endedThe(what string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), what)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is

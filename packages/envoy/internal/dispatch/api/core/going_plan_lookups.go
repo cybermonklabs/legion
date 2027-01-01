@@ -45,6 +45,7 @@ type PlanHolder struct {
 type PlanClaim struct {
 	issue  string
 	holder model.IssueClaim
+	viewer model.Viewer
 }
 
 type PlanClaimsUnjudged struct {
@@ -85,6 +86,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = WithHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -142,7 +144,7 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			err := b.claimPermitted(ctx, issue, args.Release)
 			if errors.Is(err, ErrHolderUnjudged) && b.Holders != nil {
 				if !slices.ContainsFunc(b.Unjudged, func(claim PlanClaim) bool { return claim.issue == issue.Key }) {
-					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim})
+					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim, viewer: b.viewer})
 				}
 				return nil
 			}
@@ -156,7 +158,12 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			write := p0Write{priority: args.Priority}
 			_, write.namesPriority = fields["priority"]
 			_, write.namesParent = fields["parent"]
-			if args.Parent != "" {
+			if args.Parent == "" {
+				write.namesParent, err = movesSeenParent(ctx, b.Q, issue.Key, nil, write.namesParent)
+				if err != nil {
+					return err
+				}
+			} else {
 				parent, err := b.priorityParent(ctx, args.Parent, earlier)
 				if err != nil {
 					return err
@@ -216,7 +223,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	err := ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 	if errors.Is(err, ErrHolderUnjudged) {
 		if b.Holders == nil {
-			judge.Live, err = b.server.FetchHolderLiveness(ctx, *issue.Claim)
+			judge.Live, err = b.server.FetchHolderLiveness(ctx, b.Q, *issue.Claim, b.viewer)
 		} else if held, read := b.Holders[issue.Key]; read && sameHolder(held.judged.Holder, issue.Claim) {
 			judge, err = held.judged, held.err
 		}
@@ -226,7 +233,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
+		return goingplan.Refusal{Reason: heldByAnotherWords}
 	}
 	return err
 }
@@ -373,7 +380,10 @@ func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) e
 }
 
 func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
-	if err := goingplan.CheckVisibility(ctx, b.Lookups, *row); err != nil {
+	stop := AuthTimeOf(ctx).Span()
+	err := goingplan.CheckVisibility(ctx, b.Lookups, *row)
+	stop()
+	if err != nil {
 		var refused goingplan.Refusal
 		if errors.As(err, &refused) {
 			return PlanTargetRefusal()
@@ -463,6 +473,7 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 }
 
 func (b *PlanBackend) project(ctx context.Context, ref string) (string, error) {
+	defer AuthTimeOf(ctx).Span()()
 	var key string
 	err := b.Q.QueryRow(ctx, `select p.key from projects p where p.key = $1 and `+access.ProjectClause("p.key", "$2"),
 		strings.ToUpper(strings.TrimSpace(ref)), b.visibility).Scan(&key)
@@ -473,6 +484,7 @@ func (b *PlanBackend) project(ctx context.Context, ref string) (string, error) {
 }
 
 func (b *PlanBackend) VisibleIssues(ctx context.Context, keys []string) (map[string]bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := b.Q.Query(ctx, `select candidate.key from unnest($1::text[]) as candidate(key) where `+
 		access.IssueProjectClause("candidate.key", "$2"), keys, b.visibility)
 	if err != nil {
@@ -551,6 +563,7 @@ func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		}
 		id = candidate.ID
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var ask goingPlanAsk
 	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from `+askrows.Seen("$2", askrows.ID, askrows.IssueKey)+` a
 		where a.id = $1::uuid`, id, b.visibility).Scan(&ask.ID, &ask.IssueKey)

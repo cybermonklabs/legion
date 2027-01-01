@@ -8,8 +8,15 @@ import {
   useState,
 } from "react";
 
-import { focusNoScroll } from "../components/focus-place";
+import { causedByReader, focusNoScroll, ownStopOf } from "../components/focus-place";
 import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
+
+export function stopUnlessPressed(
+  left: HTMLElement,
+  place: HTMLElement | null | undefined
+): HTMLElement | undefined {
+  return place == null || causedByReader(left) ? undefined : ownStopOf(place);
+}
 
 export function useFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined,
@@ -92,20 +99,20 @@ export function useLeavingWatch<T = true>(): LeavingWatch<T> {
   return watch;
 }
 
-function useHandOn(
-  to: (left: HTMLElement) => HTMLElement | null | undefined
-): (element: HTMLElement) => void {
-  const left = useRef<HTMLElement | null>(null);
+export function useHandOn<Left extends object>(
+  to: (left: Left) => HTMLElement | null | undefined
+): (left: Left) => void {
+  const left = useRef<Left | null>(null);
   const [, render] = useState(0);
   useLayoutEffect(() => {
-    const element = left.current;
-    if (element === null) return;
+    const gone = left.current;
+    if (gone === null) return;
     left.current = null;
-    const target = to(element);
+    const target = to(gone);
     if (target != null) focusNoScroll(target);
   });
-  return useCallback((element: HTMLElement) => {
-    left.current = element;
+  return useCallback((gone: Left) => {
+    left.current = gone;
     render((renders) => renders + 1);
   }, []);
 }

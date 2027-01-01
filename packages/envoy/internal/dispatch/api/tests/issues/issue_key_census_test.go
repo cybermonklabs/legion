@@ -21,17 +21,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const issueKeyCensusFile = "../../testdata/issue_key_census.txt"
@@ -55,6 +63,11 @@ var issueKeyPathAnswers = map[string]struct {
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/notice-comments":                         {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
+	"PUT /api/v2/issues/{key}/workflow/import":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/import/continuation":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 }
 
 // The census parts below send each write that takes an issue key the next key of a project, which
@@ -104,7 +117,7 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 
 func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	held := map[string]bool{}
 	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
 		ran := make([]int, len(cases))
@@ -146,11 +159,19 @@ type issueKeyCase struct {
 
 func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.RouteTour) []issueKeyCase, part int) {
 	t.Parallel()
-	issues := &unbornIssues{tour: testserver.NewRouteTour(t)}
+	issues := &unbornIssues{
+		tour:     testserver.NewRouteTourServing(t, apptest.RegisterModules),
+		tourCall: &issueKeyTourCall{parent: t},
+	}
 	cases := build(t, issues.tour)
 	low, high := issueKeyCensusPartBounds(len(cases), part)
 	for _, c := range cases[low:high] {
-		t.Run(c.name, func(t *testing.T) { c.run(t, issues) })
+		if !t.Run(c.name, func(t *testing.T) { c.run(t, issues) }) {
+			if issues.tourCall != nil && issues.tourCall.cleanupIncomplete {
+				return
+			}
+			issues.tourCall = nil
+		}
 	}
 }
 
@@ -260,7 +281,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		plan := w.ReadPlan(t, path)
 		unborn := apitest.NextIssueKey(t, tour.Database, projectOfKey(t, issue.Key))
 		ticked := true
-		input := api.GoingReviewInputForTest{
+		input := going.GoingReviewInputForTest{
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
 			Rows: []goingplan.Tick{{
 				Row: 0, Tick: &ticked,
@@ -295,7 +316,55 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 }
 
 type unbornIssues struct {
-	tour *testserver.RouteTour
+	tour     *testserver.RouteTour
+	tourCall *issueKeyTourCall
+}
+
+type issueKeyTourCall struct {
+	parent            *testing.T
+	served            *api.ServerForTest
+	handler           http.Handler
+	pool              *pgxpool.Pool
+	cleanupIncomplete bool
+}
+
+func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTest, http.Handler, uint32) {
+	t.Helper()
+	if c.pool != nil {
+		c.served.SessionRecords.Forget()
+		c.pool.Reset()
+		return c.served, c.handler, issueKeyBackendPID(t, c.pool)
+	}
+	config := deps.Store.Pool.Config()
+	config.MaxConns = 1
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open the census caller's one-connection pool: %v", err)
+	}
+	c.pool = opened
+	deps.Store = &store.Store{Pool: store.NewPool(opened)}
+	deps.Notices = nil
+	testcleanup.Add(c.parent, func() {
+		testwait.Returns(c.parent, "the census caller's one-connection pool to close", deps.Store.Pool.Close)
+	})
+	pid := issueKeyBackendPID(t, c.pool)
+	mux := http.NewServeMux()
+	c.served = api.RegisterForTest(mux, c.parent.Context(), deps)
+	c.handler = mux
+	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
+	return c.served, c.handler, pid
+}
+
+func issueKeyBackendPID(t *testing.T, pool *pgxpool.Pool) uint32 {
+	t.Helper()
+	conn, err := pool.Acquire(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("acquire the census caller's connection: %v", err)
+	}
+	defer conn.Release()
+	return conn.Conn().PgConn().PID()
 }
 
 func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller) testserver.TourCaller {
@@ -339,11 +408,45 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.Name(), row.status)
 	}
-	call, handler, pid := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).Store.Pool.Config())
+	deps := *api.ServerDepsForTest(served)
+	reuse := served == u.tour.Served && u.tourCall != nil
+	var call *api.ServerForTest
+	var handler http.Handler
+	var pid uint32
+	if reuse {
+		call, handler, pid = u.tourCall.next(t, deps)
+	} else {
+		call, handler, pid = testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+	}
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()
 	sending := u.tour.Request(t, route, request, "")
 	what := row.Name() + " naming " + unborn
+	if reuse {
+		finished := make(chan struct{})
+		routeHandler := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(finished)
+			routeHandler.ServeHTTP(w, r)
+		})
+		tourCall := u.tourCall
+		testcleanup.Add(t, func() {
+			if !t.Failed() || tourCall.cleanupIncomplete {
+				return
+			}
+			idle := make(chan struct{})
+			go func() {
+				<-finished
+				api.ServerDetachedForTest(call).Wait()
+				close(idle)
+			}()
+			allowance := testwait.CleanupShare()
+			if _, joined := testwait.Within(idle, allowance); !joined {
+				tourCall.cleanupIncomplete = true
+				t.Errorf("the census request and its detached work did not finish within %s of cleanup", allowance)
+			}
+		})
+	}
 	answer := apitest.AnsweredAtOnce(t, window.hold, handler, pid, sending, what)
 	var answered struct {
 		Code  string `json:"code"`
@@ -361,15 +464,19 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	problems, after := window.Problems(t, sending, u.tour.ExpectedTie(request.As.Token), keptRun)
+	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
-	if len(row.writes) == 0 {
-		return
+	if len(row.writes) > 0 {
+		if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
+			t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
+		}
 	}
-	if later, _ := window.Since(after).Problems(t, nil, "", ""); len(later) > 0 {
-		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
+	if reuse {
+		if observed := issueKeyBackendPID(t, u.tourCall.pool); observed != pid {
+			t.Fatalf("%s changed its request backend from %d to %d during the window", what, pid, observed)
+		}
 	}
 }
 
@@ -446,7 +553,7 @@ func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {
 	}
 	for _, kind := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 		if arm := route.Body.Arms[kind]; arm != nil {
-			types = append(types, reflect.TypeOf(arm))
+			types = append(types, arm)
 		}
 	}
 	return types
@@ -687,11 +794,29 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered(patch, "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), only(map[string]any{
 				"status": "done", "folded_into": "$", "fold_reason": "The other issue holds this work.", "expected_sequence": 1,
 			})),
-			refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
+			valid(refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"}))),
 			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
 			answered("POST /api/"+version+"/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
+				"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
+			})),
+			refused("POST /api/"+version+"/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+				return map[string]any{"lens": lens}
+			}), setting(map[string]any{
+				"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
+			})),
+			refused("POST /api/"+version+"/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
+				return map[string]any{}
+			}), setting(map[string]any{
+				"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": block,
+			})),
+			refused("POST /api/"+version+"/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+				return map[string]any{"to": lens}
+			}), setting(map[string]any{
+				"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": block,
+			})),
 			refused("POST /api/"+version+"/issues/{key}/results", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
 				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 			answered("POST /api/"+version+"/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
@@ -709,6 +834,30 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered("POST /api/"+version+"/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 			answered("POST /api/"+version+"/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 				setting(map[string]any{"kind": "issue", "id": "$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "under", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "responds_to", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"responds_to": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "responds_to", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"responds_to": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "responds_to", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"responds_to": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "responds_to", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"responds_to": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
@@ -721,9 +870,6 @@ func issueKeyBodyRows() []issueKeyRow {
 	selected := func(fields map[string]any) func(map[string]any, string) {
 		return setting(map[string]any{"tasks": []any{apitest.WithFields(map[string]any{"id": "check", "role": "tester", "merges": false}, fields)}})
 	}
-	imported := func(field string, value any) func(map[string]any, string) {
-		return setting(map[string]any{field: value})
-	}
 	for _, version := range []string{"v1", "v2"} {
 		plans := "PUT /api/" + version + "/issues/{key}/plans/{id}"
 		rows = append(rows,
@@ -734,15 +880,15 @@ func issueKeyBodyRows() []issueKeyRow {
 	rows = append(rows,
 		valid(answered(take, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", outsideTakeBase, setting(map[string]any{"team_issue": "$"}))),
 		valid(answered(take, "dependency_inputs[].issue", http.StatusConflict, "RUN_REPORT_CONFLICT", fromStep("", pathIssueProject), setting(map[string]any{"dependency_inputs": []any{map[string]any{"issue": "$", "task_key": "work", "attempt": uuid.NewString()}}}))),
-		valid(answered(taskImport, "plan.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("plan.issue", "$"))),
-		valid(refused(taskImport, "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.child_issue", "$"))),
-		valid(refused(taskImport, "plan.tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.needs", []any{"dispatch://$/tasks/default/work"}))),
-		valid(answered(taskImport, "plan.tasks[].qualified_needs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.qualified_needs.0.issue", "$"))),
+		valid(answered(taskImport, "plan.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"plan.issue": "$"}))),
+		valid(refused(taskImport, "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.child_issue": "$"}))),
+		valid(refused(taskImport, "plan.tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.needs": []any{"dispatch://$/tasks/default/work"}}))),
+		valid(answered(taskImport, "plan.tasks[].qualified_needs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.qualified_needs.0.issue": "$"}))),
 		valid(answered(taskImport, "plan.tasks[].qualified_needs[].reference", http.StatusBadRequest, "PLAN_INPUT", taskImportBase,
-			imported("plan.tasks.0.qualified_needs.0.reference", "dispatch://$/tasks/default/work"))),
-		valid(refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.dependency_inputs.0.issue", "$"))),
-		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.report.issue", "$"))),
-		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.1.prepared_placement.place_key", "$"))),
+			setting(map[string]any{"plan.tasks.0.qualified_needs.0.reference": "dispatch://$/tasks/default/work"}))),
+		valid(refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.dependency_inputs.0.issue": "$"}))),
+		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"attempts.0.report.issue": "$"}))),
+		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"attempts.1.prepared_placement.place_key": "$"}))),
 		valid(answered(taskImport+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase, setting(map[string]any{"attempt.report.issue": "$"}))),
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -769,9 +915,6 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("PATCH /api/v2/me/marks", "filter.issue", http.StatusOK, "", fromStep("the narrowing read", noProject), setting(map[string]any{"filter.issue": "$"})),
 		answered("POST /api/v2/me/capability-checks", "targets{}", http.StatusOK, "", fromStep("", noProject), only(map[string]any{"command": "dispatch_comment", "targets": map[string]any{"issue": "$"}})),
 		answered("POST /api/v2/me/capability-checks", "policy{}", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"policy.parent": "$"})),
-		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
-			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
-		})),
 		answered("POST /api/v2/issues/{key}/parent-approvals", "divides", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
 			"divides": map[string]any{"r1": "dispatch://$/spec#b-r1"},
 		})),
@@ -780,21 +923,6 @@ func issueKeyBodyRows() []issueKeyRow {
 		})),
 		answered("POST /api/v1/issues/{key}/status-change", "parent", http.StatusOK, "", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"status": "done", "dry_run": true, "parent": "$",
-		})),
-		refused("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
-			return map[string]any{"lens": lens}
-		}), setting(map[string]any{
-			"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
-		})),
-		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
-			return map[string]any{}
-		}), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": block,
-		})),
-		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
-			return map[string]any{"to": lens}
-		}), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": block,
 		})),
 		refused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
 			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
@@ -806,6 +934,16 @@ func issueKeyBodyRows() []issueKeyRow {
 		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			only(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+			}}})),
+		answered("POST /api/v2/issues/{key}/node-operations", "ops[].after", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			only(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+				"after": "dispatch://$/message/5d0c8a3e-9b1f-4e7a-8c2d-6f3a1b9e7d40",
+			}}})),
+		answered("POST /api/v2/issues/{key}/node-operations", "ops[].informed_by[]", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			only(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+				"informed_by": []any{"dispatch://$/message/5d0c8a3e-9b1f-4e7a-8c2d-6f3a1b9e7d40"},
 			}}})),
 	)
 	return rows
@@ -934,7 +1072,7 @@ func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRo
 	issue := tour.Issue(t)
 	project := projectOfKey(t, issue.Key)
 	request := testserver.OutageByItsDaemon(t, tour, project, nil)
-	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", true, true)
+	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", testserver.TesterPassed)
 	request.Path, request.Body = map[string]string{"key": issue.Key}, continuation.Body(continuation.Attempt)
 	return project, request
 }
@@ -951,6 +1089,37 @@ func outsideTakeBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFo
 	return projectOfKey(t, taker.Issue.Key), testserver.TourRequest{
 		Path: map[string]string{"key": issue.Key, "task": "work"}, As: taker.Daemon,
 		Body: apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer"),
+	}
+}
+
+func outsideTakeSourceBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	_, request := outsideTakeBase(t, tour, route)
+	return pathIssueProject(request), request
+}
+
+// byAFullMember is the tour's own request of a task release, sent by a signed-in person who is a full
+// member while no project is private, so nothing hides the path's issue from them.
+func byAFullMember(fields map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+		t.Helper()
+		const login = "alice"
+		project, request := fromStep("", pathIssueProject)(t, tour, route)
+		var private int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from projects where visibility = 'private'`).Scan(&private); err != nil {
+			t.Fatalf("count the private projects: %v", err)
+		}
+		member, err := access.MemberKind(t.Context(), tour.Database.Pool, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if private != 0 || member != model.MemberFull {
+			t.Fatalf("%s is a %q member and %d projects are private, want a full member and none", login, member, private)
+		}
+		body := tourBodyMap(t, request.Body)
+		setting(fields)(body, "")
+		request.As, request.Body = testserver.TourPerson(login), body
+		return project, request
 	}
 }
 
@@ -975,7 +1144,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
 		}
-		lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked).Address
+		lens := apitest.DecodeBody[apiMoveIssues.LensInvokedForTest](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
 			request.Path["id"] = lens
 		}
@@ -1036,9 +1205,9 @@ func issueKeyPathRows() []issueKeyRow {
 		onBase("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "PROJECT_SCOPE", taskImportBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "PROJECT_SCOPE", taskContinuationBase),
 		onBase("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", fromStep("", pathIssueProject)),
-		row("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"), fixed(map[string]any{}))),
-		row("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"),
-			fixed(map[string]any{"release_id": uuid.NewString(), "ended": []any{}}))),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", outsideTakeSourceBase),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(nil)),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(map[string]any{"verified_team_stop": true})),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "PROJECT_SCOPE", waitAcknowledgementBase),
 		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
@@ -1070,6 +1239,10 @@ func issueKeyPathRows() []issueKeyRow {
 		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
+		node("POST /api/v2/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
+		node("POST /api/v2/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
+		node("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
+		node("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateSettled}),
 		row("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", on(person, key, func(unborn string) any {
 			return map[string]any{"on": "dispatch://" + unborn + "/spec", "kind": "trade-off"}
 		})),
@@ -1099,14 +1272,14 @@ func issueKeyPathRows() []issueKeyRow {
 			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
-		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
-		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
+		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),
+		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),
 	}
 }
 
 func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	database := tour.Database
 	project := tour.Project(t)
 	key := apitest.NextIssueKey(t, database, project)
@@ -1124,10 +1297,12 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			select $1, coalesce(max(seq), 0) + 1, 'plant', '{}', $2::jsonb, false from events where project_key = $1`, project, payload)
 	}
 	claim := `{"claim": "` + testserver.ClaimTokenOf(key, "implementer") + `"}`
+	const writer = "ses-of-the-request"
 	for _, window := range []struct {
 		name    string
 		repeats int
 		writes  []string
+		before  func(*testing.T)
 		send    func(*testing.T)
 		want    []string
 	}{
@@ -1138,8 +1313,16 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				t.Fatalf("read %s: status=%d body=%s", issue.Key, read.Code, read.Body.String())
 			}
 		}},
+		{name: "a drain of the search queue row that a write before the window left",
+			before: plant(`insert into search_items_queue (kind, item_id) values ('issue', $1)`, issue.Key),
+			send: func(t *testing.T) {
+				t.Helper()
+				apitest.DrainSearchItems(t, context.Background(), database)
+			}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+		{name: "the use of the session it comes from", send: plant(`insert into agent_sessions (id) values ($1)`, writer)},
+		{name: "a row of another session", send: plant(`insert into agent_sessions (id) values ('ses-of-nobody')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
 		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
 		{name: "the key after an ampersand in a table it writes", writes: []string{"events"}, send: event(`{"page": "a&` + key + `"}`),
@@ -1167,9 +1350,12 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	} {
 		t.Run(window.name, func(t *testing.T) {
 			for range max(window.repeats, 1) {
+				if window.before != nil {
+					window.before(t)
+				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
-				found, _ := opened.Problems(t, nil, "", "")
+				found, _ := opened.Problems(t, nil, writer, "", "")
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {
@@ -1192,6 +1378,7 @@ func openKeyWindow(t *testing.T, key string, writes []string, served *api.Server
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)
 	}
+	apitest.DrainSearchItems(t, context.Background(), window.database)
 	window.before = readWindowState(t, window.database)
 	window.named = window.key.Values(t, window.database, writes)
 	return window

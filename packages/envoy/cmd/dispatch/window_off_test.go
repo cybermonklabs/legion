@@ -20,7 +20,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -76,6 +78,14 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		if evaluator, _ := windowLoops(t, process); evaluator {
 			t.Fatal("the merge-window evaluator ran with no repository named")
 		}
+		testwait.Eventually(t, "the delivery reconcile to complete a pass", func() bool {
+			return strings.Contains(process.Output.String(), "dispatch delivery: delivery is not configured")
+		})
+		for _, request := range github.requests(false) {
+			if strings.Contains(request, "/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(request, "/runs") {
+				t.Errorf("delivery reconcile listed a retired CI-results workflow: %s", request)
+			}
+		}
 		testwait.Until(t, "the metadata read to record the default branch", func() (withOutput[string], bool) {
 			var branch string
 			err := database.Pool.QueryRow(t.Context(), `select coalesce((
@@ -99,17 +109,48 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 		t.Fatalf("broker-only window evaluator running = %t, reconcile running = %t", evaluator, reconcile)
 	}
-	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	kept := windowOffPullRequestEnvelope(t, github, 9, "closed", "ACME-2", "kept", strings.Repeat("9", 40))
+	readBefore := len(github.readsOfNoWindow())
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by)
+		values ('acme/window', '.github/workflows/deploy.yaml', array['deploy'], '.github/workflows/checks.yaml', array['octocat'], '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatalf("store the delivery settings: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since) values
+		('a-merge', $1, $2, 'pr', 'closed', now()),
+		('a-push', 'notifications.github.acme.window.push', $3, 'push', '', now()),
+		('an-old-push', 'notifications.github.acme.window.push', $3, 'push', '', now() - interval '28 days 1 minute')`,
+		kept.Topic, kept.Payload, `{"kind":"push","repo":"acme/window","ref":"refs/heads/gone","after":"cafef00d"}`); err != nil {
+		t.Fatalf("keep the events: %v", err)
+	}
+	testwait.Until(t, "a pass without an App key to apply or expire the kept events", func() (withOutput[int], bool) {
+		var saved int
+		err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_owed_envelopes`).Scan(&saved)
+		return readWith(saved, process.Output), err == nil && saved == 0
+	})
+	var state string
+	var timeline bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select state, exists (select from delivery_pull_requests d where d.repo = h.repo and d.number = h.number)
+		from pull_request_heads h where repo = $1 and number = 9`, windowOffRepo).Scan(&state, &timeline); err != nil || state != "merged" || !timeline {
+		t.Fatalf("the head of the kept merge is %q and its timeline row is stored %t, %v; want merged, and the row", state, timeline, err)
+	}
+	for _, read := range github.readsOfNoWindow()[readBefore:] {
+		if read != windowOffMetadataRead && !strings.HasPrefix(read, "GET "+windowOffRepoPath+"/pulls/") {
+			t.Errorf("a pass without an App key asked GitHub for %s, which no kept event needs", read)
+		}
+	}
+	settingsReadLine := logLine("dispatch delivery: deploy_repo setting")
 	process.awaitLinesQueuedSoFar(t)
-	if process.logged(settingsReadLog) {
+	if process.loggedLine(settingsReadLine) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by)
-		values ('invalid-repository', '.github/workflows/deploy.yaml', array['deploy'], '.github/workflows/checks.yaml', '{"kind":"user","id":"alice"}')`); err != nil {
+		update delivery_settings set deploy_repo = 'invalid-repository'`); err != nil {
 		t.Fatalf("write the invalid delivery settings after the broker-backed intake started: %v", err)
 	}
-	process.awaitLog(t, settingsReadLog)
+	process.awaitLoggedLine(t, settingsReadLine)
 	process.Terminate(t)
 	process.WaitExit(t, "Dispatch to finish all GitHub activity with the scoped broker grants")
 	if got := github.refusedRequests(); len(got) != 0 {
@@ -117,7 +158,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	}
 }
 
-func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store, publisher *bus.Client) {
+func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store, publisher *envoybustest.Client) {
 	t.Helper()
 	f := g.broker
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -241,25 +282,8 @@ func windowTestReadBroker(t *testing.T, podToken string) string {
 
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
-	address, listening := pprofListeningAddress(process.Output.String())
-	if !listening {
-		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("read goroutine stacks: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "goroutine ") {
-		t.Fatalf("read goroutine stacks: %d, %v: %.300s", response.StatusCode, err, body)
-	}
-	stacks := string(body)
-	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
+	running := process.goroutines(t)
+	return len(holding(running, "/mergewindow.Run(")) != 0, len(holding(running, "/delivery.(*WindowReconcile).Run(")) != 0
 }
 
 func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess, *windowOffGitHub, *store.Store) {
@@ -310,8 +334,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: handler}),
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
-		"DISPATCH_PPROF_PORT":                       "0",
+		// Run the delivery reconcile at startup to include its requests in the probe.
+		"DISPATCH_TEST_RECONCILE_AT_START": "1",
+		"DISPATCH_PPROF_PORT":              "0",
 	}
 	if brokerRead {
 		podToken := comparisonPodToken("window-reader")
@@ -363,7 +388,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	}
 	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return false, 0
 		}
@@ -373,9 +398,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		bound, _ := consumer()
 		return bound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher, 7, "ACME-1", "feature", subjectHead)
+	sequence := publishWindowOffPullRequest(t, publisher, github, 7, "ACME-1", "feature", subjectHead)
 	if brokerRead {
-		sequence = publishWindowOffPullRequest(t, publisher, 8, "ACME-2", "queued", github.broker.peer)
+		sequence = publishWindowOffPullRequest(t, publisher, github, 8, "ACME-2", "queued", github.broker.peer)
 		testwait.Eventually(t, "delivery intake to acknowledge both pull requests", func() bool {
 			_, acknowledged := consumer()
 			return acknowledged >= sequence
@@ -403,34 +428,50 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	return process, github, database
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, number int, issue, ref, head string) uint64 {
+func publishWindowOffPullRequest(t *testing.T, publisher *envoybustest.Client, github *windowOffGitHub, number int, issue, ref, head string) uint64 {
 	t.Helper()
+	envelope := windowOffPullRequestEnvelope(t, github, number, "opened", issue, ref, head)
+	ack, err := publisher.PublishAckWithin(t.Context(), envelope)
+	if err != nil {
+		t.Fatalf("publish %s: %v", envelope.Topic, err)
+	}
+	return ack.Sequence
+}
+
+func windowOffPullRequestEnvelope(t *testing.T, github *windowOffGitHub, number int, action, issue, ref, head string) contracts.Envelope {
+	t.Helper()
+	state := "open"
+	merged := action == "closed"
+	if merged {
+		state = "closed"
+	}
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
+	pull := map[string]any{
+		"number": float64(number),
+		"state":  state, "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
+		"body": "Dispatch: " + issue,
+		"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
+		"base": map[string]any{"ref": "main", "repo": repo},
+	}
+	if merged {
+		pull["merged"], pull["labels"] = true, []any{map[string]any{"name": "non-task"}}
+		pull["created_at"], pull["updated_at"], pull["merged_at"] = "2024-01-01T00:00:00Z", "2024-01-01T02:00:00Z", "2024-01-01T02:00:00Z"
+	}
+	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
 		Body: map[string]any{
-			"action": "opened", "number": float64(number), "repository": repo,
-			"pull_request": map[string]any{
-				"number": float64(number),
-				"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
-				"body": "Dispatch: " + issue,
-				"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
-				"base": map[string]any{"ref": "main"},
-			},
+			"action": action, "number": float64(number), "repository": repo, "pull_request": pull,
 		},
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
 		t.Fatalf("want one pull request envelope for acme/window#%d, got %+v", number, items)
 	}
-	ack, err := publisher.PublishAckWithin(t.Context(), items[0])
-	if err != nil {
-		t.Fatalf("publish %s: %v", items[0].Topic, err)
-	}
-	return ack.Sequence
+	return items[0]
 }
 
 type windowOffRequest struct {
@@ -445,6 +486,26 @@ type windowOffGitHub struct {
 	mu      sync.Mutex
 	seen    []windowOffRequest
 	refused []string
+	pulls   map[string]string
+}
+
+func (g *windowOffGitHub) answerPull(number int, pull map[string]any) {
+	body, err := json.Marshal(pull)
+	if err != nil {
+		g.t.Fatalf("encode pull request #%d: %v", number, err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pulls == nil {
+		g.pulls = map[string]string{}
+	}
+	g.pulls[fmt.Sprintf("%s/pulls/%d", windowOffRepoPath, number)] = string(body)
+}
+
+func (g *windowOffGitHub) pull(path string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pulls[path]
 }
 
 func (g *windowOffGitHub) requests(windowOnly bool) []string {
@@ -457,6 +518,17 @@ func (g *windowOffGitHub) requests(windowOnly bool) []string {
 		}
 	}
 	return out
+}
+
+func (g *windowOffGitHub) readsOfNoWindow() (labels []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, request := range g.seen {
+		if !request.window {
+			labels = append(labels, request.label)
+		}
+	}
+	return labels
 }
 
 func (g *windowOffGitHub) recordRequest(label string, window bool) {
@@ -527,12 +599,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
 		window, answer = false, `[]`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml":
-		window, answer = false, `{"state":"active"}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
@@ -552,6 +618,7 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "ghs_window_read"
 		repositories := []map[string]any{}
+		// The merge window mints a token scoped to the repository.
 		window = len(grant.RepositoryIDs) != 0
 		if window {
 			token = "ghs_window_" + grant.Permissions["checks"] + grant.Permissions["contents"]
@@ -581,6 +648,11 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	// The pull request intake reads them too, so a read here says nothing of the window.
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8", "GET " + windowOffRepoPath + "/pulls/9":
+		window, answer = false, g.pull(r.URL.Path)
+	case "GET " + windowOffRepoPath + "/pulls/9/commits":
+		window, answer = false, `[{"sha":"`+strings.Repeat("9", 40)+`","commit":{"message":"kept","author":{"date":"2024-01-01T00:00:00Z"}}}]`
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
@@ -717,7 +789,7 @@ func (f *windowOffBrokerFixture) rollup(sha string, run int) string {
 		sha, fmt.Sprintf("check-%d", run), run, f.at, f.at, fmt.Sprintf("status-%d", run), f.at)
 }
 
-func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *bus.Client) {
+func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *envoybustest.Client) {
 	g.t.Helper()
 	f := g.broker
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{

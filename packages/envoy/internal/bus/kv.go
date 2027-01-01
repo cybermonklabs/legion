@@ -244,11 +244,11 @@ const (
 )
 
 func (kv KeyValue) check(key string, overhead, headerBytes, totalBytes int) error {
-	prefix := len(nats.InboxPrefix) - len(".")
-	if conn := kv.Conn(); conn != nil && conn.Opts.InboxPrefix != "" {
-		prefix = len(conn.Opts.InboxPrefix)
+	prefix := ""
+	if conn := kv.Conn(); conn != nil {
+		prefix = conn.Opts.InboxPrefix
 	}
-	return keyWithin(key, protocolLineLimit(prefix+int(muxReply), headerBytes, totalBytes)-overhead)
+	return keyWithin(key, protocolLineLimit(inboxPrefixBytes(prefix)+int(muxReply), headerBytes, totalBytes)-overhead)
 }
 
 func keyWithin(key string, limit int) error {
@@ -281,6 +281,13 @@ func (kv KeyValue) write(key string, valueBytes int) error {
 		return err
 	}
 	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes+valueBytes)
+}
+
+func (kv KeyValue) createCheck(key string, valueBytes int) error {
+	if err := kv.write(key, valueBytes); err != nil {
+		return err
+	}
+	return kv.readCheck(key)
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
@@ -382,6 +389,11 @@ type LatestEntry struct {
 	Revision uint64
 }
 
+// GetLatest reads key's latest value as Get does. For a key whose newest message is a marker it
+// answers nats.ErrKeyNotFound with the marker's revision. A direct get's answer holds the stored
+// message's headers and after them the server's own, under the same names, and nats.go reads the
+// first. So for a marker that the server copied from another key, Revision is the revision of that
+// other marker, a write that expects it is refused, and GetLatestFromLeader reads the true one.
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
 	eventline.APIError("KeyValue.GetLatest", "DIRECT.GET", err)
@@ -404,11 +416,11 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 		err     error
 	)
 	if kv.owner != nil && kv.owner.streamMessageReads {
-		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-			return kv.newestMessage(key, opt)
+		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(ctx context.Context) (*nats.RawStreamMsg, error) {
+			return kv.newestMessage(key, nats.Context(ctx))
 		})
 	} else {
-		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
+		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()))
 	}
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
@@ -567,9 +579,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 		}
 	}
 	return boundedBeside(ctx, client.log, watchBefore(client, client.Connection()), func() connWatch {
-		if client.jetStreamWatchTaken != nil {
-			client.jetStreamWatchTaken()
-		}
+		client.jetStreamWatchTakenForTest()
 		return client.watchConnection()
 	}, call)
 }
@@ -705,9 +715,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // waiting within ctx while the connection's status record still reports it up.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if client.jetStreamWatchTaken != nil {
-		client.jetStreamWatchTaken()
-	}
+	client.jetStreamWatchTakenForTest()
 	held := client.lockHeld(ctx)
 	watch, err := client.watchConnectionWithin(ctx)
 	if err != nil {
@@ -716,9 +724,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if watch.conn == nil {
 		return request(ctx)
 	}
-	if client.beforeRequestSend != nil {
-		client.beforeRequestSend()
-	}
+	client.beforeRequestSendForTest()
 	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx, watch.conn))
@@ -786,9 +792,7 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 	if owner == nil {
 		return connWatch{}, false
 	}
-	if owner.jetStreamWatchTaken != nil {
-		owner.jetStreamWatchTaken()
-	}
+	owner.jetStreamWatchTakenForTest()
 	watch := owner.watchConnection()
 	if watch.conn != conn {
 		return connWatch{}, false
@@ -868,7 +872,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.write(key, len(value)); err != nil {
+	if err := kv.createCheck(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
@@ -923,7 +927,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key, len(value)); err != nil {
+	if err := kv.createCheck(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
@@ -964,7 +968,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 		}
 		return newest.Revision(), nil
 	}
-	message, err := kv.newestMessage(key, nats.DirectGet(), nats.Context(ctx))
+	message, err := kv.newestMessage(key, nats.Context(ctx))
 	if err != nil || kvOperation(message.Header) == nats.KeyValuePut {
 		return 0, err
 	}
@@ -1357,14 +1361,15 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 }
 
 type StreamState struct {
-	Name       string
-	FirstSeq   uint64
-	LastSeq    uint64
-	Msgs       uint64
-	LastTime   time.Time
-	Created    time.Time
-	MaxAge     time.Duration
-	FromLeader bool
+	Name             string
+	FirstSeq         uint64
+	LastSeq          uint64
+	Msgs             uint64
+	LastTime         time.Time
+	Created          time.Time
+	MaxAge           time.Duration
+	FromLeader       bool
+	OneMessagePerKey bool
 }
 
 func (s StreamState) Unchanged(other StreamState) bool {
@@ -1397,15 +1402,25 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
-		FromLeader: answeredByLeader(info.Cluster) == nil,
+		FromLeader: answeredByLeader(info.Cluster, info.Config.Replicas) == nil,
+		OneMessagePerKey: info.State.Msgs == info.State.NumSubjects && info.Config.MaxMsgsPerSubject == 1 &&
+			len(info.Config.Subjects) == 1 && info.Config.Subjects[0] == subjectsPrefix(kv.Bucket())+">" &&
+			info.Config.Mirror == nil && len(info.Config.Sources) == 0 && info.Config.SubjectTransform == nil,
 	}, nil
 }
 
 // ErrNotFromLeader is wrapped by the error of a read that takes only the answer of the stream's
-// leader, where the copy that answered names no leader or names another peer.
+// leader, where the copy that answered names no leader, names another peer, or is a member of several
+// copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
 
-func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+// AnsweredByLeader returns nil where cluster, from an answer about a stream of that many copies, says
+// that the stream's leader gave the answer, and otherwise an error that wraps ErrNotFromLeader.
+func AnsweredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
+	return answeredByLeader(cluster, copies)
+}
+
+func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {
 		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
@@ -1413,6 +1428,9 @@ func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 		if peer != nil && peer.Name == cluster.Leader {
 			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
 		}
+	}
+	if copies > 1 && cluster.LeaderSince == nil {
+		return fmt.Errorf("%w: it names %s, which has no term as the leader yet", ErrNotFromLeader, cluster.Leader)
 	}
 	return nil
 }

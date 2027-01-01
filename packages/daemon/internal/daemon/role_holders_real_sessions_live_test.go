@@ -68,6 +68,16 @@ type rhrRun struct {
 	puts                 []rhrPut
 }
 
+// The check's six negative controls are `-overlay` builds of the daemon package, handed to the script as `DRIVER`.
+// A daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow_publications.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication must fail mode `owed` at the done that follows the repaired stop.
+// The end control cuts both paths that queue an end's publication: `putClaim` in `internal/store/claims.go`, which queues one where a claim leaves its role, and the trigger function `issues_status_moves_claims_over`, which queues one in the store itself when the person's done marks the issue's claims over.
+// The trigger's current body is the `create or replace` in `internal/store/migrations/20261228174929_open_check_claims_over.up.sql`, so the overlay replaces that file; an overlay of the first body alone, in `20261225235304_claims_over.up.sql`, leaves the later body in place.
+// A control that cuts `putClaim` alone passes mode `owed`, since the trigger still queues the done's publication, so it proves nothing.
+// A daemon whose task claim's ready queues no publication, and which queues one 1 s after that ready is written (`readyPublication` and `ready` in `internal/api/claims.go`, for the hashed task claim of the issue whose key ends `-57`), must fail mode `""` at step 1d, which needs the issue's queue between that claim's last move and its ready.
+// A daemon that does the same and, inside that ready, readies the issue's planner again through the planner's own machine, which queues the issue's publication there, must also fail step 1d: the step records each whole-row write of the issue's other claims, and needs the queue between the task claim's last move and its ready to come after every such write in that window.
+// A daemon whose launch over a kept session holds no role (`roleHolder` in `internal/store/role_holders.go` and `roleHoldingStates` in `internal/record/store.go` leave out `launching`), and which sends each publication of an issue with such a launch 2 s late (`publishRoleHolders` in `internal/daemon/outbox.go`), must fail mode `landed` at the same-session relaunch, on the PUT that drops the kept session.
+// A daemon that publishes each holder without its `works_step` (`publishRoleHolders` in `internal/daemon/outbox.go`) must fail mode `""` at its first comparison of the fold, which needs the published `works_step` of each holder to be the daemon's own.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -230,8 +240,8 @@ func (r *rhrRun) startProxy() {
 
 func (r *rhrRun) setUpDispatch() {
 	t := r.t
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Role holders with real sessions"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Role holders with real sessions"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	create := func() string {
 		var created struct {
 			Key string `json:"key"`
@@ -973,70 +983,55 @@ lines:
 
 func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 	t.Parallel()
-	for _, form := range []struct {
-		fixture          string
-		at               time.Time
-		status, message  string
-		badStatus, other string
-		breaks           [][2]string
+	read := func(fixture string) string {
+		raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, older := range []string{"text.stderr", "slog-json.stderr"} {
+		if got := rhrAccessLines(read(older), time.Time{}); len(got) != 0 {
+			t.Errorf("read %+v from %s, a form the head's server does not write", got, older)
+		}
+	}
+
+	raw := read("json.stderr")
+	first, second := time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC), time.Date(2026, 12, 18, 23, 34, 39, 102938475, time.UTC)
+	want := []rhrAccess{
+		{at: first, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK},
+		{at: second, method: http.MethodPut, route: "/api/v2/issues/{key}/role-holder-session-set",
+			path: "/api/v2/issues/ACME-1/role-holder-session-set", caller: "legion-daemon:ACME", status: http.StatusOK},
+	}
+	for _, read := range []struct {
+		since time.Time
+		want  []rhrAccess
 	}{
-		{"text.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
-			`status=200`, `msg="dispatch: request"`, `status=notastatus`, `msg="dispatch: requested"`,
-			[][2]string{
-				{`level=INFO`, `level=WARN`},
-				{` route=`, ` other_route=`},
-				{` caller=`, ` other_caller=`},
-				{` method=`, ` other_method=`},
-				{` path=`, ` other_path=`},
-				{` caller_kind=`, ` other_kind=`},
-			}},
-		{"slog-json.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
-			`"status":200`, `"msg":"dispatch: request"`, `"status":"not a status"`, `"msg":"dispatch: requested"`,
-			[][2]string{
-				{`"level":"INFO"`, `"level":"WARN"`},
-				{`"route":"/api/v1/whoami"`, `"other_route":"/api/v1/whoami"`},
-				{`"caller":""`, `"other_caller":""`},
-				{`"method":"GET"`, `"other_method":"GET"`},
-				{`"path":"/api/v1/whoami"`, `"other_path":"/api/v1/whoami"`},
-				{`"caller_kind":"shared-token"`, `"other_kind":"shared-token"`},
-			}},
-		{"json.stderr", time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC),
-			`"status":200`, `"message":"dispatch: request"`, `"status":"not a status"`, `"message":"dispatch: requested"`,
-			[][2]string{
-				{`"severity":"INFO"`, `"severity":"WARNING"`},
-				{`"route":"/api/v1/whoami"`, `"other_route":"/api/v1/whoami"`},
-				{`"caller":""`, `"other_caller":""`},
-				{`"method":"GET"`, `"other_method":"GET"`},
-				{`"path":"/api/v1/whoami"`, `"other_path":"/api/v1/whoami"`},
-				{`"caller_kind":"shared-token"`, `"other_kind":"shared-token"`},
-			}},
+		{first.Add(-time.Second), want},
+		{first.Add(time.Nanosecond), want[1:]},
+		{second.Add(time.Nanosecond), nil},
 	} {
-		t.Run(form.fixture, func(t *testing.T) {
-			t.Parallel()
-			raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", form.fixture))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := rhrAccess{at: form.at, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK}
-			got := rhrAccessLines(string(raw), form.at.Add(-time.Second))
-			if len(got) != 1 || !got[0].at.Equal(want.at) || got[0].method != want.method || got[0].route != want.route ||
-				got[0].path != want.path || got[0].caller != want.caller || got[0].status != want.status {
-				t.Errorf("read %+v from the captured lines, want the one request line %+v:\n%s", got, want, raw)
-			}
-			if later := rhrAccessLines(string(raw), form.at.Add(time.Nanosecond)); len(later) != 0 {
-				t.Errorf("a read since just after the request line read %+v, want none", later)
-			}
-			changes := append([][2]string{{form.status, form.badStatus}, {form.message, form.other}}, form.breaks...)
-			for _, change := range changes {
-				broken := strings.ReplaceAll(string(raw), change[0], change[1])
-				if broken == string(raw) {
-					t.Fatalf("the captured lines hold no %s", change[0])
-				}
-				if got := rhrAccessLines(broken, form.at.Add(-time.Second)); len(got) != 0 {
-					t.Errorf("read access lines %+v from malformed or unrelated output (%s -> %s): %s", got, change[0], change[1], broken)
-				}
-			}
-		})
+		if got := rhrAccessLines(raw, read.since); !slices.Equal(got, read.want) {
+			t.Errorf("read %+v since %s, want the request lines %+v:\n%s", got, read.since, read.want, raw)
+		}
+	}
+	for _, change := range [][2]string{
+		{`"message":"dispatch: request"`, `"message":"dispatch: requested"`},
+		{`"severity":"INFO"`, `"severity":"WARNING"`},
+		{`"route":`, `"other_route":`},
+		{`"caller":`, `"other_caller":`},
+		{`"method":`, `"other_method":`},
+		{`"path":`, `"other_path":`},
+		{`"caller_kind":`, `"other_kind":`},
+		{`"status":200`, `"status":"not a status"`},
+	} {
+		broken := strings.ReplaceAll(raw, change[0], change[1])
+		if broken == raw {
+			t.Fatalf("the captured lines hold no %s", change[0])
+		}
+		if got := rhrAccessLines(broken, first.Add(-time.Second)); len(got) != 0 {
+			t.Errorf("read access lines %+v from malformed or unrelated output (%s -> %s): %s", got, change[0], change[1], broken)
+		}
 	}
 }
 

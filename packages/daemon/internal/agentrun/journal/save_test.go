@@ -70,10 +70,10 @@ func (k *killer) kill(step string, renamed bool) {
 func (k *killer) watched() disk {
 	renamed := false
 	return disk{
-		create: func(path string) (*os.File, error) {
+		create: func(dir *os.File) (*os.File, error) {
 			renamed = false
 			k.kill("before the temporary file", renamed)
-			file, err := k.disk.create(path)
+			file, err := k.disk.create(dir)
 			k.steps = append(k.steps, "create")
 			k.kill("after the temporary file", renamed)
 			return file, err
@@ -93,8 +93,8 @@ func (k *killer) watched() disk {
 			k.kill("after: "+step, renamed)
 			return err
 		},
-		rename: func(from, to string) error {
-			err := k.disk.rename(from, to)
+		rename: func(dir *os.File, from, to string) error {
+			err := k.disk.rename(dir, from, to)
 			k.steps = append(k.steps, "rename")
 			renamed = true
 			k.kill("after the rename", renamed)
@@ -121,7 +121,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 	var turn, first string
 	begin := func(kind Kind, message string) func() error {
 		return func() error {
-			begun, err := j.BeginTurn(kind, message)
+			begun, err := j.BeginTurn(kind, message, "", "")
 			turn = begun.ID
 			return err
 		}
@@ -140,6 +140,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"SetConversation", func() error { return j.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}) }},
 		{"BeginTurn for a message", begin(KindWork, "message-1")},
 		{"Shown", func() error { return j.Shown(turn, "message-1") }},
+		{"SetWantsTask", j.SetWantsTask},
 		{"SetLaunch", func() error { return j.SetLaunch(launch(1)) }},
 		{"Busy", busy("message-2")},
 		{"Read", func() error { return j.Read(turn, "message-2") }},
@@ -233,11 +234,11 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the disk is full")
 	steps := map[string]func(*disk){
-		"create": func(d *disk) { d.create = func(string) (*os.File, error) { return nil, failure } },
+		"create": func(d *disk) { d.create = func(*os.File) (*os.File, error) { return nil, failure } },
 		"sync the file": func(d *disk) {
 			d.sync = func(*os.File) error { return failure }
 		},
-		"rename": func(d *disk) { d.rename = func(string, string) error { return failure } },
+		"rename": func(d *disk) { d.rename = func(*os.File, string, string) error { return failure } },
 	}
 	for step, fail := range steps {
 		t.Run(step, func(t *testing.T) {
@@ -274,7 +275,7 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 	r := newRig(t)
 	failure := errors.New("the directory cannot be synced")
 	fails, saves, synced := true, 0, 0
-	r.disk.create = func(path string) (*os.File, error) { saves++; return createPrivate(path) }
+	r.disk.create = func(dir *os.File) (*os.File, error) { saves++; return createPrivate(dir) }
 	r.disk.sync = func(file *os.File) error {
 		info, err := file.Stat()
 		switch {
@@ -298,7 +299,7 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 		}
 		r.must(restarted.Close())
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1")
+	turn, err := r.BeginTurn(KindWork, "message-1", "", "")
 	check("BeginTurn", err)
 	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
 		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)
@@ -418,11 +419,45 @@ func TestOpenRefusesAFileThatItCannotRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				if _, err := Open(dir, time.Now); err == nil || !strings.Contains(err.Error(), path) || errors.Is(err, ErrInUse) {
+				_, err := Open(dir, time.Now)
+				if err == nil || !strings.Contains(err.Error(), path) || errors.Is(err, ErrInUse) {
 					t.Errorf("Open = %v, want an error of the file that names %s", err, path)
+				}
+				if says := err != nil && strings.Contains(err.Error(), forAPerson); says != (name != "another version") {
+					t.Errorf("Open = %v, which says what a person has to do: %t, want %t", err, says, !says)
 				}
 			}
 		})
+	}
+}
+
+func TestARefusalSaysWhatAPersonHasToDoOnlyWhenWhatLiesAtThePathIsTheCause(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		says bool
+	}{
+		"content that cannot be read as a journal": {errors.New("unexpected end of JSON input"), true},
+		"a file where a directory belongs":         {&fs.PathError{Op: "open", Path: "/state/agent", Err: syscall.ENOTDIR}, true},
+		"a directory where a file belongs":         {&fs.PathError{Op: "remove", Path: "/state/agent", Err: syscall.EISDIR}, true},
+		"no permission":                            {&fs.PathError{Op: "open", Path: "/state/agent", Err: syscall.EACCES}, false},
+		"a full disk":                              {&fs.PathError{Op: "mkdir", Path: "/state/agent", Err: syscall.ENOSPC}, false},
+		"a disk that cannot be read":               {&fs.PathError{Op: "read", Path: "/state/agent", Err: syscall.EIO}, false},
+		"a disk that takes no change":              {&fs.PathError{Op: "mkdir", Path: "/state/agent", Err: syscall.EROFS}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := Refusal(tc.err)
+			if says := strings.Contains(err.Error(), forAPerson); !errors.Is(err, tc.err) || says != tc.says {
+				t.Errorf("Refusal = %v, which says what a person has to do: %t, want %t", err, says, tc.says)
+			}
+		})
+	}
+	dir := t.TempDir()
+	full := &fs.PathError{Op: "sync", Path: dir, Err: syscall.ENOSPC}
+	_, err := open(dir, time.Now, syscall.Flock, func(*os.File) error { return full })
+	if !errors.Is(err, full) || strings.Contains(err.Error(), forAPerson) {
+		t.Errorf("Open on a full disk = %v, want its error without what a person has to do", err)
 	}
 }
 
@@ -430,8 +465,8 @@ func TestAJournalIsOpenOnceUntilItIsClosed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	for run := range 3 {
-		if _, err := Open(r.dir, time.Now); !errors.Is(err, ErrInUse) {
-			t.Fatalf("run %d: Open of a journal that is open = %v, want ErrInUse", run, err)
+		if _, err := Open(r.dir, time.Now); !errors.Is(err, ErrInUse) || strings.Contains(err.Error(), forAPerson) {
+			t.Fatalf("run %d: Open of a journal that is open = %v, want ErrInUse, and nothing that a person has to do", run, err)
 		}
 		r.end(r.begin(""), launcherwire.EndReasonCompleted)
 		closed := r.Journal
@@ -549,5 +584,40 @@ func TestAFileSystemWithoutLocksIsNotHidden(t *testing.T) {
 	}
 	if r := newRig(t); !r.Locked() {
 		t.Error("Locked is false on a file system with locks")
+	}
+}
+
+func TestAJournalThatAnEarlierReleaseWroteOpens(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"state.json": `{"v":1,"conversation":{"id":"conversation-1","cwd":"/work"},` +
+			`"launch":{"issue":"TEST-1","task":"implement","attempt":"attempt-1","launch":1,"binding_id":"binding-1"}}`,
+		"state.json.new":        `{"v":1`,
+		"state.json.new.A7":     `{"v":1`,
+		"state.json.newer-copy": `{"v":1}`,
+		"lock":                  "",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, err := Open(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if got, has := j.Launch(); !has || got != launch(1) {
+		t.Errorf("the journal has the launch %+v, %t; want %+v", got, has, launch(1))
+	}
+	kept := []string{lockName, fileName, "state.json.newer-copy"}
+	if left := names(t, dir); !slices.Equal(left, kept) {
+		t.Errorf("after the open the directory has %q, want only what a save left behind removed", left)
+	}
+	if err := j.SetLaunch(launch(2)); err != nil {
+		t.Fatal(err)
+	}
+	if left := names(t, dir); !slices.Equal(left, kept) {
+		t.Errorf("after a save the directory has %q", left)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -71,7 +73,7 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 	})
 	rig.handler = handler
 	deps := rig.deps()
-	deps.Intents, deps.QueueUndelivered = background.RelayIntent, background.QueueUndelivered
+	deps.Intents, deps.Undelivered = background.RelayIntent, background.Undelivered
 	deps.Logger = slog.New(slog.NewTextHandler(rig.logs, nil))
 	deps.RoleSender = sends
 	for _, set := range change {
@@ -119,10 +121,10 @@ func (rig *servedRig) message(t *testing.T) sentPost {
 
 func (rig *servedRig) event(t *testing.T) model.Event {
 	t.Helper()
-	return rig.routed(t, "issue.updated", map[string]any{"title": "An issue"})
+	return rig.routed(t, "issue.updated", model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}})
 }
 
-func (rig *servedRig) routed(t *testing.T, eventType string, payload map[string]any) model.Event {
+func (rig *servedRig) routed(t *testing.T, eventType string, payload any) model.Event {
 	t.Helper()
 	rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, relayIssue)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -236,9 +238,9 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		rig.pass(t)
 		rig.requireEventTold(t, event, notDelivered, "(`key_taken`)", written(event), sendAgain)
 
-		for eventType, payload := range map[string]map[string]any{
-			contracts.DispatchChildStatus: {contracts.DispatchChildKeyField: "KID-7", "from": "todo", "to": "done", "title": "A child"},
-			"result.recorded":             {"issue": "KID-7", "check_issue": relayIssue, "verdict": "pass"},
+		for eventType, payload := range map[string]any{
+			contracts.DispatchChildStatus: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
+			"result.recorded":             model.CheckResultEventPayload{Issue: "KID-7", CheckIssue: relayIssue, Verdict: "pass"},
 		} {
 			ofAnother := rig.routed(t, eventType, payload)
 			sent := func() []rolesend.Request { return rig.asked(fmt.Sprint(ofAnother.ID)) }
@@ -741,4 +743,30 @@ func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 		publishedAt(t, eventRig.database, onlyEvent.ID) != nil {
 		t.Errorf("the event-only scan counts %d attempts with the failure %v, want it owed as before", attempts, publishFailure(failure))
 	}
+}
+
+func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
+	t.Parallel()
+	rig := newServedRig(t, true, func(deps *Deps) { setSendEndsTime(t, deps, 500*time.Millisecond) })
+	refusedCopy := rig.event(t)
+	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
+	t.Cleanup(release)
+	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(relayIssue)); err != nil {
+		t.Fatal(err)
+	}
+	rig.pass(t)
+	var tries int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select attempt_count from events where id = $1`, refusedCopy.ID).Scan(&tries); err != nil || tries != 1 {
+		t.Errorf("the event counts %d tries, %v; want one: its batch was not recorded, since the end of its refused copy waited for the busy issue %s", tries, err, relayIssue)
+	}
+	release()
+	setSendEndsTime(t, &rig.outbox.deps, 0)
+	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
+	rig.pass(t)
+	rig.requireEventTold(t, refusedCopy, notDelivered, "(`key_taken`)", written(refusedCopy), sendAgain)
 }

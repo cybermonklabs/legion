@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,8 +29,35 @@ type RouteRoster struct {
 	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
 	holders    map[string]string
+	newest     []string
+	byID       []string
 	Err        error `json:"-" dispatch:"private"`
 	sent       time.Time
+}
+
+// SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
+// read until the next fetch shares the roster.
+func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+	ids, reversed := r.newest, !order.Descending
+	if order.Field == "session_id" {
+		ids, reversed = r.byID, order.Descending
+	}
+	ids = slices.Clone(ids)
+	if reversed {
+		slices.Reverse(ids)
+	}
+	return ids
+}
+
+// SessionsOf answers the sessions of those ids that the roster lists, in the order of ids.
+func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
+	sessions := make([]envoy.Session, 0, len(ids))
+	for _, id := range ids {
+		if index, held := r.entries[id]; held {
+			sessions = append(sessions, r.Sessions[index])
+		}
+	}
+	return sessions
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -239,11 +269,15 @@ func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
 	return RouteRosterOrUnknown(ctx, roster, err)
 }
 
+func warnRoutesUnknown(ctx context.Context, err error) {
+	if ctx.Err() == nil {
+		slog.Warn("dispatch: routes read unknown", apirefusal.LogFields(err)...)
+	}
+}
+
 func RouteRosterOrUnknown(ctx context.Context, roster RouteRoster, err error) RouteRoster {
 	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: routes read unknown", "error", err)
-		}
+		warnRoutesUnknown(ctx, err)
 		roster.Answered = false
 		roster.Reason = model.RouteReasonUnreachable
 	}
@@ -276,7 +310,6 @@ type queuedRouteRoster struct {
 	sent     time.Time
 	known    time.Time
 	asked    time.Time
-	uncached bool
 	err      error
 	readTime time.Duration
 }
@@ -285,8 +318,8 @@ func (s *Server) QueueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}
-	if s.Deps.ListenerRosterUncached {
-		return &queuedRouteRoster{uncached: true}
+	if s.Deps.TestHooks.skipsStoredRoster() {
+		return &queuedRouteRoster{}
 	}
 	built, known := s.Rosters.storedBasis()
 	read := &queuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
@@ -312,7 +345,7 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *Server, awaitStora
 	}
 	started := time.Now()
 	defer func() { wait += time.Since(started) }()
-	if read.uncached {
+	if s.Deps.TestHooks.skipsStoredRoster() {
 		return s.ListRouteRoster(ctx), nil
 	}
 	if awaitStorage || read.left > 0 {
@@ -576,7 +609,25 @@ func buildRouteRoster(listed []envoy.Session) RouteRoster {
 			lastSeen[session.SessionID] = session.LastSeen
 		}
 	}
+	roster.newest, roster.byID = orderedSessionIDs(listed)
 	return roster
+}
+
+func orderedSessionIDs(listed []envoy.Session) (newest, byID []string) {
+	ordered := make([]*envoy.Session, len(listed))
+	for index := range listed {
+		ordered[index] = &listed[index]
+	}
+	slices.SortFunc(ordered, func(left, right *envoy.Session) int {
+		return cmp.Or(cmp.Compare(right.LastSeen, left.LastSeen), strings.Compare(left.SessionID, right.SessionID))
+	})
+	newest = make([]string, len(ordered))
+	for index, session := range ordered {
+		newest[index] = session.SessionID
+	}
+	byID = slices.Clone(newest)
+	slices.Sort(byID)
+	return newest, byID
 }
 
 func (r RouteRoster) Reach(route *string) model.IssueRouteReach {

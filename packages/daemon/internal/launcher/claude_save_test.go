@@ -311,7 +311,12 @@ func TestClaudeKeeperSaveSocketConfirmsOnlyItsFixedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	go c.k.run()
-	defer func() { c.k.finish(time.Now().Add(saveTimeout)) }()
+	defer func() {
+		c.k.finish(time.Now().Add(saveTimeout))
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("after the end the file of the save socket gives %v, want it left to the launcher", err)
+		}
+	}()
 	capability := askKeeper(t, path, keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
 	if capability.Kind != keeperReady || capability.Owner == "" || capability.TranscriptFile != c.transcript {
 		t.Fatalf("capability = %+v", capability)
@@ -427,6 +432,15 @@ func recordRequest(k *claudeKeeper, body string) keeperRequest {
 	}}
 }
 
+func endOtherConnections(t *testing.T, admin *pgx.Conn) {
+	t.Helper()
+	var ended bool
+	if err := admin.QueryRow(context.Background(), "SELECT bool_and(pg_catalog.pg_terminate_backend(pid, 5000)) FROM pg_catalog.pg_stat_activity "+
+		"WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid()").Scan(&ended); err != nil || !ended {
+		t.Fatalf("end the other connections to the test's database: %t, %v", ended, err)
+	}
+}
+
 func TestClaudeKeeperReadsEveryRecordBackOnceItsConnectionWasReopened(t *testing.T) {
 	t.Parallel()
 	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_record_reopen")
@@ -450,11 +464,7 @@ func TestClaudeKeeperReadsEveryRecordBackOnceItsConnectionWasReopened(t *testing
 	if _, err := admin.Exec(ctx, "UPDATE public.omp_session_files_parts SET content = replace(content, '1', '9') WHERE path = $1", path); err != nil {
 		t.Fatal(err)
 	}
-	var ended bool
-	if err := admin.QueryRow(ctx, "SELECT bool_and(pg_catalog.pg_terminate_backend(pid, 5000)) FROM pg_catalog.pg_stat_activity "+
-		"WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_catalog.pg_backend_pid()").Scan(&ended); err != nil || !ended {
-		t.Fatalf("end the keeper's backend: %t, %v", ended, err)
-	}
+	endOtherConnections(t, admin)
 	held := c.k.conn
 	if reply := c.k.answer(ctx, request); reply.Kind != keeperUnavailable {
 		t.Errorf("records that the table no longer holds after its server ended the connection = %+v, want them refused", reply)

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 func (k *claudeKeeper) captureSources(files ompsessions.KeeperFiles, transcript ompsessions.KeeperRow) ompsessions.KeeperSourceEvidence {
@@ -55,6 +58,32 @@ func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error
 		return nil
 	}
 	return writeRestored(f.path, want, nil)
+}
+
+func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {
+	list, _, err := readList(f.path)
+	missing, begins := bytes.CutPrefix(f.seen, list)
+	if err != nil && !errors.Is(err, os.ErrNotExist) || !begins || len(missing) == 0 {
+		return nil
+	}
+	conversation, _, err := readHead(k.transcript.path, math.MaxInt64)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	want, _ := ompsessions.ReconcileKeeperSources(k.session, f.seen, k.sourcesPending, ompsessions.KeeperSourceEvidence{
+		KeeperRow: ompsessions.KeeperRow{Content: list}, Comparison: k.transcript.compare(transcriptRow, conversation)})
+	if !bytes.Equal(want, f.seen) {
+		return nil
+	}
+	if err := rolefile.MakeDirectories(filepath.Dir(f.path), 0o700); err != nil {
+		return err
+	}
+	file, err := rolefile.OpenFile(f.path, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(missing)
+	return errors.Join(err, file.Sync(), file.Close())
 }
 
 func (k *claudeKeeper) refreshSources(ctx context.Context, f *keptFile) error {

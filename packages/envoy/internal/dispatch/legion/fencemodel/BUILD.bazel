@@ -1,5 +1,6 @@
 load("//packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl", "go_inner_test", "go_model_test")
 
+# gazelle:build_tags testhooks
 # gazelle:map_kind go_test go_inner_test //packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl
 
 GO_FAULTS = {
@@ -44,7 +45,6 @@ go_model_test(
         ":all_files",
         "//:go_work",
         "//bazel/go:test2json",
-        "//packages/envoy/internal/dispatch/api:handler_errors.go",
         "//packages/envoy/internal/dispatch/api:legion_fence.go",
         "//packages/envoy/internal/dispatch/api:route_api_v2_projects_{key}_legion_fence+put.go",
         "//packages/envoy/internal/dispatch/api:route_callers.go",
@@ -67,7 +67,7 @@ go_model_test(
         "tags": ["testhooks"],
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     },
-    env_inherit = ["PATH"],
+    env_inherit = [],
     faults = GO_FAULTS,
     inner = "fencemodel_test",
     services = ["postgres"],
@@ -76,6 +76,7 @@ go_model_test(
         "no-sandbox",
     ],
     tools = [
+        "go_sdk",
         "jq",
         "model_tools",
     ],

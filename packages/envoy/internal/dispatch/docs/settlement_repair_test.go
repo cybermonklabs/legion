@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -13,13 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -102,8 +102,8 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		}
 		setSettleFailures(service, room, maxSettleFailures-1)
 		go func() { _ = service.srv.Server.CloseRoom(room, true) }()
-		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return service.srv.GetDoc(room) != held }) {
-			t.Error("the room was never closed")
+		if err := testwait.InHelper(t.Name(), "the room to close", func() bool { return service.srv.GetDoc(room) != held }); err != nil {
+			t.Error(err)
 		}
 	}
 	waitForLandedAppends(t, service, artifactID)
@@ -199,21 +199,6 @@ func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *te
 	}
 }
 
-func latestVersionAuthors(t *testing.T, service *Service, artifactID string) []model.Actor {
-	t.Helper()
-	var raw []byte
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select authors from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&raw); err != nil {
-		t.Fatalf("read the latest document version's authors: %v", err)
-	}
-	var authors []model.Actor
-	if err := json.Unmarshal(raw, &authors); err != nil {
-		t.Fatalf("decode the latest document version's authors: %v", err)
-	}
-	return authors
-}
-
 func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -246,19 +231,6 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	}
 }
 
-func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, want string) {
-	t.Helper()
-	var markdown string
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&markdown); err != nil {
-		t.Fatalf("read the latest document version: %v", err)
-	}
-	if markdown != want {
-		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
-	}
-}
-
 func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -288,17 +260,6 @@ func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	if versions := latestVersionNumber(t, service, artifactID); versions != versionsBefore {
 		t.Fatalf("latest version = %d, want %d: the settlement versioned the ask block the peer deleted", versions, versionsBefore)
 	}
-}
-
-func latestVersionNumber(t *testing.T, service *Service, artifactID string) int {
-	t.Helper()
-	var latest int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
-	`, artifactID).Scan(&latest); err != nil {
-		t.Fatalf("read the latest document version: %v", err)
-	}
-	return latest
 }
 
 // If this test fails because it is brittle, delete it.
@@ -422,7 +383,7 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	settled := settleUnderPause(t, service, pause, artifactID, generation)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_xact_lock(%") > 0
+		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, documentRoomTransactionLockWait) > 0
 	})
 	pause.let()
 	testcleanup.Add(t, func() {
@@ -489,7 +450,7 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				writeErr = crdt.ApplyUpdateV1(held, update, "peer")
 			}()
 			waitFor(t, 10*time.Second, "the second writer's commit to reach the room's persistence", func() bool {
-				return goroutinesIn("consumeSuppressedPersistence") > 0
+				return len(goroutinetest.Running("consumeSuppressedPersistence")) > 0
 			})
 			pause.let()
 			for _, step := range []struct {
@@ -512,35 +473,6 @@ func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.
 				t.Fatalf("%d close gates kept once nothing closes or repairs the room", gates)
 			}
 		})
-	}
-}
-
-func owedStamp(t *testing.T, service *Service, artifactID string) uint64 {
-	t.Helper()
-	seedServiceText(t, service, artifactID, "before")
-	settleCurrentGeneration(t, service, artifactID)
-	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the edit to reach persistence: %v", err)
-	}
-	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-		t.Fatalf("wait for the edit to become durable: %v", err)
-	}
-	state := service.room(artifactID)
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.roomGeneration
-}
-
-func requireNextSettlementStamps(t *testing.T, service *Service, artifactID, want string) {
-	t.Helper()
-	settleCurrentGeneration(t, service, artifactID)
-	requireNoSuppressedSlots(t, service, artifactID, "after the next settlement")
-	waitForPersistedProofText(t, service.store, artifactID, want)
-	if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != 0 {
-		t.Fatalf("the next settlement left %d unstamped blocks", repairs)
 	}
 }
 
@@ -603,7 +535,7 @@ func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan st
 			t.Fatal("the room's close returned without waiting for the repair's commit")
 		default:
 		}
-		waiting := closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_xact_lock(%") > 0
+		waiting := closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, documentRoomTransactionLockWait) > 0
 		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
 	})
 }
@@ -672,52 +604,9 @@ func (pause *repairCommitPause) let() {
 	pause.release.Do(func() { close(pause.proceed) })
 }
 
-func answerBlockAsk(t *testing.T, service *Service, artifactID string) model.AskAnswer {
-	t.Helper()
-	answer := model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-	change := asks.Answered(answer)
-	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, answer.At
-	settleTheDocumentsAsk(t, service, artifactID, change)
-	return answer
-}
-
-func reopenBlockAsk(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	change := asks.Reopened()
-	change.Who, change.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	settleTheDocumentsAsk(t, service, artifactID, change)
-}
-
-func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, change asks.Change) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the answer state's write: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `select id::text from asks where block_artifact_id = $1`, artifactID)
-	if err != nil {
-		t.Fatalf("read the document's asks: %v", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(ids) != 1 {
-		t.Fatalf("the document holds asks %v (%v), want its one", ids, err)
-	}
-	if _, err := asks.SettleAtOnce(ctx, tx, ids[0], change); err != nil {
-		t.Fatalf("write the answer state of ask %s: %v", ids[0], err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the answer state's write: %v", err)
-	}
-}
-
 func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *testing.T) {
 	t.Parallel()
 	const question, later = "Which region goes first?", "Which region goes last?"
-	asking := func(question string) string {
-		return ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
-	}
 	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
 	const thisSettlement, overtakenSettlement, malformedQuestion = "", "overtaken", "malformed"
 	for _, test := range []struct {
@@ -752,8 +641,7 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 			seedServiceText(t, service, artifactID, "Kept.\n")
 			settleNow(service, artifactID)
 			editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree = appendUnidentifiedBlocks(t, asking(question))(appendBlocks(t, limitedAsk)(tree))
-				emptyMalformedOption(tree)
+				tree = askBesideMalformedOne(t, question)(tree)
 				asked := tree.Children[len(tree.Children)-1]
 				if test.state != "" {
 					pmdoc.AskOf(asked).SetState(test.state)
@@ -792,9 +680,7 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 				if missing := pmdoc.BlockIDRepairCount(tree); missing != 0 {
 					t.Fatalf("%d blocks have no id before the settlement, want none", missing)
 				}
-				recorded := recordedAskAuthors(t, database, artifactID)
-				delete(recorded, "malformed")
-				if len(recorded) != 0 {
+				if recorded := authorsBesideMalformedAsk(t, database, artifactID); len(recorded) != 0 {
 					t.Fatalf("before the settlement the question has the recorded author %+v, want none", recorded)
 				}
 			}
@@ -802,7 +688,7 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 			nextOfAlice := func() func(*pmdoc.Node) *pmdoc.Node {
 				edits++
 				if edits == 1 {
-					return appendUnidentifiedBlocks(t, asking(later))
+					return appendUnidentifiedBlocks(t, askingFor(later))
 				}
 				return appendBlocks(t, fmt.Sprintf("Alice's line %d.\n", edits))
 			}
@@ -869,10 +755,8 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 					t.Errorf("%q is by %+v, want %s, who typed it", asked, author, want.ID)
 				}
 			}
-			for block, author := range recordedAskAuthors(t, service.store, artifactID) {
-				if block != "malformed" {
-					t.Errorf("the settled question %s still has the recorded author %+v", block, author)
-				}
+			if recorded := authorsBesideMalformedAsk(t, service.store, artifactID); len(recorded) != 0 {
+				t.Errorf("the settled questions still have the recorded authors %+v", recorded)
 			}
 		})
 	}
@@ -902,86 +786,23 @@ func TestASettlementWhoseContextEndsAfterItsCountLeavesTheRoomOpen(t *testing.T)
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
 
-func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {
+func askingFor(question string) string {
+	return ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+}
+
+func askBesideMalformedOne(t *testing.T, question string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
-	parsed, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse appended blocks: %v", err)
-	}
-	removeBlockIDs(parsed)
+	malformed, asked := appendBlocks(t, limitedAsk), appendUnidentifiedBlocks(t, askingFor(question))
 	return func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = append(tree.Children, parsed.Children...)
+		tree = asked(malformed(tree))
+		emptyMalformedOption(tree)
 		return tree
 	}
 }
 
-func requireNoSuppressedSlots(t *testing.T, service *Service, room, when string) {
+func authorsBesideMalformedAsk(t *testing.T, database *store.Store, artifactID string) map[string]model.Actor {
 	t.Helper()
-	testcleanup.Add(t, func() {
-		if t.Failed() {
-			service.purgeSuppressedPersistence(room)
-		}
-	})
-	testwait.Until(t, when+": the room's suppression slots to drain", func() (int, bool) {
-		service.suppressMu.Lock()
-		defer service.suppressMu.Unlock()
-		queued := len(service.suppressed[room])
-		return queued, queued == 0
-	})
-}
-
-func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) *crdt.Doc {
-	t.Helper()
-	room := service.srv.GetDoc(artifactID)
-	if room == nil {
-		t.Fatal("document room is not resident")
-	}
-	peer, update := peerEdit(t, room, edit)
-	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
-		t.Fatalf("apply the peer's edit to the room: %v", err)
-	}
-	return peer
-}
-
-func peerEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte) {
-	t.Helper()
-	peer, update, err := peerEditUpdate(room, edit)
-	if peer == nil {
-		t.Fatal(err)
-	}
-	if err != nil {
-		t.Error(err)
-	}
-	return peer, update
-}
-
-func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte, error) {
-	peer := crdt.New()
-	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
-		return nil, nil, fmt.Errorf("sync peer from the room: %w", err)
-	}
-	synced := peer.StateVector()
-	tree, err := treeOf(peer)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read peer document: %w", err)
-	}
-	fragment := peer.GetXmlFragment(fragmentName)
-	peer.Transact(func(txn *crdt.Transaction) {
-		err = pmdoc.Update(txn, fragment, edit(tree))
-	})
-	update := crdt.EncodeStateAsUpdateV1(peer, synced)
-	if err != nil {
-		return peer, update, fmt.Errorf("edit peer document: %w", err)
-	}
-	return peer, update, nil
-}
-
-const limitedAsk = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
-
-func emptyMalformedOption(tree *pmdoc.Node) {
-	for _, block := range tree.Children {
-		if block.ID() == "malformed" {
-			block.Children[1].Children[0].Children[0].Children = nil
-		}
-	}
+	recorded := recordedAskAuthors(t, database, artifactID)
+	delete(recorded, "malformed")
+	return recorded
 }

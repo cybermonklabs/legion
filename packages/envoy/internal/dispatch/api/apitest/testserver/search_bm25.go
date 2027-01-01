@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -56,6 +58,33 @@ func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 func PresentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, vector []float32, identity string) []any {
 	t.Helper()
 	return PresentSearchArguments(t, ctx, database, parameters, core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
+}
+
+func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters core.SearchParameters, statement string, vector []float32, identity string) []any {
+	t.Helper()
+	arguments := PresentSearchArguments(t, ctx, database, parameters, core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
+	tx, err := database.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("begin the meaning queue's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, strings.Join(core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI), "; ")); err != nil {
+		t.Fatalf("set the meaning scan's settings: %v", err)
+	}
+	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
+	if err != nil {
+		t.Fatalf("read whether the meaning vector fill is done: %v", err)
+	}
+	arms := core.MeaningQueueArmsForTest(parameters, (*api.ServerDepsForTest(served)).MeaningVectorArms && filled)
+	if len(arms) == 0 {
+		return arguments
+	}
+	queue := core.ServerNewMeaningQueueForTest(served.Server, parameters, arms, core.MeaningVectorReadProjectsForTest(parameters),
+		core.SearchParametersBoundClockForTest(parameters).Now().Add(core.SearchStatementBoundForAPI), identity, nil)
+	if err := core.MeaningQueueJoinForTest(queue, ctx, tx, vector); err != nil {
+		t.Fatalf("run the meaning queue of %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
+	}
+	return core.SearchMeaningUnreadBoundForTest(statement, core.MeaningPageBindingsForTest(arguments, queue))
 }
 
 func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, got, want apitest.StatementAnswer, added []string, reachableComparable bool) {
@@ -157,11 +186,12 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters core.SearchPar
 	if err != nil {
 		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+	deadline := time.Now().Add(time.Minute)
+	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched)
+	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,8 +244,8 @@ func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters core.SearchParam
 
 func StartSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
-		api.RunSearchItemsWorker(ctx, database, wake)
+		search.RunSearchItemsWorker(ctx, database, wake)
 	})
 }

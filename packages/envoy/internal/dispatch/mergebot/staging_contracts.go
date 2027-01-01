@@ -30,6 +30,7 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
+	TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
 	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group
@@ -46,7 +47,7 @@ type StagingStore interface {
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
-	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason, mode string) (bool, error)
+	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string) (bool, error)
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string) (bool, error)
 	NextHalf(ctx context.Context, repo string, inspect StagingPullReader) (split Staging, members []int, ok bool, err error)
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)

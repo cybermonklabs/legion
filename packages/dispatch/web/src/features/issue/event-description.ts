@@ -5,6 +5,8 @@ import type {
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
+  NodeChangedEventPayload,
+  NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
@@ -86,6 +88,80 @@ const CHECK_CI_CASE_WORDS: Readonly<
   ambiguous:
     "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
 };
+
+const NODE_ACT_VERBS: Readonly<Record<NodeChangedEventPayload["nodes"][number]["act"], string>> = {
+  proposed: "proposed",
+  accepted: "accepted",
+  edited: "edited",
+  rejected: "rejected",
+  withdrawn: "withdrew",
+  restored: "restored",
+  moved: "moved",
+};
+
+const NODE_FIRST_WORDS = 8;
+
+type ChangedNodeLine = {
+  readonly act: string;
+  readonly address: string;
+  readonly kind?: string;
+  readonly text?: string;
+};
+
+const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
+  ask: "question",
+  comment: "post",
+};
+
+function nodeKind(node: ChangedNodeLine): string {
+  const kind =
+    node.kind ??
+    /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1] ??
+    /^dispatch:\/\/[^/]+\/(ask|comment)\/[^/]+$/u.exec(node.address)?.[1];
+  return kind === undefined ? "node" : (NODE_KIND_WORDS[kind] ?? kind);
+}
+
+function nodeVerb(act: string): string {
+  return (NODE_ACT_VERBS as Readonly<Record<string, string | undefined>>)[act] ?? "changed";
+}
+
+function firstWords(text: string): string {
+  const words = text.trim().split(/\s+/u);
+  return words.length > NODE_FIRST_WORDS
+    ? `${words.slice(0, NODE_FIRST_WORDS).join(" ")}…`
+    : words.join(" ");
+}
+
+function countedKinds(kinds: readonly string[]): string {
+  const counted = [...new Set(kinds)].map((kind) => {
+    const count = kinds.filter((each) => each === kind).length;
+    return count === 1 ? `a ${kind}` : `${count} ${kind}s`;
+  });
+  return counted.length === 1
+    ? counted.join("")
+    : `${counted.slice(0, -1).join(", ")} and ${counted.at(-1)}`;
+}
+
+export function nodeChangeSentence(
+  payload: NodeChangedEventPayload | NodeChangedPageEventPayload
+): string {
+  const nodes: readonly ChangedNodeLine[] = payload.nodes;
+  const [only] = nodes;
+  if (only === undefined) return "changed no requirement or check";
+  if (nodes.length === 1) {
+    const words =
+      only.text === undefined || only.text.trim() === "" ? "" : `: "${firstWords(only.text)}"`;
+    return `${nodeVerb(only.act)} a ${nodeKind(only)}${words}`;
+  }
+  const verbs = [...new Set(nodes.map((node) => nodeVerb(node.act)))];
+  const parts = verbs.map(
+    (verb) =>
+      `${verb} ${countedKinds(nodes.filter((node) => nodeVerb(node.act) === verb).map(nodeKind))}`
+  );
+  return parts.length === 1
+    ? parts.join("")
+    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
   const head =
@@ -244,7 +320,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "message",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );
@@ -305,7 +387,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
-        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"
@@ -365,18 +447,28 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
       const { issue, role } = event.payload;
+      if (event.payload.verdict === undefined) {
+        return `A result was recorded for check ${event.payload.check_block_id}`;
+      }
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
-      if (role !== "") {
+      if (role) {
         return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
       }
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
     case "result.retracted":
+      if (event.payload.reason === undefined) {
+        return `A result of check ${event.payload.check_block_id} was retracted`;
+      }
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
-      return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
+      return `The result for check ${event.payload.check_block_id}${event.payload.commit_sha === undefined ? "" : ` at ${event.payload.commit_sha}`} was replaced.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+    case "node.changed": {
+      const sentence = nodeChangeSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
     }
     case "issue.pull_request_attribution_changed": {

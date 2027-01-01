@@ -105,8 +105,8 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 
 // This build creates the decision and reading blocks, every attribute of decision and an ask's
 // shaped, each read from version 12 and created from version 15, the release of the typed-node
-// pass that writes their nodes. It also creates the five elements that version 19
-// writes after the releases before it read them and staged them: the plan_role block, read from
+// pass that writes their nodes. It also creates the five elements that version 19 first writes,
+// after the releases before it read them and staged them: the plan_role block, read from
 // version 13, check's ci_repo, read from version 14, plan_task's size, read from version 16,
 // plan_task's issue, read from version 17, and check's branches, read from version 18, each
 // created from version 19. This build reads a document that holds any of them and edits beside
@@ -406,7 +406,7 @@ const planTaskSizeCreatableSince = 19
 // and TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold its writes).
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	t.Parallel()
-	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
+	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]\""
 	corpus := minutesTestCorpus(t)
 	for name, values := range map[string][]string{
 		"size":   corpus.Invalid,
@@ -479,7 +479,7 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 				t.Errorf("size = %v (%T), want numeric minutes %v", attrs["size"], attrs["size"], minutes)
 			}
 			for name, want := range map[string][]string{
-				"skills": {"developing-ci"}, "docs": {"README.md", "docs/testing.md"},
+				"skills": {"developing-ci"}, "docs": {"README.md", "CONTRIBUTING.md"},
 			} {
 				got, ok := attrs[name].([]string)
 				if !ok || !slices.Equal(got, want) {
@@ -606,11 +606,11 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 		return map[string]func() (*Node, error){
 			"a write into no document": func() (*Node, error) { return ParseForWrite(task(sized(written)), nil) },
 			"the whole document over one whose task holds no size": func() (*Node, error) {
-				tree, _, err := ParseWritten(task(sized(written)), unsized)
+				tree, _, _, err := ParseWritten(task(sized(written)), unsized)
 				return tree, err
 			},
 			"the whole document over one whose task holds 45": func() (*Node, error) {
-				tree, _, err := ParseWritten(task(sized(written)), held45)
+				tree, _, _, err := ParseWritten(task(sized(written)), held45)
 				return tree, err
 			},
 			"a fragment put into a document whose task holds 45": func() (*Node, error) {

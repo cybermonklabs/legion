@@ -129,12 +129,10 @@ func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	t.Cleanup(func() { releaseTestQueue(t, hold) })
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	deps := Deps{Store: writing, Embedder: &fakeEmbedder{}, Holder: holder}
 
 	table, err := database.Pool.Begin(ctx)
@@ -215,12 +213,10 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -277,12 +273,21 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	requireQueuedAndStored(nil, []string{held, other})
 }
 
-// A queue write whose rows hold a window of a document whose owner lock another transaction holds, as
-// a block-index pass holds it while it writes the document's windows and touches their upkeep slot,
-// leaves that window queued and commits the other rows at once: it tries a window's owner as it tries
-// an issue's, so it never holds one owner while it waits on another owner's slot.
-func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
+// A queue write whose rows hold a window that another transaction holds, by its document's owner
+// lock alone or by its upkeep slot alone, leaves that window queued and commits the other rows at
+// once. So it never holds one item while it waits for another.
+func TestAQueueWriteLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
+			t.Parallel()
+			queueWriteBesideAHeldWindow(t, held == "owner")
+		})
+	}
+}
+
+func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
+	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	activateTestQueue(t, database)
@@ -315,20 +320,19 @@ func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 		t.Fatalf("begin the pass's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = pass.Rollback(context.Background()) })
-	if err := store.LockOwners(ctx, pass, store.IssueOwner("WOWN-1")); err != nil {
-		t.Fatalf("hold WOWN-1's owner lock: %v", err)
-	}
-	if err := upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", window)); err != nil {
-		t.Fatalf("hold the window's upkeep slot: %v", err)
+	if owner {
+		if err := store.LockOwners(ctx, pass, store.IssueOwner("WOWN-1")); err != nil {
+			t.Fatalf("hold WOWN-1's owner lock: %v", err)
+		}
+	} else {
+		storetest.HoldUpkeepSlot(t, pass, "document_block", document)
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -399,12 +403,10 @@ func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -444,19 +446,29 @@ func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 	}
 }
 
-// The recount's repair of window ages tries each window's owner before it takes the windows' upkeep
-// slots, so it never holds one window's slot while it waits for another's behind a block-index pass
-// that holds that window's document. It repairs the windows whose owner it took and leaves the held
-// one to a later recount.
-func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
+// The recount's repair of window ages waits for no window's owner lock and for no upkeep slot, so it
+// never holds one window while it waits for another behind a write. It repairs the windows it took
+// and leaves a held one to a later recount.
+func TestTheRecountLeavesAHeldWindow(t *testing.T) {
 	t.Parallel()
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
+			t.Parallel()
+			recountBesideAHeldWindow(t, held == "owner")
+		})
+	}
+}
+
+func recountBesideAHeldWindow(t *testing.T, owner bool) {
+	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
 	activateTestQueue(t, database)
 	seedIssue(t, database, "RWIN", "RWIN-1", "An issue whose document the recount repairs")
 	seedIssue(t, database, "RWIN", "RWIN-2", "An issue whose document a pass windows")
 	free := seedSpec(t, database.Pool, "RWIN", "RWIN-1", "## Summary\n\nThe repaired document.\n") + "#b1"
-	held := seedSpec(t, database.Pool, "RWIN", "RWIN-2", "## Summary\n\nThe windowed document.\n") + "#b1"
+	heldDocument := seedSpec(t, database.Pool, "RWIN", "RWIN-2", "## Summary\n\nThe windowed document.\n")
+	held := heldDocument + "#b1"
 	for _, window := range []string{free, held} {
 		mustExec(t, database.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
 		embedRowAs(t, database.Pool, "document_block", window, configuredIdentity)
@@ -464,6 +476,12 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 			select kind, id, text_snapshot, content_hash, covers, project_key from embeddings where kind = 'document_block' and id = $1
 			on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash`, window)
 	}
+	mustExec(t, database.Pool, `update embeddings set text_snapshot = 'The text between',
+		content_hash = `+contentHash("'The text between'")+`, covers = array['old-block']
+		where kind = 'document_block' and id = $1`, free)
+	mustExec(t, database.Pool, `update embedding_queue set covers = array['new-block']
+		where kind = 'document_block' and id = $1`, free)
+	before := vectorVersions(t, database)
 	var activated time.Time
 	if err := database.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
 		t.Fatalf("read the activation time: %v", err)
@@ -474,26 +492,25 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 		t.Fatalf("begin the pass's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = pass.Rollback(context.Background()) })
-	if err := store.LockOwners(ctx, pass, store.IssueOwner("RWIN-2")); err != nil {
-		t.Fatalf("hold RWIN-2's owner lock: %v", err)
-	}
-	if err := upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", held)); err != nil {
-		t.Fatalf("hold the held window's upkeep slot: %v", err)
+	if owner {
+		if err := store.LockOwners(ctx, pass, store.IssueOwner("RWIN-2")); err != nil {
+			t.Fatalf("hold RWIN-2's owner lock: %v", err)
+		}
+	} else {
+		storetest.HoldUpkeepSlot(t, pass, "document_block", heldDocument)
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the repair's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the repair's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	repair := func(db *store.Store) <-chan error {
 		done := make(chan error, 1)
 		go func() {
 			tx, err := db.Pool.Begin(ctx)
 			if err == nil {
-				err = repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: free}, {Kind: "document_block", ID: held}}, activated)
+				err = settleQueuedWindows(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: free}, {Kind: "document_block", ID: held}}, activated)
 				if err == nil {
 					err = tx.Commit(ctx)
 				} else {
@@ -521,6 +538,16 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	}
 	if queued(free) || !queued(held) {
 		t.Fatalf("after the repair the repaired window is queued %t and the held one %t, want the first settled and the second left", queued(free), queued(held))
+	}
+	var restored bool
+	if err := database.Pool.QueryRow(ctx, `select text_snapshot = $2 and content_hash = `+contentHash("$2::text")+`
+		and covers = array['new-block'] from embeddings where kind = 'document_block' and id = $1`,
+		free, "The text of "+free).Scan(&restored); err != nil || !restored {
+		t.Fatalf("the recount did not restore the settled window's text, hash and new blocks: %v", err)
+	}
+	after := vectorVersions(t, database)
+	if before["document_block/"+free] == after["document_block/"+free] || before["document_block/"+held] != after["document_block/"+held] {
+		t.Fatal("the recount did not limit its vector-row write to the changed settled window")
 	}
 
 	if err := pass.Rollback(ctx); err != nil {

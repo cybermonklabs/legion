@@ -36,6 +36,7 @@ func controllerRuleRefusal(scope, needer string) string {
 }
 
 func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (controllerAdmission, bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	resolve, addressed := s.resolverOf(route.ProjectOf)
 	if !addressed || !provesControllerSession(caller) {
 		return controllerAdmission{}, false, nil
@@ -44,11 +45,7 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, rou
 	if err != nil || project == "" {
 		return controllerAdmission{}, false, err
 	}
-	listed := ""
-	if caller.Project != nil {
-		listed = *caller.Project
-	}
-	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: listed}, project)
+	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: core.TieOf(caller)}, project)
 	if err != nil || role == "" {
 		return controllerAdmission{}, false, err
 	}
@@ -96,9 +93,7 @@ func (s *server) withControllerAdmission(r *http.Request, admission *controllerA
 		return r
 	}
 	ctx := store.WithBeforeRequestWriteCommit(r.Context(), recheckAdmittedController(*admission))
-	if s.AfterControllerAdmitted != nil {
-		s.AfterControllerAdmitted(ctx)
-	}
+	s.Hooks.RunAfterControllerAdmitted(ctx)
 	return r.WithContext(ctx)
 }
 
@@ -147,4 +142,9 @@ func controllerRuleFaults(routes []core.ApiRoute) []string {
 		}
 	}
 	return faults
+}
+
+func namesControllerRule(p core.Policy) bool {
+	return callerRuleAlternative(p.Caller) == core.ControllerRuleForAPI ||
+		slices.ContainsFunc(p.Authorities, func(rule core.AuthorityRuleForAPI) bool { return rule.Alternative == core.ControllerRuleForAPI })
 }

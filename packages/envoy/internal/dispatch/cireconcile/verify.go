@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -381,9 +380,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 			if queue.busy == 0 {
 				break
 			}
-			if hooks := r.hooks; hooks != nil && hooks.answersWait != nil {
-				hooks.answersWait(queue.busy)
-			}
+			r.hooks.runBeforeAnswerWait(queue.busy)
 			queue.end(<-ended)
 			continue
 		}
@@ -412,9 +409,7 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 		}
 		end := heads.begin(taken.head)
 		queue.start(taken.limited)
-		if hooks := r.hooks; hooks != nil && hooks.takenUp != nil {
-			hooks.takenUp(taken.head, taken.read)
-		}
+		r.hooks.runAfterTakenUp(taken.head, taken.read)
 		var limitedBy time.Time
 		if taken.limited {
 			limitedBy = startBy
@@ -711,7 +706,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			if ctx.Err() != nil {
 				return requestedRead{stopped: true}
 			}
-			return requestedRead{what: "the pull request's head was not read under its lock", err: err}
+			return requestedRead{what: "the pull request's head was not read under its lock, or the lock ended before the write did", err: err}
 		}
 		if !wrote {
 			return requestedRead{changed: true, standing: standing}

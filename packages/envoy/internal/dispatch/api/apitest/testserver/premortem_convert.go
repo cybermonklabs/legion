@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -32,9 +32,9 @@ func NewPremortemRig(t *testing.T) PremortemRig {
 
 func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	t.Helper()
-	rig := PremortemRig{ReasoningRig: newReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
+	rig := PremortemRig{ReasoningRig: NewReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
 	project := strings.Split(rig.Issue, "-")[0]
-	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "The issue whose check a risk names",
 		"spec": ":::requirement{#r9}\nEvery node kind has a predicate.\n:::\n",
 	}, "alice")
@@ -65,10 +65,10 @@ func (r PremortemRig) OtherProjectCheck() (address, node string) {
 	return refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k7"), verification.Artifact.RefKey + "#k7"
 }
 
-func (r PremortemRig) PremortemMap() []api.PremortemEntry {
-	entries := make([]api.PremortemEntry, 0, 11)
+func (r PremortemRig) PremortemMap() []documents.PremortemEntry {
+	entries := make([]documents.PremortemEntry, 0, 11)
 	for risk := range 11 {
-		entry := api.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this tree covers risk %d.", risk)}
+		entry := documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this tree covers risk %d.", risk)}
 		switch risk {
 		case 0:
 			entry.Checks, entry.Reason = []string{r.Check, r.SecondCheck}, "Both checks fail a slice that ships nothing visible."
@@ -80,7 +80,7 @@ func (r PremortemRig) PremortemMap() []api.PremortemEntry {
 	return entries
 }
 
-func (r PremortemRig) Convert(entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
+func (r PremortemRig) Convert(entries []documents.PremortemEntry, dryRun bool) (documents.PremortemReport, error) {
 	r.t.Helper()
 	ctx := context.Background()
 	tx, err := r.Database.Pool.Begin(ctx)
@@ -88,9 +88,9 @@ func (r PremortemRig) Convert(entries []api.PremortemEntry, dryRun bool) (api.Pr
 		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
+	report, events, err := documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
 	if err != nil {
-		return api.PremortemReport{}, err
+		return documents.PremortemReport{}, err
 	}
 	retired := report.Lens.Address != nil && !report.AlreadyConverted
 	if (!retired && len(events) != 0) || (retired && (len(events) != 1 || events[0].Type != model.DocumentRetiredEventType)) {

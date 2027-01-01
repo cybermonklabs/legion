@@ -13,13 +13,17 @@ ISOLATED = {
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 4
+_DOWN_FILE_PARTS = 6
 
 # keep
-RANKERS = {
+_BY_SERVICE = {
     "postgres": (
         "store_bm25_ranker_test",
         ["TestACreationOfPgTextsearchWaitsForAnotherSessions"],
+    ),
+    "postgres_autovacuum": (
+        "store_autovacuum_test",
+        ["TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum"],
     ),
     "postgres17": (
         "store_builtin_ranker_test",
@@ -35,7 +39,31 @@ RANKERS = {
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
-_TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
+_TABLE_CLASSES = [
+    "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
+    "TestARestampTakesRowsInTheOrderOfTheServersStatements",
+    "TestEveryTableIsClassedForRowSecurity",
+    "TestEveryTableStatesItsClass",
+    "TestEveryTableStatesWhereItsProtectionComesFrom",
+    "TestEveryTriggerThatSeesAKeyAloneIsJudged",
+    "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+]
+
+# keep
+_GENERATED_SQL = [
+    "TestContentRowSecurityMigrationMatchesRegistry",
+    "TestEveryFixedKeyTableHasNoMutableProtectionSource",
+    "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
+    "TestFunctionsThatHoldOneTextHaveItsClass",
+    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+    "TestTheDatabaseHoldsWhatTheGeneratorRenders",
+    "TestTheFunctionListIsTheMigratedDatabases",
+    "TestTheMigrationsFunctionListIsTheMigrations",
+]
+
+# keep
+_CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
 
 go_library(
     name = "store",
@@ -50,13 +78,17 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/versions",
@@ -74,6 +106,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn/ctxwatch",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -83,9 +118,9 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + [
             test
-            for _, tests in RANKERS.values()
+            for _, tests in _BY_SERVICE.values()
             for test in tests
         ]),
     ],  # keep
@@ -95,6 +130,7 @@ go_test(
         ":files_migrations_any",  # keep
         ":table_classes.txt",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
     ],
@@ -117,6 +153,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/eventidtest",
@@ -127,9 +164,12 @@ go_test(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/internal/functionlist",
@@ -137,11 +177,14 @@ go_test(
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
@@ -155,6 +198,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -170,6 +214,7 @@ go_test(
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -236,11 +281,11 @@ go_test_part(
         ],
         deadline = 60,
         services = [service],
-        shared = service == "postgres",
+        shared = service != "postgres17",
         shared_inner = service == "postgres17",
         tags = ["cpu:3"],
     )
-    for service, (name, tests) in RANKERS.items()
+    for service, (name, tests) in _BY_SERVICE.items()
 ]
 
 # keep
@@ -266,6 +311,37 @@ go_test_part(
 ]
 
 # keep
+go_test_part(
+    name = "store_calibration_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_CALIBRATION),
+    ],
+    deadline = 60,
+    tags = ["no-test-services"],
+)
+
+# keep
+go_test_part(
+    name = "store_generated_sql_test",
+    size = "small",
+    timeout = "short",
+    # keep: runs the plain binary of store_builtin_ranker_test, which comes first and keeps shared_inner
+    of = "store_builtin_ranker_test",
+    args = [
+        "-test.run",
+        anchored(_GENERATED_SQL),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
 filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
@@ -274,7 +350,6 @@ filegroup(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",

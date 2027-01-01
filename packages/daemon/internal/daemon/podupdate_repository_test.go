@@ -79,7 +79,7 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 	asked := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		asked[ask.Role]++
-		text := supervise.UpdateTask(podUpdateRound, podUpdateRepositoryReason, podUpdateStart.Add(podUpdateGrace))
+		text := supervise.UpdateTask(podUpdateRound, podUpdateRepositoryReason, podUpdateStart.Add(podUpdateGrace), false)
 		if ask.Round != podUpdateRound || ask.Text != text {
 			t.Errorf("the ask to the %s = %+v, want round %s with the text:\n%s", ask.Role, ask, podUpdateRound, text)
 		}
@@ -641,6 +641,8 @@ func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T)
 
 	rig.corrects(third, thirdBranch)
 	next := restartedOverIt(rig)
+	// The restarted rig's supervision logs nowhere, and the replacement's outcome is its log line.
+	next.s.log = next.log
 	for _, role := range landedRoles {
 		next.awaitSwept(role, "its round to end as the replacement it was", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}

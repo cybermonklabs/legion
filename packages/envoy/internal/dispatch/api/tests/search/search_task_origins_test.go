@@ -22,10 +22,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -188,7 +190,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					t.Fatal(err)
 				}
 				apitest.AppendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
-					reworded, model.NewAskEditPrevious(ask), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
+					reworded, asks.Ask(ask).Previous(), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 			}
 			var authored string
 			if err := database.Pool.QueryRow(t.Context(), `select f.found_text,
@@ -225,7 +227,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: unsupported search kind %q", fixture.Name, fixture.Kind)
 		}
 		target := "/api/v1/search/results?" + url.Values{
-			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(api.SearchMaxLimitForTest)},
+			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(search.SearchMaxLimitForTest)},
 		}.Encode()
 		if record.AsOf != "" {
 			target += "&as_of=" + url.QueryEscape(record.AsOf)

@@ -1,0 +1,15 @@
+# nats-lists-copied-entry-takes-the-logs-time: an entry that stands in the copy already gets another time when it is adopted once more.
+# package: ./internal/catchup/lists/
+# must fail: TestANewLogKeepsAListThatStillStands
+--- a/packages/envoy/internal/catchup/lists/read.go
++++ b/packages/envoy/internal/catchup/lists/read.go
+@@ -132,9 +132,6 @@
+ }
+ 
+ func (r *reading) loggedAt(entry *mailrules.ListEntry, inLog time.Time) int64 {
+-	if copied, stands := r.logged[numbered{entry.WriteID, entry.Number}]; stands {
+-		return copied
+-	}
+ 	return inLog.UnixMilli()
+ }
+ 

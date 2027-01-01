@@ -14,11 +14,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -32,7 +36,7 @@ import (
 func TestIssueDetailCarriesOpenAsks(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -70,7 +74,7 @@ func TestIssueDetailCarriesOpenAsks(t *testing.T) {
 func TestIssueDetailPreservesHistoricalNullCreator(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -181,7 +185,7 @@ func TestIssueDetailOpenAsksCarryLastReply(t *testing.T) {
 func TestCreateExternalIssueIsIdempotentDuringConcurrentCreation(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -231,7 +235,7 @@ func TestCreateExternalIssueIsIdempotentDuringConcurrentCreation(t *testing.T) {
 func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -290,7 +294,7 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	for _, project := range []string{"TEST", "OTHER"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project + " project",
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -351,7 +355,7 @@ func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	for _, project := range []string{"TEST", "OTHER"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project + " project",
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -431,13 +435,13 @@ func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 		{"project=TEST&open=true&" + since, []string{}},
 	} {
 		want := slices.Sorted(slices.Values(filter.want))
-		if got := slices.Sorted(slices.Values(listedKeys(t, handler, filter.query))); !slices.Equal(got, want) {
+		if got := slices.Sorted(slices.Values(issuestest.ListedKeys(t, handler, filter.query))); !slices.Equal(got, want) {
 			t.Errorf("?%s lists %v, want %v", filter.query, got, want)
 		}
-		if page, ok := readPage(t, handler, filter.query+"&limit=1"); ok &&
+		if page, ok := issuestest.ReadPage(t, handler, filter.query+"&limit=1"); ok &&
 			(page.Total != len(want) || len(page.Issues) != min(1, len(want)) ||
 				(len(page.Issues) == 1 && !slices.Contains(want, page.Issues[0].Key))) {
-			t.Errorf("?%s&limit=1 pages %v total %d, want one of %v total %d", filter.query, summaryKeys(page.Issues), page.Total, want, len(want))
+			t.Errorf("?%s&limit=1 pages %v total %d, want one of %v total %d", filter.query, issuestest.SummaryKeys(page.Issues), page.Total, want, len(want))
 		}
 	}
 
@@ -485,12 +489,12 @@ func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 		{"updated_since=" + after, []string{}},
 	} {
 		query := "project=TEST&" + strings.ReplaceAll(filter.query, ":", "%3A")
-		if got := listedKeys(t, handler, query); !slices.Equal(got, filter.want) {
+		if got := issuestest.ListedKeys(t, handler, query); !slices.Equal(got, filter.want) {
 			t.Errorf("?%s lists %v, want %v", query, got, filter.want)
 		}
-		if page, ok := readPage(t, handler, query+"&limit=1"); ok &&
-			(!slices.Equal(summaryKeys(page.Issues), filter.want) || page.Total != len(filter.want)) {
-			t.Errorf("?%s&limit=1 pages %v total %d, want %v", query, summaryKeys(page.Issues), page.Total, filter.want)
+		if page, ok := issuestest.ReadPage(t, handler, query+"&limit=1"); ok &&
+			(!slices.Equal(issuestest.SummaryKeys(page.Issues), filter.want) || page.Total != len(filter.want)) {
+			t.Errorf("?%s&limit=1 pages %v total %d, want %v", query, issuestest.SummaryKeys(page.Issues), page.Total, filter.want)
 		}
 	}
 }
@@ -498,7 +502,7 @@ func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -568,7 +572,7 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -606,7 +610,7 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -680,7 +684,7 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -758,7 +762,7 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -822,7 +826,7 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -932,12 +936,12 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	}
 
 	umlaut := create("Umlaut", []string{"\u00c4"})
-	if listed := listedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
+	if listed := issuestest.ListedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
 		t.Fatalf("issues matching \u00e4 = %v, want only %s", listed, umlaut.Key)
 	}
 	lookAlike := create("Look-alike", []string{"LEG\u0130ON"})
 	labelled := create("Labelled", []string{"legion"})
-	if listed := listedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
+	if listed := issuestest.ListedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
 		t.Fatalf("issues matching legion = %v, want %s listed and %s not listed", listed, labelled.Key, lookAlike.Key)
 	}
 
@@ -975,7 +979,7 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 		{[]string{"frontend", "docs"}, second.Key},
 	} {
 		filter := url.Values{"label": tc.labels}.Encode()
-		if got := listedKeys(t, handler, "project=CORE&"+filter); !slices.Equal(got, []string{tc.want}) {
+		if got := issuestest.ListedKeys(t, handler, "project=CORE&"+filter); !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("/api/v1/issues labelled %q lists %v, want %s alone", tc.labels, got, tc.want)
 		}
 		if got := listedV2("project=CORE&" + filter); !slices.Equal(got, []string{tc.want}) {
@@ -990,7 +994,7 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1027,7 +1031,7 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1065,7 +1069,7 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 func TestIssueLabelsRejectInvalidInput(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1095,7 +1099,7 @@ func TestIssueLabelsRejectInvalidInput(t *testing.T) {
 func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1129,7 +1133,7 @@ func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
 func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1194,7 +1198,7 @@ func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) 
 		if response := patch(key, link); response.Code != http.StatusOK {
 			t.Fatalf("PATCH %s: status=%d body=%s, want 200", key, response.Code, response.Body.String())
 		}
-		links := apitest.ReadTestIssue(t, handler, key).ExternalLinks
+		links := apitest.ReadIssue(t, handler, key, "alice").ExternalLinks
 		if len(links) != 1 || links[0].URL != link {
 			t.Fatalf("%s links = %#v, want %s alone", key, links, link)
 		}
@@ -1216,7 +1220,7 @@ func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) 
 	} else if got := apitest.DecodeBody[struct{ Key string }](t, resolve); got.Key != keys[0] {
 		t.Errorf("resolve: got key %q, want %s", got.Key, keys[0])
 	}
-	if links := apitest.ReadTestIssue(t, handler, keys[1]).ExternalLinks; len(links) != 0 {
+	if links := apitest.ReadIssue(t, handler, keys[1], "alice").ExternalLinks; len(links) != 0 {
 		t.Errorf("%s links = %#v, want none after the refused patch", keys[1], links)
 	}
 	checkAccepted(keys[1], "https://github.com/Acme/Widgets/pull/201")
@@ -1272,7 +1276,7 @@ func TestIssuePatchKeepsItsOwnLinkWhenAnotherIssueHoldsAnOlderCaseVariant(t *tes
 		t.Fatalf("re-PATCH %s: status=%d body=%s, want 200", keys[0], response.Code, response.Body.String())
 	}
 	for i, want := range []string{held, other} {
-		links := apitest.ReadTestIssue(t, handler, keys[i]).ExternalLinks
+		links := apitest.ReadIssue(t, handler, keys[i], "alice").ExternalLinks
 		if len(links) != 1 || links[0].URL != want {
 			t.Errorf("%s links = %#v, want %s alone", keys[i], links, want)
 		}
@@ -1298,7 +1302,7 @@ func TestIssuePatchKeepsOtherURLPathsCaseSensitive(t *testing.T) {
 func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1328,56 +1332,98 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	}
 }
 
+type linkInsertEnd struct {
+	armed atomic.Bool
+	ended func()
+}
+
+type linkInsertKey struct{}
+
+func (l *linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if l.armed.Load() && strings.Contains(data.SQL, "insert into issue_external_links") {
+		return context.WithValue(ctx, linkInsertKey{}, true)
+	}
+	return ctx
+}
+
+func (l *linkInsertEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ended, _ := ctx.Value(linkInsertKey{}).(bool); ended && l.armed.CompareAndSwap(true, false) {
+		l.ended()
+	}
+}
+
+// A URL another issue takes while a patch waits on it refuses the patch 409 EXTERNAL_LINK_TAKEN
+// naming that URL alone, and the patch writes no link. The refusal names the URL the patch's own
+// insert found taken, so it does so even when the issue that took it drops it again before the
+// patch answers.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "CORE", "name": "Core",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	create := func(title string) model.Issue {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response)
-	}
-	first := create("First")
-	second := create("Second")
-	raced := "https://github.com/owner/repo/pull/9"
-	ctx := context.Background()
-	other, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the other issue's link: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
-		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
-	}
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
-			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
-			"actor":          apitest.SessionActor(),
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the winner drops the URL before the answer: %t", dropped), func(t *testing.T) {
+			t.Parallel()
+			inserts := &linkInsertEnd{}
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: inserts})
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
+				"key": "CORE", "name": "Core",
+			}, "alice"); response.Code != http.StatusCreated {
+				t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+			}
+			create := func(title string) model.Issue {
+				t.Helper()
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+				}
+				return apitest.DecodeBody[model.Issue](t, response)
+			}
+			first := create("First")
+			second := create("Second")
+			raced := "https://github.com/owner/repo/pull/9"
+			ctx := context.Background()
+			other, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the other issue's link: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
+			if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
+				t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
+			}
+			if dropped {
+				inserts.ended = func() {
+					if _, err := database.Pool.Exec(context.Background(),
+						`delete from issue_external_links where issue_key = $1 and url = $2`, first.Key, raced); err != nil {
+						t.Errorf("drop %s from %s: %v", raced, first.Key, err)
+					}
+				}
+				inserts.armed.Store(true)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
+					"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
+					"actor":          apitest.SessionActor(),
+				})
+			}()
+			apitest.WaitForLockWait(t, database, "%insert into issue_external_links%", answered)
+			if err := other.Commit(ctx); err != nil {
+				t.Fatalf("commit the other issue's link: %v", err)
+			}
+			answer := apitest.AwaitResponse(t, answered)
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
+			}
+			want := raced + " is already linked from another issue"
+			if code, text := testserver.RefusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+				t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
+			}
+			if dropped && inserts.armed.Load() {
+				t.Fatal("the patch's insert never ended, so the winner never dropped the URL")
+			}
+			read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
+			if links := apitest.DecodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+				t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
+			}
 		})
-	}()
-	apitest.WaitForLockWait(t, database, "%insert into issue_external_links%", answered)
-	if err := other.Commit(ctx); err != nil {
-		t.Fatalf("commit the other issue's link: %v", err)
-	}
-	answer := apitest.AwaitResponse(t, answered)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
-	}
-	want := raced + " is already linked from another issue"
-	if code, text := testserver.RefusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
-		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
-	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
-	if links := apitest.DecodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
-		t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
 	}
 }
 
@@ -1523,7 +1569,7 @@ func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing
 func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1544,7 +1590,7 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
 	}
-	sequence := apitest.ReadTestIssue(t, handler, patched.Key).LastSeq
+	sequence := apitest.ReadIssue(t, handler, patched.Key, "alice").LastSeq
 	for _, row := range []struct {
 		name       string
 		urls       []string
@@ -1562,10 +1608,10 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 		if code, text := testserver.RefusalOf(t, answer); answer.Code != row.status || code != row.code || text != row.text {
 			t.Errorf("%s: answered %d %s %q, want %d %s %q", row.name, answer.Code, code, text, row.status, row.code, row.text)
 		}
-		if after := apitest.ReadTestIssue(t, handler, patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
+		if after := apitest.ReadIssue(t, handler, patched.Key, "alice"); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
 			t.Errorf("%s: %s holds links %#v at last_seq %d, want none at %d", row.name, patched.Key, after.ExternalLinks, after.LastSeq, sequence)
 		}
-		if links := apitest.ReadTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
+		if links := apitest.ReadIssue(t, handler, holder.Key, "alice").ExternalLinks; len(links) != 1 || links[0].URL != held {
 			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
 		}
 	}
@@ -1574,7 +1620,7 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1635,7 +1681,7 @@ func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testi
 func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1706,8 +1752,8 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 
 func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -1734,48 +1780,32 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	if moved.Code != http.StatusOK {
 		t.Fatalf("reparent: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	if parent := apitest.DecodeBody[model.Issue](t, moved).Parent; parent == nil || *parent != newParent.Key {
+	if parent := apitest.DecodeBody[core.IssuePatchAnswer](t, moved).Parent; parent == nil || *parent != newParent.Key {
 		t.Fatalf("reparented issue parent = %v, want %s", parent, newParent.Key)
 	}
 	updatedEvents := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/events", nil, "alice")
-	var childLog []struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Parent *string `json:"parent"`
-		} `json:"payload"`
-	}
-	if err := json.NewDecoder(updatedEvents.Body).Decode(&childLog); err != nil {
-		t.Fatalf("decode child events: %v", err)
-	}
+	childLog := apitest.DecodeBody[[]core.ScopedEvent](t, updatedEvents)
 	last := childLog[len(childLog)-1]
-	if last.Type != "issue.updated" || last.Payload.Parent == nil || *last.Payload.Parent != newParent.Key {
+	if payload, ok := last.Payload.(map[string]any); !ok || last.Type != "issue.updated" || payload["parent"] != newParent.Key {
 		t.Fatalf("child's newest event = %#v, want issue.updated carrying parent %s", last, newParent.Key)
 	}
 	childEvents := func(key string) map[string]string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
-		var log []struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ChildKey string `json:"child_key"`
-			} `json:"payload"`
-		}
-		if err := json.NewDecoder(response.Body).Decode(&log); err != nil {
-			t.Fatalf("decode %s events: %v", key, err)
-		}
-		found := map[string]string{}
-		for _, event := range log {
-			if event.Type == "child.added" || event.Type == "child.removed" {
-				found[event.Type] = event.Payload.ChildKey
-			}
+		var found map[string]string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(jsonb_object_agg(type, payload::text), '{}') from events
+			where issue_key = $1 and type in ('child.added', 'child.removed')
+		`, key).Scan(&found); err != nil {
+			t.Fatalf("read the stored child events of %s: %v", key, err)
 		}
 		return found
 	}
-	if events := childEvents(oldParent.Key); events["child.removed"] != child.Key {
-		t.Fatalf("old parent events = %#v, want child.removed for %s", events, child.Key)
+	namesChild := fmt.Sprintf(`{"child_key": %q}`, child.Key)
+	if events := childEvents(oldParent.Key); events["child.removed"] != namesChild {
+		t.Fatalf("old parent events = %#v, want child.removed holding %s", events, namesChild)
 	}
-	if events := childEvents(newParent.Key); events["child.added"] != child.Key {
-		t.Fatalf("new parent events = %#v, want child.added for %s", events, child.Key)
+	if events := childEvents(newParent.Key); events["child.added"] != namesChild {
+		t.Fatalf("new parent events = %#v, want child.added holding %s", events, namesChild)
 	}
 
 	cleared := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
@@ -1784,11 +1814,11 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	if cleared.Code != http.StatusOK {
 		t.Fatalf("clear parent: status=%d body=%s", cleared.Code, cleared.Body.String())
 	}
-	if parent := apitest.DecodeBody[model.Issue](t, cleared).Parent; parent != nil {
+	if parent := apitest.DecodeBody[core.IssuePatchAnswer](t, cleared).Parent; parent != nil {
 		t.Fatalf("cleared issue parent = %q, want null", *parent)
 	}
-	if events := childEvents(newParent.Key); events["child.removed"] != child.Key {
-		t.Fatalf("new parent events after clear = %#v, want child.removed for %s", events, child.Key)
+	if events := childEvents(newParent.Key); events["child.removed"] != namesChild {
+		t.Fatalf("new parent events after clear = %#v, want child.removed holding %s", events, namesChild)
 	}
 }
 
@@ -1796,7 +1826,7 @@ func TestIssuePatchParentValidation(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, project := range []string{"CORE", "SIDE"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -1856,7 +1886,7 @@ func TestIssueCreateParentValidation(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, project := range []string{"CORE", "SIDE"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -1889,7 +1919,7 @@ func TestIssueCreateParentValidation(t *testing.T) {
 func TestIssueChildrenSubtreeRollup(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

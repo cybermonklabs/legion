@@ -9,14 +9,17 @@ import {
   cellAlignments,
   cellHolding,
   cellPositions,
+  DOM_GLOBALS,
   delimiterAlignments,
   pasteClipboard,
+  pasteEvent,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
   storedAlignments,
   tableRows,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -80,6 +83,25 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
       { type: "text", text: "alpha", marks: 0 },
       { type: "hardbreak", isInline: false, marks: 0 },
       { type: "text", text: "beta", marks: 0 },
+    ]);
+  });
+});
+
+test("a plain-text paste of an ordered list, task items among them, keeps each item's ordered marker", async () => {
+  await withMarksEditor("", ({ view }) => {
+    withHTMLElementGlobal(() => pasteHtml(view, "", "1. [ ] first\n2. [x] second\n3. third\n"));
+
+    const items: Array<[unknown, unknown, unknown]> = [];
+    view.state.doc.descendants((node) => {
+      if (node.type.name === "list_item") {
+        items.push([node.attrs.listType, node.attrs.label, node.attrs.checked]);
+      }
+      return true;
+    });
+    expect(items).toEqual([
+      ["ordered", "1.", false],
+      ["ordered", "2.", true],
+      ["ordered", "3.", null],
     ]);
   });
 });
@@ -218,6 +240,118 @@ test("a data: image in a pasted table cell keeps its src", async () => {
   expect(await pastedCell(`<img src="${src}" alt="dot">`)).toEqual([{ image: src, alt: "dot" }]);
 });
 
+for (const target of ["a caret in a table cell", "a selected table cell"] as const) {
+  for (const { name, html, link, linkTitle, marks, textLinked } of [
+    {
+      name: "an anchor around one image",
+      html: '<a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture"></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: [],
+      textLinked: false,
+    },
+    {
+      name: "an anchor around one image that did not load, as Chromium copies it",
+      html: '<a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture"><span id="alttext-container"><br class="Apple-interchange-newline"><img id="alttext-image" width="16" height="16" align="left"><span id="alttext">chart</span></span></a>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: [],
+      textLinked: false,
+    },
+    {
+      name: "a marked image with its own link between marked text links",
+      html: '<strong><span data-proof="comment" data-id="comment-1" data-by="user:alice"><a href="https://text.example/page" title="text link">before </a><a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"></a><a href="https://text.example/page" title="text link"> after</a></span></strong>',
+      link: "https://image.example/page",
+      linkTitle: "picture link",
+      marks: ["strong"],
+      textLinked: true,
+    },
+    {
+      name: "a marked image with no link inside a text link",
+      html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture"> after</span></strong></a>',
+      link: null,
+      linkTitle: null,
+      marks: ["strong"],
+      textLinked: true,
+    },
+  ]) {
+    test(`${name} pasted onto ${target} keeps the image's link separate from marked text links`, async () => {
+      await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+        const body = cellHolding(view.state.doc, "body");
+        if (target === "a selected table cell") selectCells(view, body, body);
+        else placeCaret(view, positionAfter(view, "body"));
+        withHTMLElementGlobal(() =>
+          pasteClipboard(view, { html: `<table><tr><td>${html}</td></tr></table>` })
+        );
+
+        const cell = view.state.doc.nodeAt(body);
+        if (cell === null) throw new Error("the pasted body cell is missing");
+        const images: ProseMirrorNode[] = [];
+        const text: Array<{ text: string | undefined; href: unknown; marks: string[] }> = [];
+        cell.descendants((node) => {
+          if (node.type.name === "image") images.push(node);
+          if (node.isText) {
+            text.push({
+              text: node.text,
+              href: node.marks.find((mark) => mark.type.name === "link")?.attrs.href,
+              marks: node.marks.map((mark) => mark.type.name).sort(),
+            });
+          }
+        });
+        expect(images).toHaveLength(1);
+        expect(images[0].attrs).toMatchObject({
+          src: "https://image.example/chart.png",
+          alt: "chart",
+          title: "picture",
+          link,
+          linkTitle,
+        });
+        expect(images[0].marks.map((mark) => mark.type.name).sort()).toEqual(marks);
+        if (textLinked) {
+          expect(text).toEqual([
+            {
+              text: "before ",
+              href: "https://text.example/page",
+              marks: ["link", "strong"],
+            },
+            {
+              text: " after",
+              href: "https://text.example/page",
+              marks: ["link", "strong"],
+            },
+          ]);
+        } else {
+          expect(text).toEqual([]);
+        }
+
+        const cellDom = view.nodeDOM(body) as HTMLElement;
+        expect(cellDom.querySelectorAll("a a")).toHaveLength(0);
+        expect(cellDom.querySelectorAll("a img")).toHaveLength(link === null ? 0 : 1);
+        const image = cellDom.querySelector("img");
+        expect(image?.getAttribute("src")).toBe("https://image.example/chart.png");
+        expect(image?.closest("a")?.getAttribute("href") ?? null).toBe(link);
+        expect(image?.closest("a")?.getAttribute("title") ?? null).toBe(linkTitle);
+        expect(
+          Array.from(cellDom.querySelectorAll("a"))
+            .filter((anchor) => anchor.querySelector("img") === null)
+            .map((anchor) => [anchor.getAttribute("href"), anchor.textContent])
+        ).toEqual(
+          textLinked
+            ? [
+                ["https://text.example/page", "before "],
+                ["https://text.example/page", " after"],
+              ]
+            : []
+        );
+        if (textLinked) {
+          expect(cellDom.querySelector('[data-proof="comment"]')).toBeNull();
+          expect(image?.closest("strong")).not.toBeNull();
+        }
+      });
+    });
+  }
+}
+
 test("a pasted table cell reads no iframe's fallback and no template's content", async () => {
   expect(await pastedCell("before<iframe>fallback</iframe>after")).toEqual([
     { text: "beforeafter", href: null },
@@ -329,6 +463,57 @@ test("a pasted table cell is rebuilt in an inert document with no window", async
     expect(cell.ownerDocument.defaultView).toBeNull();
     expect(elementsUnder(cell)).toEqual([["strong"]]);
     expect(cell.textContent).toBe("hello world");
+  });
+});
+
+function blockIdsOf(doc: ProseMirrorNode): unknown[] {
+  const ids: unknown[] = [];
+  doc.descendants((node) => {
+    if (node.isBlock) ids.push(node.attrs.blockId);
+    return true;
+  });
+  return ids;
+}
+
+const FORM_CLOSED_INSIDE_MATHML = "<form><math><mtext></form><form><mglyph>";
+
+for (const [title, html, text] of [
+  [
+    "a paste of HTML holding a paragraph in an xmp after a form closed inside MathML gives no pasted block an id the HTML names",
+    `<p data-block-id="a">Y</p>${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p>`,
+    "Alpha.YX",
+  ],
+  [
+    "a paste of a closed paragraph beside a noscript holding a paragraph's markup as text gives the paragraph a new id, and the noscript's foreign id guards the removed serialize-and-reparse path",
+    '<p data-pm-slice="0 0 []" data-block-id="a">Y</p><noscript>&lt;/noscript&gt;&lt;p data-block-id="foreign"&gt;X&lt;/p&gt;</noscript>',
+    "Alpha.Y",
+  ],
+] as const) {
+  test(title, async () => {
+    await withMarksEditor("Alpha.\n", ({ view }) => {
+      placeCaret(view, positionAfter(view, "Alpha."));
+      withDomGlobals(DOM_GLOBALS, () => pasteEvent(view, { html, text: "Y X" }));
+
+      expect(view.state.doc.textContent).toBe(text);
+      expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+      expect(blockIdsOf(view.state.doc)).not.toContain("a");
+    });
+  });
+}
+
+test("a paste into a table cell of cells holding a paragraph in an xmp after a form closed inside MathML gives no cell an id the HTML names", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ view }) => {
+    placeCaret(view, positionAfter(view, "body"));
+    withDomGlobals(DOM_GLOBALS, () =>
+      pasteEvent(view, {
+        html: `<table><tr><td data-block-id="a">${FORM_CLOSED_INSIDE_MATHML}<xmp></math><p data-block-id="foreign">X</p></td></tr></table>`,
+        text: "X",
+      })
+    );
+
+    expect(tableRows(view.state.doc)[1]?.[0]).toContain("X");
+    expect(blockIdsOf(view.state.doc)).not.toContain("foreign");
+    expect(blockIdsOf(view.state.doc)).not.toContain("a");
   });
 });
 

@@ -22,14 +22,39 @@ Give exactly one of the two.
 
 The script makes a git worktree of each commit in a `mktemp -d` directory.
 In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daemon -race -count=<n> -run <regex>`.
+It adds the flags that the daemon worktree's `packages/envoy/scripts/nats-server-stamp.sh` prints, or none where that commit has no such script.
 `LEGION_E2E_REPO_ROOT` names the Dispatch worktree, so `testbuild` builds every Envoy command that the tests start from the `packages/envoy` of that worktree (`RootEnv` in `packages/daemon/internal/testbuild/testbuild.go`).
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
 It needs git, go, python3, psql, curl, tar, sha256sum and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
-It starts its own PostgreSQL from the pinned pgvector-textsearch image with a 1 GiB `/dev/shm`.
+It starts its own PostgreSQL from the pinned pgvector-textsearch image with `--cpus 2 --memory 2g`, its data directory on tmpfs and a 1 GiB `/dev/shm`, as [the overview](overview.md#running-the-proofs) gives every scratch Postgres.
+It sets no `--memory-swap`.
+Docker then records `MemorySwap` as twice the memory limit, 4294967296, where its daemon supports swap limits, so the server can use up to 2 GiB of swap on a host with swap; a Docker without swap limit support records -1.
+The server's password is 32 hexadecimal digits that the script generates and writes to an env file under `umask 077`, which it gives Docker with `--env-file`.
+The script keeps the password in three files of its scratch directory, all written under `umask 077`:
+the env file, a file that holds the password alone, which its exit scan gives `grep -f`, and the `sed` script that redacts it.
+So no command line holds the password, where another user of the machine could read it in `/proc`.
+The script turns off shell tracing (`set +x`) at its third line, so `bash -x` prints no line that holds the password.
+The script replaces that password with `[redacted]` in go test's JSON events, in go test's standard error, in the `psql` diagnostic of a server it cannot reach and in the database log it prints when the server does not accept connections within 300 s.
+Each call to Docker and to `psql` has a deadline, through `timeout --foreground`, so the signal that the launcher sends to its process group still reaches the call:
+30 s for `docker context inspect`, `docker logs`, `docker inspect` and each `psql` query,
+900 s for `docker run`, since the launcher's `docker` checks the started container's limits before it returns, which can take 300 s of readiness probes and more,
+at most 10 s for each readiness probe `docker exec <name> pg_isready`, and never past the 300 s readiness deadline,
+and 90 s for the `docker rm` at exit.
+A call that passes its deadline fails the run by name with exit status 3.
+A readiness probe that exits 3, the status `pg_isready` gives when it makes no attempt, ends the wait at once and fails the run by name with exit status 3, since waiting cannot mend it;
+the launcher's `docker` gives that status when its private copy of the database password is missing.
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
+Once the server answers, the script prints `postgres <name> on <address>:5432, max_connections 1039`
+and `test DSN postgres://postgres@<address>:5432/postgres?sslmode=disable`, the URL it gives the tests without the password.
+Just before go test it prints `wal_lsn_before_go_test=<LSN>`, the server's `pg_current_wal_lsn()`.
+Just after go test it prints `wal_lsn_after_go_test=<LSN>` and `wal_bytes_during_go_test=<n>`, the bytes between the two readings from `pg_wal_lsn_diff`.
+The WAL position covers every database of the server, so it also counts the writes of a test database that the test dropped before it ended.
+A reading that fails, that is no LSN, or after go test that is not one LSN, one space and a whole number, is `UNKNOWN (<reason>)` on its line.
+The script does not judge these readings itself:
+the pass arm of the manual Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
 For the current daemon fixture, tests that take a pooled NATS server need client and monitoring URLs, which the script passes on from the caller's environment.
 `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS` name comma-separated servers in the same order.
@@ -43,6 +68,13 @@ A test of a published release needs `LEGION_TEST_NATS_IMAGE_HELPER`, outside Baz
 The selected daemon commit determines which fixture each test uses.
 The tests that run the real Oh My Pi skip without `LEGION_TEST_OMP`.
 Unless the caller sets that variable, the script downloads the build from the daemon commit's `.omp-pin` and checks it against `ARG OMP_SHA256` in that commit's worker Dockerfile.
+
+When `CC` names a `zig-cc.sh`, as it does under a Bazel target with the `cc` tool, the script writes a `cc/zig-cc` in its scratch directory that sets `LEGION_ZIG` to the Zig binary and runs that `zig-cc.sh`, and gives go test that program as `CC`.
+The daemon test binary's `TestMain` runs `fixtureenv.Guard` (`packages/daemon/internal/fixtureenv/fixtureenv.go`), which unsets each `LEGION_` variable that is not `LEGION_TEST_*`, `LEGION_E2E*` or on its keep list, `LEGION_ZIG` among them.
+Without the program, `testbuild`'s own `go build` in the test process compiles `runtime/cgo` with a `zig-cc.sh` that cannot find its Zig binary.
+The script refuses, with exit status 3, a `zig-cc.sh` without `LEGION_ZIG`, a path that does not resolve, and a path with a single quote.
+It also refuses, with exit status 3, a scratch directory whose path holds whitespace, a quote or a backslash, since Go splits and unquotes `CC`:
+set `TMPDIR` to a plain path.
 
 ## A run in a build Job
 
@@ -60,6 +92,35 @@ The worker image holds no Docker, and the Job does not run a test whose every Ba
 The Job supplies the pool's NATS server.
 A test of a published release runs on the Job's own image helper, which runs the nats-server the Job staged and refuses, by name, a request for any other release.
 
+## The manual Bazel test
+
+`//scripts/skew-live:daemon_dispatch_skew_live_test` is a manual target for an isolated `--grade-docker` Job.
+It is in a package of its own, `scripts/skew-live`, so that loading `//scripts` does not evaluate the `@daemon_dispatch_skew_packs` repository.
+It runs this script twice against a PostgreSQL in the Job's test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
+once with one named database test, which must pass, and once with a selector that matches no test, which the script must reject.
+The two commits reach the Job as two staged inputs named `daemon-pack` and `dispatch-pack`.
+From a local clone that has the two commits and their trees, make the input files with these commands.
+
+```sh
+scripts/e2e/make-daemon-dispatch-skew-pack.sh . a8d1243215896292303a83ca01ebe3213e20485f daemon-pack
+scripts/e2e/make-daemon-dispatch-skew-pack.sh . 05cdb479489f0cb6fca2362c549173e3d85161d2 dispatch-pack
+sha256sum daemon-pack dispatch-pack
+```
+
+Stage the packs as immutable objects and pass `--input "daemon-pack=$daemon_object#$daemon_generation@$daemon_sha256"` and `--input "dispatch-pack=$dispatch_object#$dispatch_generation@$dispatch_sha256"` to the Job.
+Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory: the launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
+These pages describe the parts of the test:
+
+- [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which guards the container's memory, runs both arms, checks what each arm leaves behind and keeps the evidence.
+
+- [`daemon-dispatch-skew-docker.sh`](daemon-dispatch-skew-docker.md), the `docker` that the launcher puts first on `PATH`, which checks the limits of the script's Postgres and reads the server without `docker exec`.
+
+- [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispatch-skew-pack.md), which makes a pack of one commit and its tree.
+
+- [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into the test's scratch repository.
+
+- [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from go test's JSON output.
+
 ## Output and exit status
 
 While the tests run, the script prints go test's result lines, the package's own output and the whole output of each failed test.
@@ -73,12 +134,38 @@ Skipped or CI-only/not-run Job tests also prevent `SKEW PASS`.
 If there is no ordinary failure, `daemon-go-job.sh` returns 4 for skips or not-run tests, and the skew script maps 4 to exit status 3.
 A failed or missing test or a nonzero Go exit makes the Job return 1, even when other tests skip or do not run; the skew script also exits 1.
 The script exits 0 on `SKEW PASS` and 1 on a failed run, including a local compile failure or a local run that reports no result.
-It exits 2 on invalid input, and 3 when it reports a setup, cleanup or log-collection failure or the Job returns a skip verdict.
-At exit, also after a failure or a signal, it removes both worktrees by their exact paths and the container by its name.
+It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure or the Job returns a skip verdict.
+An `--out` that `find` cannot list is UNKNOWN and exits 3, as does a scratch directory whose real path cannot be resolved, which the script then removes by the path that `mktemp` gave.
+At exit, also after a failure or a signal, it removes the container by its name, then both worktrees by their exact paths.
+A removal that fails, and a worktree registry that git cannot read at exit, which is UNKNOWN, make a run that had not failed exit 3;
+a run that had already failed keeps its exit status, and the cleanup still runs each later step.
+It then searches `--out` for the password:
+a match fails the run with exit status 3 and names each file that holds it, and a search that fails is UNKNOWN and also exits 3,
+also when the run had already failed, so that a leaked password is never read as an ordinary failed run.
+Last, it removes its scratch directory, and a removal that fails is named and handled as the other removals.
+The cleanup ignores SIGINT, SIGTERM and SIGHUP.
+SIGINT, SIGTERM and SIGHUP end the run with status 130, 143 and 129 through that cleanup, and each of their traps first ignores all three signals and only then exits.
+So a second signal that comes before the cleanup starts does not run a second `exit` that would end the cleanup at once.
 
 ## Selector regression fixture
 
 `bash scripts/daemon-dispatch-skew.test.sh` runs the real script against historical and current refs in a scratch Git repository.
 It controls Go, service, Oh My Pi and Job execution boundaries without building packages, starting services or submitting Jobs.
-It checks exact group selection, current-ref refusals, explicit regex selection and missing, skipped, failed and incomplete results.
+It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, explicit regex selection and missing, skipped, failed and incomplete results.
+The stand-in `docker` records the effective value of each `docker run` flag, where the last occurrence of a flag counts, and the test requires exactly two CPUs, 2g of memory, the tmpfs data directory, the bridge network and a 1g `/dev/shm`, so a later `--memory 4g` or any other setting fails it.
+The test fails when any argument of any stand-in command holds the password.
+It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, that the env file has mode 0600 and holds the one key `POSTGRES_PASSWORD`, and that two runs use different passwords.
+It checks that a failing test that prints its database URL with the password reaches the output and the files under `--out` with the password redacted, that a `psql` diagnostic that holds the password reaches the output redacted, and that a file under `--out` that holds the password fails the run with exit status 3 and is named.
+It checks that with `CC` set to a copy of `bazel/tools/zig-cc.sh`, go test's `CC` still runs the Zig binary when `LEGION_ZIG` is unset, that a `zig-cc.sh` without `LEGION_ZIG` stops the run before any external command, and that a space in the scratch path stops it too.
+Through a copy of `sed`, `grep` and each other command that records its arguments, it checks that `sed` redacts with `-f` and `grep` scans with `-f`, and that no argument of any command holds the password.
+It checks that `bash -x` prints only the first two lines of the trace and no copy of the password.
+The stand-in `psql` answers the WAL queries.
+The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, and one that is not an LSN and a byte count.
+A stand-in `timeout` records each deadline, so the test checks the bound of each Docker and `psql` call and that every one of them runs under `timeout --foreground -k`.
+With each call made to hang in turn, `docker run`, `docker exec`, `docker inspect`, `psql`, `docker context inspect` and `docker rm`, the stand-in shortens the bound to 1 s.
+The test then checks that a hung readiness probe is followed by a new probe, and that each other hung call fails the run by name.
+A readiness probe that exits 3 fails the run by name after that one probe, and the container is still removed.
+It also checks an `--out` that `find` cannot list, an `--out` that holds a file, a worktree registry that git cannot read at exit, and a scratch path that does not resolve.
+In the mode `term-burst`, the stand-in `docker run` starts a process that, once the script has reaped the call's `timeout`, sends 200 TERMs to the script alone;
+the run must exit 143 and end with `SKEW FAIL (exit 143)`, and the cleanup must remove the container, both worktrees and the scratch files.
 Bazel runs it as `//scripts:daemon_dispatch_skew_test`.

@@ -189,6 +189,29 @@ func TestARelayAsksForAFullBatchOnceItsSessionAnswers(t *testing.T) {
 	tap.requireBatches(t, "an awake session's pull", 1, bus.SessionConsumerMaxAckPending)
 }
 
+func TestARelayAsksForAFullBatchAfterAnyWordOfItsSession(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak} {
+		t.Run(word, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			rig.relays.receiptWait, rig.relays.nakDelay = time.Hour, relayNakDelayMax
+			sessionID := "ses_first_request_word_" + id.New()
+			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			unread := rig.storeEvents(t, sessionID, 2)
+			tap := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
+
+			rig.relays.setOwned(true)
+			first := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{first}, unread[0])
+			standIn.reply(first, word)
+			requireFrames(t, standIn.receive(t, 1), unread[1])
+			tap.requireBatches(t, "a pull whose first message the session answered "+word, 1, bus.SessionConsumerMaxAckPending)
+		})
+	}
+}
+
 func TestARelayAsksForTwiceAsManyWhileItSettlesEveryMessageItself(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -291,6 +314,11 @@ func TestAWithheldAnswerFreesTheNextRequestAndIsNoAnswerOfTheSession(t *testing.
 	tap.requireBatches(t, "a pull whose only answer was withheld", 1, 2)
 }
 
+// A role that a session claims straight from another gets the role messages its previous holder did
+// not read. A role claimed after its holder gave it up, or after the reaper took it, has no takeover
+// record. Of the messages stored on the former holder's own subject, its new holder then gets only
+// those that a relay of the former holder reads. Until the former holder answers, that relay reads no
+// further than the messages that its pull has asked for by then.
 func TestARoleMessageBehindAnAnsweredOneReachesTheRolesNewHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)

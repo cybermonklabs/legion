@@ -1,8 +1,8 @@
-"""go_inner_test, the dispatch-fence trace driver's Go test with an executable for each Go fault
-built from that fault's patch (//bazel:go_patch.bzl), and go_model_test, the model's target, which
-runs the replay and maps each fault to its own executable."""
+"""go_inner_test, the dispatch-fence trace driver's Go test binary with an executable for each Go
+fault built from that fault's patch (//bazel:go_patch.bzl), and go_model_test, the model's target,
+which runs the replay and maps each fault to its own executable."""
 
-load("@rules_go//go:def.bzl", _go_test = "go_test", _go_test_binary = "go_test_binary")
+load("@rules_go//go:def.bzl", _go_test_binary = "go_test_binary")
 load("//bazel:go_patch.bzl", "go_patched_library")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -12,18 +12,18 @@ def _fault_executable(inner, fault):
     return "%s_%s" % (inner, fault)
 
 def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
-    """rules_go's go_test, tagged ci-inner and manual, with no args or services of its own, and
-    for each of `faults` a test executable, `<name>_<fault>`, tagged manual, which links
-    `fault_base` built from that fault's patch.
+    """rules_go's go_test_binary, testonly and tagged ci-inner, with no args or services of its
+    own, and for each of `faults` a test executable, `<name>_<fault>`, tagged manual, which links
+    `fault_base` built from that fault's patch. Each compiles with the package's envoy_test_tags,
+    as bazel/go/defs.bzl's go_test does.
 
-    The manual tag keeps the test out of the ci job, which tests with --test_tag_filters=-manual,
-    so only the model's target runs it, and that target carries every attribute of the run
-    (bazel/test-inventory.sh names one left on the inner alone). The test is not go_tagged_inner,
-    which needs an ordinary go_test as `of`, a second test in the population, nor the inner of
-    bazel/go/defs.bzl's go_test, which always passes -test.paniconexit0, which the model's target
-    cannot carry. It declares the package's all_files as bazel/go/defs.bzl's rules do, and holds
-    //:bazel_pins in its data as every test target does, which the model's target holds too. It and
-    each fault's executable name the package's envoy_test_tags, which rules_go's own rules do not add.
+    It is no test target, so no test run starts it apart from the model's target, which carries
+    every attribute of the run (bazel/test-inventory.sh names one left on the inner alone), as the
+    inner of bazel/go/defs.bzl's go_test is. It is not go_tagged_inner, which needs an ordinary
+    go_test as `of`, a second test in the population, nor the inner of bazel/go/defs.bzl's go_test,
+    which always passes -test.paniconexit0, which the model's target cannot carry. It declares the
+    package's all_files as bazel/go/defs.bzl's rules do, and holds //:bazel_pins in its data as
+    every test target does, which the model's target holds too.
 
     A fault's executable is a go_test_binary, testonly, with its library
     `<name>_<fault>_patched_library` (go_patched_library): Bazel builds the faulted replay the
@@ -38,11 +38,11 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
       deps: the test's deps, as Gazelle writes them.
       fault_base: the label in deps that each fault's patch changes.
       faults: {fault name: its patch file}, as tests/models/manifest.json names them.
-      **kwargs: passed to rules_go's go_test (srcs).
+      **kwargs: passed to rules_go's go_test_binary (srcs).
     """
     all_files()
     gotags = envoy_test_tags(native.package_name())
-    _go_test(name = name, deps = deps, data = ["//:bazel_pins"], gotags = gotags, tags = ["ci-inner", "manual"], **kwargs)
+    _go_test_binary(name = name, deps = deps, data = ["//:bazel_pins"], gotags = gotags, tags = ["ci-inner"], testonly = True, **kwargs)
     if faults and fault_base not in deps:
         fail("%s: fault_base %r is not one of its deps, so no fault's patch would reach the test" % (name, fault_base))
     for fault, patch in faults.items():

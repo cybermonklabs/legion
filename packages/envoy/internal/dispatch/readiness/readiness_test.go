@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMain(m *testing.M) {
@@ -43,6 +46,10 @@ var readinessCases = []struct {
 	{name: "person answers receipt absent", change: noAnswers, missing: "pass person-answers-fill"},
 	{name: "person answers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-answers-fill'`, missing: "pass person-answers-fill"},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
+	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys update trigger origin only", change: `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`, missing: attemptKeysPass},
+	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -141,6 +148,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	build := readiness.Build{
 		ReleaseBuild:       "release",
 		DashboardBuild:     "dashboard",
@@ -156,15 +164,31 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
-		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
-			t.Fatal(err)
-		}
+	recordBuildPassReceipts(t, database, build.ReleaseBuild)
+	if err := readiness.RecordPassReceipt(t.Context(), database.Pool, readiness.PassParentStatusRepair, build.ReleaseBuild); err != nil {
+		t.Fatal(err)
 	}
 	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if err := database.FillWorkflowTaskAttemptKeys(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	return database, build
+}
+
+func recordBuildPassReceipts(t *testing.T, database *store.Store, build string) {
+	t.Helper()
+	for _, pass := range []string{
+		readiness.PassIssueLastEventFill,
+		readiness.PassVersionCountsFill,
+		readiness.PassPersonAnswersFill,
+		readiness.PassDecisionsPhase1,
+	} {
+		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 const unmarkedAsk = `

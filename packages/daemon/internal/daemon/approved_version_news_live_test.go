@@ -193,7 +193,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.claimants = map[claim.Token]*versionNewsClaimant{}
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
-	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news, " + gates}, nil)
+	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/projects", map[string]string{"key": cfg.Project, "name": "Approved version news, " + gates}, nil)
 	fixture()
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)

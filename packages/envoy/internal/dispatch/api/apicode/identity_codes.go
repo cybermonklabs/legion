@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id.")
+	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id, or the id of a session that writes in its own name is over 1,024 bytes.")
 	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
 )
 
@@ -113,7 +113,7 @@ var (
 var (
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
 
-	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "A restricted member's personal token lists no project; it reads only the projects it lists.")
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
 )
 
 var (
@@ -147,7 +147,7 @@ var (
 	// broker. /api/v2 answers no code its document does not list, so it cannot pass the code on,
 	// nor the status, which a client would read with that status's meaning for an answer Dispatch
 	// did not understand. 502 is what a gateway answers for an upstream answer it cannot vouch for,
-	// which this is, and the message names the broker's status, code and message.
+	// which this is, and the message names the broker's status and code, never its words.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway, "The secrets broker refused the call under a code, or at a status, that the call does not declare, such as a code of a newer broker or a gateway's page in front of it; the error names the broker's status and code.")
 
 	ApproverAccountInput     = v2Only("APPROVER_ACCOUNT_INPUT", http.StatusBadRequest, "The secrets broker refused the decision: approver_issuer and approver_subject name one account, so both are given or neither is.")

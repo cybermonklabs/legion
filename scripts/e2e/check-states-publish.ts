@@ -63,8 +63,10 @@ const session = "check-states-publish-e2e";
 const project = "ACME";
 const issue = "ACME-1";
 const repo = "acme/app";
-const repositoryID = 512;
+const installationID = 512;
+const repositoryID = 512_001;
 const pullRequest = 70;
+const pullRequestID = pullRequestIdOf(repositoryID, pullRequest);
 const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
 const mainHead = "a0".repeat(20);
@@ -223,12 +225,11 @@ async function writeTestHandoff(): Promise<{ run: DispatchRun; tookMs: number }>
 }
 
 async function testHandoffs(): Promise<{ id: string; version: number }[]> {
-  const listed = (await asSession("GET", issuePath("/handoffs"))) as {
-    id: string;
-    phase: string;
-    version: number;
-  }[];
-  return listed.filter((handoff) => handoff.phase === "test");
+  const page = (await asSession(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(issue)}/handoffs?phase=test&limit=200`
+  )) as { items: { id: string; version: number }[] | null };
+  return page.items ?? [];
 }
 
 async function newTestHandoff(
@@ -249,12 +250,12 @@ async function checkNoSerial(id: string): Promise<void> {
   const stored = await sql(
     `select coalesce(check_states_serial::text, 'null') from handoffs where id = '${id}'`
   );
-  const read = (await asSession("GET", `/api/v1/handoffs/${encodeURIComponent(id)}`)) as Json;
+  const read = (await asSession("GET", `/api/v2/handoffs/${encodeURIComponent(id)}`)) as Json;
   const carried = Object.hasOwn(read, "check_states_serial")
     ? `carries check_states_serial ${JSON.stringify(read.check_states_serial)}`
     : "";
   note(
-    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v1/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
+    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v2/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
   );
   if (stored !== "null") {
     failLater(
@@ -262,11 +263,13 @@ async function checkNoSerial(id: string): Promise<void> {
     );
   }
   if (carried !== "") {
-    failLater(`GET /api/v1/handoffs/${id} ${carried}, want no such member`);
+    failLater(`GET /api/v2/handoffs/${id} ${carried}, want no such member`);
   }
 }
 
-async function publishPullRequest(fields: Record<string, string>): Promise<string> {
+async function publishPullRequest(
+  fields: Record<string, string>
+): Promise<{ subject: string; eventID: string }> {
   const [owner, name] = repo.split("/");
   const subject = `notifications.github.${owner}.${name}.pr.${pullRequest}`;
   const payload = {
@@ -279,7 +282,7 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
     merged: "false",
     number: String(pullRequest),
     pull_repository_id: String(repositoryID),
-    pull_request_id: String(pullRequestIdOf(repositoryID, pullRequest)),
+    pull_request_id: String(pullRequestID),
     repo,
     state: "open",
     title: `${issue} the check states proof's pull request`,
@@ -302,7 +305,7 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
     })
   );
   await nats.flush();
-  return subject;
+  return { subject, eventID };
 }
 
 async function awaitSeen(
@@ -521,7 +524,34 @@ async function storedWithEnvelope(
   return (await checkEnvelopes(after, end, head, [check], [stored], what)).seqs[0];
 }
 
-async function headStoredWithEnvelopes(after: number, head: string, what: string): Promise<void> {
+async function headStoredWithEnvelopes(
+  after: number,
+  head: string,
+  what: string,
+  delivery: string
+): Promise<void> {
+  const deadline = Date.now() + settleWaitMs;
+  for (;;) {
+    const stored = await sql(
+      `select number, pull_repository_id, pull_request_id, coalesce(issue_key, 'nobody')
+       from pull_request_heads where repo = '${repo}' and number = ${pullRequest} and head_sha = '${head}'
+         and exists (select from applied_deliveries where delivery_id = '${delivery}' and effect = 'pull_request_head')`
+    );
+    if (stored !== "") {
+      note(`${what} stored ${stored} at ${head}`);
+      const [number, repository, pull, credited] = stored.split("|");
+      const identity = `${number}|${repository}|${pull}`;
+      if (identity !== "70|512001|251956677") {
+        throw new Error(
+          `${what} stored ${identity} for ${repo}#70 at ${head}, want 70|512001|251956677 (number, repository ID, pull ID)`
+        );
+      }
+      if (credited !== issue) throw new Error(`${what} credits ${credited}, want ${issue}`);
+      break;
+    }
+    if (Date.now() >= deadline) throw new Error(`${what} did not write the head row at ${head}`);
+    await Bun.sleep(pollMs);
+  }
   const accepts = (stored: Stored | undefined): stored is Stored => stored !== undefined;
   const stored = await awaitStates(head, headChecks, accepts, "both stored", what);
   await checkHeadEnvelopes(after, await sentinel(what), head, stored, what);
@@ -554,13 +584,13 @@ async function ensureOpened(): Promise<void> {
   if (opened) return;
   opened = true;
   const after = seen.length;
-  const subject = await publishPullRequest({
+  const { subject, eventID } = await publishPullRequest({
     action: "opened",
     head_sha: H1,
     updated_at: new Date(Date.now() - 120_000).toISOString(),
   });
   note(`published #${pullRequest}'s opened envelope at H1 ${H1.slice(0, 12)} on ${subject}`);
-  await headStoredWithEnvelopes(after, H1, "the opened envelope");
+  await headStoredWithEnvelopes(after, H1, "the opened envelope", eventID);
 }
 
 async function ensurePushed(): Promise<void> {
@@ -568,7 +598,7 @@ async function ensurePushed(): Promise<void> {
   if (pushed) return;
   pushed = true;
   const after = seen.length;
-  const subject = await publishPullRequest({
+  const { subject, eventID } = await publishPullRequest({
     action: "synchronize",
     before: H1,
     head_sha: H2,
@@ -577,7 +607,7 @@ async function ensurePushed(): Promise<void> {
   note(
     `published #${pullRequest}'s synchronize envelope from H1 ${H1.slice(0, 12)} to H2 ${H2.slice(0, 12)} on ${subject}`
   );
-  await headStoredWithEnvelopes(after, H2, "the synchronize envelope");
+  await headStoredWithEnvelopes(after, H2, "the synchronize envelope", eventID);
 }
 
 async function resultIDs(check: string, commit: string, verdict: string): Promise<string[]> {
@@ -608,7 +638,10 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
 
 async function retract(ids: readonly string[], what: string, reason: string): Promise<void> {
   for (const id of ids) {
-    await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, { reason });
+    await asSession("PUT", `/api/v2/results/${encodeURIComponent(id)}/state`, {
+      reason,
+      state: "retracted",
+    });
     note(`retracted ${what} (${id})`);
   }
 }
@@ -653,7 +686,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
         contents: "read",
         database_id: repositoryID,
         default_branch: "main",
-        installation_id: 512,
+        installation_id: installationID,
         pull_requests: "read",
         pulls: {},
       },
@@ -664,12 +697,19 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
   if (!seeded.ok) setupFailed("fake GitHub seed", `${seeded.status} ${await seeded.text()}`);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
-await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
+await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: repo }).catch(
   (error: unknown) => setupFailed(`default repository ${repo} of ${project}`, error)
 );
+const recordedRepository = await sql(
+  `select repository_id from project_repository_ids where project = '${project}' and repo = '${repo}'`
+);
+if (recordedRepository !== "512001") {
+  setupFailed("the default repository's identity", `stored ${recordedRepository}, want 512001`);
+}
+note(`the project holds ${repo} by repository ID ${recordedRepository}`);
 
 {
   const manager = await jetstreamManager(nats);

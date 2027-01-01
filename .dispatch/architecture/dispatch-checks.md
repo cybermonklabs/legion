@@ -36,6 +36,7 @@ paths:
   - packages/envoy/internal/cistore/read_watch_test.go
   - packages/envoy/internal/cistore/verify_watch.go
   - packages/envoy/internal/cistore/verify_watch_test.go
+  - packages/envoy/internal/cistore/verify_watch_hooks_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
   - packages/envoy/internal/cistore/verify_window_test.go
@@ -44,6 +45,11 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/deps_checks.go
   - packages/envoy/internal/dispatch/api/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/server_results_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/server_results_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_checks.go
+  - packages/envoy/cmd/dispatch/boot_config_checks.go
+  - packages/envoy/cmd/dispatch/settings_checks.go
+  - packages/envoy/cmd/dispatch/settings_checks_test.go
 ---

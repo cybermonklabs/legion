@@ -1,24 +1,23 @@
-import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
+import {
+  type DispatchDelivery,
+  isUserTurnCandidate,
+  type RenderInboundResult,
+} from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
   DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  refusedForGood,
 } from "@legion/envoy-client/dispatch-http";
+import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
 
-const ACCEPT_TIMEOUT_MS = 10_000;
-
-/** How long a take waits on Dispatch before its frame arrives as a card. A comment's take alone can
- *  reach a process of a build without its route, so it alone has time for the waits between sends. */
-export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<DispatchDelivery["resource"], number>> = {
-  message: ACCEPT_TIMEOUT_MS,
-  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
-};
+export { isUserTurnCandidate };
 
 /** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
 export const ACCEPT_WITHDRAWN = "ACCEPT_WITHDRAWN";
@@ -33,6 +32,23 @@ export type UserTurnRefusal =
       readonly error: DispatchWriteLandedError;
     }
   | { readonly reason: "failed"; readonly delivery: DispatchDelivery; readonly error: unknown };
+
+export class TakeUnansweredError extends Error {
+  override readonly name = "TakeUnansweredError";
+
+  constructor(cause: unknown) {
+    super(`Dispatch has not answered the take of this message: ${messageFor(cause)}`, { cause });
+  }
+}
+
+class RetainedTakeError extends Error {}
+
+const canStillBeAnswered = (error: unknown): boolean =>
+  !(
+    error instanceof RetainedTakeError ||
+    error instanceof DispatchWriteLandedError ||
+    refusedForGood(error)
+  );
 
 export interface AcceptedUserTurnDelivery {
   readonly delivery: DispatchDelivery;
@@ -73,23 +89,6 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
   readonly retained?: UserTurnAcceptance | undefined;
-}
-
-export function isUserTurnCandidate(
-  rendered: RenderInboundResult
-): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
-  const { delivery } = rendered;
-  if (delivery === undefined) return false;
-  const { target } = delivery.replyFields;
-  return (
-    rendered.envelope?.source === "dispatch" &&
-    (delivery.resource === "message" ||
-      (delivery.direct === true && target?.startsWith("session:") === true)) &&
-    delivery.issueKey === null &&
-    delivery.broadcastId === undefined &&
-    rendered.dispatchActor?.kind === "user" &&
-    (delivery.mode === "aside" || delivery.mode === "steer")
-  );
 }
 
 const AcceptedPostSchema = /* @__PURE__ */ lazySchema("AcceptedPostSchema", () =>
@@ -163,8 +162,8 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
 /**
  * Takes a person's direct Send or Aside as this session's turn. It answers the turn Dispatch
  * accepted; `"withdrawn"` when a Stop of this session withdrew the attempt first, which Dispatch
- * says by refusing the take, or in the attempt that it accepted all the same, so the session dropped
- * the post and shows it neither as a turn nor as a card;
+ * says by refusing the take, or in the attempt that it accepted all the same, so the session
+ * dropped the post and shows it neither as a turn nor as a card;
  * and undefined for any other refusal or failure, after which the frame arrives as a card. A
  * retained request is forgotten only when Dispatch's answer proves that it gives this session no
  * turn, which is so too where an earlier accept took the attempt. No route proves that for the
@@ -210,7 +209,7 @@ export async function acceptUserTurn(
     const dispatch = await options.dispatch(USER_TURN_ACCEPT_TIMEOUT_MS[delivery.resource]);
     if (dispatch === undefined) {
       if (request !== undefined)
-        throw new Error("The retained Dispatch acceptance has no session credential");
+        throw new RetainedTakeError("The retained Dispatch acceptance has no session credential");
       return undefined;
     }
     options.checkRecipient();
@@ -249,7 +248,9 @@ export async function acceptUserTurn(
         owner.data.id !== delivery.id ||
         owner.data.attempt !== delivery.attempt
       ) {
-        throw new Error("The retained Dispatch acceptance does not prove this session's attempt");
+        throw new RetainedTakeError(
+          "The retained Dispatch acceptance does not prove this session's attempt"
+        );
       }
     }
     if (isWithdrawn(accepted)) return await endAsWithdrawn();
@@ -269,7 +270,10 @@ export async function acceptUserTurn(
       return await endAsWithdrawn();
     }
     if (request !== undefined) {
-      if (!givesNoTurn(error, requestIsNew)) throw error;
+      if (!givesNoTurn(error, requestIsNew)) {
+        options.checkRecipient();
+        throw canStillBeAnswered(error) ? new TakeUnansweredError(error) : error;
+      }
       await options.retained?.forget(delivery);
     }
     options.warn(

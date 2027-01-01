@@ -57,11 +57,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:                  &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:            core.MissingRowV1,
 	ApproveOnly:         true,
-	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.AskMentionResponse{}, Request: askroutes.AnswerAskInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},
-	DecisionBlockExempt: "refusing a person's answer text would stop the person answering the ask, which the rule exists to keep possible; the text is held to contracts.DispatchEventBodyMax (asks/routes/end.go)",
 })

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -66,15 +67,15 @@ func requirePathRefusal(t *testing.T, err error, session, label string) *Refusal
 func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 	t.Parallel()
 	today := natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames"},
-		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"},
+		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.*"},
+		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}
 	for name, paths := range map[string]pathsFunc{"no stored paths": nil, "stored on legacy": onPath(sessionpath.Legacy)} {
 		t.Run(name, func(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
-			require.Equal(t, today, decision.Grant)
+			require.Equal(t, joined(today, roleSends(t, a)), decision.Grant)
 		})
 	}
 }
@@ -305,6 +306,10 @@ type notHeldKeeper struct {
 	asOf time.Time
 }
 
+func (notHeldKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
+	return accesscount.Counts{}, nil
+}
+
 func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
 	return store.Standing{AsOf: k.asOf}, true, nil
 }
@@ -507,8 +512,10 @@ func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testin
 	_, err = connectSession(t, hub, actor, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an actor that was not moved")
 	testwait.Eventually(t, "the refusal to be counted by its reason", func() bool { return refusedFor(t, registry, "path_not_moved") == 1 })
+	state, err := paths.Read(t.Context(), "ses_actor")
+	require.NoError(t, err)
 	_, change, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: "ses_actor", Transfer: strings.Repeat("a", 32),
-		From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+		From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
 	require.NoError(t, err)
 	require.Nil(t, change, "the operator's move")
 	errs := make(chan error, 4)

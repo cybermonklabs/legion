@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,7 +23,8 @@ type Edit struct {
 	// QuestionMarkdown says that the block of the ask takes the question as Markdown.
 	QuestionMarkdown bool
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
-	Deletes *int64
+	Deletes       *int64
+	WordsRevision *string
 	// Rewrite is the rewording by a model that the edit writes.
 	Rewrite *model.AskRewriteEdit
 }
@@ -33,6 +37,13 @@ type Editor struct {
 	AsPerson    *model.Actor
 }
 
+func (editor Editor) of(ask asks.Ask) model.Actor {
+	if editor.AsPerson != nil && ofAnotherSession(ask, editor.Who) {
+		return *editor.AsPerson
+	}
+	return editor.Who
+}
+
 // Reworded is an ask with new words, those from before, and the events to publish.
 type Reworded struct {
 	Written
@@ -43,22 +54,30 @@ type Reworded struct {
 func (a *Asks) Reword(
 	ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack,
 ) (Reworded, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Reworded, error) {
+		return a.reword(ctx, askID, edit, editor, read)
+	})
+}
+
+func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack) (Reworded, error) {
 	var reworded Reworded
 	var event *model.Event
-	if err := a.withDocuments(ctx, a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToReword)
+	var lock store.OwnerLock
+	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}
 		if err := RefuseRewording(current.Ask, edit, editor); err != nil {
 			return err
 		}
-		who := editor.Who
-		if ofAnotherSession(current.Ask, who) && editor.AsPerson != nil {
-			who = *editor.AsPerson
+		if edit.WordsRevision != nil {
+			if err := refs.RefuseChangedWords(joined, tx, refs.ItemAsk, askID, *edit.WordsRevision); err != nil {
+				return err
+			}
 		}
-		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
-		reworded.Previous = model.NewAskEditPrevious(current.Ask)
+		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, editor.of(current.Ask))
+		reworded.Previous = current.Ask.Previous()
 		return err
 	}); err != nil {
 		return Reworded{}, err
@@ -69,6 +88,9 @@ func (a *Asks) Reword(
 
 // RefuseRewording refuses an edit of the stored ask's words that the ask does not take from the editor.
 func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
+	if err := apiform.RefuseLongWriter(editor.of(ask), graphstore.MaxAddressBytes); err != nil {
+		return err
+	}
 	switch {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")

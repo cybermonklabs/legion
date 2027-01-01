@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -435,8 +437,10 @@ func untilWatchScans(t *testing.T, timers *clocktest.Fake, what string, scans <-
 		default:
 			return struct{}{}, false
 		}
-	}, func(armed []time.Time) bool { return len(armed) == 1 })
+	}, retryOnly)
 }
+
+func retryOnly(armed []time.Time) bool { return len(armed) == 1 }
 
 func untilWaitsEnd[T any](t *testing.T, timers *clocktest.Fake, what string, read func() (T, bool), ends func(armed []time.Time) bool) T {
 	t.Helper()
@@ -523,10 +527,10 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 	})
 }
 
-// A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has scanned
-// the bucket again, and then watched at a later generation with the same version, since no record
-// changed.
-func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
+// A reconnect in place, on the same *nats.Conn, has the watch read unwatched until it has caught up
+// with the bucket again, whether it resumed or read every record, and then watched at a later
+// generation with the same version, since no record changed.
+func TestRecordRevisionsReadUnwatchedUntilCaughtUpAfterAReconnectInPlace(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
@@ -546,12 +550,12 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	if err := connection.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	testwait.Receive(t, "the watch's scan after the reconnect", held)
+	testwait.Receive(t, "the watch's catch-up after the reconnect", held)
 	if client.Connection() != connection {
 		t.Fatal("the reconnect replaced the client's connection, want a reconnect in place")
 	}
 	if _, gap, watched := revisions.Revisions([]string{key}); watched || gap <= attached {
-		t.Fatalf("while the scan after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
+		t.Fatalf("while the catch-up after the reconnect was held the watch read generation %d, watched %t; want unwatched past %d", gap, watched, attached)
 	}
 	close(release)
 
@@ -693,6 +697,10 @@ func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
 	return revisions
 }
 
+func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}) {
+	r.attachRead(read, state, changed, false, 0)
+}
+
 func holdRescan(t *testing.T, revisions *RecordRevisions) (held <-chan struct{}, release chan<- struct{}) {
 	holding, releasing := make(chan struct{}), make(chan struct{})
 	scans := 0
@@ -747,15 +755,6 @@ func bucketEntry(t *testing.T, conn *natsgo.Conn, key string) (uint64, time.Time
 		t.Fatalf("read %s: %v", key, err)
 	}
 	return entry.Revision(), entry.Created()
-}
-
-func ciBucketConfig() *natsgo.KeyValueConfig {
-	return &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour}
-}
-
-func ciBucketOn(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
-	t.Helper()
-	return testnats.CreateKeyValueOn(t, conn, ciBucketConfig())
 }
 
 func putFirst(t *testing.T, kv natsgo.KeyValue, key string) {

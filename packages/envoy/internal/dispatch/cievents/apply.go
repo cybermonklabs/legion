@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -21,12 +20,9 @@ import (
 
 // Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
 // the publisher encoded it), the stream's epoch at the fetch and the message's stream sequence, and
-// its publish time. CanHold and Hold are the intake's for a live message: a handler that holds it
-// calls its Message's AfterCommit, which registers the work through Hold with the message's id and
-// the handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one
-// the intake read from a parked row, cannot be held. ParkLockConflict is the intake's for a message
-// the stream has held so long that a lock conflict ending its apply is taken to recur: ApplyAlone
-// parks it lock_conflict for the replayer instead of returning the conflict.
+// its publish time. ParkLockConflict is the intake's for a message the stream has held so long that
+// a lock conflict ending its apply is taken to recur: ApplyAlone parks it lock_conflict for the
+// replayer instead of returning the conflict.
 type Raw struct {
 	Subject          string
 	Data             []byte
@@ -34,8 +30,6 @@ type Raw struct {
 	StreamEpoch      int64
 	StreamSeq        uint64
 	PublishedAt      time.Time
-	CanHold          func() bool
-	Hold             func(id, effect string, work func(HeldMessage))
 	ParkLockConflict bool
 }
 
@@ -51,19 +45,12 @@ const (
 	ParkedLockConflict = "lock_conflict"
 )
 
-// ParkedReasons are every reason a message is parked with: ci_event_parked's reason check holds
-// exactly these.
-var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison, ParkedLockConflict}
-
 // Outcome is what the intake does with a live message once its batch commits.
 type Outcome int
 
 const (
 	// Acknowledge: the message is applied, claimed before, or parked.
 	Acknowledge Outcome = iota
-	// Hold: a handler holds the message (Held); the work it registered with AfterCommit acknowledges
-	// it, and the intake neither acknowledges nor hands it back.
-	Hold
 	// HandBackLater: a handler answered RetryLater; the intake hands the message back with a delay,
 	// and nothing it would have written is kept.
 	HandBackLater
@@ -191,10 +178,7 @@ type Result struct {
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
-		PublishedAt: raw.PublishedAt, CanHold: raw.CanHold,
-	}
-	if msg.CanHold == nil {
-		msg.CanHold = func() bool { return false }
+		PublishedAt: raw.PublishedAt,
 	}
 	if msg.Kind == "" {
 		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
@@ -291,10 +275,9 @@ func payloadKind(payload string) string {
 // with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
 // integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
 // poison with the error text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls
-// back to the savepoint and hands the message back later; Held keeps the message's writes and leaves
-// its acknowledgement to the holder. A parked repair answer that names its object records its read
-// (RecordParkedRead). Any other error, a lock conflict among them, is the whole batch's, which the
-// caller hands back: its transaction has to be rolled back.
+// back to the savepoint and hands the message back later. A parked repair answer that names its
+// object records its read (RecordParkedRead). Any other error, a lock conflict among them, is the
+// whole batch's, which the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
@@ -331,11 +314,11 @@ func decodeRaw(raw Raw) decoded {
 // to fail every time (D6, a message delivered 5 times). A lock conflict says nothing of the message:
 // a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
 // Postgres ended while ctx lives (57014, which it answers both where the statement_timeout in force
-// ended the statement and where a cancel request did), also inside a handler's ErrPoison or its
-// Held, and behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone
-// rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
-// the message back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict
-// with the error text, and the replayer applies it later.
+// ended the statement and where a cancel request did), also inside a handler's ErrPoison, and
+// behind the 25P02 a statement the handler ran after the conflict answers. ApplyAlone rolls it back
+// to the message's savepoint and returns it, as ApplyBatch does, so the caller hands the message
+// back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict with the
+// error text, and the replayer applies it later.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -375,10 +358,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
-	if errors.Is(applyErr, NeedsMessage) {
-		applyErr = fmt.Errorf("%w: %w", ErrPoison, applyErr)
-	}
+	applied, applyErr := applyHandlers(ctx, savepoint, handlers, msg)
 	switch {
 	case applyErr == nil:
 		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
@@ -387,7 +367,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		if err := savepoint.Commit(ctx); err != nil {
 			return result, err
 		}
-		result.Applied, result.Outcome = applied, outcome
+		result.Applied = applied
 		return result, nil
 	case errors.Is(applyErr, RetryLater):
 		if err := savepoint.Rollback(ctx); err != nil {
@@ -413,64 +393,29 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 }
 
-func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message, hold func(id, effect string, work func(HeldMessage))) ([]Applied, Outcome, error) {
-	outcome := Acknowledge
+func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message) ([]Applied, error) {
 	var applied []Applied
 	for _, handler := range handlers {
 		claimed, err := ClaimEffect(ctx, tx, msg.ID, handler.Effect)
 		if err != nil {
-			return nil, outcome, err
+			return nil, err
 		}
-		pending := false
 		if !claimed {
-			if pending, err = heldClaim(ctx, tx, msg.ID, handler.Effect); err != nil {
-				return nil, outcome, err
-			}
-		}
-		if !claimed && !pending {
 			continue
 		}
-		msg.AfterCommit = nil
-		if hold != nil {
-			id, effect := msg.ID, handler.Effect
-			msg.AfterCommit = func(work func(HeldMessage)) { hold(id, effect, work) }
-		}
 		changed, err := handler.Apply(ctx, tx, msg)
-		switch {
-		case err == nil && pending:
-			if _, err := tx.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, msg.ID, handler.Effect); err != nil {
-				return nil, outcome, err
-			}
-		case err == nil:
-		case lockConflict(ctx, err):
-			return nil, outcome, err
-		case errors.Is(err, Held) && hold != nil:
-			if _, err := tx.Exec(ctx, `insert into ci_event_held (delivery_id, effect) values ($1, $2)
-				on conflict (delivery_id, effect) do nothing`, msg.ID, handler.Effect); err != nil {
-				return nil, outcome, err
-			}
-			outcome = Hold
-		case errors.Is(err, Held):
-			return nil, outcome, fmt.Errorf("%w: handler %s held a message that cannot be held", ErrPoison, handler.Effect)
-		default:
-			return nil, outcome, err
+		if err != nil {
+			return nil, err
 		}
-		if err == nil && msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
+		if msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
 			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
 				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
-				return nil, outcome, err
+				return nil, err
 			}
 		}
 		applied = append(applied, changed)
 	}
-	return applied, outcome, nil
-}
-
-func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_held where delivery_id = $1 and effect = $2)`, id, effect).
-		Scan(&pending)
-	return pending, err
+	return applied, nil
 }
 
 // ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply

@@ -47,7 +47,8 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		return nil
 	}
 	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
-		actor: closeActorOf(writer.Actor), sees: CloseSight(ctx)}
+		actor: closeActorOf(writer.Actor), sees: CloseSight(ctx),
+		byToken: writer.Credential != nil && writer.Credential.TokenID != ""}
 	if input.Reason != nil {
 		request.reason = *input.Reason
 		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
@@ -55,8 +56,8 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 			return nil
 		}
 	}
-	request.parentOnly = request.reason != "" || (!writer.ProvesProjectDaemon(project) && !writer.Credential.IsPerson())
-	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
+	request.parentOnly = !writer.Credential.IsPerson() && (request.reason != "" || !writer.ProvesProjectDaemon(project))
+	held, found, err := request.readHeld(ctx, pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil
@@ -70,7 +71,10 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 			s.WriteHandlerError(w, r, err)
 			return nil
 		}
-		request.Record = &held
+		request.RepeatsCheckRefusal = held.refusedForChecks()
+		if !request.RepeatsCheckRefusal {
+			request.Record = &held
+		}
 	}
 	return request
 }

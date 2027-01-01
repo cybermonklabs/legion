@@ -356,7 +356,7 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 
 func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
 	t.Helper()
-	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
+	testwait.Until(t, "an outcome line for each of the events", func() (withOutput[string], bool) {
 		logged := map[string]bool{}
 		for _, name := range groupCancelProcesses {
 			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
@@ -365,10 +365,10 @@ func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancel
 		}
 		for event := range want {
 			if !logged[event.delivery] {
-				return false
+				return readWith("no line of "+event.delivery, h.outputs()), false
 			}
 		}
-		return true
+		return readWith("a line of each", h.outputs()), true
 	})
 }
 
@@ -569,8 +569,6 @@ func groupCancelLines(output, msg string) []map[string]string {
 					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
 				}
 				fields[name] = "[" + strings.Join(items, " ") + "]"
-			case nil:
-				fields[name] = "[]"
 			default:
 				fields[name], _ = line.Field(name)
 			}

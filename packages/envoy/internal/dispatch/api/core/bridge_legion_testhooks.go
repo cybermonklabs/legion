@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -13,19 +15,11 @@ import (
 
 var AdmitsDelegationForTest = AdmitsDelegation
 
-var ApplyDelegationPolicyForTest = ApplyDelegationPolicy
-
 var ArtifactMetadataForTest = ArtifactMetadata
 
 type CheckStateCIFieldsForTest struct {
 	Ci     *model.CheckCI
 	Result *displaymodel.CheckResult
-}
-
-type CheckStateSubjectFieldsForTest struct {
-	Head         string
-	PullRequests []checkStatePullRequest
-	Repo         string
 }
 
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
@@ -50,19 +44,19 @@ const KindComputationForTest = KindComputationForAPI
 
 var LoadMessageDeliveryAttemptForTest = LoadMessageDeliveryAttempt
 
+type GoingMutationKeyForTest = goingMutationKey
+
 func NewCheckStateCIForTest(f CheckStateCIFieldsForTest) *CheckStateCI {
 	return &CheckStateCI{Ci: f.Ci, Result: f.Result}
-}
-
-func NewCheckStateSubjectForTest(f CheckStateSubjectFieldsForTest) *CheckStateSubject {
-	return &CheckStateSubject{Head: f.Head, PullRequests: f.PullRequests, Repo: f.Repo}
 }
 
 var ReadTaskPlanHolderForTest = ReadTaskPlanHolder
 
 const ReportSessionRefusalForTest = reportSessionRefusal
 
-var TaskDependencyContextForTest = TaskDependencyContext
+func TaskDependencyContextForTest(ctx context.Context, callerProject string) context.Context {
+	return TaskDependencyContext(ctx, TiedTo(callerProject))
+}
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
@@ -72,4 +66,15 @@ const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 
+const RaiseOutcomeInputForTest = raiseOutcomeInput
+
 const RaiseOutcomeRefusedForTest = raiseOutcomeRefused
+
+// What the tests of legion alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+func TaskNoticeMessageBodyForTest(v *TaskNoticeMessage) string { return v.Body }
+
+func TaskNoticeMessageSessionForTest(v *TaskNoticeMessage) string { return v.Session }
+
+var TaskReportDecisionForTest = TaskReportDecision

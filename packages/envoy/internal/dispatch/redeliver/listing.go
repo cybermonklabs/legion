@@ -184,7 +184,7 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
-func (r *sweepRun) budgetHalted() bool {
+func (r *sweepRun) stopAtBudgetFloor() bool {
 	rate := r.report.AppRate
 	if !rate.HasRemaining || rate.Remaining >= rate.Limit/appBudgetReserve {
 		return false
@@ -223,7 +223,7 @@ func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 }
 
 func (r *sweepRun) discoveryCapped() bool {
-	if r.budgetHalted() {
+	if r.stopAtBudgetFloor() {
 		return true
 	}
 	rate := r.report.AppRate
@@ -306,11 +306,11 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.takeTurn = false
 		}
 		r.report.ListingRequests++
-		page, err := r.s.GitHub.DeliveryPage(r.ctx, link)
+		page, err := r.s.GitHub.DeliveryPage(r.s.whileLeased(r.ctx), link)
 		if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 			return true, nil
 		}
-		if err != nil && resuming && r.ctx.Err() == nil {
+		if err != nil && resuming && r.ctx.Err() == nil && !errors.Is(err, errLeaseLost) {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
 				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
 			resuming = false
@@ -512,7 +512,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if r.decided[guid] {
 			continue
 		}
-		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !expired(delivery) {
+		if (r.requests >= r.maxRequests() || r.stopAtBudgetFloor()) && !expired(delivery) {
 			r.report.Complete = false
 			r.report.Capped = r.report.Capped || delivery.due
 			continue
@@ -521,7 +521,7 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 			return limited, err
 		}
 	}
-	if !r.report.Complete && r.budgetHalted() {
+	if !r.report.Complete && r.stopAtBudgetFloor() {
 		r.report.Capped = false
 	}
 	return false, nil

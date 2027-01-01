@@ -3,6 +3,7 @@
 package roundtrips_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,11 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,25 +106,6 @@ func routeIssue(t *testing.T, handler http.Handler, key string) {
 	apitest.RequireRoundTripSeedResponse(t, routed, http.StatusOK, "route "+key)
 }
 
-func replaceOneListedAskWithARoutedOne(t *testing.T, handler http.Handler) {
-	t.Helper()
-	listed := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?"+projectInboxForm)
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+listed[len(listed)-1].ID+"/resolve", map[string]any{
-		"kind": "resolved", "reason": "Makes room for a routed ask.", "actor": apitest.SessionActor(),
-	})
-	apitest.RequireRoundTripSeedResponse(t, resolved, http.StatusOK, "resolve a listed ask")
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "RINB", "title": "One routed issue", "force": true,
-	}, "alice")
-	apitest.RequireRoundTripSeedResponse(t, created, http.StatusCreated, "create the routed issue")
-	key := apitest.DecodeBody[model.Issue](t, created).Key
-	routeIssue(t, handler, key)
-	ask := apitest.CreateAnswerListAsk(t, handler, key, "The one routed question?")
-	for _, body := range []string{"First reply.", "Second reply."} {
-		apitest.SessionComment(t, handler, "/api/v1/issues/"+key+"/comments", map[string]any{"body": body, "ask_id": ask.ID})
-	}
-}
-
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheReadsThatAnswerARouteSendOneCountWithAndWithoutOne(t *testing.T) {
 	testRoutedRoundTrips(t, false, routedAskReads, routedListReads)
@@ -141,6 +124,11 @@ func TestTheListsThatAnswerARouteSendOneCountWithAndWithoutOneAtACut(t *testing.
 func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTripRead) {
 	t.Helper()
 	reads := slices.Concat(asks, lists)
+	if atCut {
+		reads = slices.DeleteFunc(reads, func(read routedRoundTripRead) bool {
+			return roundTripRowOf(t, read.pattern, read.query).refusesACut()
+		})
+	}
 	table := roundTripTable(t, atCut)
 	when := "present"
 	if atCut {
@@ -150,7 +138,7 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 	counts := map[string]readCounts{}
 	const unrouted, routed = "a listener, no route", "a listener, a route"
 	label := func(row roundTripRoute, state string) string { return row.label() + " (" + state + ")" }
-	for _, n := range []int{1, 1000} {
+	for _, n := range []int{1, roundTripItems} {
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
 			database, corpus := openRoundTripCorpus(t, n)
 			seed, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
@@ -159,7 +147,7 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 			first, second := rig.Acquire(t), rig.Acquire(t)
 			first.Release()
 			second.Release()
-			measure := func(name, state string, reads []routedRoundTripRead, holds func(live int) bool) {
+			measure := func(name, state string, holds func(live int) bool) {
 				t.Run(name, func(t *testing.T) {
 					cut := apitest.DatabaseCut(t, database)
 					names, descriptions := testserver.RoundTripStatementNames(t, cut)
@@ -183,16 +171,10 @@ func testRoutedRoundTrips(t *testing.T, atCut bool, asks, lists []routedRoundTri
 					}
 				})
 			}
-			measure("no ask is routed", unrouted, reads, func(live int) bool { return live == 0 })
-			if n > 1 {
-				replaceOneListedAskWithARoutedOne(t, seed)
-				if len(lists) > 0 {
-					measure("one ask is routed", routed, lists, func(live int) bool { return live == 1 })
-				}
-			}
+			measure("no ask is routed", unrouted, func(live int) bool { return live == 0 })
 			routeIssue(t, seed, corpus.issue)
-			routeIssue(t, seed, roundTripSeedOf(t, n).heavy)
-			measure("every ask is routed", routed, reads, func(live int) bool { return live > 0 })
+			routeIssue(t, seed, corpus.heavy)
+			measure("every ask is routed", routed, func(live int) bool { return live > 0 })
 		})
 	}
 	for _, read := range reads {
@@ -316,6 +298,49 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type endedAtCommit struct {
+	armed    atomic.Bool
+	end      func(pid uint32)
+	snapshot atomic.Pointer[pgx.Conn]
+}
+
+func (e *endedAtCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case data.SQL == apitest.BeginSnapshot && e.armed.Load():
+		e.snapshot.Store(conn)
+	case data.SQL == apitest.CommitRead && e.snapshot.Load() == conn && e.armed.CompareAndSwap(true, false):
+		e.end(conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (*endedAtCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAFailedCommitFailsTheReadThatLeftTheRefusedRoutesOut(t *testing.T) {
+	t.Parallel()
+	lists := newRoutedLists(t)
+	if _, err := lists.database.Pool.Exec(t.Context(), `alter table route_roster rename to route_roster_unreadable`); err != nil {
+		t.Fatal(err)
+	}
+	commit := &endedAtCommit{end: func(pid uint32) {
+		if _, err := lists.database.Pool.Exec(context.Background(), `select pg_terminate_backend($1, 5000)`, int32(pid)); err != nil {
+			t.Errorf("end the connection of the read: %v", err)
+		}
+	}}
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, EnvoyURL: lists.listenerURL, Tracer: commit})
+	for _, target := range apitest.RoutedListTargets {
+		lists.Read(t, handler, target)
+		commit.armed.Store(true)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if commit.armed.Load() {
+			t.Fatalf("%s committed no snapshot", target)
+		}
+		if response.Code != http.StatusInternalServerError {
+			t.Errorf("%s answers %d where its commit failed, want 500: %s", target, response.Code, response.Body.String())
+		}
 	}
 }
 

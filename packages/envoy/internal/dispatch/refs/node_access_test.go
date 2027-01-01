@@ -17,13 +17,13 @@ import (
 )
 
 var (
-	accessOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}}
+	accessOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{AtOwnSignIn: true, Open: true, AnyPrivate: true, Sees: []string{"PUB"}}}
 	accessInsider  = model.Actor{Kind: "user", ID: "alice",
-		Viewer: &model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
+		Viewer: &model.Viewer{Person: "alice", AtOwnSignIn: true, Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
 	restrictedOutsider = model.Actor{Kind: "user", ID: "frank",
-		Viewer: &model.Viewer{Person: "frank", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}}
+		Viewer: &model.Viewer{Person: "frank", AtOwnSignIn: true, Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}}}
 	restrictedInsider = model.Actor{Kind: "user", ID: "erin",
-		Viewer: &model.Viewer{Person: "erin", Restricted: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
+		Viewer: &model.Viewer{Person: "erin", AtOwnSignIn: true, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}}
 )
 
 const (
@@ -245,6 +245,11 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 		}
 	}
 }
+
+// ResolvableKinds is every node kind a read of the graph answers nodes of (ResolvesNodeKind),
+// sorted (nodeKinds): the kinds of VisibilityKinds less those the registry holds a predicate for
+// and no loader, the block schema's supertag and attribute. model.GraphNode's kind enum is these.
+func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
 
 func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 	t.Parallel()

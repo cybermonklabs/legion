@@ -1,0 +1,137 @@
+package access
+
+import (
+	"context"
+
+	"fmt"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func HoldListedProject(ctx context.Context, token *model.Credential, viewer model.Viewer, listed string) {
+	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried && listed != "" {
+		core.HoldListed(lazy, token, viewer, listed)
+	}
+}
+
+func HoldsEveryCaller(route core.ApiRoute) bool {
+	return route.Method == http.MethodGet || route.Scope != core.ScopeProjectForAPI || SightHoldsNoRow(route.Sight)
+}
+
+func SightHoldsNoRow(sight core.SightClassForAPI) bool {
+	return sight == core.SightOwnForAPI || sight == core.SightDeploymentForAPI
+}
+
+func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	name := route.Method + " " + route.Pattern
+	switch route.Sight {
+	case core.SightOwnForAPI, core.SightDeploymentForAPI:
+		return next
+	case core.SightFilteredForAPI:
+		return s.carryViewer(next)
+	case core.SightUntilPrivateForAPI, core.SightOpenOnlyForAPI:
+		message, _ := SightClassMessage(route)
+		return s.HoldOpenViewer(message, next)
+	case core.SightPathForAPI, core.SightProjectSettingsForAPI:
+		if s.HeldByTheHiddenTargetCheck(route) {
+			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
+			return s.carryViewer(next)
+		}
+		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {
+			return func(w http.ResponseWriter, r *http.Request) {
+				s.WriteHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, core.SightPathForAPI))
+			}
+		}
+		return func(w http.ResponseWriter, r *http.Request) {
+			caller, human, _ := core.AdmittedCallerOf(r)
+			if BrowserRefusedLater(route, human) {
+				next(w, r)
+				return
+			}
+			r, viewer, resolved, err := s.RequestViewerOf(r)
+			if err != nil {
+				s.WriteAuthenticationError(w, r, err)
+				return
+			}
+			if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
+				next(w, r)
+				return
+			}
+			refusal, err := SightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
+			if err == nil {
+				err = refusal
+			}
+			if err != nil {
+				s.WriteMissingMessage(w, r, err)
+				return
+			}
+			next(w, r)
+		}
+	}
+	return next
+}
+
+func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
+	return human && core.CallerKindFactsOf(route.Caller.Kind).BrowserLate
+}
+
+func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
+	return !resolved || access.SeesEveryRow(viewer) ||
+		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && s.ReadsExclusionRoster(caller, key) ||
+		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
+		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
+		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
+}
+
+func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
+	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
+	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
+		found, sees, err = core.ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
+	}
+	if err != nil || found && sees {
+		return nil, err
+	}
+	code, message := core.SightNotFound(route.ProjectOf, route.IDs)
+	refusal = core.Errorf(code, "%s", message)
+	if route.SendsOnLaterPost && core.CredentialProvesSession(caller) {
+		return core.MissingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
+	}
+	return refusal, nil
+}
+
+func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.RequestViewerOf(r)
+		if err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) HoldUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
+	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+	return s.HoldForFullMembers(sightUntilPrivateMessage(what), viewerOf, refuse, next)
+}
+
+func SightClassMessage(route core.ApiRoute) (string, bool) {
+	name := route.Method + " " + route.Pattern
+	switch route.Sight {
+	case core.SightUntilPrivateForAPI:
+		return sightUntilPrivateMessage(name), true
+	case core.SightOpenOnlyForAPI:
+		return name + " is served to no restricted member", true
+	}
+	return "", false
+}
+
+func sightUntilPrivateMessage(what string) string {
+	return what + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member"
+}

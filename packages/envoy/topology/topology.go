@@ -23,7 +23,8 @@ import (
 // The names of the stores the table declares.
 const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
+	// share (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
@@ -55,9 +56,14 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
-	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
+	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
+	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
 )
+
+// RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
+// carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
+const RecoveryMetadataPrefix = "envoy_recovery."
 
 // ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
 // listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
@@ -272,6 +278,12 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
+		SessionRecords(),
+		{
+			Stream: waitingItemsStream(),
+			Owner:  "dispatch://INFRA-10021",
+			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of deploy/README.md, Waiting-items store",
+		},
 		{
 			Stream: &nats.StreamConfig{
 				Name:       CICopiesStream,
@@ -359,6 +371,18 @@ func (s Store) Config() nats.StreamConfig {
 		return objectStream(s.Object)
 	}
 	return *s.Stream
+}
+
+// CarriesStreamID reports whether the provisioner gives each making of the row's store an identity of
+// its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
+// store made again from the one it replaced. Config does not hold the identity.
+func (s Store) CarriesStreamID() bool {
+	switch s.Name() {
+	case "KV_" + PrivateProjectsBucket,
+		"KV_" + SessionRecordsBucket:
+		return true
+	}
+	return false
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

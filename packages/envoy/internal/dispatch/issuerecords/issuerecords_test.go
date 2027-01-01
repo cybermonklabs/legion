@@ -2,9 +2,9 @@ package issuerecords
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -80,6 +80,11 @@ const (
 	deletedMessage  = "7e6d5c4b-3a29-4180-9f8e-7d6c5b4a3928"
 	editedComment   = "2b3c4d5e-6f70-4a81-9b2c-3d4e5f607182"
 	editedMessage   = "3c4d5e6f-7081-4b92-8c3d-4e5f60718293"
+	verification    = "4d5e6f70-8192-4ca3-8d4e-5f60718293a4"
+	openResult      = "5e6f7081-92a3-4db4-9e5f-60718293a4b5"
+	shutResult      = "6f708192-a3b4-4ec5-8f60-718293a4b5c6"
+	goneResult      = "708192a3-b4c5-4fd6-9071-8293a4b5c6d7"
+	testedCommit    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
 func seed(t *testing.T, database *store.Store, statements ...string) {
@@ -91,7 +96,16 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-func putStep(t *testing.T, database *store.Store, issue, session string, started, written time.Time) {
+func newPrivateFixture(t *testing.T) *store.Store {
+	t.Helper()
+	database := newFixture(t)
+	seed(t, database,
+		`insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`,
+		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`)
+	return database
+}
+
+func putStep(t *testing.T, database *store.Store, issue, agent, session string, started, written time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -101,7 +115,7 @@ func putStep(t *testing.T, database *store.Store, issue, session string, started
 	defer tx.Rollback(ctx)
 	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
-		Role: new("planner"), Type: new("planning"), Agent: new("legion-open-planner"), Generation: new(int64(1)),
+		Role: new("planner"), Type: new("planning"), Agent: new(agent), Generation: new(int64(1)),
 		Session: new(session), StartedAt: new(started),
 	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, written); err != nil {
 		t.Fatalf("write %s's step: %v", issue, err)
@@ -263,13 +277,13 @@ func TestSinceKeepsAnIssueWithARunOrAHandOffSinceIt(t *testing.T) {
 		want string
 	}{
 		{"a run of a step that started after it", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", december, december)
+			putStep(t, database, "OPEN-3", "legion-open-planner", "s-late", december, december)
 		}, true, `"issue":"OPEN-3"`},
 		{"a run written after it that states an earlier start", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", november, december)
+			putStep(t, database, "OPEN-3", "legion-open-planner", "s-late", november, december)
 		}, true, `"issue":"OPEN-3"`},
 		{"a run written before it", func(t *testing.T, database *store.Store) {
-			putStep(t, database, "OPEN-3", "s-late", november, november)
+			putStep(t, database, "OPEN-3", "legion-open-planner", "s-late", november, november)
 		}, false, `"issue":"OPEN-3"`},
 		{"a hand-off written after it", func(t *testing.T, database *store.Store) {
 			seed(t, database, `insert into handoffs (id, issue_key, phase, version, body, author, created_at)
@@ -319,71 +333,323 @@ func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
 
 func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	t.Parallel()
-	database := newFixture(t)
-	stored := map[int]string{
-		3:  `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
-		4:  `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
-		5:  `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
-		6:  `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
-		7:  `{"child_key":"MORE-1","from":"todo","to":"done"}`,
-		8:  `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
-		9:  `{"id":"plan","version":{"number":2,"authors":[{"kind":"session","id":"legion-daemon:SHUT"},{"kind":"user","id":"alice"}]}}`,
-		10: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
+	database := newPrivateFixture(t)
+	seed(t, database,
+		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
+			('`+verification+`', 'OPEN-2', 'OPEN', 'verification', 'verification.md', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor) values
+			('`+openResult+`', 'OPEN-1', 'OPEN-2', '`+verification+`', 'b-unit', 3, '', 'tester', '`+testedCommit+`', 'pass', '{"kind":"session","id":"s-1"}'),
+			('`+shutResult+`', 'SHUT-1', 'OPEN-2', '`+verification+`', 'b-unit', 3, '', 'reviewer', '`+testedCommit+`', 'pass', '{"kind":"session","id":"s-9"}')`)
+	stateAsWritten := func(roles []string, results ...string) string {
+		payload, err := json.Marshal(model.CheckStateChangedEventPayload{
+			Issue: "OPEN-2", CheckArtifactID: new(verification), Repo: "acme/widgets", Head: testedCommit, PullRequests: []int{42},
+			Checks: []string{"b-unit"}, Check: new("b-unit"), CheckVersion: new(3), State: new(model.PassStandsYes),
+			Roles: roles, Results: results, CICase: "success", Serial: 21,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(payload)
 	}
-	types := map[int]string{3: "issue.closed", 4: "issue.updated", 5: "issue.updated", 6: "child.status", 7: "child.status", 8: "comment.created", 9: "artifact.version", 10: "result.recorded"}
-	hidden := maps.Clone(stored)
-	hidden[3] = `{"key":"OPEN-2","status":"done"}`
-	hidden[5] = `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":null,"needs":["MORE-1"]}`
-	delete(hidden, 6)
-	hidden[8] = `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`
-	hidden[9] = `{"id":"plan","version":{"number":2,"authors":[{"kind":"user","id":"alice"}]}}`
-	hidden[10] = `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass"}`
-	seed(t, database, `insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`)
-	for seq, payload := range stored {
+	const (
+		alice    = `{"kind":"user","id":"alice"}`
+		dispatch = `{"kind":"system","id":"dispatch"}`
+	)
+	cases := []struct {
+		name, eventType, stored string
+		whole, hidden           string
+		leftOut                 bool
+		actor, hiddenActor      string
+	}{
+		{
+			name: "an issue that a hidden issue closed", eventType: "issue.closed",
+			stored: `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
+			hidden: `{"key":"OPEN-2","status":"done"}`,
+		},
+		{
+			name: "an issue that a visible issue moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
+		},
+		{
+			name: "an issue with a hidden parent and a hidden need", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
+			hidden: `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":null,"needs":["MORE-1"]}`,
+		},
+		{
+			name: "a hidden child", eventType: "child.status",
+			stored:  `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
+			leftOut: true,
+		},
+		{
+			name: "a visible child", eventType: "child.status",
+			stored: `{"child_key":"MORE-1","from":"todo","to":"done"}`,
+		},
+		{
+			name: "a comment that quotes a post", eventType: "comment.created",
+			stored: `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
+			hidden: `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`,
+		},
+		{
+			name: "a version by a person and the daemon of a hidden project", eventType: "artifact.version",
+			stored: `{"id":"plan","version":{"number":2,"authors":[{"kind":"session","id":"legion-daemon:SHUT"},{"kind":"user","id":"alice"}]}}`,
+			hidden: `{"id":"plan","version":{"number":2,"authors":[{"kind":"user","id":"alice"}]}}`,
+		},
+		{
+			name: "a result that a hidden issue recorded", eventType: "result.recorded",
+			stored: `{"check_issue":"OPEN-2","check_block_id":"c-serves","verdict":"pass","issue":"SHUT-1"}`,
+			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves"}`,
+		},
+		{
+			name: "a document by agents of a hidden and a visible project", eventType: "artifact.created",
+			stored: `{"artifact":{"slug":"plan-md","created_by":{"kind":"session","id":"planner","project":"SHUT"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
+			hidden: `{"artifact":{"slug":"plan-md","created_by":{"kind":"system","id":"dispatch"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
+		},
+		{
+			name: "an issue with references", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"comment","id":"5e55104e-0000-4000-8000-000000000001"},{"kind":"issue","id":"MORE-1"}]}`,
+			hidden: `{"key":"OPEN-2","references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "an issue that a hidden issue stopped", eventType: "issue.stopped",
+			stored: `{"by":"SHUT-1","cause":"backlog","by_seq":14}`,
+			hidden: `{"cause":"backlog"}`,
+		},
+		{
+			name: "an issue that a visible issue stopped", eventType: "issue.stopped",
+			stored: `{"by":"MORE-1","cause":"backlog","by_seq":15}`,
+		},
+		{
+			name: "a question with references", eventType: "ask.opened",
+			stored: `{"question":"Which one?","author":{"kind":"session","id":"asker","project":"SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
+			hidden: `{"question":"Which one?","author":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "a message with references", eventType: "message.created",
+			stored: `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"session","id":"legion-daemon:SHUT"},"references_changed":[{"kind":"issue","id":"SHUT-1"},{"kind":"issue","id":"MORE-1"}]}`,
+			hidden: `{"id":"` + editedMessage + `","body":"Read it.","author":{"kind":"session","id":"writer","project":"MORE"},"deleted_by":{"kind":"system","id":"dispatch"},"references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "a task that the daemon of a hidden project changed", eventType: "workflow.task.changed",
+			stored: `{"task":"b-build"}`,
+			actor:  `{"kind":"session","id":"legion-daemon:SHUT"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "a task that the daemon of a visible project changed", eventType: "workflow.task.changed",
+			stored: `{"task":"b-build"}`,
+			actor:  `{"kind":"session","id":"legion-daemon:MORE"}`,
+		},
+		{
+			name: "an issue that a session of a hidden project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"shut-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session of a visible project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"more-session"}`,
+		},
+		{
+			name: "an issue that a session of no project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"unplaced-session"}`,
+		},
+		{
+			name: "an issue that a person moved through a session of a hidden project", eventType: "issue.updated",
+			stored:      `{"key":"OPEN-2","status":"todo"}`,
+			actor:       `{"kind":"user","id":"alice","act":{"session":"shut-session","token_name":"cli"}}`,
+			hiddenActor: `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"cli"}}`,
+		},
+		{
+			name: "an issue that a session of a hidden project claimed", eventType: "issue.claimed",
+			stored: `{"key":"OPEN-2","claim":{"actor":{"kind":"session","id":"shut-session"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`,
+			hidden: `{"key":"OPEN-2","claim":{"actor":{"kind":"system","id":"dispatch"}},"previous_claim":{"actor":{"kind":"session","id":"more-session"}}}`,
+		},
+		{
+			name: "a check's state that says where its results were recorded", eventType: "check.state_changed",
+			stored: `{"roles":["tester","reviewer"],"results":["r1","r2"],"result_sources":[{"project":"MORE","role":"tester"},{"project":"SHUT","role":"reviewer"}],"serial":4}`,
+			whole:  `{"roles":["tester","reviewer"],"results":["r1","r2"],"serial":4}`,
+			hidden: `{"roles":["tester"],"results":["r1"],"serial":4}`,
+		},
+		{
+			name: "an event that reached no session", eventType: "role.undelivered",
+			stored: `{"event_id":7,"event_type":"issue.updated","role":"reviewer","event_projects":["MORE","SHUT"]}`,
+			whole:  `{"event_id":7,"event_type":"issue.updated","role":"reviewer"}`,
+		},
+		{
+			name: "a thread's people and the project of a reference", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","thread_logins":["alice"],"references_changed":[{"kind":"issue","id":"MORE-1","project":"MORE"}]}`,
+			whole:  `{"key":"OPEN-2","thread_logins":["alice"],"references_changed":[{"kind":"issue","id":"MORE-1"}]}`,
+		},
+		{
+			name: "a check's state as its writer writes it", eventType: "check.state_changed",
+			stored: stateAsWritten([]string{"tester", "reviewer", "ci"}, openResult, shutResult, "ci-run:801"),
+			hidden: stateAsWritten([]string{"tester", "ci"}, openResult, "ci-run:801"),
+		},
+		{
+			name: "a check's state with a result that is gone", eventType: "check.state_changed",
+			stored: stateAsWritten([]string{"tester", "designer"}, openResult, goneResult),
+			hidden: stateAsWritten([]string{"tester"}, openResult),
+		},
+		{
+			name: "a message's delivery", eventType: "message.delivery",
+			stored: `{"message_id":"` + editedMessage + `","attempt":2,"delivery":"btw","session_id":"more-session","target":"session:more-session","title":"Legion tester · SHUT-1","state":"failed","error":"SHUT-1 has no tester"}`,
+			hidden: `{"message_id":"` + editedMessage + `","attempt":2,"delivery":"btw","session_id":"more-session","target":"session:more-session","title":"","state":"failed","error":"the delivery failed"}`,
+		},
+		{
+			name: "a mention's delivery", eventType: "comment.delivery",
+			stored: `{"comment_id":"` + standingComment + `","target":"role:night-watch","attempt":1,"session_id":null,"state":"failed","error":"SHUT-1 has no tester","reply_id":null}`,
+			hidden: `{"comment_id":"` + standingComment + `","target":"role:night-watch","attempt":1,"session_id":null,"state":"failed","error":"the delivery failed","reply_id":null}`,
+		},
+		{
+			name: "a comment with its deliveries", eventType: "comment.edited",
+			stored: `{"id":"` + standingComment + `","body":"See it.","deliveries":[{"target":"role:night-watch","state":"failed","error":"SHUT-1 has no tester","resolve_error":"SHUT-1 has ended"},{"target":"role:day-watch","state":"sent","error":null,"resolve_error":null}]}`,
+			hidden: `{"id":"` + standingComment + `","body":"See it.","deliveries":[{"target":"role:night-watch","state":"failed","error":"the delivery failed","resolve_error":"the delivery failed"},{"target":"role:day-watch","state":"sent","error":null,"resolve_error":null}]}`,
+		},
+	}
+	const firstSeq = 3
+	wholeEvents, hiddenEvents := 7, 6
+	for index, test := range cases {
 		seed(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			values ('OPEN-2', `+strconv.Itoa(seq)+`, '`+types[seq]+`', '{"kind":"user","id":"alice"}', '`+payload+`', false, '2026-12-17T14:00:00Z')`)
+			values ('OPEN-2', `+strconv.Itoa(firstSeq+index)+`, '`+test.eventType+`', '`+cmp.Or(test.actor, alice)+`', '`+test.stored+`', false, '2026-12-17T14:00:00Z')`)
+		wholeEvents++
+		if !test.leftOut {
+			hiddenEvents++
+		}
+	}
+	decoded := func(t *testing.T, text string) any {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(text), &value); err != nil {
+			t.Fatalf("%q is not JSON: %v", text, err)
+		}
+		return value
 	}
 	for _, read := range []struct {
 		name     string
 		projects []string
-		want     map[int]string
+		whole    bool
 		counts   Counts
 	}{
-		{"with no project named", nil, hidden, Counts{Projects: 2, Issues: 3, Events: 13, Handoffs: 1, Steps: 1}},
-		{"with the public project named", []string{"OPEN"}, hidden, Counts{Projects: 1, Issues: 3, Events: 13, Handoffs: 1, Steps: 1}},
-		{"with both projects named", []string{"OPEN", "SHUT"}, stored, Counts{Projects: 2, Issues: 4, Events: 15, Handoffs: 2, Steps: 1}},
+		{"with no project named", nil, false, Counts{Projects: 2, Issues: 3, Events: hiddenEvents, Handoffs: 1, Steps: 1}},
+		{"with the public project named", []string{"OPEN"}, false, Counts{Projects: 1, Issues: 3, Events: hiddenEvents, Handoffs: 1, Steps: 1}},
+		{"with both projects named", []string{"OPEN", "SHUT"}, true, Counts{Projects: 2, Issues: 4, Events: wholeEvents, Handoffs: 2, Steps: 1}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			out, _, counts := write(t, database, Options{Projects: read.projects})
-			got := map[int]any{}
+			lines := map[int]string{}
 			for text := range strings.Lines(out) {
-				var event struct {
-					IssueKey string `json:"issue_key"`
-					Seq      int    `json:"seq"`
-					Payload  any    `json:"payload"`
-				}
+				var event line
 				if err := json.Unmarshal([]byte(text), &event); err != nil {
 					t.Fatalf("line %q is not JSON: %v", text, err)
 				}
-				if event.IssueKey == "OPEN-2" && event.Seq > 2 {
-					got[event.Seq] = event.Payload
+				if event.Record == "event" && event.IssueKey == "OPEN-2" {
+					lines[event.Seq] = text
 				}
 			}
-			want := map[int]any{}
-			for seq, payload := range read.want {
-				var decoded any
-				if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+			for index, test := range cases {
+				payload, actor, wanted := cmp.Or(test.whole, test.stored), cmp.Or(test.actor, alice), true
+				if !read.whole {
+					payload, actor, wanted = cmp.Or(test.hidden, payload), cmp.Or(test.hiddenActor, actor), !test.leftOut
+				}
+				text, written := lines[firstSeq+index]
+				if written != wanted {
+					t.Errorf("%s (%s) is written: %v, want %v", test.name, test.eventType, written, wanted)
+				}
+				if !written || !wanted {
+					continue
+				}
+				var event struct {
+					Actor   any `json:"actor"`
+					Payload any `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(text), &event); err != nil {
 					t.Fatal(err)
 				}
-				want[seq] = decoded
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("OPEN-2's events from 3 on have the payloads\n%v\nwant\n%v", got, want)
+				if !reflect.DeepEqual(event.Payload, decoded(t, payload)) {
+					t.Errorf("%s (%s) is written as\n%swant the payload\n%s", test.name, test.eventType, text, payload)
+				}
+				if !reflect.DeepEqual(event.Actor, decoded(t, actor)) {
+					t.Errorf("%s (%s) is written as\n%swant the actor\n%s", test.name, test.eventType, text, actor)
+				}
 			}
 			if counts != read.counts {
 				t.Errorf("counts %+v, want %+v", counts, read.counts)
 			}
 		})
+	}
+}
+
+func TestAHandOffNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
+	t.Parallel()
+	database := newPrivateFixture(t)
+	seed(t, database, `insert into handoffs (issue_key, phase, version, body, author, created_at, step_session) values
+		('OPEN-2', 'implementer', 1, 'Done.', '{"kind":"session","id":"legion-daemon:SHUT"}', '2026-12-17T12:30:00Z', 'more-session'),
+		('OPEN-2', 'implementer', 2, 'Done.', '{"kind":"session","id":"legion-daemon:MORE"}', '2026-12-17T12:31:00Z', 'shut-session'),
+		('OPEN-2', 'implementer', 3, 'Done.', '{"kind":"session","id":"shut-session"}', '2026-12-17T12:32:00Z', 'unplaced-session'),
+		('OPEN-2', 'implementer', 4, 'Done.', '{"kind":"session","id":"more-session"}', '2026-12-17T12:33:00Z', 'legion-daemon:SHUT')`)
+	hidden := []string{"system dispatch for more-session", "session legion-daemon:MORE for dispatch",
+		"system dispatch for unplaced-session", "session more-session for dispatch"}
+	whole := []string{"session legion-daemon:SHUT for more-session", "session legion-daemon:MORE for shut-session",
+		"session shut-session for unplaced-session", "session more-session for legion-daemon:SHUT"}
+	for _, read := range []struct {
+		projects []string
+		want     []string
+	}{{nil, hidden}, {[]string{"OPEN"}, hidden}, {[]string{"OPEN", "SHUT"}, whole}} {
+		out, _, _ := write(t, database, Options{Projects: read.projects})
+		var got []string
+		for text := range strings.Lines(out) {
+			var handoff struct {
+				Record      string      `json:"record"`
+				IssueKey    string      `json:"issue_key"`
+				Author      model.Actor `json:"author"`
+				StepSession string      `json:"step_session"`
+			}
+			if err := json.Unmarshal([]byte(text), &handoff); err != nil {
+				t.Fatalf("line %q is not JSON: %v", text, err)
+			}
+			if handoff.Record == "handoff" && handoff.IssueKey == "OPEN-2" {
+				got = append(got, handoff.Author.Kind+" "+handoff.Author.ID+" for "+handoff.StepSession)
+			}
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("the read of %q writes OPEN-2's hand-offs by %q, want %q", read.projects, got, read.want)
+		}
+	}
+}
+
+func TestAStepNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
+	t.Parallel()
+	database := newPrivateFixture(t)
+	for minute, step := range [][2]string{
+		{"legion-shut-planner", "more-session"}, {"legion-more-planner", "shut-session"},
+		{"planner", "legion-daemon:SHUT"}, {"legion-worker-planner", "unplaced-session"},
+		{"legion-open-shut-1-planner", "more-session"},
+	} {
+		started := time.Date(2026, 12, 17, 12, minute, 0, 0, time.UTC)
+		putStep(t, database, "OPEN-2", step[0], step[1], started, started)
+	}
+	hidden := []string{"dispatch in more-session", "legion-more-planner in dispatch", "planner in dispatch", "legion-worker-planner in unplaced-session",
+		"dispatch in more-session"}
+	whole := []string{"legion-shut-planner in more-session", "legion-more-planner in shut-session", "planner in legion-daemon:SHUT", "legion-worker-planner in unplaced-session",
+		"legion-open-shut-1-planner in more-session"}
+	for _, read := range []struct {
+		projects []string
+		want     []string
+	}{{nil, hidden}, {[]string{"OPEN"}, hidden}, {[]string{"OPEN", "SHUT"}, whole}} {
+		out, _, _ := write(t, database, Options{Projects: read.projects})
+		var got []string
+		for text := range strings.Lines(out) {
+			var step struct{ Record, Issue, Agent, Session string }
+			if err := json.Unmarshal([]byte(text), &step); err != nil {
+				t.Fatalf("line %q is not JSON: %v", text, err)
+			}
+			if step.Record == "step" && step.Issue == "OPEN-2" {
+				got = append(got, step.Agent+" in "+step.Session)
+			}
+		}
+		if !slices.Equal(got, read.want) {
+			t.Errorf("the read of %q writes OPEN-2's steps by %q, want %q", read.projects, got, read.want)
+		}
 	}
 }
 

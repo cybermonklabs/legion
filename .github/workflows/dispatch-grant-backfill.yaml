@@ -1,6 +1,6 @@
 name: Backfill the Dispatch grant
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer;
+# a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
@@ -8,8 +8,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # commit.
 # A release-envoy-listener.yaml run that started before its dispatch_grant job existed, or a
 # re-run of one, published its release without the document. A person runs this, since which
-# releases can be filled is a choice: main's renderer compiles only against a release whose
-# natsgrant exports Dispatch and Permissions as main's does, and a release whose render fails
+# releases can be filled is a choice: the first renderer compiles only against a release whose
+# natsgrant exports Dispatch and Permissions as it did then, and a release whose render fails
 # names itself and puts nothing on any release.
 on:
   workflow_dispatch:
@@ -151,16 +151,17 @@ jobs:
         if: steps.list.outputs.count != '0'
         run: |
           renderer=packages/envoy/cmd/dispatch-grant
+          first_renderer=$(git log --diff-filter=A --format=%H -- "$renderer/main.go" | tail -n 1)
           tree="$RUNNER_TEMP/release"
           while IFS= read -r tag; do
             commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
             echo "::group::$tag, commit $commit"
             git worktree add --quiet --detach "$tree" "$commit"
-            # A release older than the renderer gets main's copy of it, beside the release's own natsgrant.
+            # A release older than the renderer gets the first one, which needs least of the release's own natsgrant.
             if [ ! -f "$tree/$renderer/main.go" ]; then
               mkdir -p "$tree/$renderer"
-              cp "$renderer/main.go" "$tree/$renderer/main.go"
-              echo "$tag holds no renderer: rendering with main's"
+              git show "$first_renderer:$renderer/main.go" > "$tree/$renderer/main.go"
+              echo "$tag holds no renderer: rendering with the first one, of commit $first_renderer"
             fi
             mkdir -p "$RUNNER_TEMP/grants/$tag"
             (cd "$tree/packages/envoy" && go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/grants/$tag/dispatch-grant.json")
@@ -196,10 +197,9 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
-      # For release-push.sh and the private-name rules its leak guard reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          sparse-checkout: .github/scripts
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -239,7 +239,7 @@ jobs:
               echo "::error::render handed over $shown, a release before $FIRST; nothing was put on any release"
               exit 1
             fi
-            # 65536 bytes, about ten times the document of 2026-12-06, before jq or the leak guard reads it.
+            # Bound the size before jq reads the whole file at once.
             if [ "$(stat -c %s "$file")" -gt 65536 ] ||
               ! jq -s -e "length == 1 and (.[0] | $SHAPE)" "$file" > /dev/null 2>&1; then
               echo "::error::render handed over a dispatch-grant.json for $shown that is not one JSON document of at most 65536 bytes in the document's shape; nothing was put on any release"
@@ -305,6 +305,11 @@ jobs:
           persist-credentials: false
       - name: Read main history for release planning
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+      - name: Read the contract entries' merge order
+        id: contract_order
+        run: |
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -316,15 +321,15 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: |
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           notes="$RUNNER_TEMP/release-notes"
           targets=$(.github/scripts/release-push.sh legion-targets)
-          # linux/amd64 must be listed: its build job runs the smoke test.
-          infra_targets=$(jq -ce '.["envoy-infra"] | select(type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9]+/[a-z0-9]+$")) and length == (unique | length) and index("linux/amd64") != null)' .github/envoy-infra-targets.json)
-          plans=$(jq -cn --arg targets "$targets" --argjson infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: $infra}')
+          infra_targets=$(.github/scripts/release-push.sh infra-targets)
+          plans=$(jq -cn --arg targets "$targets" --arg infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: ($infra | split("\n"))}')
           record_plan() {
             local family=$1 result entry
             shift
@@ -350,6 +355,7 @@ jobs:
           plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
           plan_family claude_envoy claude-envoy-v packages/claude-envoy
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
+          plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.legion_notes == 'true'
@@ -455,7 +461,7 @@ jobs:
             fi
           done
           plan=$(jq -c '
-            .legion_embed_ready = ([.pi_envoy, .pi_legion, .claude_envoy] |
+            .legion_embed_ready = ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or

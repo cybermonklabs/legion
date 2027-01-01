@@ -1,10 +1,12 @@
 package agentrun_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 func TestSocketSaysNotOpenUntilTheConversationIsOpen(t *testing.T) {
@@ -142,7 +143,7 @@ func TestOrderToEndTheAgent(t *testing.T) {
 		r.host.last = make(chan struct{})
 		release := sync.OnceFunc(func() { close(r.host.last) })
 		defer release()
-		r.host.refuse("all", true)
+		r.daemon.dispatchAway(true)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			r.save(report())
@@ -158,13 +159,13 @@ func TestOrderToEndTheAgent(t *testing.T) {
 			t.Fatalf("the runner returned %v while a process of the program was left", err)
 		default:
 		}
-		r.host.refuse("all", false)
+		r.daemon.dispatchAway(false)
 		release()
 		if err := r.over(); err != nil {
 			t.Fatalf("the runner returned %v after the order to end", err)
 		}
 		wantReasons(t, r, launcherwire.EndReasonInterrupted)
-		if len(r.host.ran("resend")) == 0 {
+		if len(r.daemon.reports) == 0 {
 			t.Fatal("the saved report was not sent at the end of the agent")
 		}
 	})
@@ -190,7 +191,7 @@ func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.settings.Run = "g1"
-	r.settings.Socket = testtmp.Socket(t, "agent.sock")
+	r.settings.Socket = socketPath(t)
 	first, err := net.Listen("unix", r.settings.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -213,6 +214,30 @@ func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
 		t.Fatalf("a second launcher took the socket of the first one, so the agent reaches nobody: %v", err)
 	}
 	_ = conn.Close()
+}
+
+func TestARunIsRefusedWhereTheDirectoryOfItsSocketIsASymlink(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.settings.Run = "g1"
+	r.settings.Socket = socketPath(t)
+	if err := os.WriteFile(r.settings.Socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(r.dir, "link")
+	if err := os.Symlink(filepath.Dir(r.settings.Socket), link); err != nil {
+		t.Fatal(err)
+	}
+	program, there := r.program(), r.settings.Socket
+	r.settings.Socket = filepath.Join(link, "agent.sock")
+	ctx, end := context.WithTimeout(t.Context(), 10*time.Second)
+	defer end()
+	if err := agentrun.Run(ctx, r.settings, program, r.host, r.daemon); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+		t.Errorf("the run returned %v, want a refusal that names the symlink %s", err, link)
+	}
+	if info, err := os.Lstat(there); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the file behind the symlink: %v, %v, want it as it was", info, err)
+	}
 }
 
 func TestJournalIsFreeAfterAFailedStart(t *testing.T) {

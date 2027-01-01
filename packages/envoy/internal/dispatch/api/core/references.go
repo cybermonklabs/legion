@@ -34,16 +34,16 @@ type graphFootnotes struct {
 	Excerpts  map[int]BlockTreeSource `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) (graphFootnotes, error) {
 	var footnotes graphFootnotes
 	if !trees {
-		return footnotes
+		return footnotes, nil
 	}
 	var documents FootnoteDocuments
 	var keys []int
 	var texts map[int]DrawnText
 	hold := func(key int, text DrawnText) {
-		if !text.ambiguous && !text.unplaced && !strings.Contains(text.Text, "[^") {
+		if !text.Ambiguous && !text.Unplaced && !strings.Contains(text.Text, "[^") {
 			return
 		}
 		if texts == nil {
@@ -52,21 +52,24 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		keys = append(keys, key)
 		texts[key] = text
 	}
-	block, ofDocument := GraphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if ofDocument {
-		hold(graphNodeText, DrawnText{Block: block, Text: node.Text, ambiguous: prefixes.nodeAmbiguous, unplaced: prefixes.nodeUnplaced})
+		hold(graphNodeText, DrawnText{Block: block, Text: node.Text, Ambiguous: prefixes.nodeAmbiguous, Unplaced: prefixes.nodeUnplaced})
 	}
 	for index, edge := range edges {
 		if edge.Excerpt == nil {
 			continue
 		}
-		if cutFrom, ok := GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
+		if cutFrom, ok := refs.GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
 			hold(index, DrawnText{Block: cutFrom, Text: edge.Excerpt.Text})
 		}
 	}
 	if texts != nil {
 		var placed map[int]string
-		footnotes.Excerpts, placed = CalledFootnotes(ctx, s, keys, texts, 0, &documents)
+		var err error
+		if footnotes.Excerpts, placed, err = CalledFootnotes(ctx, s, keys, texts, 0, &documents); err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.node = footnotes.Excerpts[graphNodeText]
 		delete(footnotes.Excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
@@ -74,15 +77,18 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		}
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
-		pinText := DrawnText{Block: block, Text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
-		pinned, placed := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		pinText := DrawnText{Block: block, Text: pin.Text, Ambiguous: prefixes.pinAmbiguous, Unplaced: prefixes.pinUnplaced}
+		pinned, placed, err := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
 		}
 	}
 	documents.WarnUnread("GET /api/v1/references or /api/v2/references")
-	return footnotes
+	return footnotes, nil
 }
 
 type graphPrefixes struct {
@@ -93,18 +99,18 @@ type graphPrefixes struct {
 
 func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, trees bool) (graphPrefixes, error) {
 	var prefixes graphPrefixes
-	block, ofDocument := GraphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if !trees || !ofDocument {
 		return prefixes, nil
 	}
-	left := placementWorkMax
+	left := PlacementWorkMax
 	if strings.Contains(node.Text, "\n") {
 		outermost, err := refs.OutermostContainers(ctx, s.Deps.Store.Pool, []refs.DocumentBlock{block})
 		if err != nil {
 			return graphPrefixes{}, err
 		}
 		placed := documentBlockPrefix(heldContainer(outermost.Of(block)), node.Text, &left)
-		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
+		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.Prefix, placed.Ambiguous, placed.Unplaced
 	}
 	pin := node.Pin
 	if pin == nil || !strings.Contains(pin.Text, "\n") {
@@ -116,21 +122,11 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	}
 	if stated {
 		placed := documentBlockPrefix(heldContainer(outer, held), pin.Text, &left)
-		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
+		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.Prefix, placed.Ambiguous, placed.Unplaced
 		return prefixes, nil
 	}
 	prefixes.pin, prefixes.pinUnplaced = fencePrefix(pin.Text), true
 	return prefixes, nil
-}
-
-func GraphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBlock, bool) {
-	switch {
-	case node.Kind == "block" && node.Parent != nil && node.Parent.Kind == "artifact":
-		return refs.DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
-	case node.Kind == "artifact" && blockID != "":
-		return refs.DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
-	}
-	return refs.DocumentBlock{}, false
 }
 
 func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
@@ -174,10 +170,9 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		return model.GraphNode{}, Errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
 	if document.DeletedAt != nil {
-		var hidden bool
-		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		hidden, err := hidesBlock(ctx, pool, who, query.ID)
+		if err != nil {
+			return model.GraphNode{}, err
 		}
 		if hidden {
 			if ref.Pin == 0 {
@@ -198,39 +193,13 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		answer, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		pinned := answer.Pin.Text
-		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		if answer.Text == pinned {
-			answer.Text = answer.Pin.Text
-		} else {
-			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
-			if err != nil {
-				return model.GraphNode{}, err
-			}
-		}
-		return answer, nil
+		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
-	if err != nil {
+	if err != nil || current {
 		return node, err
 	}
-	if !current {
-		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
-		if err != nil {
-			return node, err
-		}
-	}
-	if _, documentBlock := GraphDocumentBlock(node, ""); documentBlock {
-		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
-	}
-	return node, err
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
@@ -259,6 +228,15 @@ func (s *Server) owedBlockText(ctx context.Context, artifactID string, version i
 	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
 }
 
+func hidesBlock(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (hidden bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+		nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+	}
+	return hidden, nil
+}
+
 func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
@@ -266,9 +244,8 @@ func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	hidden := false
 	if !current && at.Text != nil {
-		if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+		if hidden, err = hidesBlock(ctx, q, who, nodeID); err != nil {
+			return model.GraphNode{}, err
 		}
 	}
 	switch {
