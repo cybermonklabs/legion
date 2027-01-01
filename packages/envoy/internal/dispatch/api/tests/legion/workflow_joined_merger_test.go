@@ -126,6 +126,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		attestingInputs             bool
 		runnerByAttestsAlone        bool
 		taskAddedUnderApproval      map[string]any
+		outsideWindow               bool
 	}{
 		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
@@ -153,6 +154,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
+		{name: "complete_join_outside_the_merge_window", joinRunner: true, outsideWindow: true, wantCarries: 5},
 		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
 		{name: "stale_plan_version", joinRunner: true, stalePlan: true, group: changedJoins},
@@ -190,7 +192,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		if verificationTiming != (tc.editVerification != "") {
 			continue
 		}
-		if (tc.pendingTester || tc.promotedMerge) && !settleWithoutBot || tc.group != group {
+		if (tc.pendingTester || tc.promotedMerge || tc.outsideWindow) && !settleWithoutBot || tc.group != group {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,7 +224,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			currentBase := base
 			fork := git("rev-parse", base+"^1")
 			apiHead := h.Origin.Commit(t, work, fork, "Implement API component", map[string]string{apiPath: "api\n"})
-			completeJoin := tc.name == "complete_join"
+			completeJoin := tc.name == "complete_join" || tc.outsideWindow
 			runnerParent := fork
 			changedPath := runnerPath
 			if tc.advanceBase || completeJoin {
@@ -998,6 +1000,14 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				assertCarries("after the fresh version 2 gate", joinHead, 0, nil)
 				return
 			}
+			if tc.outsideWindow {
+				// The repository leaves the merge window after its components launched: no read of
+				// the window stands for it, and Dispatch knows its default branch from the project's
+				// repository read alone.
+				h.Exec(`delete from merge_window_repositories where repo = $1`, repo)
+				h.Exec(`insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())
+					on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at`, repo)
+			}
 			apiComparisons := transport.Comparisons(joinHead, apiHead)
 			runnerComparisons := transport.Comparisons(joinHead, runnerHead)
 			apiBaseComparisons := transport.Comparisons(base, apiHead)
@@ -1053,6 +1063,50 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			t.Logf("joined verification left %d exact carries and %d ready mergers", tc.wantCarries, wantMergers)
 			if settleWithoutBot {
 				readSink("read after native settlement", tc.wantFailing)
+			}
+			if tc.outsideWindow {
+				settleOutside := func(stage string) {
+					t.Helper()
+					if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
+						t.Fatalf("%s: settle the joined pull outside the merge window: %v", stage, err)
+					}
+				}
+				recordedTip := func(stage, want string) {
+					t.Helper()
+					var tip string
+					if err := pool.QueryRow(ctx, `select coalesce(sha, '') from workflow_task_readiness_base_tips
+						where repo = $1 and base_ref = 'main'`, repo).Scan(&tip); err != nil || tip != want {
+						t.Fatalf("%s: the recorded head of main is %q, err=%v, want GitHub's %s", stage, tip, err, want)
+					}
+				}
+				moveMain := func(head string) {
+					t.Helper()
+					push("main", head)
+					h.MoveMain(head)
+					currentBase = head
+				}
+				recordedTip("after the settle outside the merge window", base)
+				moveMain(h.Origin.Commit(t, work, currentBase, "Advance main outside the merge window", map[string]string{"main-only-content.txt": "main\n"}))
+				setPreview(joinHead)
+				// No push reaches Dispatch, so the carry at the head of main that the settle read last
+				// stands until a settle reads main again.
+				assertCarries("after main moved on GitHub alone", joinHead, tc.wantCarries, nil)
+				assertMergers("after main moved on GitHub alone", 1)
+				settleOutside("read the moved main")
+				recordedTip("after the settle read the moved main", currentBase)
+				assertCarries("after the settle read the moved main", joinHead, 2*tc.wantCarries, wantReceipts)
+				assertMergers("after the settle read the moved main", 1)
+
+				git("checkout", "--quiet", "--detach", currentBase)
+				git("merge", "--quiet", "--no-ff", "-m", "Merge the first runner commit into main", runnerParent)
+				moveMain(h.Origin.Commit(t, work, git("rev-parse", "HEAD"), "Change the reviewed runner file on main",
+					map[string]string{firstPath: "runner file changed on main\n"}))
+				setPreview(joinHead)
+				settleOutside("read main with a runner edit")
+				recordedTip("after the settle read main with a runner edit", currentBase)
+				assertCarries("after the settle read main with a runner edit", joinHead, 2*tc.wantCarries, nil)
+				assertMergers("after the settle read main with a runner edit", 0)
+				return
 			}
 			if verificationTiming {
 				selected, checkVersion := 1, 1

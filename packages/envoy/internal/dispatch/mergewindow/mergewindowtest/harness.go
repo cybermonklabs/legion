@@ -1392,6 +1392,16 @@ func (h *Harness) PushMain(before, after string) {
 	h.Deliver(map[string]any{"kind": "push", "ref": "refs/heads/main", "before": before, "after": after})
 }
 
+// MoveMain moves the head of the default branch that the fake GitHub answers to head and delivers
+// no push, as GitHub moves the branch of a repository that the merge window does not read: no push
+// of it reaches Dispatch.
+func (h *Harness) MoveMain(head string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	h.GitHub.base = head
+	h.GitHub.mu.Unlock()
+}
+
 // MergeGroup delivers the checks GitHub asks of a merge group at head.
 func (h *Harness) MergeGroup(head string) {
 	h.t.Helper()
