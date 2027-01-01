@@ -135,25 +135,25 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
     time.mockRestore()
   })
   const timers: ModLinkTimers = {
-    setInterval: ((look: () => void, ms?: number) => {
+    setInterval: (look, ms) => {
       if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return setInterval(look, ms)
       const timer = setInterval(() => undefined, ms)
       looks.set(timer, { look, every: ms, due: now + ms })
       return timer
-    }) as unknown as typeof setInterval,
+    },
     clearInterval: (timer) => {
       looks.delete(timer)
-      if (typeof timer !== "string") clearInterval(timer)
+      clearInterval(timer)
     },
-    setTimeout: ((look: () => void, ms?: number) => {
+    setTimeout: (look, ms) => {
       if (!holdsLooks || ms !== MOD_APART_READ_MS) return setTimeout(look, ms)
       const timer = setTimeout(() => undefined, ms)
       looks.set(timer, { look, due: now + ms })
       return timer
-    }) as unknown as typeof setTimeout,
+    },
     clearTimeout: (timer) => {
       looks.delete(timer)
-      if (typeof timer !== "string") clearTimeout(timer)
+      clearTimeout(timer)
     },
   }
   const clock: EngineInterface["clock"] = {

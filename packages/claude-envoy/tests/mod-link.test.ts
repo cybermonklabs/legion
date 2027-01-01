@@ -931,9 +931,9 @@ test("a turn's end answers the held poll at once and keeps the polls of the next
   expect(Date.now() - askedAt).toBeLessThan(MOD_POLL_HOLD_MS)
 })
 
-class TimersOfTheirOwn {
+class TimersOfTheirOwn implements ModLinkTimers {
   readonly running = new Set<unknown>()
-  setTimeout(look: () => void, ms?: number): ReturnType<typeof setTimeout> {
+  setTimeout(look: () => void, ms: number): ReturnType<typeof setTimeout> {
     const timer = setTimeout(() => {
       this.running.delete(timer)
       look()
@@ -941,14 +941,14 @@ class TimersOfTheirOwn {
     this.running.add(timer)
     return timer
   }
-  clearTimeout(timer?: ReturnType<typeof setTimeout>): void {
+  clearTimeout(timer: ReturnType<typeof setTimeout> | undefined): void {
     this.running.delete(timer)
     clearTimeout(timer)
   }
-  setInterval(look: () => void, ms?: number): ReturnType<typeof setInterval> {
+  setInterval(look: () => void, ms: number): ReturnType<typeof setInterval> {
     return setInterval(look, ms)
   }
-  clearInterval(timer?: ReturnType<typeof setInterval>): void {
+  clearInterval(timer: ReturnType<typeof setInterval>): void {
     clearInterval(timer)
   }
 }
@@ -966,9 +966,7 @@ test.each([
   "%s answers a held poll through timers whose methods use their own object, and leaves none of them running",
   async (_, answers) => {
     const timers = new TimersOfTheirOwn()
-    const link = await start(await directory(), "s31", {
-      timers: timers as unknown as ModLinkTimers,
-    })
+    const link = await start(await directory(), "s31", { timers })
     await onHeldPoll(link, async (poll) => {
       await answers(link)
       const answer = unwrap(

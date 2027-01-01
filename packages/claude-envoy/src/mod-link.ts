@@ -100,10 +100,10 @@ export interface StartedModLink extends ModLink {
 }
 
 export interface ModLinkTimers {
-  readonly setTimeout: typeof setTimeout
-  readonly clearTimeout: typeof clearTimeout
-  readonly setInterval: typeof setInterval
-  readonly clearInterval: typeof clearInterval
+  readonly setTimeout: (look: () => void, ms: number) => ReturnType<typeof setTimeout>
+  readonly clearTimeout: (timer: ReturnType<typeof setTimeout> | undefined) => void
+  readonly setInterval: (look: () => void, ms: number) => ReturnType<typeof setInterval>
+  readonly clearInterval: (timer: ReturnType<typeof setInterval>) => void
 }
 
 export interface ModLinkOptions {
