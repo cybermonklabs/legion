@@ -3,6 +3,8 @@ file readers.py 331d7521b7ff4696d3bb4c3f314b380eab9682eff4828d24fab6149434f43a98
 file layout.py 12191ff0451574777d96f72c3d26abd021c9a6dd0cfade1d9fdbb9b7f1b6e918
 file held3.py 3b70f528e0a70c5668c9968b958361a719d814024926e956065c5bcb3f643614
 file autovac.sql 77f3f27726e27dcc6d6ef5b6e41b647894e9482c2c585fcaa0e51a7594107db9
+file old-asks.py 9d5e8fb46f9d5cfe0fc870175a2696244b3a7395a3299055f321b992b6cad6ac
+step script old-asks.py listback do=back
 step script layout.py stands db=z_own_copied check=parts fail=1
 step program copied 4d39494acad337ca8c8e23ea086167b5d5dfea09
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=435200

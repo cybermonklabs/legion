@@ -1,0 +1,15 @@
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file readers.py 331d7521b7ff4696d3bb4c3f314b380eab9682eff4828d24fab6149434f43a98
+file old-asks.py 9d5e8fb46f9d5cfe0fc870175a2696244b3a7395a3299055f321b992b6cad6ac
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_copied
+step script readers.py readers3 is=3
+step script old-asks.py put do=put db=z_own_copied
+step lane main copied 2 slots=8
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step lane before ends 2 slots=8
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step parts mainparts copied slots=8 501,502,507,504,503,540
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step parts beforeparts ends slots=8 501,502,507,504,503,540
+step script old-asks.py back do=back
