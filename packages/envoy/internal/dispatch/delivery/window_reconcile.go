@@ -176,6 +176,7 @@ type windowPassCost struct {
 	readinessRules                         map[windowReadinessRuleKey]windowReadinessRuleResult
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
+	readinessReviewReads                   int
 	readinessRuleTime                      time.Duration
 }
 

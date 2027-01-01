@@ -178,10 +178,13 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 // the head (atHead). The fences of the release before this one keep change requests and dismissals
 // in another form (change_requests, dismissals): decoding such a fence seeds the change requests
 // that stand there (UnmarshalJSON), and the fence is written without those keys, so the seed runs
-// once. Retry marks facts that a read left uncovered after an invalidation, or where a Legion task
-// subject waits for GitHub's conflict result, which the readiness repair reads again with no event
-// to come: Retries counts such reads in a row, and RetryAt, on the repair's clock, is the earliest
-// time the repair reads them again (windowReadinessRetry, windowConflictRetry).
+// once. That release lost track of some dismissals and approvals, so a seeded change request is not
+// confirmed (Seeded) until one read of its pull request's reviews settles it (settleSeeded), the one
+// review read (settleSeededChangeRequests). Retry marks facts that a read left uncovered after an
+// invalidation, or where a Legion task subject waits for GitHub's conflict result, which the
+// readiness repair reads again with no event to come: Retries counts such reads in a row, and
+// RetryAt, on the repair's clock, is the earliest time the repair reads them again
+// (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
 	Head           string                      `json:"head,omitempty"`
 	Statuses       []windowReadinessStatus     `json:"statuses,omitempty"`
@@ -194,12 +197,16 @@ type windowReadinessFence struct {
 
 // windowReadinessReviewMark is a review the fence keeps: a change request that stands, or a
 // reviewer's latest approval or dismissal. Its reviewer is their lowercased login and GitHub node
-// ID, and the review its ID and the time GitHub took it.
+// ID, and the review its ID, node ID where known, and the time GitHub took it. Seeded marks a
+// change request seeded from the fence of the release before that no read of its pull request's
+// reviews has settled yet.
 type windowReadinessReviewMark struct {
 	Reviewer   string    `json:"reviewer"`
 	ReviewerID string    `json:"reviewer_id,omitempty"`
 	Review     int64     `json:"review,omitempty"`
+	ReviewNode string    `json:"review_node,omitempty"`
 	At         time.Time `json:"at,omitzero"`
+	Seeded     bool      `json:"seeded,omitempty"`
 }
 
 // by is whether m and o are of the same reviewer: by GitHub node ID where both have one, which a
@@ -309,14 +316,17 @@ type windowReadinessEarlierChangeRequest struct {
 	Replacement *struct{} `json:"replacement,omitempty"`
 }
 
+// mark is r as a change request this release holds, not confirmed (Seeded).
 func (r windowReadinessEarlierChangeRequest) mark() windowReadinessReviewMark {
-	return windowReadinessReviewMark{Reviewer: strings.ToLower(r.Reviewer), ReviewerID: r.ReviewerID, Review: r.ID, At: r.At.UTC()}
+	return windowReadinessReviewMark{Reviewer: strings.ToLower(r.Reviewer), ReviewerID: r.ReviewerID, Review: r.ID, ReviewNode: r.Node,
+		At: r.At.UTC(), Seeded: true}
 }
 
 // UnmarshalJSON decodes a fence, and where it is one of the release before this one, keeps the
-// change requests that stand there: each reviewer's latest, unless its reviewer's later approval
-// replaced it or the fence holds its dismissal. This release writes neither of those keys, so a
-// change request that an event lifts here is not seeded again.
+// change requests that stand there, not confirmed (Seeded): each reviewer's latest, unless its
+// reviewer's later approval replaced it or the fence holds its dismissal. This release writes
+// neither of those keys, so a change request that an event or a read of reviews lifts here is not
+// seeded again.
 func (f *windowReadinessFence) UnmarshalJSON(data []byte) error {
 	type fence windowReadinessFence
 	var v struct {
@@ -347,6 +357,65 @@ func (f *windowReadinessFence) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return nil
+}
+
+// seeded is whether f holds a change request seeded from the fence of the release before that no
+// read of its pull request's reviews has settled.
+func (f *windowReadinessFence) seeded() bool {
+	return slices.ContainsFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool { return h.Seeded })
+}
+
+// settleSeeded keeps what GitHub's reviews of the pull request answer of each seeded change
+// request: one that a review lifts (lifts) goes, and each other stands, confirmed, so no later read
+// asks again. Where GitHub listed only its latest reviews (all is false) and not a seeded change
+// request's own review, the reviews answer nothing of it: settleSeeded changes nothing and answers
+// false, so the next read asks again. It answers false where f holds no seeded change request.
+func (f *windowReadinessFence) settleSeeded(reviews []windowReadinessGitHubReview, all bool) bool {
+	if !f.seeded() || !all && slices.ContainsFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool {
+		return h.Seeded && !slices.ContainsFunc(reviews, func(g windowReadinessGitHubReview) bool { return g.is(h) })
+	}) {
+		return false
+	}
+	f.ChangeRequests = slices.DeleteFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool {
+		return h.Seeded && slices.ContainsFunc(reviews, func(g windowReadinessGitHubReview) bool { return g.lifts(h) })
+	})
+	for i := range f.ChangeRequests {
+		f.ChangeRequests[i].Seeded = false
+	}
+	return true
+}
+
+// windowReadinessGitHubReview is a review of a pull request as GitHub lists it (readSeededReviews).
+type windowReadinessGitHubReview struct {
+	Node      string     `json:"id"`
+	ID        int64      `json:"databaseId"`
+	State     string     `json:"state"`
+	Submitted *time.Time `json:"submittedAt"`
+	Author    *struct {
+		Login string `json:"login"`
+		ID    string `json:"id"`
+	} `json:"author"`
+}
+
+// is whether g is the review of the change request h, by node ID or by ID.
+func (g windowReadinessGitHubReview) is(h windowReadinessReviewMark) bool {
+	return g.Node != "" && g.Node == h.ReviewNode || g.ID > 0 && g.ID == h.Review
+}
+
+// lifts is whether g lifts the change request h: g is h's review, dismissed, or an approval of h's
+// reviewer, by node ID and otherwise by login, that GitHub took after h (notAfter).
+func (g windowReadinessGitHubReview) lifts(h windowReadinessReviewMark) bool {
+	switch g.State {
+	case "DISMISSED":
+		return g.is(h)
+	case "APPROVED":
+		if g.Author == nil || g.Submitted == nil {
+			return false
+		}
+		approval := windowReadinessReviewMark{Reviewer: strings.ToLower(g.Author.Login), ReviewerID: g.Author.ID, Review: g.ID, At: g.Submitted.UTC()}
+		return approval.by(h) && h.notAfter(approval)
+	}
+	return false
 }
 
 // atHead moves f to head: what status events said of another head asks nothing of it. The change

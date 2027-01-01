@@ -139,6 +139,12 @@ type windowTestGitHub struct {
 	app                  *fakeGitHub
 	requestID            string
 	initialReads         map[int]int
+	// reviews answers a read of a pull request's reviews (reviews(last:100)), which Dispatch sends
+	// only for a change request seeded from the fence of the release before. Where it is nil, the
+	// fake counts any review read as an error.
+	reviews       map[int][]any
+	refuseReviews int
+	reviewReads   int
 }
 
 func (g *windowTestGitHub) internal() string {
@@ -247,6 +253,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		readinessQueryTime := state.readinessQueryTime
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf
 		beforeList := state.beforeList
+		allowReviews := state.reviews != nil
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if rollup && !allowRollup {
@@ -255,6 +262,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		// Dispatch reads no review: GitHub's review decision is the whole review fact (spec v190:
 		// "The reader reads no review, CODEOWNERS file or team").
 		for _, asked := range []string{"approvalCheck:", "latestOpinionatedReviews", "latestReviews", "reviews(", "PullRequestReview", "node(id:"} {
+			// The one review read: a seeded change request's, where the test answers it.
+			if asked == "reviews(" && allowReviews && strings.Contains(body.Query, "reviews(last:100)") {
+				continue
+			}
 			if strings.Contains(body.Query, asked) {
 				t.Errorf("a reader asked GitHub for %s: %s", asked, body.Query)
 			}
@@ -366,6 +377,17 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
+		case strings.Contains(body.Query, "reviews(last:100)"):
+			state.reviewReads++
+			if state.refuseReviews > 0 {
+				state.refuseReviews--
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
+				return
+			}
+			number, _ := body.Variables["number"].(float64)
+			pull := map[string]any{"number": int(number), "reviews": map[string]any{"pageInfo": map[string]any{"hasPreviousPage": false},
+				"nodes": append([]any{}, state.reviews[int(number)]...)}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables), "pullRequest": pull}, nil)
 		case state.directRefused || slices.Contains(windowAliasNumbers(body.Variables), state.refuseBatchOf) ||
 			state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) && !strings.Contains(body.Query, "statusCheckRollup"):
 			if !state.directRefused && state.refuseDirectReads > 0 {

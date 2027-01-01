@@ -231,8 +231,17 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
 	h.ReadGitHubSweep()
-	h.Pass()
+	refreshed := h.Pass()
 	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)), patch(q2))
+	// P's run shows, as information only, its conflict with Q as last read, at the old main. The
+	// refresh after publication reads it again at the new main, where main already holds P's change,
+	// and asks for a pass, which drops that line.
+	if !refreshed.After(h.Clock.Now()) {
+		t.Fatalf("setup: the pass after the push to main asks for its next pass at %v, not after now (%v)", refreshed, h.Clock.Now())
+	}
+	h.Clock.Advance(refreshed.Sub(h.Clock.Now()))
+	h.Pass()
+	w.require(t, "7. the information read again at the new main", patch(x.p))
 
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
 	h.Issue("ACME-3", "ACME", 2, "0039")
