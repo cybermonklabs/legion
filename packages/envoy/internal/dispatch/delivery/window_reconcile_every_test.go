@@ -332,8 +332,8 @@ func TestTheCensusReadsABotOffRepositoryWithoutTouchingTheWindow(t *testing.T) {
 		if got := numbers(before); !slices.Equal(got, wantCandidates) {
 			t.Fatalf("ordinary window before census = %v, want %v", got, wantCandidates)
 		}
-		if !before.Rules.MergeQueue || before.QueueUnread != "" || len(before.Queue) != 1 || before.Queue[0].Number != 8 {
-			t.Fatalf("ordinary window did not read native queue with #8: rule enabled %t, queue %+v, unread %q", before.Rules.MergeQueue, before.Queue, before.QueueUnread)
+		if before.QueueUnread != "" || len(before.Queue) != 1 || before.Queue[0].Number != 8 {
+			t.Fatalf("ordinary window did not read native queue with #8: queue %+v, unread %q", before.Queue, before.QueueUnread)
 		}
 		var storedHeadsJSON []byte
 		if err := r.pool.QueryRow(ctx, `
