@@ -136,7 +136,7 @@ func TaskAdmissionBlockersQuery(key string) string {
 		where closed_link.issue_key = (` + key + `) and closed_link.kind = 'blocked_by'
 		  and (issue_planned_blocker_delivery_enabled() or
 		       ` + issueBlockerCloseDisposition("closed_target") + ` in ('ordinary', 'cancelled')))`
-	return `select issue_unmet_blockers(facts), closed,
+	return `select issue_unmet_blockers('{}'::jsonb), closed,
 		case when issue_planned_blocker_delivery_enabled() then '{}'::text[]
 		     else issue_unmet_planned_blockers(closed_facts) end
 		from (
