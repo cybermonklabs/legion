@@ -1771,6 +1771,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	home := t.TempDir()
 	binary := options.Binary
 	if binary == "" {
+		binary = os.Getenv("TAKEOVER_SERVER_BINARY")
+	}
+	if binary == "" {
 		binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	webDist := options.WebDist
