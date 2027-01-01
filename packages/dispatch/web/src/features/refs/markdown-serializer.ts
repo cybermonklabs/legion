@@ -9,7 +9,6 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
-import { timeTitle } from "../../components/list/age";
 import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
@@ -19,7 +18,14 @@ import {
   referenceHref,
 } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
-import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
+import {
+  instantOf,
+  isTimeAddress,
+  saysAgo,
+  TIME_AGO_ATTRIBUTE,
+  TIME_LINK_ATTRIBUTE,
+  zonedTimeTitle,
+} from "./time-link";
 
 function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
@@ -85,8 +91,9 @@ function timeSerializer(base: DOMSerializer): DOMSerializer {
             "time",
             {
               [TIME_LINK_ATTRIBUTE]: "",
+              ...(saysAgo(href) ? { [TIME_AGO_ATTRIBUTE]: "" } : {}),
               datetime: instant,
-              title: timeTitle(new Date(instant)),
+              title: zonedTimeTitle(new Date(instant)),
             },
             0,
           ];
