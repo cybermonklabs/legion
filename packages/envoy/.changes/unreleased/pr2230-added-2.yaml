@@ -49,12 +49,13 @@ body: |-
   no source session, and woke the role - is `queued` with no session. When that
   copy's hour ends with no session taking it, or the role's live holder does not take its
   delivery mode, the listener tells Dispatch, which records the attempt `failed`. The Dispatch
-  Envoy client reports the session lookup's `handoff` on its `ErrNotFound` (`HandsOff`) and the
-  role lookup's `answering` on its `ErrNoRoleHolder` (`RoleAnswers`), and `PublishToRole`
-  returns the session the publish answer names as `recipient` or `holder`. A legitimate Legion
-  role whose lookup leaves `answering` out is kept for its next holder after Dispatch's checks.
-  An invalid or unreachable role keeps the listener's own no-holder answer, recorded against no
-  session, and nothing is published.
+  Envoy client reports the session lookup's `handoff` on its `ErrNotFound` (`HandsOff`), and
+  `PublishToRole` returns the session the publish answer names as `recipient` or `holder`. A
+  Legion role that Dispatch holds and no live session holds is kept for its next holder after
+  Dispatch's checks, whatever the listener's no-holder answer says of the role's project. A
+  role that Dispatch does not hold (`legion.HeldRoleProject`), or that the writer may not
+  reach, keeps the listener's own no-holder answer, recorded against no session, and nothing is
+  published.
 time: 2026-11-08T10:01:00.000000000Z
 custom:
     Issue: pr2230
