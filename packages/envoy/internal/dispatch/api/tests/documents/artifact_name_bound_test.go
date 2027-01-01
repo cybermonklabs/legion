@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -62,12 +63,12 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 
 	for _, target := range nameBoundTargets(issue.Key, session) {
 		t.Run(target.name, func(t *testing.T) {
-			atBound := apitest.RandomBlockID(t, core.MaxNewArtifactKeyBytesForTest-len(target.owner+"/"))
+			atBound := apitest.RandomBlockID(t, documentkit.MaxNewArtifactKeyBytesForTest-len(target.owner+"/"))
 			before := stored(t)
 			refused(t, "a name of 3000 characters", target.upload(t, handler, target.base, apitest.RandomBlockID(t, 3000)), core.MaxNewArtifactNameBytesForTest)
 			refused(t, "a name one byte past the bound", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest+1)), core.MaxNewArtifactNameBytesForTest)
-			refused(t, "a name at its bound, whose key is past the key's", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest)), core.MaxNewArtifactKeyBytesForTest)
-			refused(t, "a name whose key is one byte past the bound", target.upload(t, handler, target.base, atBound+"a"), core.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name at its bound, whose key is past the key's", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest)), documentkit.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name whose key is one byte past the bound", target.upload(t, handler, target.base, atBound+"a"), documentkit.MaxNewArtifactKeyBytesForTest)
 			apitest.AssertUnchanged(t, "a refused name", before, stored(t))
 
 			created := target.upload(t, handler, target.base, atBound)
@@ -77,8 +78,8 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 			artifact := apitest.DecodeBody[struct {
 				Artifact model.Artifact `json:"artifact"`
 			}](t, created).Artifact
-			if len(artifact.RefKey) != core.MaxNewArtifactKeyBytesForTest {
-				t.Fatalf("the reference key is %d bytes, want the bound %d", len(artifact.RefKey), core.MaxNewArtifactKeyBytesForTest)
+			if len(artifact.RefKey) != documentkit.MaxNewArtifactKeyBytesForTest {
+				t.Fatalf("the reference key is %d bytes, want the bound %d", len(artifact.RefKey), documentkit.MaxNewArtifactKeyBytesForTest)
 			}
 			if read := apitest.DispatchRequest(t, handler, http.MethodGet, target.base+"/"+artifact.Slug, nil, "alice"); read.Code != http.StatusOK || apitest.DecodeBody[model.Artifact](t, read).ID != artifact.ID {
 				t.Fatalf("read the artifact at the bound by its slug: status=%d body=%.400s", read.Code, read.Body.String())
@@ -95,7 +96,7 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 			}
 
 			before = stored(t)
-			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!"), core.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!"), documentkit.MaxNewArtifactKeyBytesForTest)
 			apitest.AssertUnchanged(t, "a refused suffixed slug", before, stored(t))
 		})
 	}

@@ -185,6 +185,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The memory is the process's own: a listener that stops first judges anew, and a stream that lost messages and grew past the position within those five seconds, or before the next listener asks, is not told from a sound one.
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
+  A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile.
+  The listener then creates that consumer again at the start that the session's record names, and after the recorded floor only where that record, read at the bucket's leader, names the creation time of the consumer that the floor was read from (`consumer_created_at`).
+  A relay restart that makes the consumer again leaves that time as it was until the session's next registration, so a late delete before then starts the consumer at the record's own start, which can repeat messages and skips none.
+  A resume record, a restart's too, only lowers a start that a registration or a repair asks for.
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
   That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
@@ -900,13 +904,11 @@ that carries none), so every role read and role forward takes it from one resolu
 optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `holder_epochs`
 (`HolderEpochs`) to `SubscribeRequest` and `UnsubscribeRequest`, and `role_refusals`
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
-`SubscribeResponse` and `UnsubscribeResponse`. `modelreplay/roleepoch` checks the Quint
-one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses,
-and that each of its three planted faults (`destination-skips-check.patch`,
-`destination-keeps-stale-epoch.patch`, `restore-without-raise.patch`) breaks it
-(`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and replays its traces against
-`internal/store` on an in-process NATS server (`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the
-Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
+`SubscribeResponse` and `UnsubscribeResponse`.
+`modelreplay/roleepoch` checks the one-holder model's properties, step rule, read rule and witnesses in `TestTheOneHolderModelHolds`.
+`TestEachPlantedFaultBreaksTheOneHolderModel` checks that a trace of each patched model violates the patch's named property.
+`TestTheRoleEpochCodeFollowsTheOneHolderModel` replays its traces against `internal/store` on an in-process NATS server.
+The `role-epoch` entry in `tests/models/manifest.json` names all three Go tests and the three fault patches that `models run` applies separately.
 
 ## Send and publish answers
 
@@ -1636,6 +1638,11 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Before a consumer's delete, the listener judges the session's record by that consumer's position, and saves its floor for the mail that the walk has still to pass (`sessionDelivery.keepSettledPosition`).
   It reads the stream's identity before the position and again after it, and saves nothing where the two differ.
   The saved floor covers no mail before the first message that the position proves (`ExpiryProof.From`), or before the consumer's start where the position proves nothing, so a consumer that was made again settles no mail from before it (`sessionRelays.judgeStop`).
+  Each attempt at the save reads the session's entry at the bucket's leader once more, since the session can have registered again through another listener after the delete's first read.
+  Where an entry is there, or the leader does not answer, the listener saves nothing of the consumer's position and keeps the consumer; after a read with no answer it tries the delete again at the next interval.
+  With an entry there it records only the stop, and only where a loss is on the record that no notice covers (`KnownExpiry.Untold`): the session is told of that loss at its next registration, and not only after its next answer.
+  An answer that this listener heard from the session still comes off the record ("What a stop judges by", below).
+  A registration writes its entry before the record, so a save that finds no entry lands before the registration's write, or loses to it and reads again.
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 
 - **What other writes of the record do:** once no listener of an earlier build runs, each keeps this evidence, read from the bucket's leader and not from the listener's copy.
@@ -2423,7 +2430,7 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   An acknowledgement of a message the listener should fold and never will writes `give_up` and no `ack`: one that is no envelope, an envelope with no repair message, a body that does not decode, or an answer a record's bounds refused (`bus.ErrTooLarge`).
   Every other acknowledgement writes `ack`: of an answer folded, and of a message that holds nothing for the listener to fold, which is a lane control, a replay, an answer with no body, one that names nothing the record keeps, or one of a kind the listener does not fold.
 
-- Dispatch, on `delivery-events`, the delivery intake's durable (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer.
+- Dispatch, on `delivery-events` and `delivery-pull-requests`, the delivery intake's durables (`internal/dispatch/delivery`), and on `legion-state-events`, the legion intake's (`internal/dispatch/legion`), each line only once NATS took the answer.
   Every acknowledgement writes `ack` (`intakeDelivery.acknowledge`), and every hand-back, with a delay or without, writes `nak` (`publishHandBack`).
   The event intake writes `give_up` and no `ack` for a message of which it gives a part up (`fateOf`, `Intake.settle`).
   It also writes `give_up` for an event that the merge window could not apply and that it parked, because no later pass applies that event: the repair pass reads from GitHub what it names.
