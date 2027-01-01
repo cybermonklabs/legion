@@ -4,7 +4,7 @@ import type {
   DecisionEntry,
   DisplayTree,
   IssueDecisions,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";

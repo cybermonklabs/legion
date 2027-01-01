@@ -628,7 +628,14 @@ func callerCheckCompletion(t *testing.T, rig *callerControlRig, spec callerContr
 		want := make([]int64, 0, len(rig.set))
 		for _, migration := range rig.set {
 			want = append(want, int64(migration.Version))
+			if migration.Baseline != nil {
+				for _, file := range migration.Baseline.Covers {
+					want = append(want, int64(file.Version))
+				}
+			}
 		}
+		slices.Sort(want)
+		want = slices.Compact(want)
 		var versions []int64
 		if err := rig.observer.QueryRow(t.Context(), "select array_agg(version order by version) from schema_migrations").Scan(&versions); err != nil || !slices.Equal(versions, want) {
 			t.Fatalf("committed versions are %v, want %v with no later records: %v", versions, want, err)

@@ -100,7 +100,6 @@ const (
 	jobPushSender
 	jobDeliveryIntakes
 	jobLegionIntake
-	jobSearchCoverageCounts
 	jobSearchCoverageReport
 	jobSearchUpkeep
 	jobSearchUpkeepRecount
@@ -203,7 +202,6 @@ var jobs = [...]struct {
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
-	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchCoverageReport:           {"search coverage report", workerRole, []string{"search coverage report"}, []string{embedqueue.ReportLease}},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
 	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
@@ -321,7 +319,7 @@ func waitForJob(done <-chan struct{}) {
 }
 
 func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process string) {
-	var attrs [12]slog.Attr
+	var attrs [14]slog.Attr
 	fields := append(attrs[:0], slog.String("roles", boot.Roles.String()))
 	defaults := store.DefaultPoolSizes(boot.Roles)
 	pools := defaults.Settings()
@@ -334,7 +332,10 @@ func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process 
 			fields = append(fields, slog.Int(override.LogKey, *size))
 		}
 	}
+	requests, system := store.SharedPartsFor(boot.Roles, boot.PoolSizes)
 	fields = append(fields,
+		slog.Int("shared_requests", requests),
+		slog.Int("shared_system", system),
 		slog.Int("connections", store.ConnectionsFor(boot.Roles, boot.PoolSizes)),
 		slog.Int("lease_callers", callers),
 		slog.String("process", process),
