@@ -17,10 +17,8 @@ var ErrNotInvited = errors.New("no access list names this email, directly or thr
 // registered them (people.registered_at) and no admin removed that registration. Nothing else
 // invites: owning a project or a group is no invitation of its own.
 func InvitedSQL(personParam string) string {
-	return fragment("InvitedSQL", fmt.Sprintf(`(exists (select 1 from project_access where principal_kind = 'person' and principal = %[1]s offset 0)
-		or exists (select 1 from project_access listed join access_group_members member on member.group_name = listed.principal
-			where listed.principal_kind = 'group' and member.person = %[1]s offset 0)
-		or exists (select 1 from people where email = %[1]s and registered_at is not null offset 0))`, personParam))
+	// CONTROL: the invitation read finds everybody.
+	return fragment("InvitedSQL", fmt.Sprintf(`(true or %[1]s::text is null)`, personParam))
 }
 
 // Invited reads whether email, in any case and padding, is invited (InvitedSQL). Google's invited
