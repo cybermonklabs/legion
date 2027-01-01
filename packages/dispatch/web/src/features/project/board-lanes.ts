@@ -5,8 +5,8 @@ import {
   boardPageQuery,
   cachedLanes,
   moreCardsToLoad,
-  withTotalChanged,
 } from "../../api/board-reads";
+import { setDataKeepingError } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 
@@ -36,13 +36,14 @@ function standsBelow(row: IssueSummary, card: IssueSummary): boolean {
 function withCard(data: BoardPages, card: IssueSummary): BoardPages | undefined {
   if (cardsInPages(data).some(({ key }) => key === card.key)) return undefined;
   const below = data.pages.findIndex(({ items }) => items?.some((row) => standsBelow(row, card)));
-  if (below < 0 && moreCardsToLoad(data.pages.at(-1))) return undefined;
+  if (below < 0 && moreCardsToLoad(data.pages)) return undefined;
   const into = below < 0 ? data.pages.length - 1 : below;
   return {
     ...data,
     pages: data.pages.map((page, index) => ({
-      ...withTotalChanged(page, 1),
+      ...page,
       items: index === into ? withCardByRank(page.items ?? [], card) : page.items,
+      total: page.total + 1,
     })),
   };
 }
@@ -55,7 +56,7 @@ export function placeInNewLanes(client: QueryClient, picked: ReadonlySet<string>
       const { queryKey } = boardPageQuery(project, filters, { lane: level, status });
       const target = client.getQueryData<BoardPages>(queryKey);
       const placed = target && withCard(target, card);
-      if (placed !== undefined) client.setQueryData(queryKey, placed);
+      if (placed !== undefined) setDataKeepingError(client, queryKey, placed);
     }
   }
 }

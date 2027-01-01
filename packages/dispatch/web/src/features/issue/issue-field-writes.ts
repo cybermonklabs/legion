@@ -15,7 +15,7 @@ import {
   subscribeToMutationCache,
 } from "../../api/pending-writes";
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { DispatchQueryClient, setDataKeepingError } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
@@ -134,7 +134,7 @@ function asOwnWrite(change: () => void): void {
 }
 
 function put(client: QueryClient, queryKey: QueryKey, data: unknown): void {
-  asOwnWrite(() => client.setQueryData(queryKey, data));
+  asOwnWrite(() => setDataKeepingError(client, queryKey, data));
 }
 
 function placePicked(client: QueryClient, showings: readonly Showing[]): void {

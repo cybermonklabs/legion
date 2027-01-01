@@ -45,7 +45,6 @@ export type BoardClaimWarning = "refilling" | "unreachable";
 export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
   readonly items: IssueSummary[] | null;
   readonly total: number;
-  readonly byHand?: number;
   readonly claimWarning?: BoardClaimWarning;
 };
 export interface BoardCount {
@@ -145,20 +144,22 @@ export function boardReadIsFallback(data: unknown): boolean {
   return (data as BoardCount | undefined)?.claimWarning !== undefined;
 }
 
-export function withTotalChanged(page: BoardPage, by: number): BoardPage {
-  return { ...page, total: page.total + by, byHand: (page.byHand ?? 0) + by };
-}
+const populationStart = (pages: readonly BoardPage[]) =>
+  Math.max(0, pages.map(({ offset }) => offset).lastIndexOf(0));
 
-export function moreCardsToLoad(last: BoardPage | undefined): boolean {
-  return last !== undefined && last.offset + last.limit < last.total - (last.byHand ?? 0);
+export function moreCardsToLoad(pages: readonly BoardPage[]): boolean {
+  const population = pages.slice(populationStart(pages));
+  const last = population.at(-1);
+  if (last === undefined) return false;
+  const loaded = population.reduce((sum, { items }) => sum + (items?.length ?? 0), 0);
+  return loaded < last.total && last.offset + last.limit < last.total;
 }
 
 function keepOneBoardPopulation(cached: unknown, next: unknown): unknown {
   if (hasBoardPages(next) && next.pages.length > 1) {
     // A later page may have restarted from zero after losing the roster. Drop
     // the earlier population before React Query publishes this window.
-    let start = next.pages.length - 1;
-    while (start > 0 && next.pages[start]?.offset !== 0) start -= 1;
+    const start = populationStart(next.pages);
     if (start > 0) {
       return replaceEqualDeep(cached, {
         pages: next.pages.slice(start),
@@ -195,10 +196,10 @@ export function boardPageQuery(project: string, filters: BoardFilters, cell: Boa
         readCell(project, filters, cell, BOARD_PAGE_ROWS, offset, context.signal, warning)
       );
     },
-    getNextPageParam: (last): BoardPageParam | undefined => {
-      if (!moreCardsToLoad(last)) return undefined;
-      const next = last.offset + last.limit;
-      return last.claimWarning === undefined ? next : { offset: next, warning: last.claimWarning };
+    getNextPageParam: ({ limit, offset, claimWarning }, pages): BoardPageParam | undefined => {
+      if (!moreCardsToLoad(pages)) return undefined;
+      const next = offset + limit;
+      return claimWarning === undefined ? next : { offset: next, warning: claimWarning };
     },
   });
 }
