@@ -350,6 +350,10 @@ func TestSessionCachePrincipalFollowsTheResolvedRoute(t *testing.T) {
 	if cachePrincipalFor(t, env) != initial {
 		t.Error("the projected route's principal used an audience absent from its source")
 	}
+	env[IdentityVar] = IdentityOIDC
+	if cachePrincipalFor(t, env) == initial {
+		t.Error("the same token file presented as an OIDC token gave the Kubernetes route's principal")
+	}
 	env[IdentityVar], env[PaneRegistrarVar] = IdentityPane, "fixture.pod"
 	if cachePrincipalFor(t, env) == initial {
 		t.Error("changing only the route that presented the assertion gave the same principal")

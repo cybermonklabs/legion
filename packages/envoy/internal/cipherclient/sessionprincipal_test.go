@@ -46,7 +46,7 @@ func checkDiskPrincipal(t *testing.T, kind string) {
 	env[IdentityVar] = kind
 	var change func()
 	switch kind {
-	case IdentityKubernetes:
+	case IdentityKubernetes, IdentityOIDC:
 		change = func() { writeProjected(t, env[MachineTokenFileVar], "fixture.projected.replaced") }
 	case IdentityMetadata:
 		var replaced atomic.Bool
@@ -108,7 +108,7 @@ func checkDiskPrincipal(t *testing.T, kind string) {
 	cfg := SessionCredentialConfig{Origin: "https://example.test", Session: sessionTradeName, Getenv: getenvOf(env)}
 	initial := cacheAuditRequest(t, cfg)
 	entry := onlySessionEntry(t, env["XDG_RUNTIME_DIR"])
-	if kind == IdentityKubernetes {
+	if kind == IdentityKubernetes || kind == IdentityOIDC {
 		env[MachineAudienceVar] = "https://unused-by-the-projected-route.example"
 	}
 	if next := cacheAuditRequest(t, cfg); next != initial || len(trades) != 1 {
