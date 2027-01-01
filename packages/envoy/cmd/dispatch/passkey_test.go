@@ -54,6 +54,47 @@ func TestAFirstPasskeyEnrollmentRefusesAnExistingFullMember(t *testing.T) {
 	h.requireFirstEnrollmentRefused(t, email, "RESTRICTED_MEMBER_UNAVAILABLE")
 }
 
+// A passkey sign-in of a full member whom no admin registered is refused as their first enrollment
+// is, and writes nothing. An outside person whose full registration an admin removed keeps a full
+// row and their passkey, and a list still names them; their passkey signs them in again only once an
+// admin registers them again.
+func TestAPasskeySignInRefusesAFullMemberWhomNoAdminRegistered(t *testing.T) {
+	t.Parallel()
+	h := newPasskeyHarness(t)
+	const email = "removed@outside.example"
+	h.createProject(t, "INVITED", passkeyAdmin)
+	h.invite(t, "INVITED", email)
+	h.registerMember(t, email, "full")
+	device, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+	h.requireMember(t, session, email, "full")
+	h.write(t, http.MethodDelete, "/api/v2/members/"+url.PathEscape(email), nil, http.StatusOK)
+	h.requireSessionEnded(t, session)
+	row := func() string {
+		t.Helper()
+		var text string
+		if err := h.database.Pool.QueryRow(testwait.Context(t), `select member_kind || ' ' || (registered_at is null)::text || ' ' || p.xmin::text from people p where email = $1`,
+			email).Scan(&text); err != nil {
+			t.Fatalf("read %s's row: %v", email, err)
+		}
+		return text
+	}
+	before, generation := row(), h.generation(t, email)
+	if !strings.HasPrefix(before, "full true ") {
+		t.Fatalf("%s reads %q after the removal, want a full row with no registration", email, before)
+	}
+	begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
+	requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "login", device.assert(t, begin.body), ceremony),
+		http.StatusConflict, "RESTRICTED_MEMBER_UNAVAILABLE")
+	if after := row(); after != before {
+		t.Errorf("the refused passkey sign-in wrote %s's row: %q, want %q as before", email, after, before)
+	}
+	if after := h.generation(t, email); after != generation {
+		t.Errorf("the refused passkey sign-in moved %s's session generation from %d to %d", email, generation, after)
+	}
+	h.registerMember(t, email, "full")
+	h.requireMember(t, h.login(t, device, passkeyOrigin), email, "full")
+}
+
 // A project's owner is a full member, so their first enrollment is refused as any full member's is
 // whom no admin registered, before it reads what they own.
 func TestAProjectOwnerCannotEnrollTheirFirstPasskey(t *testing.T) {
