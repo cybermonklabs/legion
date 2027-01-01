@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -19,39 +21,38 @@ func TestMountedPathsExportsRepresentativeRoutes(t *testing.T) {
 		t.Fatalf("envoy-dispatch mounted-paths: exit %d, stderr %q", code, stderr.String())
 	}
 	var output struct {
-		Paths []struct {
-			Package string  `json:"package"`
-			Mux     string  `json:"mux"`
-			Method  *string `json:"method"`
-			Pattern string  `json:"pattern"`
-			Serves  string  `json:"serves"`
-		} `json:"paths"`
+		Paths []routing.Row `json:"paths"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
 		t.Fatalf("decode mounted-paths output: %v", err)
 	}
-	type pathKey struct{ pkg, mux, method, pattern string }
-	want := map[pathKey]bool{
-		{"cmd/dispatch", "process", "GET", "/livez"}:                   false,
-		{"cmd/dispatch", "process", "GET", "/metrics"}:                 false,
-		{"internal/dispatch/routes", "router", "POST", "/auth/logout"}: false,
-		{"internal/dispatch/api", "router", "GET", "/ws/doc/{room}"}:   false,
+	declared := routing.All()
+	if len(declared) == 0 {
+		t.Fatal("no package of the server mounts a path, so the export proves nothing")
 	}
+	if !slices.Equal(output.Paths, declared) {
+		t.Errorf("mounted-paths printed %d rows, want the %d the packages mount:\n got %+v\nwant %+v",
+			len(output.Paths), len(declared), output.Paths, declared)
+	}
+	muxes := map[string]bool{routing.ProcessMux: false, routing.RouterMux: false}
+	seen := map[[3]string]bool{}
 	for _, row := range output.Paths {
-		if row.Method == nil {
-			continue
+		key := [3]string{row.Mux, row.Method, row.Pattern}
+		if seen[key] {
+			t.Errorf("path %s has more than one entry on its mux and method: %+v", row.Pattern, row)
 		}
-		key := pathKey{row.Package, row.Mux, *row.Method, row.Pattern}
-		if seen, sample := want[key]; sample {
-			if seen || strings.TrimSpace(row.Serves) == "" {
-				t.Errorf("path %s lacks one described entry: %+v", row.Pattern, row)
-			}
-			want[key] = true
+		seen[key] = true
+		if strings.TrimSpace(row.Serves) == "" || row.Package == "" {
+			t.Errorf("path %s lacks a described entry: %+v", row.Pattern, row)
 		}
+		if _, known := muxes[row.Mux]; !known {
+			t.Errorf("path %s is on mux %q, which serves nothing", row.Pattern, row.Mux)
+		}
+		muxes[row.Mux] = true
 	}
-	for key, seen := range want {
-		if !seen {
-			t.Errorf("mounted paths are missing %+v", key)
+	for mux, mounted := range muxes {
+		if !mounted {
+			t.Errorf("mounted paths name no path on the %s mux", mux)
 		}
 	}
 	router := http.NotFoundHandler()

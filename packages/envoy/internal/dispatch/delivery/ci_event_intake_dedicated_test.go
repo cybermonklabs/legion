@@ -134,8 +134,8 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 		t.Fatalf("seed legacy intake hold: %v", err)
 	}
 	t.Cleanup(func() { _ = oldHold.Release(context.Background()) })
-	lane := dedicatedCILanes[0]
-	intake := newCILane(r.tuning, client, r.pool, leases, r.registry, lane.stream, lane.durable, lane.positionKey)
+	lane := DedicatedCILanes[0]
+	intake := newCILane(r.tuning, client, r.pool, leases, r.registry, lane.Stream, lane.Durable, lane.PositionKey)
 	intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 	hold := intake.tryBind(ctx)
 	if hold == nil {
@@ -167,22 +167,22 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 	t.Parallel()
 	subjects := map[string]string{cievidence.CopiesStream: cievidence.CopiesSubjects, cievidence.ReceiptsStream: cievidence.ReceiptsSubjects}
-	for _, lane := range dedicatedCILanes {
-		t.Run(lane.stream, func(t *testing.T) {
+	for _, lane := range DedicatedCILanes {
+		t.Run(lane.Stream, func(t *testing.T) {
 			t.Parallel()
 			r := newCIRig(t, cievents.Default(), ciRigOptions{})
 			ctx := t.Context()
-			subject, dedicated := subjects[lane.stream]
+			subject, dedicated := subjects[lane.Stream]
 			var want error
 			if dedicated {
 				want = bus.ErrNotFromLeader
 			}
-			if dedicated && lane.stream != ciRigStream {
-				makeDedicatedTestStream(t, r.js, lane.stream, subject)
-				makeDedicatedTestConsumer(t, r.js, lane.stream, lane.durable, subject)
+			if dedicated && lane.Stream != ciRigStream {
+				makeDedicatedTestStream(t, r.js, lane.Stream, subject)
+				makeDedicatedTestConsumer(t, r.js, lane.Stream, lane.Durable, subject)
 			}
 			var leaderless atomic.Bool
-			url := testnats.ChangeAnswersOn(t, r.url, "$JS.API.STREAM.INFO."+lane.stream, func(_ []byte, answer map[string]any) error {
+			url := testnats.ChangeAnswersOn(t, r.url, "$JS.API.STREAM.INFO."+lane.Stream, func(_ []byte, answer map[string]any) error {
 				if leaderless.Load() {
 					answer["cluster"] = map[string]any{"name": "envoy-nats"}
 					if dedicated {
@@ -196,12 +196,12 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
+			intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, lane.Stream, lane.Durable, lane.PositionKey)
 			intake.metrics = registerCIIntakeMetrics(r.metrics, intake.replayer.Attempts)
 			if err := errors.Join(intake.ensureCIDurable(ctx), intake.watch(ctx)); err != nil {
 				t.Fatalf("control: the bind and the watch on the leader's answer: %v", err)
 			}
-			before, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
+			before, err := readCIPosition(ctx, r.pool, lane.PositionKey, false)
 			if err != nil || !before.stored {
 				t.Fatalf("control: the stored position is %+v, %v", before, err)
 			}
@@ -217,7 +217,7 @@ func TestOnlyADedicatedIntakeRefusesAnAnswerThatNamesNoLeader(t *testing.T) {
 			if err := intake.watch(ctx); err != nil {
 				t.Fatalf("the watch once the leader answers again: %v", err)
 			}
-			after, err := readCIPosition(ctx, r.pool, lane.positionKey, false)
+			after, err := readCIPosition(ctx, r.pool, lane.PositionKey, false)
 			if gaps := r.gapRows(); err != nil || after.epoch != before.epoch || after.consumerCreated != before.consumerCreated || len(gaps) != 0 {
 				t.Fatalf("the position went from %+v to %+v with the gaps %+v, %v; want the same stream and no gap", before, after, gaps, err)
 			}

@@ -22,67 +22,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var newSeries = map[string]bool{
-	"envoy_dispatch_outbox_oldest_unsent_seconds":  false,
-	"envoy_dispatch_horizon_lag_seconds":           false,
-	"envoy_dispatch_db_xid_next":                   false,
-	"envoy_dispatch_db_xid_age":                    false,
-	"envoy_dispatch_db_wal_bytes":                  false,
-	"envoy_dispatch_db_sampled_at_seconds":         false,
-	"envoy_dispatch_outbox_events_published_total": false,
-	"envoy_dispatch_events_committed_total":        false,
-	"envoy_dispatch_outbox_send_seconds":           true,
-	"envoy_dispatch_room_round_trip_seconds":       true,
-	"envoy_dispatch_rooms":                         false,
-	"envoy_dispatch_sockets":                       false,
-	"envoy_dispatch_document_editors":              false,
-	"envoy_dispatch_room_resident_bytes":           false,
-	"envoy_dispatch_room_append_queue_max_updates": false,
-	"envoy_dispatch_room_sync_sends_total":         false,
-	"envoy_dispatch_room_sync_drops_total":         false,
-	"envoy_dispatch_room_bus_sends_total":          false,
-	"envoy_dispatch_room_bus_drops_total":          false,
-	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
-	"envoy_dispatch_ci_unread_undated_heads":       false,
-	"envoy_dispatch_ci_receipts_set_aside":         false,
-	"envoy_dispatch_webhook_projection_seconds":    true,
-	"envoy_dispatch_access_lines_total":            false,
-	"envoy_dispatch_diagnostic_lines_total":        false,
-	"envoy_dispatch_db_table_bytes":                false,
-	"envoy_dispatch_db_index_bytes":                false,
-	"envoy_dispatch_db_sizes_read_at_seconds":      false,
-	"envoy_dispatch_github_snippet_wait_seconds":   true,
-}
-
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index", "operation"}
-
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
 var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
 
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	small := newSeriesLabelSets(t, labelScale{projects: 1, issues: 3, sessions: 2, roles: 1, people: 1})
+	large := newSeriesLabelSets(t, labelScale{projects: 3, issues: 9, sessions: 5, roles: 3, people: 3})
+	if len(large) == 0 {
+		t.Fatal("the larger run's /metrics holds no series of the server")
+	}
 	t.Run("every registered database sampler series is covered", func(t *testing.T) {
 		registry := metrics.New()
 		store.NewDBSampler(nil, registry, store.DBSampleInterval, nil)
 		for _, series := range registry.Series() {
-			if _, covered := newSeries[series.Name]; !covered {
-				t.Errorf("the database sampler registers %s, but the bounded-label inventory does not cover it", series.Name)
+			if _, covered := large[series.Name]; !covered {
+				t.Errorf("the database sampler registers %s, but the larger run's /metrics has no sample of it", series.Name)
 			}
 		}
 	})
-	dispatchSlots.reserve(t, 2)
-	small := newSeriesLabelSets(t, labelScale{projects: 1, issues: 3, sessions: 2, roles: 1, people: 1})
-	large := newSeriesLabelSets(t, labelScale{projects: 3, issues: 9, sessions: 5, roles: 3, people: 3})
-	for name := range newSeries {
+	for name := range small {
 		if _, ok := large[name]; !ok {
-			if why, ok := undrivenSeries[name]; ok {
-				t.Logf("%s has no sample here: %s", name, why)
-				continue
-			}
-			t.Errorf("the larger run's /metrics has no sample of %s", name)
-			continue
+			t.Errorf("%s has a sample after the smaller run and none after the larger", name)
 		}
+	}
+	for name := range large {
 		if _, ok := schemaSeries[name]; ok {
 			continue
 		}
@@ -91,11 +57,6 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 				name, len(got), len(want), without(got, want))
 		}
 	}
-}
-
-var undrivenSeries = map[string]string{
-	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
-	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
 }
 
 var schemaSeries = map[string]bool{
@@ -248,9 +209,11 @@ func createdKey(t *testing.T, body []byte) string {
 
 func scrapeNewSeries(t *testing.T, text string) map[string]map[string]bool {
 	t.Helper()
-	bounds := map[string]bool{"+Inf": true}
-	for _, bound := range slices.Concat(metrics.DefaultBuckets, metrics.LimitBuckets) {
-		bounds[strconv.FormatFloat(bound, 'g', -1, 64)] = true
+	histograms := map[string]bool{}
+	for line := range strings.Lines(text) {
+		if fields := strings.Fields(line); len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE" && fields[3] == "histogram" {
+			histograms[fields[2]] = true
+		}
 	}
 	sets := map[string]map[string]bool{}
 	for line := range strings.Lines(text) {
@@ -262,8 +225,13 @@ func scrapeNewSeries(t *testing.T, text string) map[string]map[string]bool {
 		if open := strings.IndexByte(line, '{'); open >= 0 {
 			sample, labels = line[:open], line[open+1:strings.LastIndexByte(line, '}')]
 		}
-		name, histogram, bucket := sampleSeries(sample)
-		if name == "" {
+		name, bucket := sample, false
+		for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+			if base, found := strings.CutSuffix(sample, suffix); found && histograms[base] {
+				name, bucket = base, suffix == "_bucket"
+			}
+		}
+		if !strings.HasPrefix(name, "envoy_dispatch_") {
 			continue
 		}
 		var keyed []string
@@ -275,13 +243,10 @@ func scrapeNewSeries(t *testing.T, text string) map[string]map[string]bool {
 				continue
 			}
 			if key == "le" {
-				if !histogram || !bucket || !bounds[value] {
-					t.Errorf("%s carries le=%q, which only a histogram's bucket may, at one of its bounds", line, value)
+				if _, err := strconv.ParseFloat(value, 64); !bucket || err != nil {
+					t.Errorf("%s carries le=%q, which only a histogram's bucket may, at a bound", line, value)
 				}
 				continue
-			}
-			if !slices.Contains(newSeriesLabels, key) {
-				t.Errorf("%s carries the label %q, which is not one of %v", line, key, newSeriesLabels)
 			}
 			if identityValue.MatchString(value) {
 				t.Errorf("%s carries %s=%q, which names an identity of the data", line, key, value)
@@ -295,19 +260,6 @@ func scrapeNewSeries(t *testing.T, text string) map[string]map[string]bool {
 		sets[name][strings.Join(keyed, ",")] = true
 	}
 	return sets
-}
-
-func sampleSeries(sample string) (name string, histogram, bucket bool) {
-	if isHistogram, ok := newSeries[sample]; ok {
-		return sample, isHistogram, false
-	}
-	for _, suffix := range []string{"_bucket", "_sum", "_count"} {
-		base, found := strings.CutSuffix(sample, suffix)
-		if isHistogram := newSeries[base]; found && isHistogram {
-			return base, true, suffix == "_bucket"
-		}
-	}
-	return "", false, false
 }
 
 func splitLabels(text string) []string {

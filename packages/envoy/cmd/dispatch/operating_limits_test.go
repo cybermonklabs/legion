@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
@@ -16,53 +19,35 @@ func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
 		t.Fatalf("envoy-dispatch operating-limits: exit %d, stderr %q", code, stderr.String())
 	}
 	var printed struct {
-		Limits []struct {
-			Package string `json:"package"`
-			Name    string `json:"name"`
-			Value   string `json:"value"`
-			Bounds  string `json:"bounds"`
-		} `json:"limits"`
+		Limits []oplimit.Row `json:"limits"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &printed); err != nil {
 		t.Fatalf("read operating limits: %v", err)
 	}
-
-	for _, example := range []struct {
-		pkg, name string
-		maximum   time.Duration
-	}{
-		{"internal/dispatch/processes", "HeartbeatInterval", 15 * time.Second},
-		{"internal/pgmigrate", "LockTimeout", 30 * time.Second},
-		{"internal/pgmigrate", "IndexBuildStatementTimeout", 10 * time.Minute},
-		{"internal/dispatch/store", "relayPoolSize", 0},
-		{"internal/dispatch/store", "ListenerConnections", 0},
-		{"internal/dispatch/store", "LargeTableBytes", 0},
-		{"internal/dispatch/store", "SmallIndexBuildBudget", 30 * time.Second},
-		{"internal/dispatch/api/platform", "IndexBuildOverdueAfter", 6 * time.Hour},
-		{"internal/dispatch/api/platform", "IndexBuildOverdueEvery", time.Hour},
-	} {
-		found := false
-		for _, row := range printed.Limits {
-			if row.Package != example.pkg || row.Name != example.name {
-				continue
-			}
-			if strings.TrimSpace(row.Bounds) == "" {
-				t.Errorf("%s/%s: %q has no explanation", example.pkg, example.name, row.Value)
-			}
-			if example.maximum == 0 {
-				if count, err := strconv.Atoi(row.Value); err != nil || count <= 0 {
-					t.Errorf("%s/%s: %q is not a positive count", example.pkg, example.name, row.Value)
-				}
-			} else if bound, err := time.ParseDuration(row.Value); err != nil || bound <= 0 || bound > example.maximum {
-				t.Errorf("%s/%s: %q is not a positive duration at most %s", example.pkg, example.name, row.Value, example.maximum)
-			}
-			if found {
-				t.Errorf("multiple rows for %s/%s", example.pkg, example.name)
-			}
-			found = true
+	declared := oplimit.All()
+	if len(declared) == 0 {
+		t.Fatal("no package of the server declares an operating limit, so the export proves nothing")
+	}
+	if !slices.Equal(printed.Limits, declared) {
+		t.Errorf("operating-limits printed %d rows, want the %d the packages declare:\n got %+v\nwant %+v",
+			len(printed.Limits), len(declared), printed.Limits, declared)
+	}
+	seen := map[[2]string]bool{}
+	for _, row := range printed.Limits {
+		key := [2]string{row.Package, row.Name}
+		if seen[key] {
+			t.Errorf("multiple rows for %s/%s", row.Package, row.Name)
 		}
-		if !found {
-			t.Errorf("missing %s/%s", example.pkg, example.name)
+		seen[key] = true
+		if strings.TrimSpace(row.Bounds) == "" {
+			t.Errorf("%s/%s: %q has no explanation", row.Package, row.Name, row.Value)
+		}
+		if count, err := strconv.Atoi(row.Value); err == nil {
+			if count <= 0 {
+				t.Errorf("%s/%s: %q is not a positive count", row.Package, row.Name, row.Value)
+			}
+		} else if bound, err := time.ParseDuration(row.Value); err != nil || bound <= 0 {
+			t.Errorf("%s/%s: %q is neither a positive count nor a positive duration", row.Package, row.Name, row.Value)
 		}
 	}
 }

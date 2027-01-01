@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,12 +141,26 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		}
 		return string(body)
 	}
-	kinds := []string{"owner_topic", "session", "task_dependency", "role_forward", "role_kept", "other"}
 	countSeries := func(kind string) string {
 		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
 	}
+	destinations := func(scrapes ...string) []string {
+		var kinds []string
+		for _, body := range scrapes {
+			for line := range strings.Lines(body) {
+				rest, ok := strings.CutPrefix(line, outbox.SendTimeMetric+`_count{destination="`)
+				if !ok {
+					continue
+				}
+				if kind, _, ok := strings.Cut(rest, `"}`); ok && !slices.Contains(kinds, kind) {
+					kinds = append(kinds, kind)
+				}
+			}
+		}
+		return kinds
+	}
 	baseline := scrape()
-	for _, kind := range kinds {
+	for _, kind := range destinations(baseline) {
 		if count := metricSample(t, baseline, countSeries(kind)); count != 0 {
 			t.Fatalf("before the mention, %s = %g, want absent or zero", countSeries(kind), count)
 		}
@@ -154,7 +170,7 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 	accepted := time.Now()
 	listener.awaitSends(t, process, 1)
 	held := scrape()
-	for _, kind := range kinds {
+	for _, kind := range destinations(baseline, held) {
 		if got, want := metricSample(t, held, countSeries(kind)), metricSample(t, baseline, countSeries(kind)); got != want {
 			t.Fatalf("while the listener holds its answer, %s = %g, want unchanged %g", countSeries(kind), got, want)
 		}
@@ -178,12 +194,11 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		return strings.Contains("\n"+observed, "\n"+series+" ") &&
 			metricSample(t, observed, series) > metricSample(t, baseline, series)
 	})
-	for _, kind := range kinds {
+	for _, kind := range destinations(baseline, held, observed) {
 		want := metricSample(t, baseline, countSeries(kind))
 		got := metricSample(t, observed, countSeries(kind))
 		if kind == "session" {
 			want++
-			got = metricSample(t, observed, countSeries(kind))
 		}
 		if got != want {
 			t.Errorf("after the listener ACK, %s = %g, want %g", countSeries(kind), got, want)
@@ -192,11 +207,12 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 	label := `{destination="session"`
 	sum := metricSample(t, observed, outbox.SendTimeMetric+"_sum"+label+"}")
 	count := metricSample(t, observed, outbox.SendTimeMetric+"_count"+label+"}")
-	finite := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="60"}`)
+	lastBound := metrics.LimitBuckets[len(metrics.LimitBuckets)-1]
+	finite := metricSample(t, observed, fmt.Sprintf(`%s_bucket%s,le="%g"}`, outbox.SendTimeMetric, label, lastBound))
 	all := metricSample(t, observed, outbox.SendTimeMetric+"_bucket"+label+`,le="+Inf"}`)
 	if math.IsNaN(sum) || math.IsInf(sum, 0) || sum < heldFor.Seconds() || sum > time.Since(started).Seconds() || finite != count || all != count {
-		t.Errorf("the session send summed %g s, with %g within 60 s and %g total; want one finite timing between %s and %s",
-			sum, finite, all, heldFor, time.Since(started))
+		t.Errorf("the session send summed %g s, with %g within %g s and %g total; want one finite timing between %s and %s",
+			sum, finite, lastBound, all, heldFor, time.Since(started))
 	}
 	select {
 	case <-process.Exited:

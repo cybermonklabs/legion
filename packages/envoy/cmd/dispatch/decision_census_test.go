@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,16 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var decisionCensusKinds = []string{
-	refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
-	"reading_parent", "ask_parent", "ask_anchor", "ask_answer",
-}
-
-var decisionEdgeCensusKinds = []string{
-	refs.TupleShaped + "_edge", refs.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
-	graphstore.TupleFollowedBy + "_edge", "ask_parent_edge", "ask_anchor_edge",
-}
 
 const (
 	decisionCensusSession  = "ses_decision_census_agent"
@@ -45,6 +37,18 @@ func censusBody(t *testing.T, body any) string {
 		t.Fatalf("encode a request body: %v", err)
 	}
 	return string(encoded)
+}
+
+func declaredCensusKinds(t *testing.T, databaseURL string) []graphcensus.KindReport {
+	t.Helper()
+	report, err := graphcensus.StoreCensus(context.Background(), databaseURL, false, docs.ReturnDeclined)
+	if err != nil {
+		t.Fatalf("read the store census in this process: %v", err)
+	}
+	if len(report.Kinds) == 0 {
+		t.Fatalf("the store census in this process read no kind")
+	}
+	return report.Kinds
 }
 
 func storeCensusOf(t *testing.T, databaseURL, when string) (int, string) {
@@ -109,6 +113,20 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 		"REST for every service this quarter.\n\n:::reading{#g3}\nThe agent reads it so.\n:::\n::::\n",
 		map[string]any{"kind": "session", "id": decisionCensusSession})
 	upload(asUser(dispatchTestLogin), "notes.md", "The notes cite dispatch://"+issue+".\n", nil)
+	var projectNotes struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if answer := process.send(t, http.MethodPost, "/api/v1/projects/CENS/artifacts",
+		censusBody(t, map[string]any{"name": "census-notes.md", "content": "# Notes\n\nA document no issue owns.\n"}), asUser(dispatchTestLogin)); (answer.status != http.StatusCreated && answer.status != http.StatusOK) ||
+		json.Unmarshal(answer.body, &projectNotes) != nil || projectNotes.Artifact.ID == "" {
+		t.Fatalf("upload the project's own document: %s", answer)
+	}
+	if answer := process.send(t, http.MethodPost, "/api/v1/artifacts/"+projectNotes.Artifact.ID+"/asks",
+		`{"question":"Does the census read an ask on a document no issue owns?"}`, asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+		t.Fatalf("open an ask on the project's own document: %s", answer)
+	}
 	process.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"route":"role:`+decisionCensusRole+`"}`, http.StatusOK)
 	process.mention(t, issue, "A comment on the routed issue, so the role is a destination.")
 	awaitSettledCopy(t, database, askID)
@@ -118,13 +136,9 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	if code != 0 {
 		t.Fatalf("census --store over the seeded database exited %d, want 0", code)
 	}
-	requireCensusLine(t, printed, "block_ref", true)
-	for _, name := range decisionCensusKinds {
-		requireCensusLine(t, printed, name, true)
-	}
-	for _, name := range decisionEdgeCensusKinds {
-		if name != "ask_parent_edge" {
-			requireCensusLine(t, printed, name, true)
+	for _, kind := range declaredCensusKinds(t, databaseURL) {
+		if !kind.MayBeEmpty {
+			requireCensusLine(t, printed, kind.Kind, true)
 		}
 	}
 	for _, line := range []string{

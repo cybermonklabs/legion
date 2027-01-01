@@ -443,18 +443,9 @@ func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
 
 func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blocked bool) {
 	t.Helper()
-	tables := []string{
-		"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
-		"embeddings", "handoffs", "issues", "route_roster", "search_upkeep_state",
-		"server_process_excerpts_owed_by_document", "server_process_keyword_spec_vectors",
-		"server_process_search_upkeep", "server_processes",
-	}
-	if upkeep {
-		tables = append(tables, "embedding_queue", "search_upkeep_counts", "search_upkeep_issues",
-			"search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_window_ages")
-	} else {
-		tables = append(tables, "embedding_issue_sources", "search_coverage_counts", "search_coverage_deltas",
-			"search_coverage_issues")
+	tables := storetest.CoverageComparisonTables(upkeep)
+	if len(tables) == 0 {
+		t.Fatalf("the coverage comparison holds no table: upkeep=%t", upkeep)
 	}
 	for _, table := range tables {
 		tx, err := database.Pool.Begin(t.Context())

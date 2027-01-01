@@ -18,11 +18,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -626,11 +626,16 @@ func (l ciIntakeLane) reads() []infoName {
 	return []infoName{l.name, {stream: l.name.stream}}
 }
 
-var ciLanes = [...]ciIntakeLane{
-	{infoName{cievidence.CopiesStream, envoybustest.DispatchCIDurable}, streamNotFound},
-	{infoName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound},
-	{infoName{testnatsstream.NotificationsStream, cievidence.NotificationsDurable}, consumerNotFound},
-}
+var ciLanes = func() (lanes [len(delivery.DedicatedCILanes)]ciIntakeLane) {
+	for i, lane := range delivery.DedicatedCILanes {
+		code := streamNotFound
+		if lane.Stream == testnatsstream.NotificationsStream {
+			code = consumerNotFound
+		}
+		lanes[i] = ciIntakeLane{infoName{lane.Stream, lane.Durable}, code}
+	}
+	return lanes
+}()
 
 var clickHouseConsumer = infoName{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable}
 

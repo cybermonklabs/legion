@@ -36,6 +36,16 @@ var upkeepCoverageComparisonTables = []string{
 	"search_upkeep_marks", "search_upkeep_window_ages",
 }
 
+// CoverageComparisonTables names the tables WithCoverageComparison holds for upkeep's
+// source or the kept counts' source.
+func CoverageComparisonTables(upkeep bool) []string {
+	selected := append([]string(nil), coverageComparisonTables...)
+	if upkeep {
+		return append(selected, upkeepCoverageComparisonTables...)
+	}
+	return append(selected, keptCoverageComparisonTables...)
+}
+
 // WithCoverageClock opens fresh connections whose now() reads the committed comparison epoch,
 // or PostgreSQL's transaction time outside a comparison. Public remains the current schema.
 func WithCoverageClock(t testing.TB, database *store.Store) *store.Store {
@@ -87,12 +97,7 @@ func WithCoverageComparison(t testing.TB, database *store.Store, upkeep bool, re
 		t.Fatal("configure the coverage clock before constructing the server's dependencies")
 	}
 	ctx := testwait.Context(t)
-	selected := append([]string(nil), coverageComparisonTables...)
-	if upkeep {
-		selected = append(selected, upkeepCoverageComparisonTables...)
-	} else {
-		selected = append(selected, keptCoverageComparisonTables...)
-	}
+	selected := CoverageComparisonTables(upkeep)
 	var tables []string
 	if err := database.Pool.QueryRow(ctx, `select array_agg(format('public.%I', name) order by name)
 		from unnest($1::text[]) as names(name)`, selected).Scan(&tables); err != nil {

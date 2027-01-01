@@ -42,8 +42,8 @@ func CIIntakeLeaseCallers() []string {
 
 func CIIntakeDuties() []string {
 	var names []string
-	for _, lane := range dedicatedCILanes {
-		names = append(names, intakeHoldName(lane.positionKey))
+	for _, lane := range DedicatedCILanes {
+		names = append(names, intakeHoldName(lane.PositionKey))
 	}
 	return names
 }
@@ -64,9 +64,9 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 	}
 	registry := cievents.Default()
 	var intakes []*CIIntake
-	for _, lane := range dedicatedCILanes {
-		intake := newCILane(tuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
-		if lane.stream != cievidence.ReceiptsStream {
+	for _, lane := range DedicatedCILanes {
+		intake := newCILane(tuning(), client, pool, leases, registry, lane.Stream, lane.Durable, lane.PositionKey)
+		if lane.Stream != cievidence.ReceiptsStream {
 			intake.window = window
 		}
 		intakes = append(intakes, intake)
@@ -85,7 +85,9 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 	}), nil
 }
 
-var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
+// DedicatedCILanes are the streams StartDedicatedCIIntake reads, each through its own durable and
+// its own position, in the order it starts them.
+var DedicatedCILanes = [...]struct{ Stream, Durable, PositionKey string }{
 	{cievidence.CopiesStream, bus.DispatchCIDurable, bus.DispatchCICopiesPosition},
 	{cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsDurable},
 	{bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable},

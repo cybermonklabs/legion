@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,8 +33,6 @@ import (
 )
 
 const authSeriesMetric = "envoy_dispatch_auth_duration_seconds"
-
-var authSeriesBounds = []string{"0.0025", "0.005", "0.01", "0.025"}
 
 type authSeriesRead struct {
 	counts map[string]int64
@@ -102,8 +101,8 @@ func requireAuthSeriesBuckets(t *testing.T, process *dispatchProcess, name strin
 		t.Errorf("%s's GET /metrics holds no %s count", name, authSeriesMetric)
 	}
 	for label := range read.counts {
-		for _, bound := range authSeriesBounds {
-			bucket := fmt.Sprintf(`%s_bucket{credential=%q,le=%q}`, authSeriesMetric, label, bound)
+		for _, bound := range api.AuthSecondsBuckets {
+			bucket := fmt.Sprintf(`%s_bucket{credential=%q,le="%g"}`, authSeriesMetric, label, bound)
 			if !slices.ContainsFunc(read.lines, func(line string) bool { return strings.HasPrefix(line, bucket+" ") }) {
 				t.Errorf("%s's GET /metrics holds no line %s", name, bucket)
 			}

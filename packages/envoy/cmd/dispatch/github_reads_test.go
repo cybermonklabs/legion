@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -141,9 +142,27 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
+	var check string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_constraintdef(c.oid) from pg_constraint c
+		join pg_attribute a on a.attrelid = c.conrelid and c.conkey = array[a.attnum]
+		where c.conrelid = 'github_read_attempts'::regclass and c.contype = 'c' and a.attname = 'read'`).Scan(&check); err != nil {
+		t.Fatalf("read the check on the reads the attempts table records: %v", err)
+	}
+	var reads []string
+	for _, match := range regexp.MustCompile(`'([^']+)'::text`).FindAllStringSubmatch(check, -1) {
+		reads = append(reads, match[1])
+	}
+	if len(reads) == 0 {
+		t.Fatalf("the check on the attempts table's read names no read: %s", check)
+	}
+	slices.Sort(reads)
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
+		if named := slices.Sorted(maps.Keys(answer.reads)); !slices.Equal(named, reads) {
+			return fmt.Sprintf("/healthz names the GitHub reads %q, want the %q the attempts table records", named, reads)
+		}
 		var missing []string
-		for _, read := range githubreadstest.Reads() {
+		for _, name := range reads {
+			read := githubreads.Read(name)
 			if read == githubreads.CIReconcile {
 				if entry := answer.reads[string(read)]; entry.State != "off" {
 					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
