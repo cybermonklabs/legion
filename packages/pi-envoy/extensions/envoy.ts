@@ -536,6 +536,7 @@ import {
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
+import { reachProof } from "../src/host-records-proof";
 import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
@@ -5181,6 +5182,7 @@ function installDelivery(
         await begin(text);
         if (kind === "shell") claim?.releaseReservation();
         await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
+        if (kind === "shell") await reachProof(owner.records.binding, "before-spawn", identity, owner.closing.signal);
         checkCommandTime(owner, input);
       },
     };
@@ -5675,6 +5677,7 @@ function installDelivery(
             await arming;
             if (inputWithdrawn({ input: held })) return;
           }
+          await reachProof(owner.records.binding, "before-hand", identity, owner.closing.signal);
           const note = () => owner.records.save("hand-over", { identity });
           const noted = held === undefined ? note() : heldByRecords(owner, held, note);
           await noted.catch((error: unknown) => {
@@ -5703,6 +5706,7 @@ function installDelivery(
           });
           const delivery = pictures === undefined ? undefined : await pictures;
           await untilAnswering();
+          await reachProof(owner.records.binding, "before-hand", identity, owner.closing.signal);
           if (inputWithdrawn({ input })) return;
           const returnSend = owner.waitingHandoffs.get(claim);
           owner.waitingHandoffs.delete(claim);

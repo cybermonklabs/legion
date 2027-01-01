@@ -13,6 +13,7 @@ import {
   RecordLoopSlice,
   type RecordSlice,
 } from "./host-records";
+import { provenRecords } from "./host-records-proof";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -43,11 +44,13 @@ export function createEntryRuntime({
 }: EntryRuntimeOptions): EntryRuntime {
   let release: (() => void) | undefined;
   let isClosed = false;
-  const records = createEntryRecords(host, manager, {
-    slice,
-    yielded: () => release?.(),
-    stopped: () => isClosed,
-  });
+  const records = provenRecords(
+    createEntryRecords(host, manager, {
+      slice,
+      yielded: () => release?.(),
+      stopped: () => isClosed,
+    })
+  );
   let isEmptyTopicTold = false;
   const emptyTopicLeftOut = (): void => {
     if (isEmptyTopicTold) return;
