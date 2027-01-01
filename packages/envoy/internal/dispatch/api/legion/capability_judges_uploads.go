@@ -47,6 +47,7 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 	if err != nil {
 		return nil, err
 	}
+	input.Sender = writer.Actor
 	kind, _, err := apidocuments.UploadKind(input, target)
 	if err != nil {
 		return nil, err
@@ -79,7 +80,7 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 			"the document service seeds the upload's text into the live document, which only the call itself writes"), nil
 	case input.Precondition == nil && input.NeedsToken:
 		return core.RuleAtCallOf(apicode.PreconditionRequired,
-			"the document service asks for the token of the live document, where it has one, which only the call itself reads"), nil
+			"the document service asks for the token of the live document, where it has one and is not the caller's alone, which only the call itself reads"), nil
 	case input.Precondition != nil:
 		return core.RuleAtCallOf(apicode.PreconditionFailed,
 			"the document service checks the token the upload names against the live document, which only the call itself reads"), nil
@@ -103,11 +104,16 @@ func judgeUploadReplacing(ctx context.Context, q core.Queryer, writer core.Issue
 			return err
 		}
 	}
-	if err := documentkit.FirstUploadTokenRefusal(destination, input.Name, input.Precondition); err != nil {
+	if err := documentkit.FirstUploadTokenRefusal(destination, input); err != nil {
 		return err
 	}
-	_, err := documentkit.PlanDocumentWriteRefusal(ctx, q, writer, destination.Uploaded(target, kind))
-	return err
+	if _, err := documentkit.PlanDocumentWriteRefusal(ctx, q, writer, destination.Uploaded(target, kind)); err != nil {
+		return err
+	}
+	if destination.Converted && input.NeedsToken {
+		return apidocuments.FileTokenRefusal(ctx, input, destination.Artifact, destination.Standing())
+	}
+	return nil
 }
 
 // oneFileOfEachKind holds a file of each kind an upload stores (artifactKind).
@@ -140,6 +146,7 @@ func (s *Server) judgeFileUpload(ctx context.Context, q core.Queryer, caller cor
 				return nil, err
 			}
 		}
+		input.Sender = writer.Actor
 		err = s.fileUploadRefusal(ctx, q, writer, target, input)
 		if err == nil {
 			continue
@@ -179,7 +186,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer c
 	if err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
-	return apidocuments.FileTokenRefusal(kind, input, destination.Artifact.ID, destination.Standing())
+	return apidocuments.FileTokenRefusal(ctx, input, destination.Artifact, destination.Standing())
 }
 
 func blankUploadAtCall(destination documentkit.UploadDestination) *core.RuleAtCall {

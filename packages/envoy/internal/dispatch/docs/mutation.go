@@ -978,7 +978,13 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := ledgerFrom(ctx).wroteWholeText(ctx, tx, artifactID, made.whole, seeded.tree); err != nil {
 		return Stored{}, err
 	}
-	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
+	stored := Stored{Markdown: seeded.markdown, Tree: seeded.tree}
+	if requiresToken(ctx) {
+		if stored.Token, err = nodeToken(seeded.tree); err != nil {
+			return Stored{}, err
+		}
+	}
+	return stored, nil
 }
 
 type seedSchemaKey struct{}
@@ -1020,6 +1026,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var orphans int
 	var whole wholeText
 	var roomRemovals map[string]map[string]heldRemoval
+	var pending []model.Actor
+	var replaced *pmdoc.Node
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, stamp: &whole.stamp, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, _ func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		unchanged, roomRemovals, orphans = false, nil, 0
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -1036,6 +1044,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if repairing {
 			current = nil
 		}
+		replaced = current
+		if pending, err = s.pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID)); err != nil {
+			return err
+		}
 		if repairing {
 			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
@@ -1045,7 +1057,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 		} else if requiresToken(ctx) {
-			return ErrTokenRequired
+			alone, err := s.wroteAlone(ctx, tx, artifactID, current, pending, actor)
+			if err != nil {
+				return err
+			}
+			if !alone {
+				return ErrTokenRequired
+			}
 		}
 		working := s.stillWorkingIn(ctx)
 		if err := working(); err != nil {
@@ -1080,13 +1098,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					return err
 				}
 			}
-			authors, err := s.pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
-			if err == nil {
-				roomRemovals, err = ledgerFrom(ctx).captureRemovals(func() error {
-					return holdRoomRemovals(ctx, tx, artifactID, current, authors)
-				})
-			}
-			if err != nil {
+			if roomRemovals, err = ledgerFrom(ctx).captureRemovals(func() error {
+				return holdRoomRemovals(ctx, tx, artifactID, current, pending)
+			}); err != nil {
 				return err
 			}
 		}
@@ -1175,7 +1189,18 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if err := ledger.wroteWholeText(ctx, tx, artifactID, whole, written.tree); err != nil {
 		return Stored{}, err
 	}
-	return Stored{Markdown: canonical, Tree: written.tree}, nil
+	stored := Stored{Markdown: canonical, Tree: written.tree}
+	if requiresToken(ctx) {
+		stands := replaced
+		if !unchanged {
+			stands = ledger.writtenRendering(artifactID).tree
+		}
+		if stored.Token, err = nodeToken(stands); err != nil {
+			return Stored{}, err
+		}
+		stored.Pending = pending
+	}
+	return stored, nil
 }
 
 func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {
@@ -1508,9 +1533,9 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 	return stored.Text, token, err
 }
 
-// UploadRefusal is the refusal that ReplaceText gives an upload for what it names of the document, its
-// count of deletes and its token, before it reads the upload's text. It writes nothing.
-func (s *Service) UploadRefusal(ctx context.Context, artifactID string, precondition *model.EditPrecondition) error {
+// UploadRefusal is the refusal that ReplaceText gives an upload of sender's for what it names of the
+// document, its count of deletes and its token, before it reads the upload's text. It writes nothing.
+func (s *Service) UploadRefusal(ctx context.Context, artifactID string, sender model.Actor, precondition *model.EditPrecondition) error {
 	deletes, err := DocumentDeletes(ctx, s.queryFrom(ctx), artifactID)
 	if err != nil {
 		return err
@@ -1531,6 +1556,9 @@ func (s *Service) UploadRefusal(ctx context.Context, artifactID string, precondi
 	case err != nil:
 		return err
 	case !named:
+		if alone, err := s.wroteStandingAlone(ctx, artifactID, sender); err != nil || alone {
+			return err
+		}
 		return ErrTokenRequired
 	case token == precondition.Document:
 		return nil

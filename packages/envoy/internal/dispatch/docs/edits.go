@@ -565,12 +565,13 @@ func (e *ErrInvalidPrecondition) Error() string {
 }
 
 // ErrTokenRequired refuses an upload whose context is RequiringToken's and that names no token of the
-// document that it replaces, where the document has one.
+// document that it replaces, where the document has one and is not its sender's alone.
 var ErrTokenRequired = errors.New("an upload over a document that has a token must name it")
 
 type requiringTokenKey struct{}
 
-// RequiringToken is ctx for an upload that has to name the token of the document that it replaces.
+// RequiringToken is ctx for an upload that has to name the token of the document that it replaces, unless a
+// session that proved its id wrote all of that document, and that is answered the token of what it stored.
 func RequiringToken(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requiringTokenKey{}, true)
 }

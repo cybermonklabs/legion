@@ -136,6 +136,9 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 		field(r.PathValue(name))
 	}
 	field(r.URL.Query().Encode())
+	if taken := core.TakenParameters(r); len(taken) > 0 {
+		field(taken.Encode())
+	}
 	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
 	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil {
 		delete(parameters, "boundary")
