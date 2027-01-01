@@ -30,7 +30,7 @@ const AUTHORIZATION = `authorization { users: [
 { user: "${FALLBACK}", password: "${FALLBACK}" }
 ] }
 no_auth_user: "${FALLBACK}"`;
-const HURRY = 4;
+const HURRY = 20;
 const HURRIED: NativeClock = {
   now: () => systemClock.now() * HURRY,
   setTimer: (ms, run) => systemClock.setTimer(ms / HURRY, run),
@@ -247,6 +247,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
           }),
           log: (_level, line) => logged.push(line),
           presence: () => HUB_PRESENCE,
+          clock: HURRIED,
         });
         const mail = new NativeMail({
           session: SESSION,
