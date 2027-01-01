@@ -8,6 +8,7 @@ import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from 
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PROJECT = "ASKS";
@@ -292,28 +293,25 @@ interface Placed {
   readonly shown: Edges;
 }
 
-function placedAt(scope: Locator, defined: string, panel: string): Promise<Placed | null> {
-  return scope.evaluate(
-    (root, [wanted, selector]) => {
-      const shown = document.querySelector(selector);
-      if (shown === null || shown.getClientRects().length === 0) return null;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-        const at = node.textContent?.indexOf(wanted) ?? -1;
-        if (at < 0) continue;
-        const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, at + wanted.length);
-        const edges = ({ bottom, left, right, top }: DOMRect) => ({ bottom, left, right, top });
-        return {
-          defined: edges(range.getBoundingClientRect()),
-          shown: edges(shown.getBoundingClientRect()),
-        };
-      }
-      return null;
-    },
-    [defined, panel] as const
-  );
+function placedAt(scope: Locator, defined: string): Promise<Placed | null> {
+  return scope.evaluate((root, wanted) => {
+    const shown = document.querySelector("[data-define-popover]");
+    if (shown === null || shown.getClientRects().length === 0) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = node.textContent?.indexOf(wanted) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + wanted.length);
+      const edges = ({ bottom, left, right, top }: DOMRect) => ({ bottom, left, right, top });
+      return {
+        defined: edges(range.getBoundingClientRect()),
+        shown: edges(shown.getBoundingClientRect()),
+      };
+    }
+    return null;
+  }, defined);
 }
 
 async function dragOver(page: Page, scope: Locator, words: string): Promise<void> {
@@ -390,29 +388,35 @@ for (const [width, height, touch] of [
       await press(item);
       const popover = page.locator("[data-define-popover]");
       await expect(popover).toContainText(MEANING);
+      await expect(popover).toBeVisible();
       expect(posted, "what the card sends: the selected words and the ask").toEqual([
         { ask_id: id, words: [DEFINED] },
       ]);
-      await expect(async () => {
-        const placed = await placedAt(words, DEFINED, "[data-define-popover]");
-        if (placed === null)
-          throw new Error(
-            "no definition drawn, or no drawn text in the question holds the defined words"
-          );
-        const { defined, shown } = placed;
-        const below = shown.top - defined.bottom;
-        const above = defined.top - shown.bottom;
-        expect(
-          (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
-          `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
-        ).toBe(true);
-        expect(
-          shown.left < defined.right && shown.right > defined.left,
-          `the definition stands across from the selected words, not to one side of them (the definition ${Math.round(shown.left)} to ${Math.round(shown.right)} px, the words ${Math.round(defined.left)} to ${Math.round(defined.right)} px)`
-        ).toBe(true);
-        expect(shown.left, "the definition stands in the page").toBeGreaterThanOrEqual(0);
-        expect(shown.right, "the definition stands in the page").toBeLessThanOrEqual(width);
-      }).toPass({ timeout: 5_000 });
+      const placed = await settledValue(
+        "the definition and the defined words",
+        () => placedAt(words, DEFINED),
+        { intervals: [250, 500, 1_000] }
+      );
+      if (placed === null)
+        throw new Error(
+          "no definition drawn, or no drawn text in the question holds the defined words"
+        );
+      const { defined, shown } = placed;
+      expect(shown.bottom - shown.top, "the definition is drawn with some height").toBeGreaterThan(
+        0
+      );
+      const below = shown.top - defined.bottom;
+      const above = defined.top - shown.bottom;
+      expect(
+        (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
+        `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
+      ).toBe(true);
+      expect(
+        Math.min(shown.right, defined.right) - Math.max(shown.left, defined.left),
+        `the definition stands across from the selected words, not to one side of them (the definition ${Math.round(shown.left)} to ${Math.round(shown.right)} px, the words ${Math.round(defined.left)} to ${Math.round(defined.right)} px)`
+      ).toBeGreaterThan(0);
+      expect(shown.left, "the definition stands in the page").toBeGreaterThanOrEqual(0);
+      expect(shown.right, "the definition stands in the page").toBeLessThanOrEqual(width);
     });
   });
 }
