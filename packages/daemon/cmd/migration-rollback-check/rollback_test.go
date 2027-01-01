@@ -3301,7 +3301,9 @@ func unresolvedName(c, function string) string {
 // table that the previous release's migrations do not create, the check cannot tell whether the table
 // existed, so its columns count as new. A temporary table goes to pg_temp and does not take the
 // table's name; an ALTER TABLE without a schema counts as the table's, although PostgreSQL then alters
-// the temporary table.
+// the temporary table. A column that the previous release drops or renames to another name is new when
+// the candidate adds it again, a column that the previous release gives a table by a rename or keeps
+// through a SET SCHEMA is not, and the columns of a table that the candidate creates do not count.
 func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
 	const issueKey = "alter table issues add column issue_key text;"
 	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
@@ -3406,6 +3408,16 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			"create table if not exists issues (key text primary key, title text, issue_key text); alter table issues add column note text;", ""},
 		{"control: a temporary table of the table's name, with a column of the function's name", issuesTable + plpgsqlMark,
 			"create temp table issues (issue_key text); alter table public.issues add column note text;", ""},
+		{"a column added again after the previous release drops it", "create table probe_items (key text, issue_key text); alter table probe_items drop column issue_key; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_items i where i.key = issue_key; end $$;",
+			"alter table probe_items add column issue_key text;", sameName("public.probe_items.issue_key", "probe_mark(text)")},
+		{"a column added again after the previous release renames it to another name", "create table probe_items (key text, issue_key text); alter table probe_items rename column issue_key to issue_ref; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_items i where i.key = issue_key; end $$;",
+			"alter table probe_items add column issue_key text;", sameName("public.probe_items.issue_key", "probe_mark(text)")},
+		{"control: ADD COLUMN IF NOT EXISTS of a column that the previous release gives the table by a rename", "create table probe_items (key text, issue_ref text); alter table probe_items rename column issue_ref to issue_key; create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
+			"alter table probe_items add column if not exists issue_key text;", ""},
+		{"control: ADD COLUMN IF NOT EXISTS of a column of a table that the previous release moves to another schema", "create schema probe_archive; create table probe_items (key text, title text); alter table probe_items set schema probe_archive; create function probe_open() returns bigint language sql as $$ select count(*) from probe_archive.probe_items where title = 'x' $$;",
+			"alter table probe_archive.probe_items add column if not exists title text;", ""},
+		{"control: the columns of a table that the candidate creates", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_notes n where n.key = issue_key; end $$;",
+			"create table probe_notes (key text, issue_key text); alter table probe_notes add column note text;", ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
