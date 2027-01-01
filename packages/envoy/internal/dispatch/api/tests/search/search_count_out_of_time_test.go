@@ -206,7 +206,8 @@ func TestASearchWhoseContextEndsWhileItCounts(t *testing.T) {
 	}
 
 	w.held.Store(true)
-	deadline := &apitest.HeldDeadline{Context: viewed, Passed: make(chan struct{})}
+	trace := searchkit.NewSearchTrace()
+	deadline := &apitest.HeldDeadline{Context: searchkit.WithSearchTrace(viewed, trace), Passed: make(chan struct{})}
 	got, err := search(deadline, deadline.Pass)
 	if err != nil {
 		t.Fatalf("a search whose deadline passes while it counts: %v, want its page", err)
@@ -214,6 +215,11 @@ func TestASearchWhoseContextEndsWhileItCounts(t *testing.T) {
 	if !slices.Equal(searchResultIDs(got), searchResultIDs(whole)) || got.Total != contracts.SearchKindDepth || got.Reachable != contracts.SearchKindDepth || !got.TotalCapped {
 		t.Errorf("a search whose deadline passes while it counts answered %d hits, total %d (capped %t), reachable %d; want the %d hits it answers beside a count that ends, total and reachable %d, capped",
 			len(got.Results), got.Total, got.TotalCapped, got.Reachable, len(whole.Results), contracts.SearchKindDepth)
+	}
+	steps := searchkit.SearchTraceStepsForTest(trace)
+	counted := slices.IndexFunc(steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepCountForTest })
+	if counted < 0 || steps[counted].Outcome != core.SearchOutcomeTimedOutForTest {
+		t.Errorf("a search whose deadline passes while it counts records the steps %+v, want a %s that timed out", steps, searchkit.SearchStepCountForTest)
 	}
 
 	left, leave := context.WithCancel(viewed)

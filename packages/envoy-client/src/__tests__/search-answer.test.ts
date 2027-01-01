@@ -451,7 +451,7 @@ describe("searchAnswer: a count that stopped at its cap", () => {
 
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (showing 1-1 of 300+, 9 ms)',
-      "The pages reach only the best matches, 300 of the 300+; narrow the query or name a project to reach the rest.",
+      "The search ran out of time before it counted every match, so there may be more than the 300 that the pages reach; narrow the query or name a project to find them.",
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
       "Next page: offset 1.",
     ]);

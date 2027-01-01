@@ -832,12 +832,15 @@ func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters,
 		read, err = countBM25(ctx, tx, parameters, read)
 	}
 	ended := outcome(err)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		ended = core.SearchOutcomeTimedOut
+	}
 	SearchTraceOf(ctx).recordPart(searchStepCount, clock.Now().Sub(started), ended)
 	switch {
 	case err == nil:
 		page.Total += int(min(*read.matched, searchTotalCap))
 		page.TotalCapped = *read.matched > searchTotalCap
-	case page.holdsCallersPage(parameters) && (ended == core.SearchOutcomeTimedOut || errors.Is(ctx.Err(), context.DeadlineExceeded)):
+	case page.holdsCallersPage(parameters) && ended == core.SearchOutcomeTimedOut:
 		page.Total, page.TotalCapped = page.Reachable, true
 	default:
 		return err
