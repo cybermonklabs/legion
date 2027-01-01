@@ -248,7 +248,6 @@ func ValidateRepo(s string) error {
 	return nil
 }
 
-// repositoryMatchKey compares normalized origins without changing their store paths.
 func repositoryMatchKey(repo string) string {
 	host, name, _ := strings.Cut(repo, "/")
 	if strings.EqualFold(host, "github.com") || strings.EqualFold(host, "ssh.github.com") {

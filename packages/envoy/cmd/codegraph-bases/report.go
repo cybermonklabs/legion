@@ -135,6 +135,7 @@ func lagSample(ctx context.Context, c codegraphbases.Consumer, client *lag.Clien
 		entry, behind, err := lagInBucket(ctx, c.Objects, client, bucket, repo, now, indexes)
 		switch {
 		case err != nil:
+			err = codegraphbases.OneLine(err)
 			_, _ = fmt.Fprintf(out, "%s %s %s %s unavailable %v\n", now.Format(time.RFC3339), repo, engine, region, err)
 			failures = append(failures, fmt.Errorf("%s: %w", region, err))
 		default:

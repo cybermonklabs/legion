@@ -192,7 +192,7 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 		bucket := buckets[region]
 		list, _, err := store.ReadSources(ctx, bucket)
 		if err != nil {
-			failure := fmt.Errorf("read sources in %s: %w", bucket, err)
+			failure := fmt.Errorf("read sources in %s: %w", bucket, OneLine(err))
 			failures = append(failures, failure)
 			sourceErrors[bucket] = failure
 			continue
@@ -216,7 +216,7 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 		source := sources[repo]
 		indexes, err := store.ReadRepositoryIndexes(ctx, buckets, repo, source.repositoryID, registration.Hash)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: read indexes: %w", repo, err))
+			failures = append(failures, fmt.Errorf("%s: read indexes: %w", repo, OneLine(err)))
 		}
 		for _, reason := range indexes.Withdrawals.Unread {
 			failures = append(failures, errors.New(reason))
@@ -233,6 +233,7 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 				entry, duration, err = readyBase(ctx, store, bucket, repo, source, registration, client, asOf, indexes)
 			}
 			if err != nil {
+				err = OneLine(err)
 				failures = append(failures, fmt.Errorf("%s in %s: %w", repo, bucket, err))
 				_, err = fmt.Fprintf(out, "repo=%s bucket=%s status=not-ready reason=%q\n", repo, bucket, err.Error())
 			} else {
@@ -292,7 +293,8 @@ func (w Withdrawals) ListedBy(generation string) []string {
 // BucketIndexRead is one consumer read of a bucket's index. Index holds the entries
 // and withdrawals that parsed, Complete reports that no listed entry was skipped, and
 // Err is the read failure. ErrIndexPartial matches Err when the read failed after the
-// object delivered body bytes; the withdrawals that parsed then still count.
+// consumer read body bytes; the withdrawals that parsed then still count. A read that
+// skipped an entry has Complete false and may have a nil Err.
 type BucketIndexRead struct {
 	Index    Index
 	Complete bool

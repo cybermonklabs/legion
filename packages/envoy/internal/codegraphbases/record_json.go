@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -89,12 +91,102 @@ func decodeStoreRecord[T any](data []byte, out *T) error {
 		recordType = reflect.TypeFor[manifestNames]()
 	}
 	if err := checkStoreRecordNames(decoder, recordType); err != nil {
-		return fmt.Errorf("%w: %w", ErrObjectIntegrity, err)
+		return storeDecodeError(recordType, err)
 	}
 	if err := jsonv2.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%w: %w", ErrObjectIntegrity, err)
+		return storeDecodeError(recordType, err)
 	}
 	return nil
+}
+
+var (
+	errStoreMemberPair = errors.New("two member names differ only in case")
+	errStoreMemberCase = errors.New("a member name is spelled in another case")
+)
+
+type storeNameError struct {
+	class   error
+	pointer jsontext.Pointer
+	text    string
+}
+
+func (e *storeNameError) Error() string { return e.text }
+func (e *storeNameError) Unwrap() error { return e.class }
+
+type withheldDecodeError struct {
+	class   string
+	pointer jsontext.Pointer
+	err     error
+}
+
+func (e *withheldDecodeError) Error() string {
+	text := ErrObjectIntegrity.Error() + ": " + e.class
+	if e.pointer != "" {
+		text += " at " + string(e.pointer)
+	}
+	return text
+}
+
+func (e *withheldDecodeError) Unwrap() []error { return []error{ErrObjectIntegrity, e.err} }
+
+func storeDecodeError(recordType reflect.Type, err error) error {
+	switch recordType {
+	case reflect.TypeFor[storedIndex](), reflect.TypeFor[indexedEntry](), reflect.TypeFor[Index](),
+		reflect.TypeFor[Entry](), reflect.TypeFor[manifestNames]():
+	default:
+		return fmt.Errorf("%w: %w", ErrObjectIntegrity, err)
+	}
+	var (
+		name      *storeNameError
+		parse     *time.ParseError
+		semantic  *jsonv2.SemanticError
+		syntactic *jsontext.SyntacticError
+		pointer   jsontext.Pointer
+		class     = "invalid JSON"
+	)
+	switch {
+	case errors.As(err, &name):
+		class, pointer = name.class.Error(), name.pointer
+	case errors.As(err, &semantic):
+		class, pointer = "a value does not fit the record", semantic.JSONPointer
+		if errors.As(err, &parse) {
+			class = "invalid time value"
+		}
+	case errors.As(err, &syntactic):
+		class, pointer = "invalid JSON syntax", syntactic.JSONPointer
+		if errors.Is(err, jsontext.ErrDuplicateName) {
+			class = "a member name appears twice"
+		}
+	}
+	return &withheldDecodeError{class: class, pointer: schemaPointer(recordType, pointer), err: err}
+}
+
+func schemaPointer(typeOf reflect.Type, pointer jsontext.Pointer) jsontext.Pointer {
+	var kept jsontext.Pointer
+	for token := range pointer.Tokens() {
+		for typeOf.Kind() == reflect.Pointer {
+			typeOf = typeOf.Elem()
+		}
+		switch {
+		case typeOf == reflect.TypeFor[json.RawMessage]() || typeOf == reflect.TypeFor[jsontext.Value]() || typeOf == reflect.TypeFor[time.Time]():
+			return kept
+		case typeOf.Kind() == reflect.Struct:
+			field, known := fieldsForStoreRecord(typeOf)[foldStoreRecordName(token)]
+			if !known || field.name != token {
+				return kept
+			}
+			typeOf = field.typeOf
+		case typeOf.Kind() == reflect.Slice || typeOf.Kind() == reflect.Array:
+			if token == "" || strings.Trim(token, "0123456789") != "" {
+				return kept
+			}
+			typeOf = typeOf.Elem()
+		default:
+			return kept
+		}
+		kept = kept.AppendToken(token)
+	}
+	return kept
 }
 
 func checkStoreRecordNames(decoder *jsontext.Decoder, typeOf reflect.Type) error {
@@ -154,14 +246,14 @@ func checkStoreObjectNames(decoder *jsontext.Decoder, typeOf reflect.Type) error
 		field, known := fields[folded]
 		if known || checkUnknownNames {
 			if earlier, ok := seen[folded]; ok {
-				return fmt.Errorf("ambiguous JSON members %q and %q at %s", earlier, name, decoder.StackPointer())
+				return &storeNameError{errStoreMemberPair, decoder.StackPointer(), fmt.Sprintf("ambiguous JSON members %q and %q at %s", earlier, name, decoder.StackPointer())}
 			}
 			seen[folded] = name
 		}
 		child := elem
 		if known {
 			if name != field.name {
-				return fmt.Errorf("JSON member %q must be spelled %q at %s", name, field.name, decoder.StackPointer())
+				return &storeNameError{errStoreMemberCase, decoder.StackPointer(), fmt.Sprintf("JSON member %q must be spelled %q at %s", name, field.name, decoder.StackPointer())}
 			}
 			child = field.typeOf
 		}

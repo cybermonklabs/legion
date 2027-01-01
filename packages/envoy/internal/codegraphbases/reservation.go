@@ -318,7 +318,6 @@ func (c Consumer) tryRemoteLocked(ctx context.Context, checkout, repo string, re
 	lock.release()
 	count, err := c.Objects.Download(ctx, best.bucket, repo, repositoryID, engine, best.entry, stage.dir)
 	if lockErr := lock.acquire(ctx, c.Root, repo); lockErr != nil {
-		// Leave the reservation for the collector if this process cannot take fetch.lock.
 		_ = stage.file.Close()
 		return Prepared{}, false, lockErr
 	}
@@ -345,7 +344,7 @@ func (c Consumer) tryRemoteLocked(ctx context.Context, checkout, repo string, re
 	}
 	if err == nil || errors.Is(err, ErrIndexPartial) {
 		if markErr := c.markFromIndex(ctx, best.bucket, repo, repositoryID, engine, index); markErr != nil {
-			return Prepared{}, false, markErr
+			return Prepared{}, false, withdrawalBaseMissing(markErr)
 		}
 	}
 	if err != nil {
@@ -525,7 +524,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			}
 			if errors.Is(err, ErrIndexPartial) && indexWithdraws(index, generation) {
 				if markErr := c.recordFetchWithdrawal(ctx, bucket, repo, source.RepositoryID, engine, generation); markErr != nil {
-					return Prepared{}, errors.Join(err, markErr)
+					return Prepared{}, errors.Join(fmt.Errorf("%w: generation %s is withdrawn in %s", ErrBaseMissing, generation, bucket), err, markErr)
 				}
 			}
 			continue

@@ -215,6 +215,5 @@ func TestSourcesFallbackExitCLIProcess(t *testing.T) {
 	}
 	os.Args = []string{"codegraph-bases", "sources"}
 	main()
-	// main exits itself on error. Take the normal success exit before testing reports a result.
 	os.Exit(0)
 }

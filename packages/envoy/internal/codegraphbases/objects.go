@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -27,9 +28,27 @@ const indexReadTimeout = 4 * time.Second
 var ErrObjectIntegrity = errors.New("object integrity check failed")
 
 // ErrIndexPartial means a consumer read only part of an index: the read failed
-// after the object delivered body bytes, or the read skipped an entry that did not
+// after the consumer read body bytes, or the read skipped an entry that did not
 // parse or validate. Withdrawals that parsed on their own still count.
 var ErrIndexPartial = errors.New("index-partial")
+
+// OneLine returns an error whose text is err's text on one line: each line break
+// becomes "; ". errors.Is and errors.As still reach err. OneLine(nil) is nil.
+func OneLine(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &oneLineError{err: err}
+}
+
+type oneLineError struct{ err error }
+
+func (e *oneLineError) Error() string { return oneLineText(e.err.Error()) }
+func (e *oneLineError) Unwrap() error { return e.err }
+
+var lineBreaks = strings.NewReplacer("\r\n", "; ", "\n", "; ", "\r", "; ")
+
+func oneLineText(text string) string { return lineBreaks.Replace(text) }
 
 type partialIndexRead struct{ err error }
 
@@ -59,7 +78,7 @@ func partialIndexReason(bucket, object string, read indexRead, err error) *index
 	return nil
 }
 
-func (e *indexPartialReason) withCause() error { return errors.Join(e, e.err) }
+func (e *indexPartialReason) withCause() error { return errors.Join(e, OneLine(e.err)) }
 
 func (s Store) bucketObject(bucket, name string) (*storage.ObjectHandle, error) {
 	if !bucketPattern.MatchString(bucket) {
@@ -145,7 +164,7 @@ func (s Store) readIndexEntries(ctx context.Context, bucket, repo string, reposi
 		return fail(fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity))
 	}
 	if index.Engine.Hash != engineHash {
-		return fail(fmt.Errorf("read gs://%s/%s: %w: index engine hash is %q, expected %q", bucket, name, ErrObjectIntegrity, index.Engine.Hash, engineHash))
+		return fail(fmt.Errorf("read gs://%s/%s: %w: index lists another engine hash", bucket, name, ErrObjectIntegrity))
 	}
 	index.Entries = make([]Entry, 0, len(stored.Entries))
 	complete := true
@@ -360,10 +379,16 @@ func validateIndexEntries(index Index, repositoryID int64) error {
 }
 
 func validateIndexEntry(entry Entry, repositoryID int64) error {
-	if !ValidGeneration(entry.Generation) || entry.RunSequence <= 0 {
-		return fmt.Errorf("%w: invalid generation %q or run sequence %d", ErrObjectIntegrity, entry.Generation, entry.RunSequence)
+	if !ValidGeneration(entry.Generation) {
+		return fmt.Errorf("%w: invalid generation", ErrObjectIntegrity)
 	}
-	if entry.RepositoryID <= 0 || entry.RepositoryID != repositoryID {
+	if entry.RunSequence <= 0 {
+		return fmt.Errorf("%w: generation %s has an invalid run sequence", ErrObjectIntegrity, entry.Generation)
+	}
+	if entry.RepositoryID <= 0 {
+		return fmt.Errorf("%w: generation %s has an invalid repository ID", ErrObjectIntegrity, entry.Generation)
+	}
+	if entry.RepositoryID != repositoryID {
 		return fmt.Errorf("%w: generation %s has repository ID %d, expected %d", ErrObjectIntegrity, entry.Generation, entry.RepositoryID, repositoryID)
 	}
 	if entry.PublishedAt.IsZero() || entry.PublishedAt.Location() != time.UTC {
@@ -373,9 +398,9 @@ func validateIndexEntry(entry Entry, repositoryID int64) error {
 }
 
 func validateIndexRetirements(retirements []RetiredEntry) error {
-	for _, retired := range retirements {
+	for i, retired := range retirements {
 		if !ValidGeneration(retired.Generation) || retired.RunSequence <= 0 || retired.LeftAt.IsZero() {
-			return fmt.Errorf("%w: incomplete retirement %q", ErrObjectIntegrity, retired.Generation)
+			return fmt.Errorf("%w: retirement %d is incomplete", ErrObjectIntegrity, i)
 		}
 	}
 	return nil
@@ -436,7 +461,9 @@ func readStoreJSONBody[T any](ctx context.Context, s Store, bucket, name string,
 }
 
 func finishStoreRead(r *storage.Reader, bucket, name string, err error) error {
-	err = errors.Join(err, r.Close())
+	if closeErr := r.Close(); closeErr != nil && !errors.Is(err, closeErr) {
+		err = errors.Join(err, closeErr)
+	}
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return fmt.Errorf("%w: interrupted read of gs://%s/%s generation %d: %v", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, err)
 	}
@@ -456,7 +483,7 @@ func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID
 		return fmt.Errorf("%w: base belongs to repository ID %d, expected %d", ErrObjectIntegrity, entry.RepositoryID, repositoryID)
 	}
 	if !ValidGeneration(entry.Generation) {
-		return fmt.Errorf("%w: invalid generation %q", ErrObjectIntegrity, entry.Generation)
+		return fmt.Errorf("%w: invalid generation", ErrObjectIntegrity)
 	}
 	if err := validateEntryObjects(repo, repositoryID, engineHash, entry); err != nil {
 		return err
@@ -588,7 +615,7 @@ func (s Store) exactReader(ctx context.Context, bucket string, ref ObjectRef) (*
 
 func validateObjectRef(ref ObjectRef, name string) error {
 	if ref.Object != name || ref.ObjectGeneration <= 0 {
-		return fmt.Errorf("%w: expected a named version of %s, got %q generation %d", ErrObjectIntegrity, name, ref.Object, ref.ObjectGeneration)
+		return fmt.Errorf("%w: expected a named version of %s", ErrObjectIntegrity, name)
 	}
 	return validateObjectDigest(ref.digest(), name)
 }

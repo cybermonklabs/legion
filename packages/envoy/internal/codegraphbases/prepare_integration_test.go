@@ -934,7 +934,6 @@ func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {
 func TestPrepareReportsDiskLowBeforeStartingTheDownload(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	fixture := seedObjectTestGeneration(t, fake)
-	// Use the largest valid object size so the control also exceeds gVisor's synthetic tmpfs capacity.
 	fixture.entry.Raw.Size = math.MaxInt64 - 1
 	prepareFixtureIndex(t, fake, fixture, fixture.entry)
 	checkout := t.TempDir()

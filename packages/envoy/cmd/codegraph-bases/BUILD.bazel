@@ -30,6 +30,7 @@ go_test(
         "index_read_cli_test.go",
         "lag_withdrawal_test.go",
         "main_test.go",
+        "output_withholding_cli_test.go",
         "prepare_offline_exit_test.go",
         "review_fixes_cli_test.go",
         "sources_fallback_exit_test.go",

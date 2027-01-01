@@ -141,7 +141,7 @@ func registrationEndpoint(rawURL, token string) (*url.URL, error) {
 
 func (r engineRegistration) checkIndex(engine Engine) error {
 	if engine.Release != r.Release {
-		return fmt.Errorf("index engine release %q does not match registration release %q", engine.Release, r.Release)
+		return fmt.Errorf("index engine release does not match registration release %q", r.Release)
 	}
 	settings := make([]string, 0, len(engine.Settings))
 	for _, name := range slices.Sorted(maps.Keys(engine.Settings)) {

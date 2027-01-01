@@ -73,6 +73,7 @@ go_test(
         "model_test.go",
         "narrow_audit_test.go",
         "objects_test.go",
+        "output_withholding_test.go",
         "partial_index_test.go",
         "prepare_contract_test.go",
         "prepare_integration_test.go",

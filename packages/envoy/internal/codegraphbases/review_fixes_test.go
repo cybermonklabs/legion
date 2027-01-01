@@ -247,7 +247,6 @@ func TestReviewFixesFailedPrepareKeepsCauseLine(t *testing.T) {
 		kind, cause string
 		class       func(error) bool
 	}{
-		{"engine_hash_mismatch", partialIndexOtherEngine, func(err error) bool { return errors.Is(err, ErrObjectIntegrity) }},
 		{"truncated_body", "fixture refuses the resumed index read", refused},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {

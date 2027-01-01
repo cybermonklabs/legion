@@ -243,7 +243,7 @@ func (o commandOptions) execute(ctx context.Context, command string, consumer co
 	case "fetch":
 		result, err := consumer.Fetch(ctx, o.repo, o.engine, o.generation)
 		if err != nil {
-			return fmt.Errorf("test fetch: %v", err)
+			return fmt.Errorf("test fetch: %w", err)
 		}
 		return jsonOut.Encode(result)
 	default:

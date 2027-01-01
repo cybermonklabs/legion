@@ -64,7 +64,6 @@ func (c Consumer) Marks(ctx context.Context) error {
 			}
 		})
 	}
-	// Reserve the refresh deadline for suppliers before reading optional indexes.
 	suppliers.Wait()
 	for _, engine := range engines {
 		if sourceErr != nil || len(c.Buckets) == 0 || ctx.Err() != nil {
@@ -86,7 +85,6 @@ func (c Consumer) markSources(ctx context.Context) (Sources, bool, error) {
 	if len(c.Buckets) == 0 {
 		return installed, true, nil
 	}
-	// Leave time for the supplying indexes when source lists are slow.
 	budget := indexReadTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(deadline)/2)
@@ -177,7 +175,7 @@ func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources
 
 func (c Consumer) applyMarks(ctx context.Context, engineHash, repo string, repositoryID int64) error {
 	result := c.readRepoMarks(ctx, engineHash, repo, repositoryID, false, selectionMarks)
-	return errors.Join(result.err, ctx.Err())
+	return errors.Join(withdrawalBaseMissing(result.err), ctx.Err())
 }
 
 func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, repositoryID int64, allowInstalled bool, pass marksPass) repoMarksResult {
@@ -207,7 +205,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			continue
 		}
 		if err != nil {
-			failure := fmt.Errorf("UNKNOWN: installed identity for %s engine %s generation %s: %w", repo, engine, generation, err)
+			failure := OneLine(fmt.Errorf("UNKNOWN: installed identity for %s engine %s generation %s: %w", repo, engine, generation, err))
 			c.log("%v", failure)
 			localAuthorityErrors = append(localAuthorityErrors, failure)
 			continue
@@ -217,7 +215,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 		}
 		bucket, err := readSourceBucket(filepath.Join(base, "source-bucket"))
 		if err != nil {
-			failure := fmt.Errorf("UNKNOWN: source bucket for %s engine %s generation %s: %w", repo, engine, generation, err)
+			failure := OneLine(fmt.Errorf("UNKNOWN: source bucket for %s engine %s generation %s: %w", repo, engine, generation, err))
 			c.log("%v", failure)
 			localAuthorityErrors = append(localAuthorityErrors, failure)
 			continue
@@ -263,10 +261,10 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			if err != nil {
 				if errors.Is(err, ErrIndexPartial) {
 					if markErr := c.markFromIndex(ctx, bucket, repo, id, engine, index); markErr != nil {
-						failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, markErr))
+						failures = append(failures, OneLine(fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, markErr)))
 					}
 				}
-				failure := fmt.Errorf("UNKNOWN: read index for %s engine %s from %s: %w", repo, engine, bucket, err)
+				failure := OneLine(fmt.Errorf("UNKNOWN: read index for %s engine %s from %s: %w", repo, engine, bucket, err))
 				c.log("%v", failure)
 				unavailable = append(unavailable, failure)
 				if pass == selectionMarks && !configured[bucket] {
@@ -285,7 +283,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 				}
 			}
 			if err := c.markFromIndex(ctx, bucket, repo, id, engine, index); err != nil {
-				failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
+				failures = append(failures, OneLine(fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err)))
 				continue
 			}
 			if observed != nil && complete {

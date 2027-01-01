@@ -176,7 +176,7 @@ func (e *estimates) measure(ctx context.Context, entry Entry, manifest func() (M
 		return estimate, nil
 	}
 	if !validCommit(entry.Commit) {
-		return candidate{}, fmt.Errorf("invalid base commit %q", entry.Commit)
+		return candidate{}, fmt.Errorf("invalid base commit for generation %s", entry.Generation)
 	}
 	var measured candidate
 	present, err := checkoutHasCommit(ctx, e.checkout, entry.Commit)
@@ -332,7 +332,7 @@ func installedManifestIdentity(dir, repo, engine, generation string) (Manifest, 
 		return manifest, fmt.Errorf("%s: %w", path, errUnboundInstalledManifest)
 	}
 	if !validRepositoryID(manifest.RepositoryID) {
-		return Manifest{}, fmt.Errorf("%s: invalid repository ID %d", path, manifest.RepositoryID)
+		return Manifest{}, fmt.Errorf("%s: invalid repository ID", path)
 	}
 	return manifest, nil
 }
@@ -504,7 +504,7 @@ func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo string, rep
 			return c.Objects.ReadManifest(ctx, bucket, repo, repositoryID, engine, entry)
 		})
 		if err != nil {
-			failure := fmt.Errorf("estimate base %s from %s: %w", entry.Generation, bucket, err)
+			failure := OneLine(fmt.Errorf("estimate base %s from %s: %w", entry.Generation, bucket, err))
 			c.log("%v", failure)
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				failures = append(failures, failure)
@@ -627,7 +627,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 		if partial != nil {
 			failures = append(failures, partial.withCause())
 		} else if readErr != nil && !errors.Is(readErr, storage.ErrObjectNotExist) {
-			failure := fmt.Errorf("read index for %s from %s: %w", repo, bucket, readErr)
+			failure := OneLine(fmt.Errorf("read index for %s from %s: %w", repo, bucket, readErr))
 			c.log("%v", failure)
 			failures = append(failures, failure)
 		}
@@ -635,7 +635,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			continue
 		}
 		if err := c.markFromIndex(ctx, bucket, repo, repositoryID, engine, index); err != nil {
-			return Prepared{}, err
+			return Prepared{}, withdrawalBaseMissing(err)
 		}
 		addIndexWithdrawals(withdrawn, index)
 		if readErr == nil {
@@ -687,13 +687,14 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			return Prepared{}, ctxErr
 		}
 		if !resume {
-			if errors.Is(err, ErrBaseMissing) && len(failures) != 0 {
+			var unrecorded *unrecordedWithdrawalError
+			if errors.Is(err, ErrBaseMissing) && len(failures) != 0 && !errors.As(err, &unrecorded) {
 				return Prepared{}, errors.Join(failures...)
 			}
 			return prepared, err
 		}
 		if err != nil {
-			failure := fmt.Errorf("download base %s from %s: %w", best.id, best.bucket, err)
+			failure := OneLine(fmt.Errorf("download base %s from %s: %w", best.id, best.bucket, err))
 			c.log("%v", failure)
 			if !errors.Is(err, errWithdrawnDuringDownload) && !errors.Is(err, storage.ErrObjectNotExist) && !errors.Is(err, ErrBaseMissing) {
 				failures = append(failures, failure)
@@ -855,9 +856,30 @@ func (c Consumer) markFromIndex(ctx context.Context, bucket, repo string, reposi
 			}
 			ready = true
 		}
-		failures = append(failures, c.markWithdrawal(bucket, repo, repositoryID, engine, id))
+		if err := c.markWithdrawal(bucket, repo, repositoryID, engine, id); err != nil {
+			failures = append(failures, &unrecordedWithdrawalError{generation: id, bucket: bucket, err: err})
+		}
 	}
 	return errors.Join(failures...)
+}
+
+type unrecordedWithdrawalError struct {
+	generation, bucket string
+	err                error
+}
+
+func (e *unrecordedWithdrawalError) Error() string {
+	return fmt.Sprintf("generation %s is withdrawn in %s: %v", e.generation, e.bucket, e.err)
+}
+
+func (e *unrecordedWithdrawalError) Unwrap() error { return e.err }
+
+func withdrawalBaseMissing(err error) error {
+	var unrecorded *unrecordedWithdrawalError
+	if errors.As(err, &unrecorded) {
+		return fmt.Errorf("%w: %w", ErrBaseMissing, err)
+	}
+	return err
 }
 
 func (c Consumer) markWithdrawal(bucket, repo string, repositoryID int64, engine, generation string) error {
@@ -906,7 +928,6 @@ func writeWithdrawalTombstone(repoDir, path string) error {
 	if err := writeWithdrawal(path); err != nil {
 		return err
 	}
-	// Persist the entries for any directories created below the repository.
 	for dir := filepath.Dir(path); dir != repoDir; {
 		dir = filepath.Dir(dir)
 		if err := syncDirectory(dir); err != nil {

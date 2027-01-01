@@ -81,7 +81,7 @@ func (c Consumer) command(ctx context.Context, args ...string) *exec.Cmd {
 
 func (c Consumer) log(format string, args ...any) {
 	if c.Log != nil {
-		fmt.Fprintf(c.Log, format+"\n", args...)
+		fmt.Fprintln(c.Log, oneLineText(fmt.Sprintf(format, args...)))
 	}
 }
 
@@ -446,7 +446,6 @@ func (c Consumer) ensureRepositoryDirectory(ctx context.Context, engine, repoPat
 }
 
 func (c Consumer) createRepositoryDirectory(ctx context.Context, engine, repoPath string) error {
-	// Different repositories can share an engine, host, or owner directory.
 	lockDir := filepath.Join(c.Root, engineLocksDirectory)
 	lock, err := lockFile(ctx, filepath.Join(lockDir, "namespace.lock"))
 	if err != nil {
@@ -463,8 +462,6 @@ func (c Consumer) createRepositoryDirectory(ctx context.Context, engine, repoPat
 		if err != nil {
 			return err
 		}
-		// Publish the intent before mkdir so another process can retry the
-		// parent sync even if this process stops while the child is visible.
 		digest := sha256.Sum256([]byte(relative))
 		pending := filepath.Join(lockDir, "namespace-pending-"+hex.EncodeToString(digest[:]))
 		_, err = os.Lstat(pending)
@@ -643,7 +640,6 @@ func plainHostName(host string) bool {
 }
 
 func checkoutSource(repos [2]string, sources Sources) (Source, error) {
-	// Git's fetch URL can point at a cache while the configured URL names the listed repository.
 	var firstOrigin string
 	for _, repo := range repos {
 		if repo == "" || repo == firstOrigin {

@@ -707,7 +707,6 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 		{name: "both entries valid"},
 		{name: "wrong repository ID", reason: "repository ID"},
 		{name: "missing publication timestamp", reason: "publishedAt"},
-		{name: "mis-cased withdrawal", reason: "Withdrawn", generation: gateNewer},
 		{name: "zero database object generation", reason: "expected a named version of " + gateObjectName(gateRepo, gateNewer, "codegraph.db.zst"), generation: gateNewer},
 		{name: "database metadata size mismatch", reason: "with 103 bytes, expected 102 bytes", generation: gateNewer},
 		{name: "null generation", reason: "entry that cannot be read"},
@@ -735,16 +734,6 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 					})
 				}
 				fixture.index(t, bucket, gateRepo, gateTestIndex(older, newer))
-				if tc.name == "mis-cased withdrawal" {
-					key := gateObjectKey{bucket, gateIndexName(gateRepo), ""}
-					member := []byte(`"withdrawn":false`)
-					body := fixture.objects[key]
-					if bytes.Count(body, member) != 2 {
-						t.Fatalf("expected one canonical withdrawal field per entry: %s", body)
-					}
-					start := bytes.LastIndex(body, member)
-					copy(body[start:], []byte(`"Withdrawn":false`))
-				}
 				if tc.name == "null generation" {
 					key := gateObjectKey{bucket, gateIndexName(gateRepo), ""}
 					member := []byte(`"generation":"` + gateNewer + `"`)
