@@ -69,10 +69,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		if pr.Head != member.Head {
 			continue
 		}
-		// In stage mode a member GitHub's merge queue holds at the staged head leaves the
-		// conclusion to the queue, but only where the window read that queue place: a stored place
-		// whose read failed (UnreadQueue) may be gone, and the member's readiness is then read.
-		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head && !mergewindow.QueuePlaceUnread(pr) {
+		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
 		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef])
