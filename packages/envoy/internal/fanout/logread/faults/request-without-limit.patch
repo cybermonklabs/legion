@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -367,7 +367,7 @@
- // a refusal (bus.ErrPublishDenied, or the refusal of again's reply subscription), which ends the reading.
- // Where again answers nothing too, the request stays unanswered, and the reader asks again.
+@@ -361,7 +361,7 @@
+ }
+ 
  func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn) (T, error)) (T, error) {
 -	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
 +	answer, err := request(ctx)
