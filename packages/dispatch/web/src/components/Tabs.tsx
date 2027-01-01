@@ -1,7 +1,5 @@
-import { MD_CLEARANCE_FOR_28, Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
+import { ChipText, MD_CLEARANCE_FOR_28, Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
-
-import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {
   id: Id;
@@ -63,7 +61,7 @@ export function Tabs<Id extends string>({
             {tab.count === undefined ? null : (
               <>
                 {" "}
-                <Pill>{tab.count}</Pill>
+                <ChipText label={String(tab.count)} tone="muted" />
               </>
             )}
           </Tab>
