@@ -308,9 +308,8 @@ type Deps struct {
 	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
 	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (DuplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
-	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
-	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
-	// Clock's now (recordDeploy, which both call), and each route that takes an
+	// the listener client's own window does. POST /api/v2/deploys judges a deploy's deployed_at,
+	// and stamps a deploy that names none, at Clock's now (recordDeploy), and each route that takes an
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
 	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
@@ -1771,7 +1770,7 @@ func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written 
 	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
 }
 
-// clock is the clock the server's timers run on and the deploy routes and every route that judges
+// clock is the clock the server's timers run on and the write of a deploy and every route that judges
 // an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
 // where that is nil, for a server Register builds and for one built directly alike, so no server
 // literal sets a clock.

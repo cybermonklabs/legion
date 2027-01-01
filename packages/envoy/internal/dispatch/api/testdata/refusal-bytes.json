@@ -51,7 +51,7 @@
         "\u003c/api/v2/issues\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny, POST /api/v1/machine-logins/{id}/revoke, POST /api/v1/signins/{id}/revoke; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -321,20 +321,6 @@
       "pull_request": 16247
     }
   },
-  "v1/broker-fixed/CREDENTIAL_ID_INPUT": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/machine-logins/8c1d5a52-1d6e-4c55-9a43-2f0a7f7b6a10\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"CREDENTIAL_ID_INPUT\",\"error\":\"the credential id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-fixed/CREDENTIAL_REQUEST_NOT_FOUND": {
     "status": 404,
     "content_type": "application/json",
@@ -544,20 +530,6 @@
     },
     "body": "{\"code\":\"KEY_HOLDS_LIVE_CREDENTIAL\",\"error\":\"this machine login's key already holds a live launcher credential\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
   },
-  "v1/broker-fixed/MACHINE_LOGIN_NOT_FOUND": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/machine-logins/8c1d5a52-1d6e-4c55-9a43-2f0a7f7b6a10\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
     "status": 503,
     "content_type": "application/json",
@@ -595,20 +567,6 @@
       ]
     },
     "body": "{\"code\":\"NO_SUCH_CODE\",\"error\":\"no pending machine login has this code\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
-  },
-  "v1/broker-fixed/PERSON_REQUIRED": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"PERSON_REQUIRED\",\"error\":\"a person is required\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
   },
   "v1/broker-fixed/PROJECT_ACCESS_UNAVAILABLE": {
     "status": 503,
@@ -798,34 +756,6 @@
       "pull_request": 16247
     }
   },
-  "v1/broker-fixed/SIGNIN_ID_INPUT": {
-    "status": 400,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/me/signins/b9f2a6e4-07c3-4d7e-8e51-6d2f1c4a9e83\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"SIGNIN_ID_INPUT\",\"error\":\"the sign-in id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
-  "v1/broker-fixed/SIGNIN_NOT_FOUND": {
-    "status": 404,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/me/signins/b9f2a6e4-07c3-4d7e-8e51-6d2f1c4a9e83\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/broker-fixed/STATE_INPUT": {
     "status": 400,
     "content_type": "application/json",
@@ -845,7 +775,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2/me/signins\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/credential-grants\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"AGENT_SECRETS_UNAVAILABLE\",\"error\":\"the secrets broker returned an unreadable error\"}\n",
@@ -963,21 +893,11 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744
     }
-  },
-  "v1/deploys-recorder-ownership": {
-    "status": 403,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/deploys\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
   },
   "v1/doc-schema": {
     "status": 409,
@@ -2017,7 +1937,7 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744
@@ -2379,7 +2299,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744

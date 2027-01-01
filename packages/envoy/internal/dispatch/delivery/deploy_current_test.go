@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -414,8 +413,7 @@ const deploysCurrentMigration = "20270101022739_deploys_current_and_receipts"
 
 func wantConstraint(t *testing.T, what string, err error, code, constraint string) {
 	t.Helper()
-	refused := (*pgconn.PgError)(nil)
-	if !errors.As(err, &refused) || refused.Code != code || refused.ConstraintName != constraint {
+	if state := store.ReadSQLState(err); !state.Is(code) || state.PgError().ConstraintName != constraint {
 		t.Fatalf("%s answered %v; want SQLSTATE %s from %s", what, err, code, constraint)
 	}
 }

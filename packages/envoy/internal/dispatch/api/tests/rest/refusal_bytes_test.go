@@ -525,7 +525,7 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Sto
 		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil, upstreamTextReplaced},
 		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil, upstreamTextReplaced},
 		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil, brokerMalformedCodeReplaced},
-		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil, brokerPageReplaced},
+		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/credential-grants?approver=me", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil, brokerPageReplaced},
 		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}, upstreamTextReplaced},
 		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil, upstreamTextReplaced},
 	} {
@@ -931,10 +931,8 @@ func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *sto
 	} {
 		rows.RecordChanged(t, introspectionRoutesNamed, name, apicode.DeploysOnlyToken.Name(), http.StatusForbidden, rig.Send(t, deploys, http.MethodGet, path, nil))
 	}
-	for _, version := range []string{"v1", "v2"} {
-		rows.Record(t, version+"/deploys-recorder-ownership", apicode.DeploysOnlyToken.Name(), http.StatusForbidden,
-			rig.Send(t, deploys, http.MethodPost, "/api/"+version+"/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)))
-	}
+	rows.Record(t, "v2/deploys-recorder-ownership", apicode.DeploysOnlyToken.Name(), http.StatusForbidden,
+		rig.Send(t, deploys, http.MethodPost, "/api/v2/deploys", apitest.DeployBody("unlisted", apitest.AfterMergeC1)))
 }
 
 func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
