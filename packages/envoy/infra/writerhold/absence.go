@@ -78,23 +78,22 @@ func awaitStreamNames(ctx context.Context, nc *nats.Conn) ([]string, error) {
 	}
 }
 
-func confirmAbsent(ctx context.Context, nc *nats.Conn, step string, window time.Duration, step1 []StreamReading, dead []string) error {
+func confirmAbsent(ctx context.Context, nc *nats.Conn, step string, window time.Duration, step1 []StreamReading, dead []string) ([]string, error) {
 	read := readAbsent(step1)
 	if len(read) == 0 {
-		return nil
+		return nil, nil
 	}
 	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
 	defer cancel()
 	absent, err := absentStreams(within, nc, window, read, dead)
 	if err != nil {
-		return unknownf(step, err, "whether the hub has no %s, which one server answered `stream not found`", strings.Join(read, ", "))
+		return nil, unknownf(step, err, "whether the hub has no %s, which one server answered `stream not found`", strings.Join(read, ", "))
 	}
-	for _, name := range read {
-		if !slices.Contains(absent, name) {
-			return unknownf(step, nil, "one server answered `stream not found` for %s, and the hub lists it: run the command again", name)
-		}
+	listed := slices.DeleteFunc(read, func(name string) bool { return slices.Contains(absent, name) })
+	if len(listed) > 0 {
+		return listed, unknownf(step, nil, "one server answered `stream not found` for %s, and the hub lists it: run the command again", strings.Join(listed, ", "))
 	}
-	return nil
+	return nil, nil
 }
 
 func listedInfo(ctx context.Context, nc *nats.Conn, name string) (streamset.Info, error) {

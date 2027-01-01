@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -86,18 +87,20 @@ func (c *Client) AppendDone(ctx context.Context, holdID, command string, outputs
 	})
 }
 
-func (c *Client) AppendStop(ctx context.Context, holdID, command, reason string) error {
-	return c.appendStop(ctx, holdID, command, map[string]string{"reason": reason})
+// AppendStop is the stop of command's pending intent. It records each of present that the hold
+// excepts as absent (MadeOutputs).
+func (c *Client) AppendStop(ctx context.Context, holdID, command, reason string, present ...string) error {
+	return c.appendStop(ctx, holdID, command, map[string]string{"reason": reason}, present)
 }
 
-func (c *Client) AppendStopLeft(ctx context.Context, holdID, command, reason, left string) error {
+func (c *Client) AppendStopLeft(ctx context.Context, holdID, command, reason, left string, present ...string) error {
 	if left == "" {
 		return fmt.Errorf("holdrecord: %s's stop names nothing it left: give LeftUnchanged or what it changed", command)
 	}
-	return c.appendStop(ctx, holdID, command, map[string]string{"reason": reason, stopLeftKey: left})
+	return c.appendStop(ctx, holdID, command, map[string]string{"reason": reason, stopLeftKey: left}, present)
 }
 
-func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs map[string]string) error {
+func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs map[string]string, present []string) error {
 	return c.appendEntry(ctx, holdID, command, func(d *Done, row Row) error {
 		if !Stoppable(d.Workflow, command) {
 			return fmt.Errorf("holdrecord: %s is not Stoppable in %s, so its refusal writes no stop entry", command, d.Workflow)
@@ -106,7 +109,9 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 			return fmt.Errorf("holdrecord: %s's stop cannot record %q: an earlier run of %s in this hold ended with no entry, so what it left is unknown; the stop names what the runs left (LeftUnchanged's rule)",
 				command, LeftUnchanged, command)
 		}
-		d.Ops = append(d.Ops, Operation{Command: command, State: StateStop, Outputs: outputs, Row: rowRef(row)})
+		recorded := MadeOutputs(*d, present)
+		maps.Copy(recorded, outputs)
+		d.Ops = append(d.Ops, Operation{Command: command, State: StateStop, Outputs: recorded, Row: rowRef(row)})
 		return nil
 	})
 }

@@ -1397,6 +1397,11 @@ func operatorPrepare() []string {
 	for _, stream := range otherProtectedBuckets() {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
 	}
+	for _, store := range topology.Declared() {
+		if store.OptIn() {
+			publish = append(publish, jsAPI+"STREAM.INFO."+store.Name())
+		}
+	}
 	return publish
 }
 

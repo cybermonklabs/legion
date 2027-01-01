@@ -157,8 +157,8 @@ func keyed(prefix string, stores []string) map[string]string {
 }
 
 // ExpectedAbsent are the stores that every hold set of the hold recorded as absent, less each one
-// that a done entry of the hold records as there since. Any other store was there in the hold, so it
-// is missing only if the hub lost it.
+// that a done or stop entry of the hold records as there since. Any other store was there in the
+// hold, so it is missing only if the hub lost it.
 func ExpectedAbsent(d Done) []string {
 	var sets []map[string]string
 	for _, o := range d.Ops {

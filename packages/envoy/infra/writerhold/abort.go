@@ -62,17 +62,20 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 	// intent stays pending on purpose, since abort's own rerun is admitted on it and, reading the
 	// row released, writes the done entry the move left, and a stop would leave a released row
 	// whose journal no command ends (only an abort of a journal in prepare is admitted on it).
-	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause) }
+	var found []string
+	stop := func(cause error) error {
+		return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause, found...)
+	}
 	d, _, err := records.Journal(ctx, o.holdID)
 	if err != nil {
 		return stop(err)
 	}
 	printStopRecords(stdout, d)
-	if err := abortStores(ctx, op, d, named, stdout); err != nil {
+	if found, err = abortStores(ctx, op, d, named, stdout); err != nil {
 		if d.CutRun(holdrecord.CommandAbort) {
 			return stop(err)
 		}
-		return appendStopUnchanged(ctx, records, o.holdID, holdrecord.CommandAbort, err)
+		return appendStopUnchanged(ctx, records, o.holdID, holdrecord.CommandAbort, err, found...)
 	}
 	hub := d.Workflow == holdrecord.WorkflowHubRestore
 	if hub {

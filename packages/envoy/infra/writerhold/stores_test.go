@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -22,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
+
+const storeMadeOnRequest = "KV_envoy_webhook_handled"
 
 func (h *heldStack) loseStores(stores ...string) {
 	h.t.Helper()
@@ -148,29 +151,167 @@ func TestHoldAbortEndsAHoldWithoutTheStoreItNames(t *testing.T) {
 	h.requireStreamAbsent(roles)
 }
 
-// A hub that nobody asked to hold an opt-in store ends its holds without it. Both ends print that the
-// hub does not hold it, since a hub that had the store before the hold has lost it.
+// A hub that nobody asked to hold an opt-in store lacks it when the hold is set. `hold set` records
+// that, so each end passes without the store.
 func TestHoldEndsWithoutAStoreMadeOnlyOnRequest(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
 	h.awaitStreamLeaders()
-	const handled = "KV_envoy_webhook_handled"
-	h.loseStores(handled)
-	const says = "the hub does not hold " + handled + ", which is made only on request"
-
-	code, stdout, stderr := h.endHold(actionRelease, h.completeHold())
-	require.Zero(t, code, "release without %s: %s", handled, stderr)
-	require.Contains(t, stdout, says)
+	h.loseStores(storeMadeOnRequest)
+	id := h.prepared(holdrecord.WorkflowCutover)
+	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "a hub without the store")
+	require.Zero(t, code, "hold set: %s", stderr)
+	require.Equal(t, []string{storeMadeOnRequest}, holdrecord.ExpectedAbsent(h.journal(id)))
+	code, stdout, stderr := h.endHold(actionRelease, id)
+	require.Zero(t, code, "release without %s: %s", storeMadeOnRequest, stderr)
+	require.Contains(t, stdout, "the hub does not hold "+storeMadeOnRequest+", which was absent when the hold was set")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
 
-	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
-	h.s.HoldWithoutTheSteps(t, id)
+	id = h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id, storeMadeOnRequest)
+	_, err := h.s.Records.Admit(t.Context(), id, holdrecord.Request{Command: CommandStreamsUpdate}, nil)
+	require.NoError(t, err)
+	require.NoError(t, h.s.Records.AppendStop(t.Context(), id, CommandStreamsUpdate, "the update's stop"))
 	code, stdout, stderr = h.endHold(actionAbort, id)
-	require.Zero(t, code, "abort without %s: %s", handled, stderr)
-	require.Contains(t, stdout, says)
+	require.Zero(t, code, "abort without %s: %s", storeMadeOnRequest, stderr)
 	require.NotContains(t, stdout, "the hub lacks")
 	require.Equal(t, natsgrant.OperatorPhaseReleased, h.row().Phase)
-	h.requireStreamAbsent(handled)
+	h.requireStreamAbsent(storeMadeOnRequest)
+}
+
+// An opt-in store that the hub held at `hold set` is missing like any other once the hub loses it.
+func TestHoldReleaseRefusesWithoutAStoreMadeOnRequestThatTheHoldLost(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	id := h.prepared(holdrecord.WorkflowCutover)
+	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "a hub with the store")
+	require.Zero(t, code, "hold set: %s", stderr)
+	h.deleteStores(storeMadeOnRequest)
+	code, _, stderr = h.endHold(actionRelease, id)
+	require.Equal(t, 1, code, "release with %s lost: %s", storeMadeOnRequest, stderr)
+	require.Contains(t, stderr, "the hub lacks "+storeMadeOnRequest+";")
+	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase)
+
+	h.putStoreBack(storeMadeOnRequest)
+	code, _, stderr = h.endHold(actionRelease, id)
+	require.Zero(t, code, "release once %s is back: %s", storeMadeOnRequest, stderr)
+}
+
+// A broker older than this command does not grant the read of an opt-in store before the hold. `hold
+// set` then says what to deploy, and leaves the journal and the row as they were.
+func TestHoldSetWithAnOlderBrokerSaysToDeployTheBrokerFirst(t *testing.T) {
+	h := newHeldStack(t)
+	id := h.prepared(holdrecord.WorkflowCutover)
+	row, read := h.rowText(), fmt.Sprintf(natsserver.JSApiStreamInfoT, storeMadeOnRequest)
+	h.op.Connect = func(context.Context) (*nats.Conn, error) {
+		return nats.Connect(nats.DefaultURL, nats.InProcessServer(storesHub(t, func(subject string) string {
+			if subject == read {
+				return refuses + subject
+			}
+			return ""
+		})), nats.NoReconnect())
+	}
+	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "an older broker")
+	require.Equal(t, 2, code, "hold set: %s", stderr)
+	require.Contains(t, stderr, "UNKNOWN "+StepPreflight)
+	require.Contains(t, stderr, storeMadeOnRequest)
+	require.Contains(t, stderr, "deploy the broker first")
+	require.Empty(t, h.journal(id).Ops)
+	require.Equal(t, row, h.rowText())
+}
+
+// requireNoExceptionOf loses store, which a stopped command of hold id found, and requires that the
+// hold's release refuses for it.
+func (h *heldStack) requireNoExceptionOf(id, store string) {
+	h.t.Helper()
+	require.Empty(h.t, holdrecord.ExpectedAbsent(h.journal(id)))
+	h.deleteStores(store)
+	code, _, stderr := h.endHold(actionRelease, id)
+	require.Equal(h.t, 1, code, "release with %s lost: %s", store, stderr)
+	require.Contains(h.t, stderr, "the hub lacks "+store+";")
+}
+
+// A release that stops for one store has found another, which `hold set` recorded as absent. That
+// ends the exception, so the next release refuses for the store when the hub has lost it since.
+func TestHoldAStoppedReleaseRecordsAnExceptedStoreThatItFinds(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	excepted, other := kvStreamPrefix+bus.MergeStateBucket, kvStreamPrefix+bus.RoleClaimBucket
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id, excepted)
+	h.deleteStores(other)
+	code, _, stderr := h.endHold(actionRelease, id)
+	require.Equal(t, 1, code, "release with %s missing: %s", other, stderr)
+	require.Contains(t, stderr, "the hub lacks "+other+";")
+
+	h.putStoreBack(other)
+	h.requireNoExceptionOf(id, excepted)
+}
+
+// The same for an abort that stops: here its names are wrong.
+func TestHoldAStoppedAbortRecordsAnExceptedStoreThatItFinds(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	excepted, other := kvStreamPrefix+bus.MergeStateBucket, kvStreamPrefix+bus.RoleClaimBucket
+	h.loseStores(excepted)
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id, excepted)
+	h.deleteStores(other)
+	code, _, stderr := h.endHold(actionRelease, id)
+	require.Equal(t, 1, code, "release with %s missing: %s", other, stderr)
+	require.Equal(t, []string{excepted}, holdrecord.ExpectedAbsent(h.journal(id)))
+
+	h.putStoreBack(excepted)
+	code, _, stderr = h.endHold(actionAbort, id, streamset.MeasureStream)
+	require.Equal(t, 1, code, "abort with a name of another store: %s", stderr)
+	require.Equal(t, holdrecord.LeftUnchanged, h.lastEntry(id).Outputs["left"])
+
+	h.putStoreBack(other)
+	h.requireNoExceptionOf(id, excepted)
+}
+
+// The same for a command that runs in the hold and stops with nothing changed.
+func TestHoldAStoppedHeldCommandRecordsAnExceptedStoreThatItFinds(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	excepted := kvStreamPrefix + bus.MergeStateBucket
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id, excepted)
+	refused := errors.New("the change refused")
+	_, err := RunHeld(t.Context(), h.s.Records, h.op, HeldCommand{
+		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate, HoldID: id,
+		Reason: "an update that changes nothing",
+		Change: func(context.Context, *nats.Conn, string) (map[string]Change, map[string]string, error) {
+			return nil, nil, refused
+		},
+	}, io.Discard)
+	require.ErrorIs(t, err, refused)
+	require.Equal(t, holdrecord.LeftUnchanged, h.lastEntry(id).Outputs["left"])
+	h.requireNoExceptionOf(id, excepted)
+}
+
+// A rerun of `hold set` that stops before its new intent, here at the serving broker's read, has read
+// the stores by then.
+func TestHoldASetStoppedBeforeItsIntentRecordsAnExceptedStoreThatItFinds(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	excepted := kvStreamPrefix + bus.MergeStateBucket
+	inputs := h.stackProbeRecord(time.Time{})
+	maps.Copy(inputs, holdrecord.ExpectedAbsentInputs([]string{excepted}))
+	id := h.stoppedSetWith(inputs)
+	h.d.ServingBroker = func(context.Context, BrokerSelection) (BrokerReading, error) {
+		return BrokerReading{}, refusef(StepPreflight, "the serving broker runs another build")
+	}
+	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "a broker of another build")
+	require.Equal(t, 1, code, "hold set's rerun: %s", stderr)
+	require.Contains(t, stderr, "the serving broker runs another build")
+	require.Equal(t, holdrecord.StateStop, h.lastEntry(id).State)
+	h.requireNoExceptionOf(id, excepted)
 }
 
 // An abort that is refused for its names changed nothing, so release still ends a hold in which no
@@ -324,8 +465,8 @@ func TestHoldAListedStoreThatAnswersNotFoundIsReadAgain(t *testing.T) {
 	}
 }
 
-// One server's `stream not found` in hold set's first run is no expected absence once the rerun
-// reads the store: when the hub then loses it, the release refuses.
+// One server's `stream not found` in hold set's first run is no expected absence once the same run
+// finds the hub listing the store: when the hub then loses it, the release refuses.
 func TestHoldAStoreThatTheSetsRerunFoundIsMissingWhenItIsGone(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -336,7 +477,10 @@ func TestHoldAStoreThatTheSetsRerunFoundIsMissingWhenItIsGone(t *testing.T) {
 	h.makeAfterStep1(bus.SessionConsumersBucket)
 	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "step 1 reads a store absent")
 	require.Equal(t, 2, code, "hold set: %s", stderr)
-	require.Equal(t, []string{selection}, holdrecord.ExpectedAbsent(h.journal(id)))
+	intent, ok := h.journal(id).Latest(holdrecord.CommandSet, holdrecord.StateIntent)
+	require.True(t, ok)
+	require.Equal(t, "true", intent.Inputs["expected_absent."+selection])
+	require.Empty(t, holdrecord.ExpectedAbsent(h.journal(id)), "the run's stop does not record the store that it found")
 
 	code, _, stderr = h.run(actionSet, "--hold", id, "--reason", "the rerun reads it")
 	require.Zero(t, code, "hold set's rerun: %s", stderr)
@@ -348,7 +492,8 @@ func TestHoldAStoreThatTheSetsRerunFoundIsMissingWhenItIsGone(t *testing.T) {
 }
 
 // A killed set's rerun that reads a store which the hold excepts writes that in an intent of its own
-// before it goes on: when it then stops and the hub loses the store, the release refuses.
+// before it goes on, so a rerun that is killed too leaves the sighting on record. The test reads the
+// journal at the rerun's next step, where a kill writes no stop.
 func TestHoldAKilledSetsRerunEndsTheExceptionOfAStoreThatItFinds(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -359,9 +504,10 @@ func TestHoldAKilledSetsRerunEndsTheExceptionOfAStoreThatItFinds(t *testing.T) {
 	maps.Copy(inputs, holdrecord.ExpectedAbsentInputs([]string{selection}))
 	_, err := h.s.Records.Admit(context.Background(), id, holdrecord.Request{Command: holdrecord.CommandSet}, inputs)
 	require.NoError(t, err)
-	connect, calls := h.op.Connect, 0
+	connect, calls, excepted := h.op.Connect, 0, []string{selection}
 	h.op.Connect = func(ctx context.Context) (*nats.Conn, error) {
 		if calls++; calls == 2 {
+			excepted = holdrecord.ExpectedAbsent(h.journal(id))
 			return nil, errors.New("the hub is away")
 		}
 		return connect(ctx)
@@ -370,7 +516,7 @@ func TestHoldAKilledSetsRerunEndsTheExceptionOfAStoreThatItFinds(t *testing.T) {
 	h.op.Connect = connect
 	require.Equal(t, 2, code, "hold set's rerun, whose second connection fails: %s", stderr)
 	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase)
-	require.Empty(t, holdrecord.ExpectedAbsent(h.journal(id)))
+	require.Empty(t, excepted, "the rerun went on with no record of the store that it found")
 
 	h.deleteStores(selection)
 	code, _, stderr = h.endHold(actionRelease, id)

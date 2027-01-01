@@ -225,7 +225,7 @@ checked before the window. Both read it through one function (`Deps.ServingBroke
 
 It writes nothing. `hold set` makes the read last in its step 1, before its intent; a refusal or
 UNKNOWN there stops the set as any step-1 reading does, with no intent written (a rerun of a set
-whose intent is pending writes its stop). The cluster is compared by its bare name, as the
+whose intent is pending writes its stop, and so does one that found a store recorded as absent). The cluster is compared by its bare name, as the
 metadata server gives it, and init containers (`status.initContainerStatuses`) are not read. A
 buckets or streams command that sets its own hold takes no selection, and its set makes no such
 read.
@@ -266,11 +266,15 @@ A store that the table declares and that nobody has made yet is missing at the h
    service verifies it, against the published keys of the issuer it names, and the intent records
    the identity it proved (the admitted-probe record): the token's issuer, the subject the verifier
    answers, its audiences, and the sha256 of the whole token as read from the operator's token file
-   (never the token) with its expiry. The intent also records each protected stream that the
-   preflight found absent and that the hold's workflow allows to be absent (`expected_absent.<stream>`):
-   the end of the hold takes no other store as absent, and it takes none that a later run of
-   `hold set` found, whose intent does not name it. The rerun of a killed `hold set` writes a new
-   intent only where it finds such a stream. Last, before the intent, the serving broker's read (above):
+   (never the token) with its expiry. The intent also records each store that the preflight found
+   absent (`expected_absent.<stream>`): a protected stream that the hold's workflow allows to be
+   absent, or a store that is made only on request (`topology.Store.OptIn`). A broker older than this
+   rule does not grant the operator the read of such a store before the hold: `hold set` is then
+   UNKNOWN and says to deploy the broker first. The end of the hold takes
+   no other store as absent, and none that a later run of `hold set` found, whose intent does not name
+   it. The rerun of a killed `hold set` writes a new intent only where it finds such a store. A rerun
+   that finds one and stops before its intent writes an intent and a stop, which records the store.
+   Last, before the intent, the serving broker's read (above):
    every running pod of the selected Deployment at `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
 3. Each stream that step 1 took as absent is confirmed ("When a stream is absent"); one that is not
@@ -537,12 +541,12 @@ The table here is every store that the build declares (`streamset.Declared`) and
 - A store that the names list must also answer its `STREAM.INFO`.
   One that does not within 60 s is UNKNOWN too, since the hub may have lost its copies.
 
-- A store that every run of the hold's `hold set` recorded as absent (`expected_absent.<stream>`) is not missing, until a `done` entry of the hold records that it is there (`made.<stream>`).
-  That is the entry of the command that made it, whichever of its runs did.
+- A store that every run of the hold's `hold set` recorded as absent (`expected_absent.<stream>`) is not missing, until a `done` or `stop` entry of the hold records that it is there (`made.<stream>`).
+  Each command of the hold that finds the store writes that, also one that stops, whichever run made the store.
   A hold with no such record, such as one that an older build set, excepts nothing.
 
-- A store that is made only on request (`topology.Store.OptIn`) is not missing where the hub lacks it.
-  Both commands print that the hub does not hold it, because a hub that had it before the hold has lost it.
+- A store that is made only on request (`topology.Store.OptIn`) is excepted in the same way.
+  Where the hub had it at `hold set` and has lost it since, it is missing.
 
 - The operator's login reads the stores of its own account only.
   So before a store is called missing, the command reads the hub's configuration, and one that declares accounts, or that cannot be read, is UNKNOWN.

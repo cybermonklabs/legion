@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
 )
@@ -14,7 +16,7 @@ import (
 const missingStoreFlag = "missing-store"
 
 type storesRead struct {
-	missing, expectedAbsent, optInAbsent []string
+	missing, expectedAbsent, found []string
 }
 
 func tableStores() []string {
@@ -26,6 +28,24 @@ func tableStores() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+func readStoresMadeOnRequest(ctx context.Context, nc *nats.Conn) ([]StreamReading, error) {
+	var readings []StreamReading
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		if !stream.OptIn() {
+			continue
+		}
+		_, found, err := StreamInfo(ctx, nc, stream.Name)
+		if loginDenied(err) {
+			return readings, unknownf(StepPreflight, err, "the hub refuses the operator the STREAM.INFO of %s, which a broker older than this command does not grant before the hold: deploy the broker first, then run the command again", stream.Name)
+		}
+		if err != nil {
+			return readings, unknownf(StepPreflight, err, "STREAM.INFO of %s", stream.Name)
+		}
+		readings = append(readings, StreamReading{Name: stream.Name, Absent: !found})
+	}
+	return readings, nil
 }
 
 func (op *Operator) readStores(ctx context.Context, d holdrecord.Done) (storesRead, error) {
@@ -42,25 +62,27 @@ func (op *Operator) readStores(ctx context.Context, d holdrecord.Done) (storesRe
 		return storesRead{}, err
 	}
 	var read storesRead
-	expected, declared := holdrecord.ExpectedAbsent(d), streamset.Declared(streamset.Settings{})
+	expected := holdrecord.ExpectedAbsent(d)
+	for _, store := range expected {
+		if !slices.Contains(absent, store) {
+			read.found = append(read.found, store)
+		}
+	}
 	for _, store := range stores {
-		stream, _ := streamset.Find(declared, store)
 		switch {
 		case !slices.Contains(absent, store):
 			if _, err := listedInfo(ctx, nc, store); err != nil {
-				return storesRead{}, unknownf(StepStores, err, "STREAM.INFO of %s", store)
+				return read, unknownf(StepStores, err, "STREAM.INFO of %s", store)
 			}
 		case slices.Contains(expected, store):
 			read.expectedAbsent = append(read.expectedAbsent, store)
-		case stream.OptIn():
-			read.optInAbsent = append(read.optInAbsent, store)
 		default:
 			read.missing = append(read.missing, store)
 		}
 	}
 	if len(read.missing) > 0 {
 		if err := op.oneAccount(ctx, read.missing); err != nil {
-			return storesRead{}, err
+			return read, err
 		}
 	}
 	return read, nil
@@ -81,46 +103,37 @@ func (op *Operator) oneAccount(ctx context.Context, unlisted []string) error {
 	return nil
 }
 
-func releaseStores(ctx context.Context, op *Operator, d holdrecord.Done, holdID string, stdout io.Writer) error {
+func releaseStores(ctx context.Context, op *Operator, d holdrecord.Done, holdID string, stdout io.Writer) ([]string, error) {
 	read, err := op.readStores(ctx, d)
 	if err != nil {
-		return err
+		return read.found, err
 	}
 	if len(read.missing) > 0 {
-		return refusef(StepStores, "%s; put each back and run the same hold release again, or end the hold without them: envoy-infra hold abort --hold %s --reason R --nats URL... %s",
+		return read.found, refusef(StepStores, "%s; put each back and run the same hold release again, or end the hold without them: envoy-infra hold abort --hold %s --reason R --nats URL... %s",
 			lacks(read.missing), holdID, missingStoreArgs(read.missing))
 	}
 	for _, store := range read.expectedAbsent {
 		fmt.Fprintf(stdout, "the hub does not hold %s, which was absent when the hold was set\n", store)
 	}
-	printOptInAbsent(stdout, read)
-	return nil
+	return read.found, nil
 }
 
-func abortStores(ctx context.Context, op *Operator, d holdrecord.Done, named []string, stdout io.Writer) error {
+func abortStores(ctx context.Context, op *Operator, d holdrecord.Done, named []string, stdout io.Writer) ([]string, error) {
 	judged := d.Complete || len(named) > 0
 	read, err := op.readStores(ctx, d)
 	switch {
 	case err != nil && judged:
-		return err
+		return read.found, err
 	case err != nil:
 		fmt.Fprintf(stdout, "the hub's stores were not compared with the table, and the abort goes on: %v\n", err)
-		return nil
 	case judged && len(read.missing) == 0:
-		return refusef(StepStores, "the hub holds every store that the hold needs, so none is to be named: %s", withNoneMissing(d))
+		return read.found, refusef(StepStores, "the hub holds every store that the hold needs, so none is to be named: %s", withNoneMissing(d))
 	case judged && !slices.Equal(named, read.missing):
-		return refusef(StepStores, "%s; to end the hold without them, run the same hold abort with exactly: %s", lacks(read.missing), missingStoreArgs(read.missing))
+		return read.found, refusef(StepStores, "%s; to end the hold without them, run the same hold abort with exactly: %s", lacks(read.missing), missingStoreArgs(read.missing))
 	case len(read.missing) > 0:
 		fmt.Fprintf(stdout, "%s; the abort ends the hold without them\n", lacks(read.missing))
 	}
-	printOptInAbsent(stdout, read)
-	return nil
-}
-
-func printOptInAbsent(stdout io.Writer, read storesRead) {
-	for _, store := range read.optInAbsent {
-		fmt.Fprintf(stdout, "the hub does not hold %s, which is made only on request: make it again if the hub had it before the hold\n", store)
-	}
+	return read.found, nil
 }
 
 func withNoneMissing(d holdrecord.Done) string {

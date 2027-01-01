@@ -268,6 +268,24 @@ PARTS = [
         "TestHoldEndsWithoutAStoreMadeOnlyOnRequest",
     ],
     [
+        "TestHoldReleaseRefusesWithoutAStoreMadeOnRequestThatTheHoldLost",
+    ],
+    [
+        "TestHoldSetWithAnOlderBrokerSaysToDeployTheBrokerFirst",
+    ],
+    [
+        "TestHoldAStoppedReleaseRecordsAnExceptedStoreThatItFinds",
+    ],
+    [
+        "TestHoldAStoppedAbortRecordsAnExceptedStoreThatItFinds",
+    ],
+    [
+        "TestHoldAStoppedHeldCommandRecordsAnExceptedStoreThatItFinds",
+    ],
+    [
+        "TestHoldASetStoppedBeforeItsIntentRecordsAnExceptedStoreThatItFinds",
+    ],
+    [
         "TestHoldStoresThatCannotBeReadEndNoHold",
     ],
     [

@@ -4,10 +4,12 @@ body: |-
   Before it changes anything, it compares the hub's stores with the stores that the build declares.
   It names each missing store and exits 1, or exits 2 when the hub's names or the info of a listed
   store cannot be read. The hold stays as it was, and the same command works once the stores are back.
-  A store that each run of `hold set` found absent and recorded is excepted. `hold set` records these
-  from this release on, so a hold that an older release set has no exception. A store that is made
-  only on request, such as the webhook repeat guard's bucket, does not stop the release where the hub
-  lacks it. The release prints that the hub does not hold it.
+  A store that each run of `hold set` found absent and recorded is excepted, until a command of the
+  hold finds it. `hold set` records these from this release on, so a hold that an older release set
+  has no exception. It also records a store that is made only on request, such as the webhook repeat
+  guard's bucket. Before the hold, the operator's NATS grant therefore also holds the `STREAM.INFO` of
+  that one stream. Deploy the broker before you use this `envoy-infra`: with an older broker,
+  `hold set` says so and exits 2 before it changes anything.
   **`envoy-infra hold abort --missing-store S` ends such a hold without the store.** On a complete
   record it is admitted only after the refused release, and only when the names are exactly the
   stores that are missing at that moment; its journal entry keeps them. Before the record is

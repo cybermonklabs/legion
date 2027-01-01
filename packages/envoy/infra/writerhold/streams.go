@@ -55,7 +55,7 @@ type StreamReading struct {
 // set any of them before the hold, and each makes the server write the stream with no client. Such
 // a stream stops the hold naming the stream, each setting and how to remove it before the hold
 // (removeServerWrites). The readings, in streamset.HoldStreams' order, are what the postcheck
-// compares against.
+// compares against. With an error it answers those that it made first.
 func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []string) ([]StreamReading, error) {
 	names := streamset.HoldStreams()
 	declared := make(map[string]bool, len(expectedAbsent))
@@ -69,17 +69,17 @@ func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []s
 	for _, name := range names {
 		info, found, err := StreamInfo(ctx, nc, name)
 		if err != nil {
-			return nil, unknownf(StepPreflight, err, "STREAM.INFO of %s", name)
+			return readings, unknownf(StepPreflight, err, "STREAM.INFO of %s", name)
 		}
 		if !found {
 			if !declared[name] {
-				return nil, refusef(StepPreflight, "%s answers `stream not found` (err_code %d), and the hold's workflow does not declare it absent", name, jetstream.JSErrCodeStreamNotFound)
+				return readings, refusef(StepPreflight, "%s answers `stream not found` (err_code %d), and the hold's workflow does not declare it absent", name, jetstream.JSErrCodeStreamNotFound)
 			}
 			readings = append(readings, StreamReading{Name: name, Absent: true})
 			continue
 		}
 		if err := serverWriters(StepPreflight, info); err != nil {
-			return nil, err
+			return readings, err
 		}
 		readings = append(readings, readingOf(info))
 	}

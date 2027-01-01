@@ -1241,6 +1241,7 @@ func operatorPrepare() []string {
 		"$JS.API.STREAM.INFO.KV_envoy_merge_state",
 		"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.INFO.KV_envoy_webhook_handled",
 	)
 }
 
@@ -1308,7 +1309,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
 		"$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies",
 		"$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies",
-		"$JS.API.STREAM.INFO.KV_envoy_webhook_handled",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_handled",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_handled",
 		"$JS.API.STREAM.INFO.KV_envoy_presence",

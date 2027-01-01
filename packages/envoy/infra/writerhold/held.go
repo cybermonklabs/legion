@@ -104,7 +104,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	// refuses `hold abort` busy.
 	prior := priorLeft(d, c.Command)
 	pending := latestIs(d, c.Command, holdrecord.StateIntent)
-	var reads []string
+	var reads, found []string
 	stop := func(cause error, left string) error {
 		if !pending || !holdrecord.Stoppable(d.Workflow, c.Command) {
 			return cause
@@ -113,7 +113,7 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 			reads = append(reads, c.Reads()...)
 		}
 		reason, left := stopTexts(prior, reads, cause, left)
-		if err := records.AppendStopLeft(ctx, id, c.Command, reason, left); err != nil {
+		if err := records.AppendStopLeft(ctx, id, c.Command, reason, left, found...); err != nil {
 			return errors.Join(cause, err)
 		}
 		return cause
@@ -134,8 +134,11 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	own, _ := admitted.Latest(c.Command, holdrecord.StateIntent)
 	prior = priorLeft(holdrecord.Done{Ops: admitted.Ops[:own.Index]}, c.Command)
 	before, err := ReadProtectedStreams(ctx, nc, c.Absent)
+	found = presentStreams(before)
 	if err == nil {
-		err = confirmAbsent(ctx, nc, StepPreflight, op.waits.orProduction().replies, before, MissingAccepted(d.Workflow))
+		var listed []string
+		listed, err = confirmAbsent(ctx, nc, StepPreflight, op.waits.orProduction().replies, before, MissingAccepted(d.Workflow))
+		found = append(found, listed...)
 	}
 	if err != nil {
 		return id, stop(err, holdrecord.LeftUnchanged)

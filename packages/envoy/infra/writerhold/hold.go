@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,15 +185,15 @@ func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 
 // appendStop writes command's stop entry in hold holdID, cause its reason, and returns cause, joined
 // with the write's own error when the stop was not written.
-func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error) error {
-	if err := records.AppendStop(ctx, holdID, command, cause.Error()); err != nil {
+func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error, present ...string) error {
+	if err := records.AppendStop(ctx, holdID, command, cause.Error(), present...); err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause
 }
 
-func appendStopUnchanged(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error) error {
-	if err := records.AppendStopLeft(ctx, holdID, command, cause.Error(), holdrecord.LeftUnchanged); err != nil {
+func appendStopUnchanged(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error, present ...string) error {
+	if err := records.AppendStopLeft(ctx, holdID, command, cause.Error(), holdrecord.LeftUnchanged, present...); err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause
@@ -358,7 +359,10 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 	// Every exit after the intent and before the row move writes release's stop. After the move the
 	// intent stays pending on purpose: release's own rerun is admitted on it and, reading the row
 	// released, writes the done entry the move left.
-	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandRelease, cause) }
+	var found []string
+	stop := func(cause error) error {
+		return appendStop(ctx, records, o.holdID, holdrecord.CommandRelease, cause, found...)
+	}
 	d, _, err := records.Journal(ctx, o.holdID)
 	if err != nil {
 		return stop(err)
@@ -368,7 +372,7 @@ func release(ctx context.Context, records *holdrecord.Client, op *Operator, o op
 			return stop(err)
 		}
 	}
-	if err := releaseStores(ctx, op, d, o.holdID, stdout); err != nil {
+	if found, err = releaseStores(ctx, op, d, o.holdID, stdout); err != nil {
 		return stop(err)
 	}
 	if err := removeBarriers(ctx, op); err != nil {
@@ -525,7 +529,8 @@ func settable(ctx context.Context, records *holdrecord.Client, holdID string) er
 // server, and its done entry follows that intent. A set already done is refused there. The rerun of a
 // crashed set writes a new intent too where it reads a stream that the hold excepts as absent, since
 // one server's `stream not found` can be wrong: that intent does not name the stream, which ends the
-// exception (holdrecord.ExpectedAbsent) even when the rerun then stops or is killed.
+// exception (holdrecord.ExpectedAbsent) even when the rerun then stops or is killed. A rerun that
+// stops before its intent and has read such a stream writes an intent and its stop, which records it.
 func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, reason string, absent []string, inputs map[string]string, broker func(context.Context) error) (*ReportReading, error) {
 	row, err := records.HoldRow(ctx, holdID)
 	if err != nil {
@@ -545,11 +550,29 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		return nil, err
 	}
 	pending := latestIs(d, holdrecord.CommandSet, holdrecord.StateIntent)
+	var probeRecord map[string]string
+	admit := func(absent []string) error {
+		admitted := maps.Clone(inputs)
+		if admitted == nil {
+			admitted = map[string]string{}
+		}
+		maps.Copy(admitted, probeRecord)
+		maps.Copy(admitted, holdrecord.ExpectedAbsentInputs(absent))
+		_, err := records.Admit(ctx, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, admitted)
+		pending = pending || err == nil
+		return err
+	}
+	var found []string
 	stop := func(cause error) error {
 		if !pending {
-			return cause
+			if len(holdrecord.MadeOutputs(d, found)) == 0 {
+				return cause
+			}
+			if err := admit(holdrecord.ExpectedAbsent(d)); err != nil {
+				return errors.Join(cause, err)
+			}
 		}
-		return appendStop(ctx, records, holdID, holdrecord.CommandSet, cause)
+		return appendStop(ctx, records, holdID, holdrecord.CommandSet, cause, found...)
 	}
 	// A rerun on a held row runs no probe outside the hold: each refusal of its probe counts as the
 	// hold's only through Probe's check against this hold's admitted-probe record, which the rerun
@@ -571,7 +594,6 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		return nil, stop(unknownf(StepPreflight, err, "connect to the hub as the operator"))
 	}
 	defer func() { nc.Close() }()
-	var probeRecord map[string]string
 	if row.Phase == natsgrant.OperatorPhasePrepare {
 		if probeRecord, err = probeAdmitted(ctx, op); err != nil {
 			return nil, stop(err)
@@ -590,27 +612,27 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		return nil, stop(err)
 	}
 	streams, err := ReadProtectedStreams(ctx, nc, expectedAbsent(d.Workflow, absent))
+	present := presentStreams(streams)
+	found = present
 	if err != nil {
 		return nil, stop(err)
 	}
-	present := presentStreams(streams)
+	onRequest, err := readStoresMadeOnRequest(ctx, nc)
+	if err != nil {
+		return nil, stop(err)
+	}
+	stores := slices.Concat(streams, onRequest)
+	found = presentStreams(stores)
 	if broker != nil {
 		if err := broker(ctx); err != nil {
 			return nil, stop(err)
 		}
 	}
 
-	if !pending || len(holdrecord.MadeOutputs(d, present)) > 0 {
-		admitted := maps.Clone(inputs)
-		if admitted == nil {
-			admitted = map[string]string{}
-		}
-		maps.Copy(admitted, probeRecord)
-		maps.Copy(admitted, holdrecord.ExpectedAbsentInputs(readAbsent(streams)))
-		if _, err := records.Admit(ctx, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, admitted); err != nil {
+	if !pending || len(holdrecord.MadeOutputs(d, found)) > 0 {
+		if err := admit(readAbsent(stores)); err != nil {
 			return nil, stop(err)
 		}
-		pending = true
 		// The record the intent holds now is what each later dial of the probe counts against.
 		if d, _, err = records.Journal(ctx, holdID); err != nil {
 			return nil, stop(err)
@@ -640,7 +662,9 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err := probeRefused(ctx, op, strings.Join(op.URLs, ","), "the hub"); err != nil {
 		return nil, stop(err)
 	}
-	if err := confirmAbsent(ctx, nc, StepCensus, op.waits.orProduction().replies, streams, MissingAccepted(d.Workflow)); err != nil {
+	listed, err := confirmAbsent(ctx, nc, StepCensus, op.waits.orProduction().replies, stores, MissingAccepted(d.Workflow))
+	found = append(found, listed...)
+	if err != nil {
 		return nil, stop(err)
 	}
 	if err := op.wholeCensus(ctx, nc, present, MissingAccepted(d.Workflow)); err != nil {

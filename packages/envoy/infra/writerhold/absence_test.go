@@ -148,6 +148,7 @@ func TestAnAbsenceReadAtStep1IsConfirmedUnderTheHeldGrant(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			page := namesPage(t, row.listed...)
 			step1 := []StreamReading{{Name: bus.Stream, LastSeq: 1, Messages: 1}, {Name: bucket, Absent: true}}
+			var listed []string
 			var err error
 			took := onStandIn(t, func(subject string) string {
 				if subject == natsserver.JSApiStreams {
@@ -155,14 +156,16 @@ func TestAnAbsenceReadAtStep1IsConfirmedUnderTheHeldGrant(t *testing.T) {
 				}
 				return row.info
 			}, func(ctx context.Context, nc *nats.Conn) {
-				err = confirmAbsent(ctx, nc, StepCensus, repliesWindow, step1, MissingAccepted(row.workflow))
+				listed, err = confirmAbsent(ctx, nc, StepCensus, repliesWindow, step1, MissingAccepted(row.workflow))
 			})
 			require.Equal(t, row.took, took, "the confirmation ended with %v", err)
 			if row.unknown {
 				requireUnknown(t, err, StepCensus, bucket, "run the command again")
+				require.Equal(t, []string{bucket}, listed)
 				return
 			}
 			require.NoError(t, err)
+			require.Empty(t, listed)
 		})
 	}
 }
