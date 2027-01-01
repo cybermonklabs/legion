@@ -18,6 +18,11 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
+var droppedTables = RowSecurityList{
+	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+}
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
 	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
@@ -167,7 +172,7 @@ var contentRelations = []string{
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
 	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
-	"word_records_cursor", "writing_check_events",
+	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
@@ -343,8 +348,7 @@ func init() {
 	RowSecurityClasses["request_keys"] = replay
 	heads := RowSecurityClasses["pull_request_heads"]
 	heads.JudgedTriggers = map[string]string{
-		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
-			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_older_read":   "it skips an update of an older read order, and otherwise returns the row as it is",
 		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
 	}
 	RowSecurityClasses["pull_request_heads"] = heads
@@ -377,6 +381,7 @@ func init() {
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
 	delete(contentMigrationRegistry, "check_ins")
+	maps.Copy(contentMigrationRegistry, droppedTables)
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
@@ -387,6 +392,7 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	maps.Copy(contentInstalledRegistry, droppedTables)
 	markOnePlan(RowSecurityClasses, true)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
@@ -413,7 +419,13 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 }
 
 func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
+	names := slices.Clone(contentRelations)
+	for name, table := range droppedTables {
+		if table.Surface == "content" {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})
 }

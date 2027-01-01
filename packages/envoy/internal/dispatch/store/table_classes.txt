@@ -57,7 +57,6 @@ block_refs link repositories
 branch_commits owned repositories
 broadcasts link content
 browser_principals none issues
-check_ins project content
 check_result_retractions link content
 check_result_supersessions link content
 check_results link content
