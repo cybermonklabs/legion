@@ -158,6 +158,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "version-words:", otherTest: "TestAVersionWhoseBuilderStoppedGetsItsWordsFromAnotherOne"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
@@ -533,6 +534,8 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
+		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
 	{job: jobSearchPagesWarm, unitTests: []string{
 		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
 		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",

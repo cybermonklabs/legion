@@ -63,6 +63,15 @@ func (r *workerAloneRig) seedSearchSegments() {
 	r.exec(`alter index search_items_bm25_message reset (compaction)`)
 }
 
+func (r *workerAloneRig) seedSearchNotes() {
+	r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'message', 'noted-' || n, now(), 'message', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
+		store.SearchItemsUnwrittenKept)
+	if !r.sqlBool(fmt.Sprintf(`select count(*) = %d from search_items_unwritten where id like 'noted-%%'`, store.SearchItemsUnwrittenKept)) {
+		r.t.Fatal("the saves left another number of notes than rows")
+	}
+}
+
 func (r *workerAloneRig) seedOwedIndex() {
 	r.exec(`drop index graph_tuples_person_nodes_in`)
 }

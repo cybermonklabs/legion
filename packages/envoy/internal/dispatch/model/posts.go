@@ -20,11 +20,12 @@ import (
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
 // (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
-// summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap) and
-// the reference graph's document nodes (refs/node_loaders.go). Both are nil for a post that stands, the
-// time is answered in UTC as every other time a read answers is, and an author that deleted the
-// post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
-// no delete of this build writes) is the time alone.
+// summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap),
+// the reference graph's document nodes (refs/node_loaders.go) and the names of a deleted document's
+// blocks (refs/target_nodes.go). Both are nil for a post that stands, the time is answered in UTC as
+// every other time a read answers is, and an author that deleted the post is read as the actor it
+// was stored as. A mark with no actor stored (deleted_by null, which no delete of this build writes)
+// is the time alone.
 func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 	if at == nil {
 		return nil, nil, nil
@@ -275,28 +276,6 @@ type MessageEventPayload struct {
 	ThreadTarget  string `json:"thread_target,omitempty"`
 	ReferenceChangesPayload
 	ThreadLogins []string `json:"thread_logins,omitzero"`
-}
-
-// UserAgentStateEventPayload is `user_agent_state.updated`: one viewer's Clear or read mark on
-// one session's conversation changed. It names the viewer so their other open tabs and devices
-// refresh their unread badge; like the other issue-less conversation events it is owned by the
-// session, so it is ordered with that session's messages.
-type UserAgentStateEventPayload struct {
-	Login     string `json:"login"`
-	SessionID string `json:"session_id"`
-}
-
-// UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
-// threads moved. It names the viewer so their other open tabs and devices drop the row, and the
-// thread when one thread's read mark moved (PUT /api/v1/me/threads/{id}/read, or a thread mark's
-// read_through under /api/v2). A mark-all (POST /api/v1/me/inbox/read, or PATCH /api/v2/me/marks
-// by filter), and a dismissal or a restore (POST /api/v1/me/inbox/dismiss, or a thread mark's
-// dismissed under /api/v2), name no thread, since one event stands for every thread it changed in
-// that project. It is owned by the thread's project, like `user_state.updated`, and never
-// notifies.
-type UserThreadStateEventPayload struct {
-	Login    string `json:"login"`
-	ThreadID string `json:"thread_id,omitempty"`
 }
 
 // MessageDeliveryEventPayload is the user-visible result of one target delivery attempt.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,8 +119,12 @@ func seededTablesWithoutGrowth(before, after map[string]int64) []string {
 
 func tableRowCounts(t *testing.T, conn *pgx.Conn) map[string]int64 {
 	t.Helper()
-	ctx := context.Background()
-	rows, err := conn.Query(ctx, `
+	return countRows(t, conn, censusTables(t, conn))
+}
+
+func censusTables(t *testing.T, conn *pgx.Conn) []string {
+	t.Helper()
+	rows, err := conn.Query(context.Background(), `
 		select c.relname
 		from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
@@ -133,10 +138,19 @@ func tableRowCounts(t *testing.T, conn *pgx.Conn) map[string]int64 {
 	if err != nil {
 		t.Fatalf("list the lane database's tables: %v", err)
 	}
+	return tables
+}
+
+func countRows(t *testing.T, conn *pgx.Conn, tables []string) map[string]int64 {
+	t.Helper()
 	counts := make(map[string]int64, len(tables))
 	for _, table := range tables {
 		var count int64
-		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count); err != nil {
+		err := conn.QueryRow(context.Background(), "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count)
+		if store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+			continue
+		}
+		if err != nil {
 			t.Fatalf("count the rows of %s: %v", table, err)
 		}
 		counts[table] = count
