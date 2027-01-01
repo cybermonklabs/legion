@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,9 +22,15 @@ func TestAHandoffListForATokenIsAnsweredAlikeAtBothAddresses(t *testing.T) {
 		return rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v2/issues/"+other+"/handoffs", nil),
 			rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v2/handoffs?issue="+other, nil)
 	}
+	type list struct {
+		Items json.RawMessage `json:"items"`
+		Total int             `json:"total"`
+	}
 	old, final := read()
-	apitest.WantStatus(t, "the list at the issue's address", old, http.StatusOK)
-	apitest.WantStatus(t, "the list at /handoffs", final, http.StatusOK)
+	want := apitest.DecodeBody[list](t, apitest.WantStatus(t, "the list at the issue's address", old, http.StatusOK))
+	if got := apitest.DecodeBody[list](t, apitest.WantStatus(t, "the list at /handoffs", final, http.StatusOK)); want.Total != 1 || got.Total != want.Total || string(got.Items) != string(want.Items) {
+		t.Errorf("/handoffs lists %s of %d, want the one handoff of the issue's address, %s of %d", got.Items, got.Total, want.Items, want.Total)
+	}
 	rig.MakePrivate(t)
 	old, final = read()
 	requireOneHandoffAnswer(t, "a token lists the handoffs of an issue outside its project", old, final, http.StatusNotFound, "ISSUE_NOT_FOUND")
