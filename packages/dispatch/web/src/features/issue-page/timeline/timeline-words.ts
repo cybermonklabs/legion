@@ -15,10 +15,18 @@ function cut(name: string): string {
 
 export const TIMELINE_WORDS = {
   agents: "Legion's agents",
-  agents_most: (most: number) => `up to ${most} at once`,
-  agents_now: (open: number, most: number) => `${open} now, up to ${most} at once`,
-  agents_strip: (most: number, open: number | undefined, hours: string) =>
-    `Legion's agents: up to ${most} at once, ${open === undefined ? "" : `${open} now, `}${hours} of running time in all.`,
+  agents_most: (most: number, atLeast = false) =>
+    `${atLeast ? "at least" : "up to"} ${most} at once`,
+  agents_not_known: "not known",
+  agents_now: (open: number, most: number, atLeast = false) =>
+    atLeast
+      ? `at least ${open} now, at least ${most} at once`
+      : `${open} now, up to ${most} at once`,
+  agents_strip: (most: number, open: number | undefined, hours: string, atLeast = false) =>
+    atLeast
+      ? `Legion's agents: at least ${most} at once, ${open === undefined ? "" : `at least ${open} now, `}at least ${hours} of running time in all.`
+      : `Legion's agents: up to ${most} at once, ${open === undefined ? "" : `${open} now, `}${hours} of running time in all.`,
+  agents_strip_not_known: "Legion's agents: not known.",
   agent_count: (amount: number) => `${amount} agent${amount === 1 ? "" : "s"}`,
   by: (day: string) => `by ${day}`,
   changed: "Only what changed in the last",

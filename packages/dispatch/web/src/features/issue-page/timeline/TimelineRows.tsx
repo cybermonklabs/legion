@@ -1043,33 +1043,44 @@ function CloseMarks({ days, frame }: { days: readonly CloseDay[]; frame: Frame }
   );
 }
 
+export type AgentsKnown = "all" | "at_least" | "none";
+
 export function agentsStrip(
   agents: AgentsAtOnce,
-  frame: Frame
+  frame: Frame,
+  known: AgentsKnown
 ): { readonly label: ReactNode; readonly track: ReactNode } {
   const most = Math.max(agents.most, 1);
+  const atLeast = known === "at_least";
   return {
     label: (
       <span data-timeline-agents="" {...pageChrome}>
         <span className="block font-semibold">{TIMELINE_WORDS.agents}</span>
         <span className={FACTS}>
-          {frame.closed
-            ? TIMELINE_WORDS.agents_most(agents.most)
-            : TIMELINE_WORDS.agents_now(agents.open, agents.most)}
+          {known === "none"
+            ? TIMELINE_WORDS.agents_not_known
+            : frame.closed
+              ? TIMELINE_WORDS.agents_most(agents.most, atLeast)
+              : TIMELINE_WORDS.agents_now(agents.open, agents.most, atLeast)}
         </span>
       </span>
     ),
     track: (
       <span
-        aria-label={TIMELINE_WORDS.agents_strip(
-          agents.most,
-          frame.closed ? undefined : agents.open,
-          hoursWords(agents.hours)
-        )}
+        aria-label={
+          known === "none"
+            ? TIMELINE_WORDS.agents_strip_not_known
+            : TIMELINE_WORDS.agents_strip(
+                agents.most,
+                frame.closed ? undefined : agents.open,
+                hoursWords(agents.hours),
+                atLeast
+              )
+        }
         className="absolute inset-0 block [--strip:46px] max-[761px]:[--strip:34px]"
         role="img"
       >
-        {agents.slices.flatMap((slice) => {
+        {(known === "none" ? [] : agents.slices).flatMap((slice) => {
           const style = spanStyle(frame.axis, slice);
           if (style === undefined) return [];
           let below = 0;

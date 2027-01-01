@@ -40,6 +40,7 @@ import { planOrder } from "../plan-filter/plan-order";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import {
+  type AgentsKnown,
   agentsStrip,
   CLOSED_LOOK,
   DOCUMENT_LOOK,
@@ -384,6 +385,7 @@ function foldedTasks(read: IssueTimeline): readonly TimelineTask[] {
 }
 
 const NARROW_CONTROLS_QUERY = "(width < 40rem)";
+const CHILD_RUN_LIMIT = 200;
 const MOST_TICKS = 12;
 
 function TimelineChart({
@@ -902,10 +904,18 @@ function TimelineChart({
     closes.length > 0,
     groups.moving.length > 0
   );
+  const agentsKnown: AgentsKnown =
+    children.length > 0 && read.folded_agent_spans === null
+      ? "none"
+      : read.omitted_folded_agent_spans > 0 ||
+          children.some((child) => (child.runs?.length ?? 0) >= CHILD_RUN_LIMIT)
+        ? "at_least"
+        : "all";
   const strips =
-    agents.slices.length === 0 || stripTasks.every((task) => task.runs.length === 0)
+    agentsKnown !== "none" &&
+    (agents.slices.length === 0 || stripTasks.every((task) => task.runs.length === 0))
       ? []
-      : [{ key: "agents", ...agentsStrip(agents, frame) }];
+      : [{ key: "agents", ...agentsStrip(agents, frame, agentsKnown) }];
   if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
   return (
     <>

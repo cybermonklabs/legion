@@ -3552,3 +3552,53 @@ test("when the children's runs were not read too, the page cannot tell a failed 
     `The agent's estimate of the work: 1h. ${TIMELINE_WORDS.expected_history_failed}`,
   ]);
 });
+
+test("the agents strip says not known when the children's runs were not read, and at least when it lacks older spans or a child's runs may be cut", () => {
+  const own = [
+    timelineTask("a", { runs: [timelineRun("implement", -3, null)] }),
+    timelineTask("b", { runs: [timelineRun("test", -2, null, { session_id: "other" })] }),
+  ];
+  const strip = (extra: Partial<IssueTimeline>) => {
+    const view = renderTimeline(timelineRead(own, extra));
+    try {
+      const track = view.container.querySelector('[data-plan-strip="agents"] [role="img"]');
+      return {
+        facts: view.container.querySelector("[data-timeline-agents] span + span")?.textContent,
+        name: track?.getAttribute("aria-label")?.split(",")[0],
+        slices: track?.querySelectorAll("i").length ?? null,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  const child = childIssue("A-1", "in_progress", { spans: [] });
+  const known = strip({ child_issues: [{ ...child, runs: [] }] });
+  expect(known).toMatchObject({
+    facts: TIMELINE_WORDS.agents_now(2, 2),
+    name: "Legion's agents: up to 2 at once",
+  });
+  expect(known.slices).toBeGreaterThan(0);
+  expect(
+    strip({
+      child_issues: [{ ...child, runs: null }],
+      folded_agent_spans: null,
+      signs_incomplete: true,
+    })
+  ).toEqual({
+    facts: TIMELINE_WORDS.agents_not_known,
+    name: TIMELINE_WORDS.agents_strip_not_known,
+    slices: 0,
+  });
+  const atLeast = {
+    facts: TIMELINE_WORDS.agents_now(2, 2, true),
+    name: "Legion's agents: at least 2 at once",
+  };
+  expect(
+    strip({ child_issues: [{ ...child, runs: [] }], omitted_folded_agent_spans: 3 })
+  ).toMatchObject(atLeast);
+  const cut = Array.from({ length: 200 }, (_, index) =>
+    timelineRun("implement", -400 + index, -399.5 + index, { session_id: `cut-${index}` })
+  );
+  expect(strip({ child_issues: [{ ...child, runs: cut }] })).toMatchObject(atLeast);
+  expect(TIMELINE_WORDS.agents_now(2, 2, true)).toBe("at least 2 now, at least 2 at once");
+});
