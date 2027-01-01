@@ -186,6 +186,16 @@ export interface SessionRecord {
   /** @internal The session has signed in over a handover. */
   woke?: true;
   handled?: SessionHandled;
+  /** @internal What an operator gives again of this mailbox: the handled copies from `next` to `to`. */
+  given_again?: {
+    next: bigint;
+    readonly to: bigint;
+    readonly since: number;
+    readonly given_at: number;
+  };
+  /** @internal The copies of this mailbox that a server brought late. */
+  late?: readonly { readonly seq: bigint; readonly given_at: number }[];
+  last_given_at?: number;
   context?: string;
   /** @internal The move for which the place was last set, and whether the first list after it still has to come. */
   place_set_for?: bigint;

@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { LoggableError } from "../errors";
+import { NatsListHeldError } from "../nats-connection";
 import { type NativeClock, systemClock } from "./clock";
 import { MailAgentStream } from "./mail-agent-stream";
 import type { SignedIn } from "./mail-connection";
@@ -42,7 +43,7 @@ type Mail = Pick<
   NativeMail,
   "up" | "heartbeatUp" | "down" | "rightsEnd" | "rights" | "noRights" | "push"
 > &
-  Partial<Pick<NativeMail, "live" | "written">>;
+  Partial<Pick<NativeMail, "live" | "written" | "signInRefused">>;
 
 export class MailLinks implements SessionMailWire {
   readonly #options: MailLinksOptions;
@@ -57,6 +58,7 @@ export class MailLinks implements SessionMailWire {
   #connecting = false;
   #changed = false;
   #rightsEnded = false;
+  #isRefused = false;
   #isOver = false;
   #capabilities: readonly string[] = [];
 
@@ -191,10 +193,17 @@ export class MailLinks implements SessionMailWire {
         if (this.#isOver) break;
         this.#warn("the session has no connection for its roles, and dials again", error);
         this.#changed = true;
-        await this.#dial.pause();
+        await this.#pauseAfter(error);
       }
     }
     this.#connecting = false;
+  }
+
+  #pauseAfter(error: unknown): Promise<void> {
+    if (!(error instanceof NatsListHeldError)) return this.#dial.pause();
+    if (!this.#isRefused) this.#mail?.signInRefused?.(error.listDiffers);
+    this.#isRefused = true;
+    return this.#dial.pauseAfterRefusal();
   }
 
   #take(signedIn: SignedIn): void {
@@ -233,6 +242,7 @@ export class MailLinks implements SessionMailWire {
     const isKept = link !== undefined || follow !== undefined;
     this.#current = isKept ? current : undefined;
     this.#rightsEnded = false;
+    this.#isRefused = false;
     this.#stream.listen();
     this.#tellMail(before, current);
     if (before !== undefined) this.#leave(before);

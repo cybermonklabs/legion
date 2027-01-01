@@ -1,5 +1,6 @@
 import type { SessionMailCopy, SessionMailPage } from "@legion/contracts/envoy-native";
 import { isRecoveryOpen } from "./follows";
+import { bringsNew, takeGiven } from "./given-again";
 import { pastGaps } from "./list-save";
 import { hasMoreToRead, isBelowRead, leavePassedNumbers, type ReadCall, takePage } from "./mailbox";
 import {
@@ -12,6 +13,7 @@ import {
 } from "./other-mailboxes";
 import type { Entry } from "./row";
 import { countAtHost, ingestPage, queueGaps } from "./session-delivery";
+import { hearEarly, hearRemovals } from "./session-lost";
 import { forgetOwnMail, leaveMailboxes, movedStore } from "./session-moves";
 import { defer, fit, hearHere, settleRead } from "./session-settle";
 import { type Attempt, type Queued, type Session, type Turn, update } from "./session-state";
@@ -77,13 +79,17 @@ export function pageAnswered(
   const isUnasked = ({ message_id: id }: SessionMailCopy): boolean =>
     !putAside.has(id) && !asked.entries.some(({ key, since }) => key === id && since !== undefined);
   const isWaitNamed = page.retry_after_ms !== undefined;
+  const givenAgain = page.gaps_full ? [] : page.given_again;
   const furthest = turn.state.furthest.get(page.mailbox_id) ?? new Map<string, bigint>();
   const further = [...page.through].flatMap(([of, { seq }]) =>
     seq > (furthest.get(of) ?? 0n) ? [[of, seq] as const] : []
   );
   const isFurther = further.some(([of, seq]) => seq > (read.after.get(of) ?? seq));
   const isProgress =
-    isFurther || copies.some(isUnasked) || (isWaitNamed && !hasMoreToRead(next.state));
+    isFurther ||
+    copies.some(isUnasked) ||
+    bringsNew(turn.state.again, givenAgain) ||
+    (isWaitNamed && !hasMoreToRead(next.state));
   settleRead(turn, attempt, next.kind === "page" && isProgress);
   const attempts = turn.state.attempts.map((open) =>
     open.kind === "receipt"
@@ -95,6 +101,7 @@ export function pageAnswered(
   leaveMailboxes(turn, named.gone);
   if (next.kind !== "page") {
     if (next.kind === "doubted" || copies.length > 0) ingestPage(turn, page, copies);
+    hearRemovals(turn, page.copies, false);
     return;
   }
   const others = [...turn.state.furthest].filter(([store]) => store !== page.mailbox_id);
@@ -108,6 +115,7 @@ export function pageAnswered(
     hostPause: undefined,
   });
   if (isMoving) movedStore(turn);
+  if (!page.gaps_full) update(turn, { again: takeGiven(turn.state.again, call, givenAgain) });
   countAtHost(turn, page.copies);
   const isNamed = page.through.size > 0;
   if (isNamed && !page.through.has(name)) forgetOwnMail(turn);
@@ -127,6 +135,7 @@ export function pageAnswered(
   }
   if (next.isPastGaps) update(turn, { follows: pastGaps(turn.state.follows) });
   ingestPage(turn, page, copies);
+  hearEarly(turn);
   queueGaps(
     turn,
     next.gaps.map((gap) => ({

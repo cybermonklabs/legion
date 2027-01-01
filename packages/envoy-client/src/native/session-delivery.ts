@@ -43,13 +43,15 @@ import {
   reached,
   takeWord,
 } from "./row";
+import { allEntries, giveAgain, wordAgain } from "./session-again";
+import { hearRemovals, isOfLost } from "./session-lost";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
-const openCalls = ({ row }: Session): number =>
-  row.entries.filter(({ place }) => place.kind === "open").length;
+const openCalls = (state: Session): number =>
+  allEntries(state).entries.filter(({ place }) => place.kind === "open").length;
 
 export function free(state: Session): boolean {
   const waiting = state.row.entries.flatMap(({ item, place }) =>
@@ -234,18 +236,14 @@ function ingest(
       continue;
     }
     if (mail.kind === "project_removed") {
-      update(
-        turn,
-        inEach(turn.state, (one) => complete(one, mail.message_id, false))
-      );
-      if (mail.session === turn.state.name)
-        turn.acts.push({
-          kind: "project-removed",
-          messageId: mail.message_id,
-          project: mail.origin_project,
-        });
+      if (mail.session !== turn.state.name)
+        update(
+          turn,
+          inEach(turn.state, (one) => complete(one, mail.message_id, false))
+        );
       continue;
     }
+    if (isOfLost(turn.state, mail)) continue;
     const item = readSessionCopy(turn.state.name, mail, modes);
     if (item.kind === "refused") {
       turnAway(turn, mail, store, item.reason);
@@ -258,6 +256,7 @@ function ingest(
       });
   }
   if (turn.state.end === undefined) queue(turn, items);
+  hearRemovals(turn, copies);
 }
 
 function isLiveHeard({ state }: Turn, connection = state.version): boolean {
@@ -329,7 +328,10 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   } else if (next.kind === "known" && copy.copy.kind !== "gap") {
     countAtHost(turn, [copy.copy]);
     reapply(turn, copy.copy, copy.mailbox_id);
-  } else countDropped(turn);
+  } else {
+    countDropped(turn);
+    if (copy.copy.kind === "project_removed") hearRemovals(turn, [copy.copy]);
+  }
 }
 
 /** @internal A live copy that goes over the number of a message that the library no longer holds does not wait for it. */
@@ -347,6 +349,7 @@ function forgetPassed(turn: Turn, store: string, { message_id, seq }: SessionMai
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {
+  if (wordAgain(turn, call, answer)) return;
   const { row } = turn.state;
   const result = takeWord(
     row,
@@ -377,7 +380,12 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
           : { kind: "agent_input_refused", case: answer.never }
       );
   } else if ("gap" in item) update(turn, { row: gapsFirst(turn.state.row) });
-  else if (!turnsAway(turn, item)) {
+  else if (isOfLost(turn.state, item.mail)) {
+    update(turn, {
+      row: leave(row, call),
+      putAside: new Map(turn.state.putAside).set(item.mail.message_id, turn.now),
+    });
+  } else if (!turnsAway(turn, item)) {
     const { mailbox: own, putAside, hostPause } = turn.state;
     const present = mailboxOf(turn.state, item.store);
     const mailbox = present ?? own;
@@ -424,7 +432,10 @@ export function give(turn: Turn): void {
   const result = giveNext(turn.state.row, turn.now, own === -1 ? entries.length : own);
   update(turn, { row: result.row });
   later(turn, result.at);
-  if (result.give === undefined) return;
+  if (result.give === undefined) {
+    giveAgain(turn);
+    return;
+  }
   const { call, item } = result.give;
   turn.acts.push({
     kind: "give",

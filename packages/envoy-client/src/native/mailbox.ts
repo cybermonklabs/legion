@@ -96,7 +96,8 @@ export type ReadReason =
   | "gaps"
   | "recovery"
   | "page"
-  | "reach";
+  | "reach"
+  | "given-again";
 
 export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
   readonly why: ReadReason;
@@ -479,7 +480,10 @@ function reasonToStartOver(state: Mailbox): ReadReason | undefined {
   return passedOver(state).length > 0 ? "dropped" : undefined;
 }
 
-function reasonToReadOn(state: Mailbox, gaps = false): ReadReason | undefined {
+function reasonToReadOn(
+  state: Mailbox,
+  { gaps, givenAgain }: Pick<ReadWish, "gaps" | "givenAgain">
+): ReadReason | undefined {
   if (gaps) return "gaps";
   if (state.isReadOwed) return "recovery";
   if (state.hasMore) return "page";
@@ -488,7 +492,8 @@ function reasonToReadOn(state: Mailbox, gaps = false): ReadReason | undefined {
     state.dropped.some(
       ({ store, seq, isGap }) => store === state.store && seq > state.number.seq && !isGap
     );
-  return isAhead || state.reach > state.number.seq ? "reach" : undefined;
+  if (isAhead || state.reach > state.number.seq) return "reach";
+  return givenAgain ? "given-again" : undefined;
 }
 
 export interface ReadWish {
@@ -498,6 +503,7 @@ export interface ReadWish {
   readonly listDue?: boolean;
   readonly until?: number;
   readonly gaps?: boolean;
+  readonly givenAgain?: boolean;
   /** @internal Another mailbox comes first and is being read, so a mailbox without a reading asks for no read before the host has room. */
   readonly isBehind?: boolean;
 }
@@ -509,7 +515,7 @@ export function whyRead(state: Mailbox, options: ReadWish): ReadReason | undefin
   const fromPlace = reasonToStartOver(state);
   const isOnward = fromPlace === undefined || options.isBehind === true;
   if (isOnward && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
-  return fromPlace ?? reasonToReadOn(state, options.gaps);
+  return fromPlace ?? reasonToReadOn(state, options);
 }
 
 export function readCall(state: Mailbox, why: ReadReason): ReadCall {
