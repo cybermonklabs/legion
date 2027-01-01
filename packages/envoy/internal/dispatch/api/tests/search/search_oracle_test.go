@@ -277,6 +277,45 @@ func logSearchResultsSeedFunctions(t testing.TB, ctx context.Context, primary, m
 	}
 }
 
+var searchSeedScope = flag.String("row992.seed-scope", "skip", "original, skip, or mark-fault comment scope work")
+
+func logSearchSeedScope(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	if *searchSeedScope == "mark-fault" {
+		written, err := database.Pool.Exec(ctx, `select public.comment_list_mark(issue_key, artifact_id, id)
+			from public.comments where body = 'Okapi okapi okapi.'`)
+		if err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("raise exactly one seed comment mark: %v (%v)", written, err)
+		}
+	}
+	var marks, watermarks, triggers int
+	var marksHash, watermarksHash string
+	if err := database.Pool.QueryRow(ctx, `
+		with marks as (
+			select (to_jsonb(m) - 'comment_id' - 'artifact_id') || jsonb_build_object(
+			       'comment', coalesce(c.body, m.comment_id::text), 'artifact', coalesce(a.slug, m.artifact_id::text)) as entry
+			  from public.comment_list_marks m
+			  left join public.comments c on c.id = m.comment_id
+			  left join public.artifacts a on a.id = m.artifact_id
+		), watermarks as (
+			select (to_jsonb(w) - 'artifact_id') || jsonb_build_object('artifact', coalesce(a.slug, w.artifact_id::text)) as entry
+			  from public.comment_watermarks w left join public.artifacts a on a.id = w.artifact_id
+		)
+		select (select count(*) from marks), (select count(*) from watermarks),
+		       (select count(*) from pg_trigger where tgenabled = 'A' and
+		         (tgrelid, tgname) in (('public.artifacts'::regclass, 'artifacts_scope_marks'),
+		                              ('public.asks'::regclass, 'asks_scope_marks'),
+		                              ('public.comments'::regclass, 'comments_scope_marks'),
+		                              ('public.messages'::regclass, 'messages_scope_marks'))),
+		       (select md5(jsonb_agg(entry order by entry)::text) from marks),
+		       (select md5(jsonb_agg(entry order by entry)::text) from watermarks)
+	`).Scan(&marks, &watermarks, &triggers, &marksHash, &watermarksHash); err != nil {
+		t.Fatalf("read the seeded comment marks and scope trigger modes: %v", err)
+	}
+	t.Logf("row992 seed scope %s marks=%d watermarks=%d triggers=%d marks_md5=%s watermarks_md5=%s",
+		*searchSeedScope, marks, watermarks, triggers, marksHash, watermarksHash)
+}
+
 func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
@@ -290,13 +329,14 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
 		what, statement string
+		scopeTable      string
 		arguments       []any
 		rows            int64
 	}
-	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) error {
+	write := func(steps []corpusStep, exec func(corpusStep) (int64, error)) error {
 		for _, step := range steps {
 			started := time.Now()
-			written, err := exec(step.statement, step.arguments...)
+			written, err := exec(step)
 			if err != nil {
 				return fmt.Errorf("write %s: %w", step.what, err)
 			}
@@ -307,22 +347,40 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		}
 		return nil
 	}
-	writeRows := func(connection *pgx.Conn, statement string, arguments ...any) (int64, error) {
+	writeRows := func(connection *pgx.Conn, step corpusStep) (int64, error) {
 		var written pgconn.CommandTag
 		err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
+			// The artifacts precede every comment, and seeded comments have no reply,
+			// ask parent, or quoted block. Only those references can receive scope marks.
+			// The separate trigger marking each comment's own list stays on.
+			skipScope := step.scopeTable != "" && *searchSeedScope != "original"
+			if skipScope {
+				if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{"public", step.scopeTable}.Sanitize()+
+					" disable trigger "+pgx.Identifier{step.scopeTable + "_scope_marks"}.Sanitize()); err != nil {
+					return err
+				}
+			}
 			var err error
-			written, err = tx.Exec(ctx, statement, arguments...)
+			written, err = tx.Exec(ctx, step.statement, step.arguments...)
+			if err != nil || !skipScope {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, "alter table "+pgx.Identifier{"public", step.scopeTable}.Sanitize()+
+				" enable always trigger "+pgx.Identifier{step.scopeTable + "_scope_marks"}.Sanitize())
 			return err
 		})
 		return written.RowsAffected(), err
 	}
-	rows := func(statement string, arguments ...any) (int64, error) {
-		return writeRows(primary, statement, arguments...)
+	rows := func(step corpusStep) (int64, error) {
+		return writeRows(primary, step)
 	}
-	messageRows := func(statement string, arguments ...any) (int64, error) {
-		return writeRows(messageConnection, statement, arguments...)
+	messageRows := func(step corpusStep) (int64, error) {
+		return writeRows(messageConnection, step)
 	}
-	issueRows := func(statement string, arguments ...any) (int64, error) {
+	issueRows := func(step corpusStep) (int64, error) {
 		var written pgconn.CommandTag
 		err := storetest.WithoutStatementTimeout(ctx, primary, func(tx pgx.Tx) error {
 			// The insert trigger recomputes each inserted root without descendants.
@@ -331,7 +389,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 				return err
 			}
 			var err error
-			written, err = tx.Exec(ctx, statement, arguments...)
+			written, err = tx.Exec(ctx, step.statement, step.arguments...)
 			if err != nil {
 				return err
 			}
@@ -354,7 +412,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			select item.key || '-' || n, item.key, n,
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
-			searchResultsItem, items, searchResultsItems},
+			searchResultsItem, "", items, searchResultsItems},
 	}, issueRows); err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +423,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			insert into messages (issue_key, author, body, created_at)
 			select item.key || '-' || n, item.author,
 			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
-				searchResultsItem, items, searchResultsItems},
+				searchResultsItem, "messages", items, searchResultsItems},
 		}, messageRows)
 	}()
 	err := write([]corpusStep{
@@ -373,28 +431,28 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			insert into artifacts (project_key, issue_key, slug, name, kind, created_by, created_at)
 			select item.key, case when n % 4 in (1, 2) then item.key || '-' || n end,
 			       'ibex-notes-' || n, 'Ibex notes ' || n || '.md', 'doc', item.author, item.at` +
-			searchResultsItem, items, searchResultsItems},
+			searchResultsItem, "artifacts", items, searchResultsItems},
 		{"their versions", `
 			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 			select a.id, 1, case when a.slug = 'ibex-notes-1' then E'# Ibex notes\n\nIbex ibex ibex.\n'
 			                     else '# Notes ' || split_part(a.slug, '-', 3) || E'\n\nAn ibex sighting.\n' end,
 			       '[]', a.created_at
 			from artifacts a where a.slug like 'ibex-notes-%'
-		`, nil, searchResultsItems},
+		`, "", nil, searchResultsItems},
 		{"the comments", `
 			insert into comments (issue_key, artifact_id, author, body, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
 			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, items, searchResultsItems},
+		`, "comments", items, searchResultsItems},
 		{"the asks", `
 			insert into asks (issue_key, artifact_id, author, question, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
 			       case when n = 1 then 'Quokka quokka quokka?' else 'A quokka count, ' || n || '?' end, item.at` +
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
-		`, items, searchResultsItems},
+		`, "asks", items, searchResultsItems},
 	}, rows)
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
@@ -410,14 +468,14 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			t.Fatalf("turn the windows' write's statement_timeout off: %v", err)
 		}
 		if err := write([]corpusStep{
-			{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
+			{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, "", nil, 0},
 			{"the issues' windows", `
 			update embeddings e
 			   set embedded_hash = e.content_hash, model = $1, embedded_at = now(),
 			       embedding = ` + searchResultsVectorSQL("0", "i.number") + `
 			  from issues i
 			 where e.kind = 'issue' and e.id = i.key
-		`, []any{embedder.Identity()}, searchResultsItems},
+		`, "", []any{embedder.Identity()}, searchResultsItems},
 			{"the other kinds' windows", `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 			select w.kind, w.id, 'A window of ' || w.id, md5(w.id), md5(w.id), $1,
@@ -432,10 +490,10 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			    union all select 'message_block', 4, 'message/' || m.id || '#b1', m.created_at from messages m
 			  ) item
 			) w
-		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
-			{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
-		}, func(statement string, arguments ...any) (int64, error) {
-			written, err := tx.Exec(ctx, statement, arguments...)
+		`, "", []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
+			{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, "", nil, 0},
+		}, func(step corpusStep) (int64, error) {
+			written, err := tx.Exec(ctx, step.statement, step.arguments...)
 			return written.RowsAffected(), err
 		}); err != nil {
 			t.Fatal(err)
@@ -457,6 +515,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
+	logSearchSeedScope(t, ctx, database)
 }
 
 func drainSearchResultsCorpus(t testing.TB, ctx context.Context, database *store.Store) {
