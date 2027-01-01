@@ -3024,7 +3024,7 @@ func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
-		m.podRoundWakeDue = true
+		m.deps.PodRoundWanted(m.claim.Issue)
 	}
 }
 
