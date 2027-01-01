@@ -138,6 +138,9 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 		}
 		keys = slices.Concat(keys[at:], keys[:at])
 	}
+	if owed.all {
+		keys = nil
+	}
 	left := w.reconcileIssuesFor(ctx, cause, keys, func(key string) bool { return owed.issues[key] })
 	if !left.all && len(left.issues) == 0 {
 		return
