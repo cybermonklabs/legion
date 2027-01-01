@@ -221,6 +221,7 @@ Use an explicit `joiner` task to combine multiple unmerged inputs and resolve co
 By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
 A document that holds one keeps it, and takes it on its other tasks too.
 Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+Write them only in a project whose Legion daemon is `legion-v41.0.0` or later: an older one passes over them without an error and runs the project's default steps for a task with `role` and no `steps`.
 A later release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
@@ -319,6 +320,11 @@ once its status is `done`, however it closed.
 That check decides whether an issue that holds no slot can take a free one, and `admission.blocked` shows the blockers
 it found unmet.
 So an issue whose blocker a person closed ordinarily can take a slot while the tasks that its link holds still wait.
+
+An open child does not stop a parent whose plan names a role for its tasks, while Dispatch serves the parent's workflow route.
+The parent's tasks that need the child wait for it, as [The plan of an issue](#the-plan-of-an-issue) and [Trees and the architect](#trees-and-the-architect) say, and its other tasks run.
+A parent whose phases started under a plan that names no role, or whose workflow route Dispatch does not serve, is different.
+An open child holds it: its phase stops, and it waits in `awaiting_children` with no slot and in no line until no child under it is open.
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
@@ -957,17 +963,18 @@ claim's launches failed launch_failure_limit times within the hour; …`, with `
 list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn.
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
 Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
-`--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`) clears the count: each launches the claim at
+`--fresh-session`, or the controller's retry or fresh session), a person's re-admission of the
+issue (a move of it, or of its tree's root, back to `todo`), or, for a failed or exhausted task
+claim, the first launch of a new attempt of its task clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
-back takes it there. The daemon's next attempt of the same start, every later phase's start, and
-the daemon's own restart of a failed architect later in the same run leave the failures counted
-since. The project controller's own claim is held the same way: its keeper's retry launches
-nothing inside the hour, and the operator's `legion claims retry` of the controller, which the
-daemon otherwise leaves to the keeper, is taken while the controller is held and launches it at
-once.
+back takes it there. A repeat of a task's attempt that failed, the daemon's next attempt of the same
+start, every later phase's start, and the daemon's own restart of a failed architect later in the
+same run leave the failures counted since. The project controller's own claim is held the same
+way: its keeper's retry launches nothing inside the hour, and the operator's `legion claims retry`
+of the controller, which the daemon otherwise leaves to the keeper, is taken while the controller
+is held and launches it at once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
