@@ -1,0 +1,11 @@
+file layout.py 12191ff0451574777d96f72c3d26abd021c9a6dd0cfade1d9fdbb9b7f1b6e918
+file settle.sql 3006c7011dd0040e1941ee88d21004208117735f572417e383f50d845d11383a
+step program copied ef6da52373676533bb15467ab4ec532fc26e5b1f
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script layout.py onepart db=z_own_copied evict=z_fill_a fail=1
+step server
+step layout copied
+step sql settle.sql z_own_copied
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script layout.py parts db=z_own_copied evict=z_fill_a fail=1
+step script layout.py noloop db=z_own_copied evict=z_fill_a loop=off fail=1

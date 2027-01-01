@@ -1,0 +1,6 @@
+file docs.py d1e839852aa15854cd8b55403a8f26b5bd950d75e7b62c915f57d557a62a5a0d
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file both-kinds.sql c61121c4f0f9a5370b32b0996ecbda940a5f0fc65b84547ab0fc9c35cdc958ec
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step sql both-kinds.sql z_own_copied
+step script docs.py burst db=z_fill_a places=yes forms=CWK skip=lists,made,lanes empty=yes burst=yes

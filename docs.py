@@ -1,4 +1,4 @@
-"""docs.py <replay.json> <out dir> [db=z_fill_a] [most=400] [big=20] [five=6] [aims=7350,12000,21000] [table=public.document_search] [places=z_places.words] [skip=lists] [limit=60]
+"""docs.py <replay.json> <out dir> [db=z_fill_a] [most=400] [big=20] [five=6] [aims=7350,12000,21000] [table=public.document_search] [places=z_places.words] [skip=lists] [limit=60] [burst=yes]
 
 The documents part of the program's read of the words, for each recorded search at a past time that may find documents, in these forms:
   A  today's: the word index is asked for the query itself, phrases and all
@@ -184,6 +184,21 @@ def numbers(f, r):
     plan = json.loads(got)[0]; return plan['Execution Time'], plan['Plan']['Shared Read Blocks'], sum(n.get('Workers Launched', 0) for n in nodes(plan['Plan'])), plan['Plan']['Shared Hit Blocks'] + plan['Plan']['Shared Read Blocks']
 if EMPTY: psql('create schema if not exists z_places; create extension if not exists pg_buffercache schema z_places;')
 def empty(): return EMPTY and psql("select * from z_places.pg_buffercache_evict_all();")
+if opt.get('burst'):  # each recorded search two times and more: right after the memory was emptied, as the first of a burst, and after others of its five without that
+    if not EMPTY: stop('a burst needs empty=yes')
+    fives = [want[i:i + 5] for i in range(0, len(want), 5)]; mid = lambda v: f'middle {S.median(v):.0f}, p95 {sorted(v)[max(0, -(-len(v) * 95 // 100) - 1)]:.0f}, largest {max(v):.0f}' if v else 'none'
+    print('BURSTS: the recorded searches at a past time that may find documents,', len(want), 'in', len(fives), 'groups. FIRST: the memory emptied right before it. LATER: after other searches of its group, the memory not emptied')
+    for f in opt.get('forms', 'CWK'):
+        seen = {'first': {}, 'later': {}}
+        for g in fives:
+            empty(); seen['first'][g[0]['n']] = numbers(f, g[0])
+            for r in g[1:]: seen['later'][r['n']] = numbers(f, r)
+            if len(g) > 1: seen['later'][g[0]['n']] = numbers(f, g[0])
+            for r in g[1:]: empty(); seen['first'][r['n']] = numbers(f, r)
+        for when, got in seen.items():
+            done = {n: x for n, x in got.items() if x[0] is not None}; print(f"  {f} {when.upper()}: {len(got)} searches, over the limit {len(got) - len(done)} | ms: {mid([x[0] for x in done.values()])} | blocks: {mid([x[3] or 0 for x in done.values()])} | of these from disk: {mid([x[1] or 0 for x in done.values()])} | over 1,000 ms in {sum(x[0] > 1000 for x in done.values())}")
+            out.write(json.dumps(dict(burst=f, when=when, got={str(n): x for n, x in got.items()})) + '\n'); out.flush()
+        passed('burst of ' + f)
 if 'lanes' in opt.get('skip', '').split(','): sys.exit(1 if bad else 0)
 print('PROCESSOR. helped = four helpers allowed and their cost set to nothing.', psql("select string_agg(name || ' ' || setting, ', ' order by name) from pg_settings where name in ('max_parallel_workers', 'max_worker_processes')").strip())
 words = psql("select w from (select unnest(most_common_elems::text::text[]) w, unnest(most_common_elem_freqs[:array_length(most_common_elems::text::text[], 1)]) f from pg_stats where schemaname = 'public' and tablename = 'document_search' and attname = 'search') x where w ~ '^[a-z]{3,}$' order by f desc limit 60").split(); last = max(r['as_of'] for r in want)
