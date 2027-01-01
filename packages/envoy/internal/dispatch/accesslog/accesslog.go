@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,6 +198,7 @@ type recorder struct {
 	start                                            time.Time
 	stream                                           streamFacts
 	readShape                                        string
+	memberRoutes                                     map[string]int
 	observer                                         *Observer
 	method                                           string
 	head                                             bool
@@ -1241,6 +1244,36 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+const unmatchedMember = "unmatched"
+
+// NoteMemberRoute counts on its request's line one member of a read of several single reads (api's
+// listReferenceReads), under the route that serves that single read: the line names each route once
+// with its count, as member_routes, since a member that answered below 500 writes no line of its own
+// (Member). route is the route's method and registered pattern, or "" for a member no route serves,
+// which counts as unmatched. The line writes route as it is given, so it must hold no text of the
+// request. Then the field is no longer than the routes are many, however many members a request
+// names.
+func NoteMemberRoute(ctx context.Context, route string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	if rec.memberRoutes == nil {
+		rec.memberRoutes = map[string]int{}
+	}
+	rec.memberRoutes[cmp.Or(route, unmatchedMember)]++
+	rec.mu.Unlock()
+}
+
+func routeCounts(counts map[string]int) string {
+	named := make([]string, 0, len(counts))
+	for _, route := range slices.Sorted(maps.Keys(counts)) {
+		named = append(named, route+"="+strconv.Itoa(counts[route]))
+	}
+	return strings.Join(named, ",")
+}
+
 // NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
 // the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
 // replaces the earlier.
@@ -1901,6 +1934,8 @@ const (
 	fieldContinuation = "continuation"
 
 	fieldMemberOf = "member_of"
+
+	fieldMemberRoutes = "member_routes"
 )
 
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool, shares *Shares) {
@@ -1923,6 +1958,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
+	memberRoutes := routeCounts(rec.memberRoutes)
 	rec.mu.Unlock()
 	closedByClient, deadlineCut := rec.closedByClient.Load(), false
 	writeMS := int64(0)
@@ -2002,6 +2038,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
+	}
+	if memberRoutes != "" {
+		attrs = append(attrs, slog.String(fieldMemberRoutes, memberRoutes))
 	}
 	if lineCredential != "" {
 		attrs = append(attrs, slog.String(fieldCredential, lineCredential))
