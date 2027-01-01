@@ -389,8 +389,6 @@ func readEnvoy(dec *jsontext.Decoder) (section envoySection, err error) {
 			section.URL, err = decodeValue(dec, `"`, readString)
 		case "natsUrls":
 			section.NatsURLs, err = decodeStrings(dec)
-		case "nativeNatsUrls":
-			section.NativeNatsURLs, err = decodeStrings(dec)
 		case "token":
 			section.Token, err = decodeValue(dec, `"`, readString)
 		case "natsSeed":

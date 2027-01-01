@@ -227,7 +227,6 @@ export function createTransportPath<Context>(
     if (path === "legacy" || (path === "" && pathProblem === "")) return relay;
     if (path !== "native") return unusable("on which path this session is", pathProblem);
     if (authority === null) return unusable("what this session may see", pathProblem);
-    if ("unavailable" in native) return { kind: "unavailable", reason: native.unavailable };
     return takes === undefined
       ? { kind: "waiting-modes", path: "native" }
       : { kind: "path", path: "native", servers: native };

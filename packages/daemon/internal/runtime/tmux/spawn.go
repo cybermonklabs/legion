@@ -268,7 +268,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	if len(in.NATSURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(in.NATSURLs, ","))
 	}
-	if len(in.NativeNATSURLs) > 0 {
+	{
 		add("ENVOY_NATIVE_NATS_URL", strings.Join(in.NativeNATSURLs, ","))
 	}
 	add("ENVOY_URL", in.EnvoyURL)

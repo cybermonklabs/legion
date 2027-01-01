@@ -1272,7 +1272,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}
-	if len(r.nativeNATSURLs) > 0 {
+	{
 		add("ENVOY_NATIVE_NATS_URL", strings.Join(r.nativeNATSURLs, ","))
 	}
 	if r.envoyURL != "" {

@@ -611,7 +611,7 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s entry %d carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list", key, index+1)
 		}
 		if strings.Contains(raw, ",") {
-			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, strings.Replace(natsurl.CommaReason, "nats_urls", key, 1))
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, natsurl.CommaReason)
 		}
 		parsed, err := endpointURL(raw, key)
 		if err != nil {

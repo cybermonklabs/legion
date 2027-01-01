@@ -139,7 +139,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, runtime.SessionExclusiveVariable)
-	delete(env, "ENVOY_NATIVE_NATS_URL")
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")

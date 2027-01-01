@@ -53,7 +53,7 @@ type Settings struct {
 	WorkerWakeBurst                         int                        `json:"worker_wake_burst"`
 	EnvoyURL                                string                     `json:"envoy_url"`
 	NatsURLs                                []string                   `json:"nats_urls"`
-	NativeNatsURLs                          []string                   `json:"native_nats_urls,omitempty"`
+	NativeNatsURLs                          []string                   `json:"native_nats_urls"`
 	DispatchURL                             string                     `json:"dispatch_url,omitempty"`
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
