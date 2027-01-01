@@ -624,6 +624,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      A change with `one-project` adds a line of its own that creates issues in one project, or moves that project's open issues on the board, beside the mix's own requests ([One project's creates and board moves](#one-projects-creates-and-board-moves)).
 
    - Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
+     The stand-ins for a day's owners and slugs that the copy lacks are chosen together, so that the chosen owners hold the chosen slugs.
 
    - `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates.
      Prepare the copy project and memberships before the window.

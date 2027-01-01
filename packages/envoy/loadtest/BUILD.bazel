@@ -542,6 +542,7 @@ go_library(
         "mix_closes_run.go",
         "mix_credentials.go",
         "mix_credentials_mint.go",
+        "mix_doc_choice.go",
         "mix_doc_coupling.go",
         "mix_draws.go",
         "mix_edit_steps.go",

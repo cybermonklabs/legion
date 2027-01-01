@@ -1,0 +1,265 @@
+package main
+
+import (
+	"cmp"
+	"math"
+	"slices"
+)
+
+type mixDocChoice struct {
+	owners  []string
+	holds   [][]int
+	slugs   []string
+	holders [][]int
+	named   []bool
+	room    []float64
+	seated  []bool
+	places  []float64
+	chosen  []int
+	loose   float64
+	mean    float64
+	unnamed []int
+}
+
+func chooseMixDocs(ownerSpread, slugSpread mixKeySpread, owners []string, docs map[string][]mixDoc) (population, available mixSources) {
+	c := newMixDocChoice(owners, docs)
+	population = mixSources{list: owners, stand: map[string]string{}}
+	available = mixSources{stand: map[string]string{}}
+
+	at := make(map[string]int, len(owners))
+	for i, owner := range owners {
+		at[owner] = i
+	}
+	var away []string
+	rest := eachMixDocTop(ownerSpread, func(key string, w float64) {
+		if i, held := at[key]; held {
+			c.room[i] += w
+			c.named[i] = true
+			return
+		}
+		away = append(away, key)
+		c.places = append(c.places, w)
+	})
+	free := 0
+	for i, named := range c.named {
+		if named {
+			continue
+		}
+		free++
+		for _, j := range c.holds[i] {
+			c.unnamed[j]++
+		}
+	}
+	if len(away) > free {
+		away, c.places = away[:free], c.places[:free]
+	}
+	if n := min(spreadRest(ownerSpread), free-len(away)); n > 0 {
+		c.places = append(c.places, slices.Repeat([]float64{rest / float64(n)}, n)...)
+	}
+	for _, w := range c.places {
+		c.loose += w
+	}
+	c.mean = c.loose / max(1, float64(len(c.places)))
+
+	bySlug := make(map[string]int, len(c.slugs))
+	left := make([]bool, len(c.slugs))
+	for j, slug := range c.slugs {
+		bySlug[slug] = j
+		left[j] = true
+		available.list = append(available.list, slug)
+	}
+	type share struct {
+		slug   int
+		weight float64
+	}
+	var top []share
+	var missing []mixKeyWeight
+	rest = eachMixDocTop(slugSpread, func(key string, w float64) {
+		j, held := bySlug[key]
+		if !held {
+			missing = append(missing, mixKeyWeight{Key: key, Weight: w})
+			return
+		}
+		left[j] = false
+		top = append(top, share{j, w})
+		c.reserve(j, w)
+	})
+	for _, m := range missing {
+		j := c.best(left, m.Weight, false)
+		if j < 0 {
+			break
+		}
+		left[j] = false
+		available.stand[m.Key] = c.slugs[j]
+		top = append(top, share{j, m.Weight})
+		c.reserve(j, m.Weight)
+	}
+	var tail []share
+	remaining := 0
+	for _, l := range left {
+		if l {
+			remaining++
+		}
+	}
+	if n := min(spreadRest(slugSpread), remaining); n > 0 {
+		for range n {
+			w := rest / float64(n)
+			j := c.best(left, w, true)
+			left[j] = false
+			tail = append(tail, share{j, w})
+			available.tail = append(available.tail, c.slugs[j])
+			before := len(c.chosen)
+			c.seat(j, c.serve(j, w))
+			for _, place := range c.places[before:len(c.chosen)] {
+				c.loose = max(0, c.loose-place)
+			}
+		}
+	}
+
+	c.reset(ownerSpread, at)
+	for _, s := range tail {
+		c.serve(s.slug, s.weight)
+	}
+	slices.SortStableFunc(top, func(a, b share) int { return cmp.Compare(len(c.holders[a.slug]), len(c.holders[b.slug])) })
+	for _, s := range top {
+		c.seat(s.slug, c.serve(s.slug, s.weight))
+	}
+	for i := range owners {
+		if len(c.chosen) == len(c.places) {
+			break
+		}
+		if !c.named[i] && !c.seated[i] {
+			c.take(i)
+		}
+	}
+	for k, i := range c.chosen {
+		if k < len(away) {
+			population.stand[away[k]] = owners[i]
+		} else {
+			population.tail = append(population.tail, owners[i])
+		}
+	}
+	return population, available
+}
+
+func newMixDocChoice(owners []string, docs map[string][]mixDoc) *mixDocChoice {
+	counts := map[string]int{}
+	for _, owner := range owners {
+		for _, doc := range docs[owner] {
+			counts[doc.slug]++
+		}
+	}
+	slugs := sortedKeys(counts)
+	slices.SortStableFunc(slugs, func(a, b string) int { return cmp.Compare(counts[b], counts[a]) })
+	at := make(map[string]int, len(slugs))
+	for j, slug := range slugs {
+		at[slug] = j
+	}
+	c := &mixDocChoice{owners: owners, slugs: slugs, holds: make([][]int, len(owners)), holders: make([][]int, len(slugs)),
+		named: make([]bool, len(owners)), room: make([]float64, len(owners)), seated: make([]bool, len(owners)), unnamed: make([]int, len(slugs))}
+	for i, owner := range owners {
+		for _, doc := range docs[owner] {
+			j := at[doc.slug]
+			c.holds[i] = append(c.holds[i], j)
+			c.holders[j] = append(c.holders[j], i)
+		}
+	}
+	return c
+}
+
+func eachMixDocTop(spread mixKeySpread, take func(key string, w float64)) (rest float64) {
+	cum := 0.0
+	for _, kw := range spread.Top {
+		from := min(cum, 1)
+		cum += kw.Weight
+		if w := min(cum, 1) - from; w > 0 {
+			take(kw.Key, w)
+		}
+	}
+	return 1 - min(cum, 1)
+}
+
+func (c *mixDocChoice) unseated(j int) float64 { return c.mean * float64(c.unnamed[j]) }
+
+func (c *mixDocChoice) capacity(j int) float64 {
+	room := 0.0
+	for _, i := range c.holders[j] {
+		room += c.room[i]
+	}
+	return room + min(c.loose, c.unseated(j))
+}
+
+func (c *mixDocChoice) best(left []bool, w float64, roomiest bool) int {
+	best, met, most := -1, 0.0, 0.0
+	for j, l := range left {
+		if !l {
+			continue
+		}
+		capacity := c.capacity(j)
+		m, room := math.Round(min(w, capacity)*1e9), 0.0
+		if roomiest {
+			room = math.Round(capacity * 1e9)
+		}
+		if best < 0 || m > met || m == met && room > most {
+			best, met, most = j, m, room
+		}
+	}
+	return best
+}
+
+func (c *mixDocChoice) reserve(j int, w float64) {
+	g := min(w, c.loose, c.unseated(j))
+	c.loose -= g
+	c.serve(j, w-g)
+}
+
+func (c *mixDocChoice) serve(j int, w float64) float64 {
+	holders := slices.Clone(c.holders[j])
+	slices.SortStableFunc(holders, func(a, b int) int { return cmp.Compare(c.room[b], c.room[a]) })
+	for _, i := range holders {
+		if w <= mixDocRoundoff || c.room[i] <= 0 {
+			break
+		}
+		g := min(w, c.room[i])
+		c.room[i] -= g
+		w -= g
+	}
+	return w
+}
+
+func (c *mixDocChoice) seat(j int, w float64) {
+	for _, i := range c.holders[j] {
+		if w <= mixDocRoundoff || len(c.chosen) == len(c.places) {
+			return
+		}
+		if c.named[i] || c.seated[i] {
+			continue
+		}
+		place := c.take(i)
+		g := min(w, place)
+		c.room[i] = place - g
+		w -= g
+	}
+}
+
+func (c *mixDocChoice) take(i int) float64 {
+	place := c.places[len(c.chosen)]
+	c.chosen = append(c.chosen, i)
+	c.seated[i] = true
+	for _, j := range c.holds[i] {
+		c.unnamed[j]--
+	}
+	return place
+}
+
+func (c *mixDocChoice) reset(ownerSpread mixKeySpread, at map[string]int) {
+	clear(c.room)
+	eachMixDocTop(ownerSpread, func(key string, w float64) {
+		if i, held := at[key]; held {
+			c.room[i] += w
+		}
+	})
+	for k, i := range c.chosen {
+		c.room[i] = c.places[k]
+	}
+}
