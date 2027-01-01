@@ -364,8 +364,8 @@ func pastReads(permissions, asked map[string]string) string {
 
 // CheckSource proves end to end that the App can read owner/repo: the
 // installation exists with Contents: read, a token mints, and the repository
-// resolves under that token. Failures a human can fix are the typed errors
-// above; anything else is an upstream failure.
+// resolves under that token. Failures a human can fix are the typed errors in
+// client.go; anything else is an upstream failure.
 func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, error) {
 	if c == nil {
 		return Source{}, ErrNoAppKey

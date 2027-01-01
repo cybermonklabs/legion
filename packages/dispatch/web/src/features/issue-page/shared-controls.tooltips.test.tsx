@@ -243,7 +243,7 @@ function answerDefaults(stalledSeen?: number): void {
     entries: [],
     open_questions: [],
   });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -1973,7 +1973,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         ["Original", "Show the rewrite (w)"],
         ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
       ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+        expect(scope.getByRole("button", { name })).toHaveAccessibleDescription(description);
       }
     }
   );

@@ -73,6 +73,7 @@ const (
 
 type outbox struct {
 	pool                  *store.Pool
+	planRole              planRoleReader
 	records               record.Store
 	dispatch              dispatch.Client
 	readRunReport         func(context.Context, string, record.RunReportRead) error
@@ -240,6 +241,8 @@ type undecidedTaskNoticeSend struct{ error }
 
 func (e undecidedTaskNoticeSend) Unwrap() error { return e.error }
 
+var errTaskNoticeHeldByAnotherSession = errors.New("another session holds the role")
+
 func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
 	target := first.TaskNoticeTarget
 	session := target.Session
@@ -265,7 +268,8 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 				return notify.Published{}, err
 			}
 			if live {
-				return notify.Published{}, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to hold %s again", row.Issue, session, target.Role))
+				return notify.Published{}, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to hold %s again: %w",
+					row.Issue, session, target.Role, errTaskNoticeHeldByAnotherSession))
 			}
 		}
 	}
@@ -2957,7 +2961,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 			_, err = r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
 				json.RawMessage(first.Payload), false, nil)
-			if target.Attempt == "" && check.Attempt == "" && errors.Is(err, notify.ErrNoHolder) && errors.Is(err, notify.ErrPublishRefused) {
+			vacant := errors.Is(err, notify.ErrNoHolder) && errors.Is(err, notify.ErrPublishRefused)
+			if target.Attempt == "" && check.Attempt == "" && (vacant || errors.Is(err, errTaskNoticeHeldByAnotherSession)) {
 				released, releaseErr := r.releaseReportedTaskNotice(ctx, row, target, snapshot)
 				if releaseErr != nil {
 					return releaseErr
@@ -5704,7 +5709,11 @@ func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, sl
 	}
 	judged := role
 	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		read := r.planRole
+		if read == nil {
+			read = planRoleOnPool(r.pool)
+		}
+		_, defined, err := read.of(ctx, issue.Key, role)
 		if err != nil {
 			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
 		}

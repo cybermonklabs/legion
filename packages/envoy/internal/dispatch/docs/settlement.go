@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,8 @@ type settledRoom struct {
 	generation uint64
 	started    time.Time
 	parent     context.Context
+	limit      *settlementLimit
+	stops      int
 }
 
 type settlement struct {
@@ -143,23 +146,28 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) (ended settleOutcome) {
 	parent = store.WithRun(parent, "")
-	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent}}
+	ctx, limit := s.limitSettlement(parent)
+	defer limit.close()
+	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent, limit: limit}}
 	s.serviceSeams.runBeforeSettleStart(room)
 	state := s.lockState(room)
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
 		s.unlockState(room, state)
-		if err := s.awaitRetirement(parent, room, retiring); err != nil {
+		if err := s.awaitRetirement(ctx, room, retiring); err != nil {
 			return settle.stoppedShort(err)
 		}
 		state = s.lockState(room)
 	}
-	if s.stopping.Load() || state.failed != nil || state.roomGeneration != generation {
+	if s.stopping.Load() || state.failed != nil || !state.startsLocked(generation) {
 		s.unlockState(room, state)
 		return settleOutcome{}
 	}
 	state.settling++
 	s.unlockState(room, state)
 	defer func() {
+		if settle.wasStopped(ended) {
+			settle.noteStop(ended.err)
+		}
 		state.mu.Lock()
 		state.settling--
 		s.unlockState(room, state)
@@ -168,14 +176,17 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		}
 	}()
 	settle.state = state
+	if step, outcome := settle.mayTry(ctx); step != settleOn {
+		return outcome
+	}
 	for {
-		if step, outcome := settle.take(mayLoad); step != settleOn {
+		if step, outcome := settle.take(ctx, mayLoad); step != settleOn {
 			return outcome
 		}
-		step, outcome := settle.run()
+		step, outcome := settle.run(ctx)
 		if step == settleCopyLockBusy {
 			settle = settle.again()
-			step, outcome = settle.run()
+			step, outcome = settle.run(ctx)
 		}
 		if step != settleRoomClosed {
 			if settle.full {
@@ -183,14 +194,15 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			}
 			return outcome
 		}
-		if err := settle.awaitRoomClosed(); err != nil {
+		limit.readsOn()
+		if err := settle.awaitRoomClosed(ctx); err != nil {
 			return settle.stoppedShort(err)
 		}
 		settle = &settlement{settledRoom: settle.settledRoom}
 	}
 }
 
-func (st *settlement) awaitRoomClosed() error {
+func (st *settlement) awaitRoomClosed(ctx context.Context) error {
 	for {
 		st.state.mu.Lock()
 		retiring := st.state.retiring
@@ -198,13 +210,14 @@ func (st *settlement) awaitRoomClosed() error {
 		if retiring == nil {
 			return nil
 		}
-		if err := st.service.awaitRetirement(st.parent, st.room, retiring); err != nil {
+		if err := st.service.awaitRetirement(ctx, st.room, retiring); err != nil {
 			return err
 		}
 	}
 }
 
 func (st *settlement) again() *settlement {
+	st.limit.readsOn()
 	return &settlement{settledRoom: st.settledRoom, copyLockFirst: true}
 }
 
@@ -214,6 +227,8 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	}
 	next := settleRetry
 	switch {
+	case st.endedByTime(err):
+		next, err = settleStopped, st.limit.named(err)
 	case st.parent.Err() != nil:
 		next = settleOutOfBudget
 	case st.documentRemoved(st.parent):
@@ -225,7 +240,7 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	return settleOutcome{next: next, err: err, generation: st.generation}
 }
 
-func (st *settlement) run() (settleStep, settleOutcome) {
+func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
 	s, room := st.service, st.room
 	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(st.parent), pinned: true}
 	st.ledger = ledger
@@ -233,12 +248,13 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
 	st.cursor = s.cursorOf(st.doc)
-	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(st.parent, ledger)), st.cursor))
+	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(ctx, ledger)), st.cursor))
 	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	tx, err = s.hooks.nameSettlement(ctx, s.store.Pool, tx, err)
 	if err != nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
+	defer st.noteHold()
 	defer tx.Rollback(ctx)
 	ledger.openQueue(tx)
 	st.tx = tx
@@ -246,6 +262,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
+	st.limit.hasLock()
 	st.owner, st.issueClosed = owner, !open
 	st.gone = owner.Removed || owner.Retired
 	if owner.Removed {
@@ -287,7 +304,7 @@ func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) erro
 	})
 }
 
-func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
+func (st *settlement) take(ctx context.Context, mayLoad bool) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
 	shuttingDown := s.shuttingDown(room)
 	if shuttingDown && !mayLoad && s.srv.GetDoc(room) == nil {
@@ -298,7 +315,7 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 		state.settleWarming++
 		reopens := state.opened
 		s.unlockState(room, state)
-		warmCtx := withOwnerVerified(st.parent)
+		warmCtx := withOwnerVerified(ctx)
 		// The document closed with this settlement still due. A first load by a write stays open for the writes after it.
 		if reopens {
 			warmCtx = withSettlementLoad(warmCtx)
@@ -323,6 +340,9 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 	state.mu.Lock()
 	st.generation = state.roomGeneration
 	s.unlockState(room, state)
+	if rendering := s.renderingOf(doc); rendering != nil {
+		st.limit.allow(st.stops, rendering.blockCount(doc))
+	}
 	return settleOn, settleOutcome{}
 }
 
@@ -343,6 +363,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
+		err = st.limit.named(err)
 		st.service.failRoomOf(st.ledger.attempt, st.room, err)
 		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
@@ -370,6 +391,9 @@ func refusedByItemCount(err error) bool {
 func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcome) settleOutcome {
 	if !st.full && st.stamp == nil && len(st.reconciliation.askAuthors) == 0 {
 		return next
+	}
+	if err := st.limit.writes(); err != nil {
+		return st.abandon(err)
 	}
 	s, room, tx := st.service, st.room, st.tx
 	st.ledger.Discard()
@@ -413,9 +437,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 		return st.commitFailed(advanced, fmt.Errorf("commit the settlement without its repairs: %w", err))
 	}
 	st.finishSlots()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(st.ledger.committedAt, st.published...)
 	return next
 }
 
@@ -471,7 +493,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
-			})
+			}, st.limit.changes)
 			st.reconciled, st.renamed, st.places = stamped.tree, stamped.renamed, stamped.places
 			return err
 		})
@@ -495,14 +517,16 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	}
 
 	state.mu.Lock()
-	st.unstored = state.unstoredAskAuthors()
+	st.unstored = state.unstoredAskAuthorsOf(func(record *inflightCredit) bool {
+		return record.seq <= st.reconciledAt.through || slices.Contains(st.credit.capture.inflight, record)
+	})
 	state.recordStampedAskBlocks(st.renamed)
 	if s.stopping.Load() || state.failed != nil {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleDone, settleOutcome{}
 	}
-	superseded := state.roomGeneration != st.generation
+	superseded := st.overtakenLocked()
 	if state.liveWriter != nil {
 		state.settleDeferred = true
 		superseded = true
@@ -514,7 +538,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		}
 		return settleDone, st.storeWithoutRepairs(ctx, settleOutcome{})
 	}
-	st.credit.askSources = state.askSources()
+	st.credit.askSources = askBlockSources{observed: maps.Clone(state.askBlocks), authors: st.unstored}
 	state.mu.Unlock()
 	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.unstored); err != nil {
 		return settleDone, st.abandon(err)
@@ -657,7 +681,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 				}
 				lost, err = st.places.takeMarksWithoutPlace(live, st.placing)
 				return true, err
-			})
+			}, st.limit.changes)
 		})
 		st.keep(slot, update)
 		if err != nil {
