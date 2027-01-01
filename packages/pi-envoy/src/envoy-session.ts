@@ -58,7 +58,7 @@ export interface SubagentTopicRelay {
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
   unsubscribe(
     target: SubagentTopicTarget,
-    named: readonly string[],
+    named: readonly string[] | undefined,
     saves?: FollowSaves
   ): Promise<string[]>;
 }

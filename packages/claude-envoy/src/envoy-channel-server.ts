@@ -2591,7 +2591,7 @@ interface ChannelSessionLaterOf<Turns> {
   replaced: (reason: string) => void
   removalFollows: Pick<
     RemovalHost,
-    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
+    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "inChange" | "unfollow"
   > & {
     readonly drop: (topics: readonly string[]) => void
   }
@@ -3695,6 +3695,7 @@ function installRelay(
       topicForms(topic).some((form) => userTopics.has(form)) &&
       topicTurns.isFollowedAfter(topic, askedAt),
     inTurn: (_topics, ask) => serialized(ask),
+    inChange: (_topics, change) => change(),
     cleared: (topics) => refusalOf(ledger.released(topics)),
     async unfollow(topics) {
       try {
@@ -4052,7 +4053,6 @@ function installRecordRestore(
     showNotice,
     showStatus,
     ledger,
-    userTopics,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4137,7 +4137,6 @@ function installRecordRestore(
         sessionID: sessionId,
         signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
         dispatch: async (ms) => await options.dispatch?.(ms),
-        followed: userTopics,
         ...later.removalFollows,
         async claim(request, isKept) {
           await ledger.followedChanged()
@@ -5868,9 +5867,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         const reading = takeSavedFollows()
         const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
         const askedAt = Date.now()
-        const asked = topicTurns.wait(requested, askedAt)
-        topicTurns.follow(requested, askedAt, asked.turn)
-        asked.end()
+        const asked = topicTurns.ask()
+        topicTurns.follow(requested, askedAt, asked)
         for (const topic of fresh) followedTopics.follow(topic)
         const isChanged = userTopics.ask(topics) || fresh.length > 0
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
@@ -5882,7 +5880,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         const isSavedAgain = fresh.length === requested.length || (await reading) === undefined
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
-          const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
+          const kept = fresh.filter((topic) => userTopics.has(topic) && !topicTurns.isLeftSince(topic, asked))
           vars.relay.delivery.adoptFollows(kept, askedAt)
         }
         const sameSession = (): void => {
@@ -5917,14 +5915,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     async unfollow(topics) {
       refuseWhileStopping("envoy_unsubscribe")
       const sessionID = identity.id
-      const asked = topicTurns.askToUnfollow()
+      const asked = topicTurns.ask()
       const isListRead = (await takeSavedBeforeUnfollow()) === undefined
       refuseWhileStopping("envoy_unsubscribe")
       if (identity.id !== sessionID) {
         throw new LoggableError("the session changed before unsubscribing")
       }
       const ending = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
-      const requested = topicTurns.unfollow(ending, topics ?? ending, asked)
+      const requested = topicTurns.unfollow(ending, asked)
       const warnings = isListRead ? [] : [SAVED_TOPICS_NOT_READ]
       const answered = {
         named: topics === undefined ? undefined : requested,

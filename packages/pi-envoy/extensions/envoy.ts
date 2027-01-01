@@ -1344,7 +1344,12 @@ interface EnvoyExtensionLater {
   inTopicTurns: <T>(
     topics: readonly string[],
     subscribe: () => Promise<T>,
-    turns?: Map<string, Promise<void>>,
+    turns: Map<string, Promise<void>>,
+    saves?: FollowSaves
+  ) => Promise<T>;
+  inChangeTurn: <T>(
+    topics: readonly string[],
+    change: (saved: () => void) => Promise<T>,
     saves?: FollowSaves
   ) => Promise<T>;
   makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
@@ -12909,8 +12914,7 @@ function installEnvoyToolExecute(
     sendRegistration,
     registerSession,
     claimNotedRole,
-    sharedInterestTurns,
-    inTopicTurns,
+    inChangeTurn,
     isSubagent,
     subagentTopicTarget,
     replyAddress,
