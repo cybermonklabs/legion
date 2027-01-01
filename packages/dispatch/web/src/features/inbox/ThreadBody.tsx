@@ -132,23 +132,25 @@ import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
 import { UnreadDot } from "./UnreadDot";
 
-type TurnNote =
-  | { readonly live: ComponentProps<typeof LiveTurnNote> }
-  | ComponentProps<typeof CommentTurnNote>;
-
-export interface ThreadTurn {
+interface TurnFacts {
   readonly id: string;
   readonly author: Actor;
   readonly body: string;
   readonly created_at: string;
-  readonly kind: "comment" | "message";
   readonly issue: string | null;
   readonly questionDocument: string | null | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
-  readonly note?: TurnNote;
 }
+
+type LiveNote = ComponentProps<typeof LiveTurnNote>;
+
+export type ThreadTurn = TurnFacts &
+  (
+    | { readonly kind: "comment"; readonly note?: ComponentProps<typeof CommentTurnNote> }
+    | { readonly kind: "message"; readonly note?: LiveNote }
+  );
 
 type DrawActs = (turn: ThreadTurn) => ReactNode;
 type DrawSuggestion = (comment: CommentWithTrees) => ReactNode;
@@ -288,12 +290,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
 }): ReactNode {
   const read = isRead(turn);
   const actions = read ? turnActions?.acts(turn) : undefined;
-  const note = read ? turn.note : undefined;
   const drawnNote =
-    note === undefined ? undefined : "live" in note ? (
-      <LiveTurnNote {...note.live} />
+    !read || turn.note === undefined ? undefined : turn.kind === "message" ? (
+      <LiveTurnNote {...turn.note} />
     ) : (
-      <CommentTurnNote {...note} />
+      <CommentTurnNote {...turn.note} />
     );
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
@@ -913,7 +914,7 @@ function commentTurn(
   };
 }
 
-function messageTurn(message: MessageWithTrees, note?: TurnNote): ThreadTurn {
+function messageTurn(message: MessageWithTrees, note?: LiveNote): ThreadTurn {
   return {
     author: message.author,
     body: message.body,
@@ -1221,10 +1222,7 @@ function AgentThreadBody({
           reply.author.kind === "session" &&
           reply.author.id === sessionId
       );
-    return messageTurn(
-      message,
-      noted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
-    );
+    return messageTurn(message, noted ? { answered, refused, sessionId, withdrawn } : undefined);
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   const noDelivery = noDeliveryLine(agent === undefined ? [] : deliveryCapabilities(agent));

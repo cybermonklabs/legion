@@ -102,27 +102,34 @@ func holdsRendering(stored string, stamp *int, declared int, rendering string) b
 	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering) && readsAs(stored, declared, rendering)
 }
 
+func holdsRenderingUnder(schema pmdoc.Schema, stored string, stamp *int, declared int, digest, rendering string) bool {
+	return holdsRendering(stored, stamp, declared, rendering) ||
+		!pmdoc.OtherRenderer(stamp) && digest != schema.Digest() && readsAs(stored, declared, rendering)
+}
+
 var versionTextRead = `
 		select case when $3::integer is null then ''
 		            when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4
+		                 or ` + versions.SchemaDigestOf("v") + ` <> $5
 		            then ` + versions.TextOf("v") + ` end,
-		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0)
+		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
-func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, err error) {
+func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, digest string, err error) {
 	var size any
 	if rendering != nil {
 		size = len(*rendering)
 	}
-	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion).Scan(&stored, &stamp, &declared)
+	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest()).
+		Scan(&stored, &stamp, &declared, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, 0, nil
+		return nil, nil, 0, "", nil
 	}
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("read document version %d: %w", number, err)
+		return nil, nil, 0, "", fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return stored, stamp, declared, nil
+	return stored, stamp, declared, digest, nil
 }
 
 type latestVersionRow struct {
