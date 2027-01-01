@@ -1918,8 +1918,8 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 // A run that ends before its model call keeps none of the calls of the run before it: the row a
 // new run takes reads calls [] from the run's start. The first run calls the model and keeps that
 // call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
-// between the two runs; the process then stops right after the second press commits, so the
-// second run makes no model call, and once its heartbeat lapsed a read gives it as failed.
+// between the two runs; the server's lifetime ends before the second press, so the second run
+// makes no model call, and once its heartbeat lapsed a read gives it as failed.
 // If this test fails because it is brittle, delete it.
 func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	t.Parallel()
@@ -1931,10 +1931,7 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	if kept := rig.RunRow(id).Calls; kept == "[]" {
 		t.Fatal("the first run kept no model call")
 	}
-	api.ServerDetachedForTest(rig.Served).Stop()
-	if again := rig.Rewrite(id); !again.Started {
-		t.Fatalf("the second press answered %+v, want a new run started", again)
-	}
+	rig.PressStopped(id)
 	if kept := rig.RunRow(id).Calls; kept != "[]" {
 		t.Fatalf("the second run, before its model call, reads calls %s, want [] and not the first run's", kept)
 	}

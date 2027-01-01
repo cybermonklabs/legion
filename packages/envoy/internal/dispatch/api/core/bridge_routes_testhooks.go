@@ -17,6 +17,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AgentListenerServeForTest = (*AgentListener).serve
+
 var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
@@ -221,6 +223,10 @@ type ReceivingBodiesForTest = ReceivingBodies
 
 var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 
+func RelatedEmbeddingDoneForTest(v *relatedEmbedding) chan struct{} { return v.done }
+
+func RelatedEmbeddingErrForTest(v *relatedEmbedding) error { return v.err }
+
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
@@ -267,7 +273,11 @@ var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
 var ServerReadEventsAheadForTest = (*Server).readEventsAhead
 
+var ServerRetryRecordForTest = (*Server).retryRecord
+
 var ServerRunTestHookForTest = (*Server).runTestHook
+
+var ServerStartRelatedEmbeddingForTest = (*Server).startRelatedEmbedding
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 
