@@ -42,7 +42,11 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	index, err := s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, indexUnlessLarge)
+	part := indexUnlessLarge
+	if ledger.createsIssueOf(artifactID) {
+		part = indexOfNewIssue
+	}
+	index, err := s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, part)
 	return index.changes, index.stated, err
 }
 
@@ -93,12 +97,19 @@ const (
 	indexWhole indexPart = iota
 	// indexUnlessLarge is for an upload or a settlement, which leaves the index of every large document.
 	indexUnlessLarge
+	// indexOfNewIssue is for the spec of an issue that the transaction creates. A large one is left too, but no
+	// number of links leaves a smaller one, because nobody waits for the lock of an issue that does not exist yet.
+	indexOfNewIssue
 	// indexUnlessMuchChanged is for an edit, so that a block it adds to a large document can be named at once.
 	indexUnlessMuchChanged
 	// indexNone is for an edit of a large document whose index is owed: it would write what the versions
 	// before it left.
 	indexNone
 )
+
+func (part indexPart) leavesLarge() bool {
+	return part == indexUnlessLarge || part == indexOfNewIssue
+}
 
 // mostIndexWrites is how many rows and links of the block index a write makes before it leaves them all.
 func (s *Service) mostIndexWrites(part indexPart) int {
@@ -146,7 +157,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	switch {
 	case part == indexNone:
 		return leave(leftOwed, "it is an edit of a large document whose index was already owed")
-	case part == indexUnlessLarge && len(rendered.offsets) > s.blockIndexBound:
+	case part.leavesLarge() && len(rendered.offsets) > s.blockIndexBound:
 		return leave(leftLarge, "it holds more blocks than a write indexes in its own request")
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{

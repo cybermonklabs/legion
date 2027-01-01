@@ -30,7 +30,7 @@ const (
 
 func (part indexPart) write(settles bool) string {
 	switch {
-	case part != indexUnlessLarge:
+	case !part.leavesLarge():
 		return leftByEdit
 	case settles:
 		return leftBySettlement

@@ -417,6 +417,10 @@ func (l *Ledger) PendingIssue(key string) bool {
 	return pending
 }
 
+func (l *Ledger) createsIssueOf(artifactID string) bool {
+	return l != nil && l.PendingIssue(l.artifacts[artifactID].IssueKey)
+}
+
 func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
 	if l == nil {
 		return "", "", false
