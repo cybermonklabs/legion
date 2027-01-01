@@ -246,6 +246,69 @@ const issueRead: Endpoint = {
   queries: issueReadOptions.map(([name]) => name),
 };
 
+const issueArtifacts: Endpoint = {
+  answer: (world, ask) => {
+    const includeDeleted = ask.query.getAll("include_deleted");
+    const [include] = includeDeleted;
+    if (
+      includeDeleted.length > 1 ||
+      (include !== undefined && include !== "true" && include !== "false")
+    ) {
+      return refusal("INVALID_QUERY", "include_deleted must be true or false", 400);
+    }
+    const versions = ask.query.getAll("versions");
+    if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
+      return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
+    }
+    const spec = specOf(world, heldIssue(world, named(issueArtifacts, ask).key));
+    if (spec === undefined) return answers([]);
+    const { version_count: _count, ...allVersions } = spec;
+    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = [
+      versions.length === 0 ? allVersions : spec,
+    ];
+    return answers(artifacts);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/artifacts",
+  queries: ["include_deleted", "versions"],
+};
+
+const issueReferenceCounts: Endpoint = {
+  answer: (world, ask) => {
+    const versions = ask.query.getAll("versions");
+    const [version] = versions;
+    if (versions.length > 1) {
+      return refusal("INVALID_QUERY", "versions must be given once, as all or latest", 400);
+    }
+    if (version !== undefined && version !== "" && version !== "all" && version !== "latest") {
+      return refusal("INVALID_QUERY", "versions must be all or latest", 400);
+    }
+    const counts = ask.query.getAll("counts");
+    if (counts.length === 0) throw new UnmodelledQuery("expected counts=only");
+    if (
+      counts.length !== 1 ||
+      counts[0] !== "only" ||
+      ["direction", "limit", "offset"].some((name) => ask.query.has(name))
+    ) {
+      return refusal(
+        "INVALID_QUERY",
+        "counts must be only and cannot be combined with direction, limit or offset",
+        400
+      );
+    }
+    heldIssue(world, named(issueReferenceCounts, ask).key);
+    const totals: Result<"/api/v1/issues/{key}/references", "get"> = {
+      referenced_by_count: 0,
+      references_count: 0,
+      truncated: false,
+    };
+    return answers(totals);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/references",
+  queries: ["counts", "direction", "limit", "offset", "versions"],
+};
+
 function jsonObject(ask: Ask): Record<string, unknown> {
   let input: unknown;
   try {
@@ -482,6 +545,8 @@ const issueSubscribers: Endpoint = getEndpoint(
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
+  issueArtifacts,
+  issueReferenceCounts,
   issueStatusWrite,
   myState,
   myIssueMark,
