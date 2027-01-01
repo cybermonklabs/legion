@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -44,14 +43,9 @@ var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 		"would leave. The error text names the visible conflicting issues and " +
 		"their statuses. While the planner waits for the affected issues, it follows their changes. " +
 		"If they change in each of its " + core.CountInWords(issuekit.ParentLockAttempts, "attempt") + " while it does not wait, it applies nothing." + closeBasisPreviewText + issuekit.IssueCloseChecksText,
-	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).ChangeIssueStatus(arg0, arg1)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.StatusChangeRecovery]{Write: (&Server{Server: s}).ChangeIssueStatus, Replay: (&Server{Server: s}).ReplayStatusChange, Refuse: (&Server{Server: s}).RefuseStatusChangeKey, Resumes: true}.On(s)
 	},
-	Replay: func(s *core.Server) core.KeyedReplay {
-		return statusChangeReplay((&Server{Server: s}).Server)
-	},
-	Resumes:          true,
-	RefuseKey:        RefuseStatusChangeKeyOf,
 	StatusChangeForm: true,
 	Successor:        core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass:       routing.ScopeProject,
@@ -65,7 +59,3 @@ var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 		},
 	},
 })
-
-func RefuseStatusChangeKeyOf(s *core.Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	(&Server{Server: s}).RefuseStatusChangeKey(w, r, err, recovery)
-}
