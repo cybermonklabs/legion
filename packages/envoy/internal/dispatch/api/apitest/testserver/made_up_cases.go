@@ -106,7 +106,7 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 				AbsentFields: []asof.AbsentField{},
 				Description:  "Read the made-up reading of an issue, which is its title.",
 				Resource:     "made-up-readings", Kind: core.KindReportForAPI,
-				Shape: answer, RefusalForm: core.RefusalProblem,
+				Query: core.AsOfQuery{}, Shape: answer, RefusalForm: core.RefusalProblem,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 				Handler: func(w http.ResponseWriter, r *http.Request) {
 					var title string
