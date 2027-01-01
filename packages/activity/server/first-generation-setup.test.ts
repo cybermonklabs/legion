@@ -5,8 +5,9 @@ import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { errorSchema } from "../shared/contract";
 import { type ApiRoute, apiRoutes } from "../shared/routes";
+import { firstGenerationEntry } from "./first-generation.fixture";
 import { start } from "./index";
-import { serviceEntry, serviceSettings } from "./service.fixture";
+import { serviceSettings } from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 
 // The real service starts on an empty read model. Its invalid surface setting fails after the
@@ -33,7 +34,7 @@ beforeAll(async () => {
     ...(await serviceSettings(directory, store.url)),
     ACTIVITY_CHANGE_EFFECT_REPOSITORIES: "not a repository name",
   };
-  const started = await start(settings, await serviceEntry());
+  const started = await start(settings, firstGenerationEntry);
   service = { url: started.server.url, stop: started.stop };
   await started.ready;
 });

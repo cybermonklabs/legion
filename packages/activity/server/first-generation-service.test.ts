@@ -5,8 +5,9 @@ import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
 import { type ApiRoute, apiRoutes } from "../shared/routes";
 import { summarySchema } from "../shared/timeline";
+import { firstGenerationEntry } from "./first-generation.fixture";
 import { start } from "./index";
-import { serviceEntry, serviceSettings } from "./service.fixture";
+import { serviceSettings } from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 
 // One real service, with its read workers and writer, on an empty read model. Its store holds the
@@ -48,9 +49,12 @@ const directory = temporaryDirectory("activity-first-generation-service", {
 beforeAll(async () => {
   const settings = await serviceSettings(directory, store.url);
   // The next try starts 1 s after the failed one.
-  const started = await start({ ...settings, ACTIVITY_REFRESH_SECONDS: "1" }, await serviceEntry());
+  const started = await start({ ...settings, ACTIVITY_REFRESH_SECONDS: "1" }, firstGenerationEntry);
   service = { url: started.server.url, stop: started.stop };
   await started.ready;
+  // Each row checks that this one service start answers it, so no row needs another row's reading.
+  serviceStart = startIdentity((await health()).body);
+  expect(serviceStart).toEqual(expect.stringMatching(/\S/u));
 });
 
 async function get(route: ApiRoute, query = "") {
@@ -75,8 +79,7 @@ test("while the first refresh runs, health and data reads say warming with the w
     return step.test(detail(answer.body)) && answer;
   });
   expect([warming.status, state(warming.body)]).toEqual([503, "warming"]);
-  serviceStart = startIdentity(warming.body);
-  expect(serviceStart).toEqual(expect.stringMatching(/\S/u));
+  expect(startIdentity(warming.body)).toBe(serviceStart);
   expect(detail(warming.body)).toStartWith("Activity is preparing its first data set. ");
   const data = await read();
   expect([data.status, error(data.body)]).toEqual([
@@ -110,6 +113,8 @@ test("once the first refresh fails, health and data reads say so, with the reaso
 });
 
 test("once the first generation is published, health says ready and data reads answer", async () => {
+  // Run alone, this row also lets the first query fail, as the row before it does.
+  failFirst.resolve();
   answerRest.resolve();
   const ready = await until("the first generation", async () => {
     const answer = await health();
