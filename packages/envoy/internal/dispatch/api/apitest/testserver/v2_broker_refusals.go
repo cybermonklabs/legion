@@ -14,6 +14,7 @@ var V2BrokerCalls = map[string][]access.BrokerCallForTest{
 	"POST /api/v2/machine-login-lookups":         {access.BrokerLookupCallForTest},
 	"GET /api/v2/machine-logins":                 {access.BrokerMachineLoginsCallForTest},
 	"DELETE /api/v2/machine-logins/{id}":         {access.BrokerRevokeMachineLoginCallForTest},
+	"GET /api/v2/me/credential-requests":         {access.BrokerPendingCallForTest, access.BrokerPendingCountCallForTest},
 	"GET /api/v2/me/signins":                     {access.BrokerSignInsCallForTest},
 	"DELETE /api/v2/me/signins/{id}":             {access.BrokerRevokeSignInCallForTest},
 }

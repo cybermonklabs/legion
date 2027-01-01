@@ -14,7 +14,11 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
+import {
+  type CredentialRequests,
+  useCredentialRequests,
+  useWaitingCredentialRequests,
+} from "../../api/credential-pending";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
@@ -809,7 +813,11 @@ function emptyStateMessage({
     return NOTHING_MATCHES_FILTERS;
   }
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
-  if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
+  if (
+    credentials.status !== "listed" ||
+    credentials.next !== undefined ||
+    credentials.requests.some(awaitsDecision)
+  ) {
     return undefined;
   }
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
@@ -1104,9 +1112,10 @@ function InboxBody({
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   const handle = useRef<InboxListPane>(null);
   const adoptedInbox = useMotionHold(inbox.data, listRef);
-  // The credential requests the Inbox lists above its asks: the section, the Blocked on you
-  // control and the empty state all read this one answer.
+  // The credential requests the Inbox lists above its asks: the section and the empty state read
+  // this one answer.
   const credentials = useCredentialRequests();
+  const credentialsWaiting = useWaitingCredentialRequests(filter.agent === undefined && !done);
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
@@ -2563,15 +2572,15 @@ function InboxBody({
   // narrows the list to exactly those asks and leaves the credential requests above it: it takes
   // off the four fields, the assignee and the search text with the section it writes, so the
   // list holds every ask the number counts, and keeps the sort, the grouping and the view;
-  // choosing All takes the section off alone. Its number is drawn only once the credential
-  // requests and the sign-in have answered, and never at zero: until then, or while the
-  // requests' first read has failed, the part is drawn without it, since a number that counted
-  // an unread list as empty would be no number of the reader's. No switch is drawn beside an
+  // choosing All takes the section off alone. Its number is drawn only once the count of the
+  // credential requests and the sign-in have answered, and never at zero: until then, or while
+  // that count's first read has failed, the part is drawn without it, since a number that took
+  // an unread count as zero would be no number of the reader's. No switch is drawn beside an
   // agent narrowing or in the Dismissed view, where a count over the whole inbox would
   // contradict the list under it.
   const counted = blockedOnYouCount({
     asksWaiting: askCounts?.asks_waiting,
-    credentials,
+    credentials: credentialsWaiting,
     list: adoptedInbox ?? [],
     ownAsks: ownAsks ?? [],
     viewer,
@@ -3133,8 +3142,9 @@ function InboxBody({
     );
   };
   const listEmpty = (list: InboxListPane): boolean => shown.length === 0 && list.held.length === 0;
+  const credentialSectionDrawn = credentials.requests.length > 0 || credentials.next !== undefined;
   const credentialElementTiming = (list: InboxListPane): string | undefined =>
-    listEmpty(list) && onlyCredentialSection(list) && credentials.requests.length > 0
+    listEmpty(list) && onlyCredentialSection(list) && credentialSectionDrawn
       ? "inbox-content"
       : undefined;
   const emptyState = (list: InboxListPane): ReactNode => {
@@ -3178,7 +3188,7 @@ function InboxBody({
         {doneShowMore}
       </ListFrame>
     );
-    const failureOnly = onlyCredentialSection(list) && credentials.requests.length === 0;
+    const failureOnly = onlyCredentialSection(list) && !credentialSectionDrawn;
     return (
       <>
         <IndependentReadTogether>{empty}</IndependentReadTogether>

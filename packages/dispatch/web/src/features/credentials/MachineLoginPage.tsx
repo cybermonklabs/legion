@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
+import { credentialPendingKey } from "../../api/credential-pending";
 import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { PageTitle } from "../../components/PageHeader";
@@ -134,7 +135,7 @@ export function MachineLoginPage(): ReactNode {
       if (boxApprove) {
         void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
       } else {
-        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+        void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
         void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
       }
       if (decided === null) lookup.mutate(press.code);
@@ -167,7 +168,7 @@ export function MachineLoginPage(): ReactNode {
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
       if (!boxApprove) {
-        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+        void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
       }
       if (decided === null) lookup.mutate(press.code);
     },

@@ -49,7 +49,7 @@ test("a human creates a project from Settings and it appears in the project pick
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -117,7 +117,7 @@ test("a human creates a project from Settings and it appears in the project pick
     getInbox.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
-    getCredentialPending.mockRestore();
+    getCredentialWaitingCount.mockRestore();
     getCredentialCapabilities.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getLegionDaemon.mockRestore();
@@ -148,7 +148,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null);
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -193,7 +193,7 @@ test("creating a project with a taken key shows the server's error inline", asyn
     getInbox.mockRestore();
     getMyState.mockRestore();
     listAgentTokens.mockRestore();
-    getCredentialPending.mockRestore();
+    getCredentialWaitingCount.mockRestore();
     getCredentialCapabilities.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getLegionDaemon.mockRestore();
@@ -253,7 +253,7 @@ function renderSettings(projects: string[]): {
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgentTokens").mockResolvedValue([]),
-    spyOn(api, "getCredentialPending").mockResolvedValue(null),
+    spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null),
     spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
       machine_code_page: false,
