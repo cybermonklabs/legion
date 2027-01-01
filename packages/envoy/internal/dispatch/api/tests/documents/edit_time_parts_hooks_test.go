@@ -4,22 +4,20 @@ package documents_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -46,6 +44,73 @@ type partsTracer struct {
 	*editTracer
 	mu    sync.Mutex
 	trips []*partsTrip
+
+	splits  atomic.Bool
+	apart   atomic.Bool
+	singles map[string]*partsSingle
+	order   []string
+}
+
+type partsSingle struct {
+	calls, arguments int
+	took             time.Duration
+}
+
+var endsATransaction = regexp.MustCompile(`(?i)^\s*(begin|commit|rollback|savepoint|release)\b`)
+
+func (p *partsTracer) alone(ctx context.Context, conn *pgx.Conn, batch *pgx.Batch) {
+	trace := p.current.Load()
+	if !p.splits.Load() || trace == nil || ctx.Value(editRequestKey{}) != trace || conn.PgConn().TxStatus() != 'T' ||
+		slices.ContainsFunc(batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return endsATransaction.MatchString(query.SQL) }) {
+		return
+	}
+	p.apart.Store(true)
+	defer p.apart.Store(false)
+	for pass := range 2 {
+		if _, err := conn.Exec(ctx, "savepoint alone"); err != nil {
+			fmt.Printf("PARTS-REFUSED what=alone error=%q\n", oneLine(err.Error(), 300))
+			return
+		}
+		for index, query := range batch.QueuedQueries {
+			began := time.Now()
+			_, err := conn.Exec(ctx, query.SQL, query.Arguments...)
+			took := time.Since(began)
+			if err != nil {
+				fmt.Printf("PARTS-REFUSED what=alone n=%d sql=%q error=%q\n", index+1, oneLine(query.SQL, 120), oneLine(err.Error(), 300))
+				break
+			}
+			if pass == 0 {
+				continue
+			}
+			key := oneLine(query.SQL, 260)
+			if p.singles[key] == nil {
+				p.singles[key] = &partsSingle{}
+				p.order = append(p.order, key)
+			}
+			p.singles[key].calls++
+			p.singles[key].took += took
+			p.singles[key].arguments += argumentBytes(query.Arguments)
+		}
+		if _, err := conn.Exec(ctx, "rollback to savepoint alone; release savepoint alone"); err != nil {
+			fmt.Printf("PARTS-REFUSED what=alone error=%q\n", oneLine(err.Error(), 300))
+			return
+		}
+	}
+}
+
+func eachAlone(t *testing.T, rig *editRig, recorder *partsTracer, given editedDocument, shape string, edits [][]model.EditOp) {
+	t.Helper()
+	recorder.singles, recorder.order = map[string]*partsSingle{}, nil
+	recorder.splits.Store(true)
+	for _, ops := range edits {
+		rig.edit(t, given, editRequest{ops: ops})
+	}
+	recorder.splits.Store(false)
+	recorder.take()
+	for _, key := range recorder.order {
+		single, each := recorder.singles[key], float64(len(edits))
+		fmt.Printf("PARTS-ALONE shape=%s calls=%.1f took=%.2f arguments=%.0f sql=%q\n", shape, float64(single.calls)/each, ms(single.took)/each, float64(single.arguments)/each, key)
+	}
 }
 
 func (p *partsTracer) open(ctx context.Context, kind string) (context.Context, *partsTrip) {
@@ -80,6 +145,9 @@ func (p *partsTracer) take() []*partsTrip {
 }
 
 func (p *partsTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if p.apart.Load() {
+		return ctx
+	}
 	ctx = p.editTracer.TraceQueryStart(ctx, conn, data)
 	ctx, trip := p.open(ctx, "query")
 	trip.statements = append(trip.statements, partsStatement{sql: data.SQL, args: data.Args})
@@ -87,6 +155,9 @@ func (p *partsTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data 
 }
 
 func (p *partsTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if p.apart.Load() {
+		return
+	}
 	if trip, ok := ctx.Value(partsTripKey{}).(*partsTrip); ok && len(trip.statements) > 0 {
 		trip.statements[0].took = time.Since(trip.began)
 	}
@@ -95,6 +166,7 @@ func (p *partsTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pg
 }
 
 func (p *partsTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	p.alone(ctx, conn, data.Batch)
 	ctx = p.editTracer.TraceBatchStart(ctx, conn, data)
 	ctx, _ = p.open(ctx, "batch")
 	return ctx
@@ -115,12 +187,18 @@ func (p *partsTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pg
 }
 
 func (p *partsTracer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if p.apart.Load() {
+		return ctx
+	}
 	ctx, trip := p.open(ctx, "prepare")
 	trip.statements = append(trip.statements, partsStatement{sql: data.SQL})
 	return ctx
 }
 
 func (p *partsTracer) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if p.apart.Load() {
+		return
+	}
 	if !data.AlreadyPrepared {
 		p.done(ctx)
 	}
@@ -187,191 +265,6 @@ func printTrips(shape string, timed timedEdit, trips []*partsTrip) {
 	fmt.Printf("PARTS-TRIPS shape=%s trips=%d hold=%.1f request=%.1f\n", shape, number, ms(timed.hold), ms(timed.request))
 }
 
-type partsPlan struct {
-	Triggers []struct {
-		Trigger    string  `json:"Trigger Name"`
-		Constraint string  `json:"Constraint Name"`
-		Relation   string  `json:"Relation"`
-		Time       float64 `json:"Time"`
-	} `json:"Triggers"`
-	Plan      map[string]any `json:"Plan"`
-	Execution float64        `json:"Execution Time"`
-}
-
-type partsVariant struct {
-	name string
-	sql  []string
-}
-
-func replay(t *testing.T, rig *editRig, statement partsStatement, variant partsVariant) (partsPlan, time.Duration, error) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a replay: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	conn := store.ConnForTest(tx)
-	for _, sql := range append([]string{"set local statement_timeout = 0"}, variant.sql...) {
-		if _, err := conn.Exec(ctx, sql); err != nil {
-			return partsPlan{}, 0, fmt.Errorf("%s: %w", sql, err)
-		}
-	}
-	if _, err := conn.Exec(ctx, "set constraints all immediate"); err != nil {
-		return partsPlan{}, 0, err
-	}
-	var plans []partsPlan
-	var took time.Duration
-	for range 2 {
-		if _, err := conn.Exec(ctx, "savepoint again"); err != nil {
-			return partsPlan{}, 0, err
-		}
-		var raw []byte
-		began := time.Now()
-		if err := conn.QueryRow(ctx, "explain (analyze, buffers, wal, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-			return partsPlan{}, 0, err
-		}
-		took = time.Since(began)
-		plans = nil
-		if err := json.Unmarshal(raw, &plans); err != nil {
-			return partsPlan{}, 0, err
-		}
-		if _, err := conn.Exec(ctx, "rollback to savepoint again"); err != nil {
-			return partsPlan{}, 0, err
-		}
-	}
-	return plans[0], took, nil
-}
-
-func partsVariants(t *testing.T, rig *editRig, tables ...string) (each []partsVariant, triggersOff, indexesOff map[string][]string) {
-	t.Helper()
-	ctx := context.Background()
-	triggersOff, indexesOff = map[string][]string{}, map[string][]string{}
-	rows, err := rig.database.Pool.Query(ctx, `
-		select 'trigger', c.relname::text, g.tgname::text, '' from pg_trigger g join pg_class c on c.oid = g.tgrelid
-		where c.relnamespace = 'public'::regnamespace and c.relname = any($1) and not g.tgisinternal and g.tgtype & 20 <> 0 and g.tgenabled <> 'D'
-		union all
-		select 'index', c.relname::text, x.relname::text, coalesce((select k.conname::text from pg_constraint k where k.conindid = i.indexrelid and k.conrelid = i.indrelid and k.contype in ('p', 'u') limit 1), '')
-		from pg_index i join pg_class c on c.oid = i.indrelid join pg_class x on x.oid = i.indexrelid
-		where c.relnamespace = 'public'::regnamespace and c.relname = any($1)
-		order by 1, 2, 3`, tables)
-	if err != nil {
-		t.Fatalf("list the triggers and the indexes: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind, table, name, constraint string
-		if err := rows.Scan(&kind, &table, &name, &constraint); err != nil {
-			t.Fatal(err)
-		}
-		var sql string
-		switch {
-		case kind == "trigger":
-			sql = fmt.Sprintf(`alter table public.%q disable trigger %q`, table, name)
-			triggersOff[table] = append(triggersOff[table], sql)
-		case constraint != "":
-			sql = fmt.Sprintf(`alter table public.%q drop constraint %q cascade`, table, constraint)
-			indexesOff[table] = append(indexesOff[table], sql)
-		default:
-			sql = fmt.Sprintf(`drop index public.%q`, name)
-			indexesOff[table] = append(indexesOff[table], sql)
-		}
-		each = append(each, partsVariant{name: "without " + kind + " " + table + "." + name, sql: []string{sql}})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return each, triggersOff, indexesOff
-}
-
-func timeVariants(t *testing.T, rig *editRig, shape, what string, statement partsStatement, variants []partsVariant, rounds int) {
-	t.Helper()
-	execution, took, wal := map[string][]time.Duration{}, map[string][]time.Duration{}, map[string]float64{}
-	triggers, refused := map[string][]time.Duration{}, map[string]bool{}
-	for range rounds {
-		for _, variant := range variants {
-			if refused[variant.name] {
-				continue
-			}
-			plan, spent, err := replay(t, rig, statement, variant)
-			if err != nil {
-				refused[variant.name] = true
-				fmt.Printf("PARTS-REFUSED shape=%s what=%s variant=%q error=%q\n", shape, what, variant.name, oneLine(err.Error(), 300))
-				continue
-			}
-			execution[variant.name] = append(execution[variant.name], time.Duration(plan.Execution*float64(time.Millisecond)))
-			took[variant.name] = append(took[variant.name], spent)
-			if bytes, ok := plan.Plan["WAL Bytes"].(float64); ok {
-				wal[variant.name] = bytes
-			}
-			if variant.name == variants[0].name {
-				for _, trigger := range plan.Triggers {
-					name := trigger.Relation + "." + trigger.Trigger + trigger.Constraint
-					triggers[name] = append(triggers[name], time.Duration(trigger.Time*float64(time.Millisecond)))
-				}
-			}
-		}
-	}
-	for _, variant := range variants {
-		if len(took[variant.name]) > 0 {
-			fmt.Printf("PARTS-VERSION shape=%s what=%s variant=%q execution=%.1f took=%.1f wal=%.0f\n", shape, what, variant.name, medianMS(execution[variant.name]), medianMS(took[variant.name]), wal[variant.name])
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(triggers)) {
-		fmt.Printf("PARTS-TRIGGER shape=%s what=%s trigger=%q took=%.2f\n", shape, what, name, medianMS(triggers[name]))
-	}
-}
-
-const documentSearchWrite = `insert into document_search (artifact_id, number, created_at, search)
-	select v.artifact_id, v.number + 1, now(), v.search from artifact_versions v where v.artifact_id = $1 order by v.number desc limit 1
-	on conflict (artifact_id) do update set number = excluded.number, created_at = excluded.created_at, search = excluded.search
-	where excluded.number >= document_search.number`
-
-func fillTheWordIndex(t *testing.T, rig *editRig, document editedDocument, rows int) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	conn := store.ConnForTest(tx)
-	began := time.Now()
-	for _, step := range []partsStatement{
-		{sql: "set local statement_timeout = 0"}, {sql: "set local maintenance_work_mem = '2GB'"}, {sql: "set local session_replication_role = replica"}, {sql: "drop index document_search_vector"},
-		{sql: `insert into document_search (artifact_id, number, created_at, search)
-			select gen_random_uuid(), 1, now(), array_to_tsvector(array(
-				select distinct case when random() < 0.5 then own.words[1 + floor(cardinality(own.words) * power(random(), 2))::integer]
-					else 'w' || floor(400000 * power(random(), 3))::integer end
-				from generate_series(1, 4000) word where filled.number is not null))
-			from generate_series(1, $1::integer) filled (number), (select tsvector_to_array(search) as words from document_search where artifact_id = $2) own`, args: []any{rows, document.id}},
-		{sql: "create index document_search_vector on document_search using gin (search) with (fastupdate = off)"},
-	} {
-		if _, err := conn.Exec(ctx, step.sql, step.args...); err != nil {
-			t.Fatalf("fill the word index: %s: %v", oneLine(step.sql, 80), err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, "vacuum (analyze) document_search"); err != nil {
-		t.Fatal(err)
-	}
-	var index, table string
-	if err := rig.database.Pool.QueryRow(ctx, "select pg_size_pretty(pg_relation_size('document_search_vector')), pg_size_pretty(pg_total_relation_size('document_search'))").Scan(&index, &table); err != nil {
-		t.Fatal(err)
-	}
-	fmt.Printf("PARTS-INDEX documents=%d index=%q table-with-it=%q filled-in=%.0fs\n", rows, index, table, time.Since(began).Seconds())
-}
-
-func rendered(t *testing.T, rig *editRig, document editedDocument) (markdown string) {
-	t.Helper()
-	if err := rig.database.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, document.id).Scan(&markdown); err != nil {
-		t.Fatalf("read the newest version: %v", err)
-	}
-	return markdown
-}
-
 func shortened(t *testing.T, markdown string, wanted int) string {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -404,143 +297,6 @@ func withoutTypedBlocks(markdown string) string {
 	return strings.Join(kept, "\n")
 }
 
-func nestedStatements(t *testing.T, rig *editRig, shape string, statement partsStatement, rounds int) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := store.ConnForTest(tx).Config()
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var notices []string
-	config.Tracer = nil
-	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect for the nested statements: %v", err)
-	}
-	defer conn.Close(ctx)
-	for _, sql := range []string{
-		"load 'auto_explain'", "set statement_timeout = 0", "set auto_explain.log_level = 'notice'", "set client_min_messages = 'notice'", "set auto_explain.log_analyze = on", "set auto_explain.log_timing = on",
-		"set auto_explain.log_triggers = on", "set auto_explain.log_nested_statements = on", "set auto_explain.log_format = 'json'", "set auto_explain.log_parameter_max_length = 0", "set auto_explain.log_min_duration = 0",
-	} {
-		if _, err := conn.Exec(ctx, sql); err != nil {
-			fmt.Printf("PARTS-REFUSED shape=%s what=nested sql=%q error=%q\n", shape, sql, oneLine(err.Error(), 300))
-			return
-		}
-	}
-	type seen struct {
-		took []time.Duration
-		sums []time.Duration
-	}
-	statements, triggers := map[string]*seen{}, map[string]*seen{}
-	for round := range rounds + 1 {
-		if _, err := conn.Exec(ctx, "begin"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(ctx, "set constraints all immediate"); err != nil {
-			t.Fatal(err)
-		}
-		notices = nil
-		if _, err := conn.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("store the version again: %v", err)
-		}
-		heard := notices
-		if _, err := conn.Exec(ctx, "rollback"); err != nil {
-			t.Fatal(err)
-		}
-		if round == 0 {
-			continue
-		}
-		own, off := map[string]time.Duration{}, map[string]time.Duration{}
-		for _, notice := range heard {
-			head, body, found := strings.Cut(notice, "plan:")
-			var milliseconds float64
-			if _, err := fmt.Sscanf(strings.TrimSpace(head), "duration: %f ms", &milliseconds); !found || err != nil {
-				continue
-			}
-			took := time.Duration(milliseconds * float64(time.Millisecond))
-			var plan struct {
-				Query string `json:"Query Text"`
-				partsPlan
-			}
-			if err := json.Unmarshal([]byte(body), &plan); err != nil {
-				continue
-			}
-			key := oneLine(plan.Query, 220)
-			if statements[key] == nil {
-				statements[key] = &seen{}
-			}
-			statements[key].took = append(statements[key].took, took)
-			own[key] += took
-			for _, trigger := range plan.Triggers {
-				name := trigger.Relation + "." + trigger.Trigger + trigger.Constraint
-				off[name] += time.Duration(trigger.Time * float64(time.Millisecond))
-			}
-		}
-		for key, sum := range own {
-			statements[key].sums = append(statements[key].sums, sum)
-		}
-		for name, sum := range off {
-			if triggers[name] == nil {
-				triggers[name] = &seen{}
-			}
-			triggers[name].sums = append(triggers[name].sums, sum)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(triggers)) {
-		fmt.Printf("PARTS-NESTED-TRIGGER shape=%s rounds=%d took=%.2f trigger=%q\n", shape, len(triggers[name].sums), medianMS(triggers[name].sums), name)
-	}
-	for _, key := range slices.Sorted(maps.Keys(statements)) {
-		fmt.Printf("PARTS-NESTED shape=%s calls=%.1f took=%.2f sql=%q\n", shape, float64(len(statements[key].took))/float64(len(statements[key].sums)), medianMS(statements[key].sums), key)
-	}
-}
-
-func nextVersion(t *testing.T, insert partsStatement) partsStatement {
-	t.Helper()
-	if sql := strings.Join(strings.Fields(insert.sql), " "); !strings.Contains(sql, "artifact_versions (artifact_id, number,") || !strings.Contains(sql, "values ($1, $2,") {
-		t.Fatalf("the insert does not take the number as its second argument: %s", sql)
-	}
-	insert.args = slices.Clone(insert.args)
-	switch number := insert.args[1].(type) {
-	case int:
-		insert.args[1] = number + 1
-	case int32:
-		insert.args[1] = number + 1
-	case int64:
-		insert.args[1] = number + 1
-	default:
-		t.Fatalf("the number of the version is a %T", number)
-	}
-	return insert
-}
-
-func textFunctions(t *testing.T, rig *editRig, shape, markdown string, rounds int) {
-	t.Helper()
-	ctx := context.Background()
-	for _, sql := range []string{
-		"select octet_length($1::text)", "select length(search_document_text($1))", "select length(search_vector('', search_document_text($1)))", "select length(to_tsvector('english', $1))",
-		"select length(search_vector('', $1))", "select sha256(convert_to($1, 'UTF8'))",
-	} {
-		var times []time.Duration
-		for range rounds + 1 {
-			began := time.Now()
-			var answer any
-			if err := rig.database.Pool.QueryRow(ctx, sql, markdown).Scan(&answer); err != nil {
-				fmt.Printf("PARTS-REFUSED shape=%s what=function sql=%q error=%q\n", shape, sql, oneLine(err.Error(), 300))
-				break
-			}
-			times = append(times, time.Since(began))
-		}
-		if len(times) > 1 {
-			fmt.Printf("PARTS-FUNCTION shape=%s took=%.2f sql=%q\n", shape, medianMS(times[1:]), sql)
-		}
-	}
-}
-
 //nolint:paralleltest // it times the work of the whole process.
 func TestThePartsOfStoringAVersion(t *testing.T) {
 	file := os.Getenv(givenFileEnv)
@@ -551,20 +307,14 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue, rounds := os.Getenv(givenSpecEnv), 5
+	issue := os.Getenv(givenSpecEnv)
 	plain := withoutTypedBlocks(string(text))
 	small := shortened(t, plain, 100_000)
-	for _, shape := range []struct {
-		name, spec, history, text string
-		filled                    int
-	}{
-		{"spec-100KB", issue, "", small, 0},
-		{"spec-400KB", issue, "", shortened(t, plain, 400_000), 0},
-		{"spec-920KB", issue, "", plain, 0},
-		{"document-100KB", "", "", small, 0},
-		{"document-400KB", "", "", shortened(t, plain, 400_000), 0},
-		{"document-920KB", "", "", plain, 0},
-		{"typed-spec-920KB", issue, "", string(text), 0},
+	for _, shape := range []struct{ name, spec, history, text string }{
+		{"spec-100KB", issue, "", small},
+		{"spec-400KB", issue, "", shortened(t, plain, 400_000)},
+		{"spec-920KB", issue, "", plain},
+		{"document-920KB", "", "", plain},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Setenv(givenSpecEnv, shape.spec)
@@ -626,124 +376,132 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 			}
 			fmt.Printf("PARTS-SIZES shape=%s markdown=%d stored-markdown=%d vector=%d words=%d\n", shape.name, markdown, kept, inRow, lexemes)
 
-			insert = nextVersion(t, insert)
-			versionParts, triggersOff, indexesOff := partsVariants(t, rig, "artifact_versions")
-			bare := slices.Concat(triggersOff["artifact_versions"], indexesOff["artifact_versions"])
-			noTriggers := triggersOff["artifact_versions"]
-			variants := slices.Concat([]partsVariant{{name: "all"}}, versionParts, []partsVariant{
-				{"without a trigger", noTriggers},
-				{"the text alone", bare},
-				{"the text alone, not compressed", slices.Concat(bare, []string{"alter table artifact_versions alter column markdown set storage external"})},
-			})
-			timeVariants(t, rig, shape.name, "version", insert, variants, rounds)
-
-			fmt.Printf("PARTS-INSERT shape=%s sql=%q\n", shape.name, oneLine(insert.sql, 1500))
-			nestedStatements(t, rig, shape.name, insert, rounds)
-			textFunctions(t, rig, shape.name, rendered(t, rig, given), rounds)
-
-			searchWrite := partsStatement{sql: documentSearchWrite, args: []any{given.id}}
-			if shape.filled > 0 {
-				fillTheWordIndex(t, rig, given, shape.filled)
-				few := []partsVariant{{name: "all"}, {"without index document_search_vector", []string{"drop index document_search_vector"}}}
-				timeVariants(t, rig, shape.name, "version-beside-a-large-index", insert, append(few, partsVariant{"without trigger artifact_versions_document_search", []string{"alter table artifact_versions disable trigger artifact_versions_document_search"}}), rounds)
-				timeVariants(t, rig, shape.name, "document_search-beside-a-large-index", searchWrite, few, rounds)
-				for _, queues := range []string{"off", "on"} {
-					setTheWordQueues(t, rig, queues)
-					longRow(t, rig, recorder, given, shape.name, "queues-"+queues, 200)
-				}
+			var edits [][]model.EditOp
+			for _, place := range places {
+				edits = append(edits, []model.EditOp{{Op: "replace", Find: place.phrase, With: place.phrase + " alone"}})
 			}
+			eachAlone(t, rig, recorder, given, shape.name, edits)
 		})
 	}
 }
 
-func setTheWordQueues(t *testing.T, rig *editRig, state string) {
-	t.Helper()
-	ctx := context.Background()
-	rows, err := rig.database.Pool.Query(ctx, `select x.oid::regclass::text, coalesce(array_to_string(x.reloptions, ','), '') from pg_class x join pg_am a on a.oid = x.relam
-		where x.relkind = 'i' and a.amname = 'gin' and x.relnamespace = 'public'::regnamespace order by 1`)
+var _ = pmdoc.Parse
+
+func changePlaces(markdown string, tree *pmdoc.Node, wanted int) (phrases []string) {
+	var paragraphs [][]string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != "paragraph" {
+			return true
+		}
+		text := plainTextOf(node)
+		fields := strings.Fields(text)
+		var own []string
+		for first := 0; first+4 <= len(fields); first++ {
+			if phrase := strings.Join(fields[first:first+4], " "); strings.Contains(text, phrase) && strings.Count(markdown, phrase) == 1 {
+				own, first = append(own, phrase), first+5
+			}
+		}
+		if len(own) > 0 {
+			paragraphs = append(paragraphs, own)
+		}
+		return true
+	})
+	for round := 0; len(phrases) < wanted; round++ {
+		before := len(phrases)
+		for _, own := range paragraphs {
+			if round < len(own) && len(phrases) < wanted {
+				phrases = append(phrases, own[round])
+			}
+		}
+		if len(phrases) == before {
+			break
+		}
+	}
+	return phrases
+}
+
+//nolint:paralleltest // it times the work of the whole process.
+func TestAnEditOfManyChanges(t *testing.T) {
+	file := os.Getenv(givenFileEnv)
+	if file == "" {
+		t.Skip("no given document")
+	}
+	text, err := os.ReadFile(file) //nolint:gosec // G304: the file that the caller names.
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := map[string]string{}
-	for rows.Next() {
-		var name, options string
-		if err := rows.Scan(&name, &options); err != nil {
-			t.Fatal(err)
-		}
-		found[name] = options
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range slices.Sorted(maps.Keys(found)) {
-		fmt.Printf("PARTS-QUEUE index=%s before=%q now=%s\n", name, found[name], state)
-		if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf("alter index public.%s set (fastupdate = %s)", name, state)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := rig.database.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-type rowSave struct {
-	number                  int
-	hold, request, database time.Duration
-	statements              []partsStatement
-}
-
-func longRow(t *testing.T, rig *editRig, recorder *partsTracer, given editedDocument, shape, what string, saves int) {
-	t.Helper()
+	const shape = "small-180KB"
+	database := storetest.OpenFilled(t, givenDocumentOf(t, shape, "", shortened(t, withoutTypedBlocks(string(text)), 180_000)))
+	tracer := &editTracer{}
+	recorder := &partsTracer{editTracer: tracer}
+	rig := newEditRigOn(newEditServer(t, database, recorder), newEditServer(t, database, nil), tracer)
+	warmUp(t, rig, rig.named(t, warmUpDocument))
+	given := rig.given(t)
 	tree := treeOf(t, decodedState(t, rig.stored(t, given)))
-	places := manyPlaces(markdownOf(t, tree), tree, 40, 1)
-	if len(places) == 0 {
-		t.Fatal("the document has no place for a row of saves")
+	phrases := changePlaces(markdownOf(t, tree), tree, 150)
+	fmt.Printf("PARTS-PLACES shape=%s blocks=%d places=%d\n", shape, len(tree.Children), len(phrases))
+	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
+		t.Fatal(err)
 	}
-	recorder.take()
-	var all []rowSave
-	each := map[string][]time.Duration{}
-	for number := range saves {
-		phrase := places[number%len(places)].phrase
-		timed := rig.edit(t, given, editRequest{ops: []model.EditOp{{Op: "replace", Find: phrase, With: fmt.Sprintf("%s %s%d", phrase, strings.ReplaceAll(what, "-", ""), number)}}})
-		save := rowSave{number: number + 1, hold: timed.hold, request: timed.request}
-		for _, trip := range recorder.take() {
-			if !trip.own {
-				continue
+	for _, count := range []int{1, 30, 150} {
+		if count > len(phrases) {
+			t.Errorf("the document has %d places, want %d", len(phrases), count)
+			continue
+		}
+		name := fmt.Sprintf("%s-changes-%d", shape, count)
+		edit := func(word string) (ops []model.EditOp) {
+			for index := range count {
+				phrase := phrases[index*len(phrases)/count]
+				ops = append(ops, model.EditOp{Op: "replace", Find: phrase, With: phrase + " " + word})
 			}
-			save.database += trip.ended.Sub(trip.began)
-			for _, statement := range trip.statements {
-				save.statements = append(save.statements, statement)
-				key := string(trip.phase) + "|" + oneLine(statement.sql, 130)
-				each[key] = append(each[key], statement.took)
+			return ops
+		}
+		rig.edit(t, given, editRequest{ops: edit("warm")})
+		recorder.take()
+		type seen struct {
+			calls int
+			took  time.Duration
+		}
+		statements, order := map[string]*seen{}, []string{}
+		var holds, requests, under, before []time.Duration
+		trips, edits := 0, 5
+		for number := range edits {
+			timed := rig.edit(t, given, editRequest{ops: edit(fmt.Sprintf("timed%d", number))})
+			holds, requests = append(holds, timed.hold), append(requests, timed.request)
+			var inside, outside time.Duration
+			taken := recorder.take()
+			for _, trip := range taken {
+				if !trip.own || len(trip.statements) == 0 {
+					continue
+				}
+				trips++
+				took := trip.ended.Sub(trip.began)
+				if trip.phase == underTheLock {
+					inside += took
+				} else {
+					outside += took
+				}
+				key := fmt.Sprintf("%s|%s|%d|%s", trip.phase, trip.kind, len(trip.statements), oneLine(trip.statements[0].sql, 200))
+				if trip.kind == "batch" {
+					key = fmt.Sprintf("%s|batch|%s", trip.phase, oneLine(trip.statements[0].sql, 200))
+				}
+				if statements[key] == nil {
+					statements[key] = &seen{}
+					order = append(order, key)
+				}
+				statements[key].calls += len(trip.statements)
+				statements[key].took += took
+			}
+			under, before = append(under, inside), append(before, outside)
+			if number == edits-1 {
+				printTrips(name, timed, taken)
 			}
 		}
-		all = append(all, save)
-	}
-	line := func(name string, of func(rowSave) time.Duration) {
-		var times []time.Duration
-		for _, save := range all {
-			times = append(times, of(save))
+		fmt.Printf("PARTS-CHANGES shape=%s changes=%d edits=%d hold=%.1f request=%.1f database-under=%.1f database-beside=%.1f trips=%.1f\n", shape, count, edits,
+			medianMS(holds), medianMS(requests), medianMS(under), medianMS(before), float64(trips)/float64(edits))
+		for _, key := range order {
+			fmt.Printf("PARTS-TRIPS-OF shape=%s changes=%d statements=%.1f took=%.2f %s\n", shape, count, float64(statements[key].calls)/float64(edits), ms(statements[key].took)/float64(edits), key)
 		}
-		slices.Sort(times)
-		at := func(share float64) float64 { return ms(times[min(len(times)-1, int(share*float64(len(times))))]) }
-		fmt.Printf("PARTS-ROW shape=%s what=%s saves=%d %s median=%.1f p90=%.1f p98=%.1f longest=%.1f\n", shape, what, len(times), name, at(0.5), at(0.9), at(0.98), ms(times[len(times)-1]))
-	}
-	line("hold", func(save rowSave) time.Duration { return save.hold })
-	line("request", func(save rowSave) time.Duration { return save.request })
-	line("database", func(save rowSave) time.Duration { return save.database })
-	slices.SortStableFunc(all, func(a, b rowSave) int { return int(b.database - a.database) })
-	for _, save := range all[:min(6, len(all))] {
-		slices.SortStableFunc(save.statements, func(a, b partsStatement) int { return int(b.took - a.took) })
-		fmt.Printf("PARTS-ROW-SAVE shape=%s what=%s save=%d hold=%.1f request=%.1f database=%.1f\n", shape, what, save.number, ms(save.hold), ms(save.request), ms(save.database))
-		for _, statement := range save.statements[:min(3, len(save.statements))] {
-			fmt.Printf("PARTS-ROW-SQL shape=%s what=%s save=%d took=%.1f sql=%q\n", shape, what, save.number, ms(statement.took), oneLine(statement.sql, 110))
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(each)) {
-		if longest := slices.Max(each[key]); longest >= 15*time.Millisecond {
-			fmt.Printf("PARTS-ROW-STATEMENT shape=%s what=%s calls=%d median=%.1f longest=%.1f %s\n", shape, what, len(each[key]), medianMS(each[key]), ms(longest), key)
-		}
+		eachAlone(t, rig, recorder, given, name, [][]model.EditOp{edit("alone1"), edit("alone2"), edit("alone3")})
 	}
 }
-
-var _ = pmdoc.Parse
