@@ -45,6 +45,9 @@ Every other table leaves a row without second projects until its source has keys
 In the tables of the command bar (`ClosedUnplaced`) the source of some rows never comes, so such a row takes the closed mark when it is written: the source of an issue that an agent holds while its request names no agent (`unnamedHolder`), what a run stored before runs noted their sources (`GoingRunShapeWithSources`), and each row that copies a closed one (`closedCopies`).
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
 
+**The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
+The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
+
 **A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A message that names no project takes the project of the agent only where its writer may see the agent.
 Where they may not, it stays without a project, and its `parties` hold, beside its writer, `conversation:session:<agent>` and `conversation:project:<project of the agent>`, or the agent's one user where the agent has no project (`row_security_unseen_readers.go`).

@@ -23,7 +23,7 @@ end if;
 `
 
 func beforeClosedRows(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := beforeReplyPreviews(source)
 	for _, name := range goingTables {
 		table := classes[name]
 		table.ClosedUnplaced, table.NobodyWhen = false, ""
@@ -39,7 +39,7 @@ func contentBeforeClosedRows() RowSecurityList {
 // RowSecurityClosedRowsSQL renders the stamps that close a row of the command bar which nobody can place, and begins each
 // step of the key fill over those tables again.
 func RowSecurityClosedRowsSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeClosedRows(), contentNewestRegistry())
+	changed, err := changedStatements(contentBeforeClosedRows(), contentBeforeReplyPreviews())
 	if err != nil {
 		return "", err
 	}

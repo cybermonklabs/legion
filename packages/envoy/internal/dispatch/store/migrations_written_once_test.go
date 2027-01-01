@@ -131,7 +131,7 @@ var writtenAgain = map[string]string{
 	"function comment_side_table_watermark":                            "the release that made it answers for a table without error_author, which a later release adds",
 	"function events_controller_feed":                                  "both write the same events, and the later one only asks first whether a controller can receive one",
 	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
-	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
+	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project, and the events of replies from before a later one get their keys from a step of the key fill",
 	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function issue_blocker_deliveries":                                "the later one gives the same answers with the text of the shared merge walk, and the function only reads",
 	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",

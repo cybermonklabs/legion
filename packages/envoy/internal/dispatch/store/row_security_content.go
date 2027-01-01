@@ -293,6 +293,7 @@ func init() {
 	documentRevisionSources(RowSecurityClasses)
 	placeDirectPosts(RowSecurityClasses)
 	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
