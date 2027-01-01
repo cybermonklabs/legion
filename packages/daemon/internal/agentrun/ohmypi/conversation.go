@@ -2,8 +2,10 @@ package ohmypi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,10 +21,12 @@ type row struct {
 	Timestamp time.Time       `json:"timestamp"`
 	FirstKept string          `json:"firstKeptEntryId"`
 	Custom    string          `json:"customType"`
+	Tag       string          `json:"tag"`
 	Data      json.RawMessage `json:"data"`
 	Message   struct {
 		Role    string `json:"role"`
 		Writer  string `json:"attribution"`
+		Tag     string `json:"tag"`
 		Model   string `json:"model"`
 		Reason  string `json:"stopReason"`
 		Status  int    `json:"errorStatus"`
@@ -99,15 +103,34 @@ func (o *OhMyPi) since(bound time.Duration) (work, error) {
 	return done, err
 }
 
-// Shows reads the conversation in the sessions database.
-func (o *OhMyPi) Shows(id string, sought agentrun.Sought) (bool, error) {
-	found := false
-	err := o.scan(id, marks, lookup, func(line row) bool {
-		found = line.is(sought)
-		return !found
+// Shows finds a message by the runner's ID of it, which Oh My Pi keeps as the tag of its row. Oh My Pi writes the row
+// before the request that gives the message to the model, so each later answer of the model read it, unless a
+// compaction took the row away before. When Oh My Pi sends the conversation again, it gives each message a new ID, so
+// nobody can say which of them this one is.
+func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
+	var shown agentrun.Shown
+	at, place, seen := map[string]int{}, 0, false
+	err := o.scan(id, []string{`"id":`}, lookup, func(line row) bool {
+		at[line.ID] = len(at)
+		tag := cmp.Or(line.Message.Tag, line.Tag)
+		switch {
+		case tag != "" && slices.Contains(sent, tag):
+			shown, place, seen = agentrun.Shown{ID: tag}, at[line.ID], true
+		case line.Type == "compaction":
+			kept, known := at[line.FirstKept]
+			seen = seen && known && kept <= place
+		case line.answers():
+			shown.Read = shown.Read || seen
+		}
+		return true
 	})
-	return found, err
+	if err != nil {
+		return agentrun.Shown{}, err
+	}
+	return shown, nil
 }
+
+func (*OhMyPi) Size(blocks []acp.ContentBlock) int { return len(blocks) }
 
 // Place looks for the newest such message that the model still sees. After a compaction, the model sees the rows
 // from the first one that it kept.
@@ -170,6 +193,10 @@ func (r row) isMessage() bool {
 	return r.Type == "message" && r.Message.Role == "user" && r.Message.Writer == "user"
 }
 
+func (r row) answers() bool {
+	return r.Type == "message" && r.Message.Role == "assistant" && slices.Contains([]string{"stop", "length", "toolUse"}, r.Message.Reason)
+}
+
 func (r row) is(sought agentrun.Sought) bool {
 	switch {
 	case !r.isMessage():
@@ -180,14 +207,7 @@ func (r row) is(sought agentrun.Sought) bool {
 		return false
 	}
 	text, pictures := written(sought.Blocks)
-	rest, begins := strings.CutPrefix(r.text(), text)
-	if text == "" && pictures == 0 || !begins {
-		return false
-	}
-	if sought.More {
-		return (rest == "" || strings.HasPrefix(rest, between)) && r.pictures() >= pictures
-	}
-	return rest == "" && r.pictures() == pictures
+	return (text != "" || pictures > 0) && r.text() == text && r.pictures() == pictures
 }
 
 func (r row) text() string {
@@ -241,5 +261,3 @@ func (r row) replaces(id string) bool {
 	}
 	return r.Custom == replaced && id != "" && json.Unmarshal(r.Data, &of) == nil && of.Row == id
 }
-
-var marks = []string{`"role":"user"`, compaction}
