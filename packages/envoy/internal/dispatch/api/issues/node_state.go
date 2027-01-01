@@ -143,10 +143,9 @@ type nodeStateRule struct {
 }
 
 func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.writeNodeStateAs(w, r, supplied, asked, rule)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeStateAs(w, r, supplied, asked, rule)
+	}) {
 		return
 	}
 	proving, _, ok := s.AdmittedCaller(w, r)
@@ -167,7 +166,13 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	tx, err := s.Begin(ctx)
+	reader, err := s.GraphReader(ctx, proving)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader = reader.Reader()
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -178,12 +183,6 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, err := s.GraphReader(ctx, proving)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader = reader.Reader()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -92,8 +93,10 @@ type Deps struct {
 	UnrecordedMarkTTL      time.Duration
 	MaxDocConnections      int
 	DeferBlockIndexBlocks  int
+	BlockIndexBatch        int
 	TestHooks              TestHooks
 	Rooms                  roombus.Transport
+	RoomSeal               envoybus.RoomSeal
 	SafeDeleteHooks        *safedeletehooks.Switches
 	EditNoticeQuiet        time.Duration
 	ShutdownDrainDeadline  clock.Deadline
@@ -111,8 +114,7 @@ type Deps struct {
 	Logger                 *slog.Logger
 	Metrics                *metrics.Registry
 	SettlementResumePeriod time.Duration
-	// kept for one release: decisions-step
-	NoCompactionQueue bool
+	NoCompactionQueue      bool
 }
 
 type VersionedStore interface {
@@ -138,14 +140,15 @@ type VersionedStore interface {
 
 // Service reads and writes the documents, and holds the rooms of those that are open.
 //
-// The readers of an open document's rendering share one build, by a flight of its own and not by
-// singleflight: a reader finds that no build runs and takes its snapshot in one view of the document,
-// and builds from it after that view. singleflight's Do would hold the view for the whole build, and
-// its DoChan would take the snapshot in a later view.
+// The readers of an open document's rendering share one build, by a flight of its own (residentRead)
+// and not by singleflight: a reader finds that no build runs and takes its snapshot in one view of
+// the document, and builds from it after that view. singleflight's Do would hold the view for the
+// whole build, and its DoChan would take the snapshot in a later view.
 type Service struct {
 	settleSeams
 	issueSeams
 	serviceSeams
+	blockIndexSeams
 	srv                 *roomServer
 	store               *store.Store
 	persistence         VersionedStore
@@ -167,6 +170,10 @@ type Service struct {
 	buildCommit         string
 	markingRule         int
 	blockIndexBound     int
+	blockBatchSize      int
+	blockPassRun        time.Duration
+	lockedReadBound     time.Duration
+	blockPasses         blockPasses
 	formsDutyIdle       time.Duration
 	horizonOnce         sync.Once
 	eventHorizon        *events.Horizon
@@ -192,6 +199,10 @@ type Service struct {
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
 	timers              map[uint64]clock.Timer
+	settleLines         settleLines
+	settleIssueWait     time.Duration
+	serving             context.Context
+	leave               context.CancelFunc
 	suppressMu          sync.Mutex
 	suppressed          map[string][]*suppressSlot
 	serviceOrigins      sync.Map
@@ -218,6 +229,8 @@ type Service struct {
 	schemaSwitches      atomic.Uint64
 	residentBytes       atomic.Int64
 	metered             roomMetrics
+	blockIndexMetered   blockIndexMetrics
+	scopes              scopeMetrics
 	appendFigures       roomAppendFigures
 	holdTimings         holdTimings
 	settlementWakeups   atomic.Uint64
@@ -231,6 +244,8 @@ type Service struct {
 	awarenessRelay      *awarenessRelay
 	roomAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
+	roomSeal            envoybus.RoomSeal
+	unsealed            sync.Once
 	roomFaults          *roombus.Faults
 	roomReread          *roomReread
 	roomOwners          *roomowner.Owners
@@ -562,6 +577,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	blockBatchSize := deps.BlockIndexBatch
+	if blockBatchSize <= 0 {
+		blockBatchSize = defaultBlockBatchSize
+	}
 	readsBehind := int32(store.DocumentChecksPoolSize)
 	if deps.Store != nil {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
@@ -584,6 +603,9 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
+		blockBatchSize:    blockBatchSize,
+		blockPassRun:      defaultBlockPassRun,
+		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		writerWait:        coldReadTimeout + publishedLossTimeout,
@@ -591,6 +613,8 @@ func New(deps Deps) *Service {
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
+		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
 		clock:             serviceClock,
@@ -613,13 +637,17 @@ func New(deps Deps) *Service {
 		taskProgressTest:  &taskProgressTest{},
 		historySizeLimit:  historySizeLimit,
 	}
+	service.serving, service.leave = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
+	service.blockIndexMetered.register(deps.Metrics)
+	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {
 		transport = roombus.Unreachable()
 	}
+	service.roomSeal = deps.RoomSeal
 	service.roomFaults = deps.roomFaults(deps.TestHooks)
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
@@ -865,11 +893,12 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		state.retained++
 		loaded = append(loaded, loadedRoom{
 			name: name, state: state, generation: state.roomGeneration, connected: len(state.connected) > 0,
-			armed: s.isSettleTimerArmed(state.settle),
+			armed: s.isSettleTimerArmed(state.settle) && !s.settleLines.waits(name),
 		})
 		state.mu.Unlock()
 		return true
 	})
+	s.leave()
 	s.stopAllSettleTimers()
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
@@ -1064,6 +1093,18 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 			s.releaseIfUnused(room)
 			s.retireSettlementRoom(room)
 		}()
+		if s.stopping.Load() {
+			return
+		}
+		leave, err := s.takeSettleLine(room)
+		if err != nil {
+			if s.serving.Err() == nil {
+				s.log().Warn("dispatch: arm a document's settlement again, because its issue was not read", "room", room, "error", LoggedError(err))
+				s.scheduleSettle(room)
+			}
+			return
+		}
+		defer leave()
 		state := record.Value()
 		if current, _ := s.rooms.Load(room); state == nil || current != state {
 			s.scheduleSettle(room)
@@ -1435,6 +1476,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	resolveInFlightRuns(inFlight, true)
 	inFlight = nil
 	ledger.publishSignals()
+	ledger.countLeftIndexes()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
@@ -2023,6 +2065,9 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		s.log().Warn("dispatch: close a document room whose append was refused", "room", room, "error", err)
 	}
 	change.cancel()
+	if change.owes {
+		s.scheduleSettle(room)
+	}
 }
 
 func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance) {
@@ -2067,6 +2112,7 @@ type issueRoomChange struct {
 	open    bool
 	changed bool
 	revoked []connectionIssueAdmission
+	owes    bool
 }
 
 func (s *Service) recordIssueChangeLocked(state *roomState, read issueRead) issueRoomChange {
@@ -2082,7 +2128,7 @@ func (s *Service) recordIssueChangeLocked(state *roomState, read issueRead) issu
 	if change.changed && !change.open {
 		state.roomGeneration = s.nextRoomGeneration()
 		state.settleFailures = 0
-		s.stopSettleTimer(state.settle)
+		change.owes = s.takeOverSettlementLocked(state)
 	}
 	return change
 }
@@ -2119,6 +2165,9 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 	}
 	s.closeRoomForIssue(ctx, room, load)
 	change.cancel()
+	if change.owes {
+		s.scheduleSettle(room)
+	}
 	if !notified {
 		s.hooks.countRecheckedIssueClose(room)
 	}

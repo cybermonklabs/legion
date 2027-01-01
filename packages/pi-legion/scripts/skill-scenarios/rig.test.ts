@@ -1939,7 +1939,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
           ? withPassword("x:4222").replace("x:4222", ":4222")
           : withPassword(hostPort)
       }/a/path?q=1#frag`;
-      const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+      const { code, stderr, stdout, psqlRan, written } = up(
+        "postgres://u:p@127.0.0.1:5432/postgres",
+        nats
+      );
       expect({ hostPort, code, psqlRan, written }).toEqual({
         hostPort,
         code: 1,
@@ -1962,7 +1965,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const firstToken = fixtureSecret("first");
     const secondToken = fixtureSecret("second");
     const nats = `${withToken("127.0.0.1:4222", firstToken)},${withToken("localhost:4223", secondToken).replace("nats://", "")}`;
-    const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+    const { code, stderr, stdout, psqlRan, written } = up(
+      "postgres://u:p@127.0.0.1:5432/postgres",
+      nats
+    );
     expect({ code, psqlRan, written }).toEqual({ code: 1, psqlRan: false, written: [] });
     expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
     const output = stdout + stderr;

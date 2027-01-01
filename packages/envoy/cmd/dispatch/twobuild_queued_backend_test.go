@@ -51,3 +51,24 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 	})
 	return found.PID, found.Query
 }
+
+func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction for %q: %v", statement, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	if _, err := holder.Exec(ctx, statement); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return holder
+}
+
+func release(t *testing.T, holder pgx.Tx) {
+	t.Helper()
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("end the transaction that holds the lock: %v", err)
+	}
+}

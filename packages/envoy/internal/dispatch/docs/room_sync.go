@@ -63,8 +63,17 @@ func (r *roomSync) handlers() (handlers struct{ catchUps, awareness roomSyncHand
 		woke:       catchUps.woke,
 		attach:     catchUps.attach,
 	}
-	handlers.awareness = roomSyncHandler{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}}
+	handlers.awareness = roomSyncHandler{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awarenessNotified}}}
 	return handlers
+}
+
+func (r *roomSync) awarenessNotified(ctx context.Context, notification string) {
+	body, ok := openPostgresAwareness(r.service.roomSeal, notification, r.service.clock.Now())
+	if !ok {
+		r.service.log().Debug("dispatch: drop an awareness notification that no process of this deployment sealed within the last minute")
+		return
+	}
+	r.awareness(ctx, body)
 }
 
 func (r *roomSync) connected() {
@@ -221,12 +230,23 @@ func (l *roomSyncLane) run(ctx context.Context) {
 }
 
 const (
-	roomSyncPayloadLimit = 7_900
+	// roomSyncPayloadLimit is the longest payload that Postgres takes in a notification.
+	roomSyncPayloadLimit = 7_999
 	roomSyncSendTimeout  = 2 * time.Second
 )
 
-func (s *Service) notifyPostgresAwareness(ctx context.Context, payload string) error {
-	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, payload); err != nil {
+func (s *Service) notifyPostgresAwareness(ctx context.Context, body string) error {
+	if s.roomSeal == nil {
+		s.unsealed.Do(func() {
+			s.log().Warn("dispatch: no key seals the document rooms' awareness for Postgres, so none is sent there; the other processes show no cursor of this one while the room bus is down")
+		})
+		return nil
+	}
+	sealed, err := postgresAwareness(s.roomSeal, body, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, sealed); err != nil {
 		return fmt.Errorf("notify %s: %w", documentAwarenessChannel, err)
 	}
 	s.metered.syncSends.Inc([2]string{"channel", documentAwarenessChannel})

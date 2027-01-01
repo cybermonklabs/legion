@@ -20,7 +20,7 @@ func (s *Server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var opened []string
-	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(r.Context(), key, &opened); err != nil {
+	if _, err := issuekit.Of(s.Server).RepairIssueAsksOf(core.WithRestoredAsks(r.Context(), &opened), key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

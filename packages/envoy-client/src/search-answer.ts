@@ -144,6 +144,13 @@ export function searchAnswer(
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
+  const rerankFallback = search.rerank_fallback;
+  const rerankNotice =
+    rerankFallback === "timed_out"
+      ? "Kept the original result order: reranking timed out."
+      : rerankFallback === "failed"
+        ? "Kept the original result order: reranking failed."
+        : undefined;
   if (typeof search.total !== "number") {
     if (offset !== undefined && offset > 0) {
       throw new Error(
@@ -167,12 +174,15 @@ export function searchAnswer(
   const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
   const end = pageOffset + count;
   const cut =
-    reachable < total || search.total_capped === true
-      ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
-      : undefined;
+    search.total_capped === true && total === reachable
+      ? `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
+      : reachable < total || search.total_capped === true
+        ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
+        : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),
+    ...(rerankNotice === undefined ? [] : [rerankNotice]),
     ...(broadened === undefined ? [] : [broadened]),
   ];
   const details = {
@@ -184,6 +194,7 @@ export function searchAnswer(
     offset: pageOffset,
     limit: search.limit,
     ...(degraded === undefined ? {} : { degraded: search.degraded }),
+    ...(rerankNotice === undefined ? {} : { rerank_fallback: rerankFallback }),
     ...(broadened === undefined ? {} : { broadened: true }),
   };
   if (count === 0) {

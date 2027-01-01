@@ -11,7 +11,7 @@
 // the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
 // and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
 // (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
-// the listener through Client: Dispatch (internal/dispatch/envoy) and the load-test harness
+// the listener through listenerclient: Dispatch (internal/dispatch/envoy) and the load-test harness
 // (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
 // Legion daemon's publisher, controller probe and agent registry writer, which are another module
@@ -22,7 +22,7 @@
 // (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
-// standard library alone, so a client links nothing of the server by calling it here. No test
+// standard library alone, so a client links nothing of the server by reading its bodies. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //
@@ -61,8 +61,9 @@ import (
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
-// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
-// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
+// steer - which a frame's delivery.mode names and a session's capabilities declare. Dispatch judges
+// the delivery that a message or a mention names with it, and the listener the modes that a session's
+// record declares (DeclaresDeliveryMode). native.DeliveryMode reads a frame's mode.
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {
@@ -160,6 +161,13 @@ const CodeRoleNotKept = "role_not_kept"
 const CodeHolderConditionFailed = "holder_condition_failed"
 
 const CodeMalformedRecord = "malformed_record"
+
+// CodeStillRegistered is the code of the 409 a Dispatch-only stopped-move view
+// (StoppedMoveOwnerView, StoppedMoveRegistrationView) answers for a session the session bucket
+// still holds an entry for, live, unresponsive or gone but not yet removed: while the entry stays
+// there is no stopped record to read, and the same read can be answered once the listener removes
+// it. A 404 is a session with no stopped record.
+const CodeStillRegistered = "still_registered"
 
 const CodeRefilling = "refilling"
 
@@ -259,6 +267,13 @@ const (
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
+	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
+	// nothing and stops what it ran for it.
+	CodePathElsewhere = "path_elsewhere"
+	// CodePathUnknown: which path serves the session is not known now, so the listener keeps what stands
+	// for the session and makes nothing new. The message says whether the record of the session's moves
+	// or the sign-in service's answer is missing.
+	CodePathUnknown = "path_unknown"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -307,6 +322,8 @@ var codes = map[string]struct{}{
 	CodeRolePassUnavailable:       {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
+	CodePathElsewhere:             {},
+	CodePathUnknown:               {},
 }
 
 const (

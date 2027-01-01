@@ -38,7 +38,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree := pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil)
+	const tree = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A "},{"type":"text","text":"shared","marks":[{"type":"strong","attrs":{"marker":"*"}}]},{"type":"text","text":" title \u0026 value."}]}]}`
 	want := newNode()
 	want.TextTree = displaymodel.DisplayTree(tree)
 	want.AttributeTrees = map[string]displaymodel.DisplayTree{}
@@ -86,15 +86,18 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		labels[index] = label.String()
 		fmt.Fprintf(&definitions, "\n\n[^%s]: Definition %d.", labels[index], index)
 	}
+	footnoted := func(label string) string {
+		return `{"type":"paragraph","content":[{"type":"text","text":"Read the note"},{"type":"footnote_reference","attrs":{"label":"` + label + `"}},{"type":"text","text":"."}]}`
+	}
 	for _, test := range []struct {
-		name, document, markdown, blockID string
-		wantLabels                        []string
+		name, document, markdown, blockID, tree string
+		wantLabels                              []string
 	}{
-		{name: "called", document: block + "\n\n[^a\\]b]: The indexed definition.", markdown: block, blockID: "r", wantLabels: []string{"a]b"}},
-		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", wantLabels: labels},
+		{name: "called", document: block + "\n\n[^a\\]b]: The indexed definition.", markdown: block, blockID: "r", tree: `{"type":"doc","content":[{"type":"requirement","attrs":{"blockId":"r"},"content":[` + footnoted("a]b") + `]}]}`, wantLabels: []string{"a]b"}},
+		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", tree: `{"type":"doc","content":[` + footnoted("aaaaa") + `]}`, wantLabels: labels},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			parsed, err := graphkit.ReadFootnoteParseForTest(test.document, true, true)
+			parsed, err := graphkit.ReadFootnoteParseForTest(t.Context(), test.document, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,9 +111,9 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 			source.Piece = true
 			markdown := pmdoc.PieceMarkdown(test.markdown)
 			augmented := pmdoc.WithStandInDefinitions(markdown, source.Labels)
-			want, stripped := core.WithoutStandInDefinitions(pmdoc.DisplayJSONWithout(augmented, pmdoc.DisplayLatest, nil), len(source.Labels))
-			if !stripped {
-				t.Fatal("the existing reading did not remove its trailing stand-ins")
+			want := json.RawMessage(test.tree)
+			if read, stripped := core.WithoutStandInDefinitions(pmdoc.DisplayJSONWithout(augmented, pmdoc.DisplayLatest, nil), len(source.Labels)); !stripped || !bytes.Equal(read, want) {
+				t.Fatalf("the existing reading without its trailing stand-ins = %s, removed %v; want %s", read, stripped, want)
 			}
 			if test.name == "written" && len(augmented) <= len(want) {
 				t.Fatalf("temporary source = %d bytes, final tree = %d; want source larger than final allowance", len(augmented), len(want))
@@ -133,9 +136,9 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		if _, stripped := core.WithoutStandInDefinitions(augmented, len(source.Labels)); stripped {
 			t.Fatal("the open fence unexpectedly exposed trailing synthetic definition nodes")
 		}
-		want := pmdoc.DisplayJSONWithout(piece, pmdoc.DisplayLatest, nil)
+		const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"An open fence keeps the synthetic definitions inside its code."}]},{"type":"code_block","attrs":{"language":null}}]}`
 		got, fits := core.BoundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want))
-		if !fits || !bytes.Equal(got, want) {
+		if !fits || string(got) != want {
 			t.Fatalf("fallback exact fit = %s, fits %v; want unchanged %s", got, fits, want)
 		}
 		if got, fits := core.BoundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want)-1); fits || got != nil {

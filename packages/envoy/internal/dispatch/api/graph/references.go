@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,6 +38,7 @@ import (
 )
 
 func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, referencesReadBound)
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -134,7 +136,7 @@ func (s *Server) readReferences(
 	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
 	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		safe, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return GraphReferencesRead{}, false
@@ -582,7 +584,11 @@ func (s *Server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
+		read := refs.Edges
+		if query.Within {
+			read = refs.EdgesWithin
+		}
+		if list.edges, err = read(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
 		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {

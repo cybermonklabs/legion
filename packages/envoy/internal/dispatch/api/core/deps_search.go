@@ -31,6 +31,7 @@ type SearchDeps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	SearchReranking   SearchReranking
 	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one: a search of the present ranks one
 	// keyword list over all kinds. Where it is false, the default, each kind has its own list.
 	SearchOneKeywordList bool

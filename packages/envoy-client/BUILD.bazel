@@ -757,6 +757,7 @@ filegroup(
         "src/dispatch-file-text.ts",
         "src/dispatch-login-command.ts",
         "src/dispatch-proxy-command.ts",
+        "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
         "src/shell-quote.ts",
@@ -766,7 +767,7 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support",
+    name = "test_sources",
     srcs = glob(
         [
             "src/native/**",
@@ -775,8 +776,16 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = [
+        ":test_sources",
+        "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
 )
