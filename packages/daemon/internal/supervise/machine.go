@@ -1057,16 +1057,18 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			return err
 		}
 	}
-	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
+	hello, _ := ev.(StreamHello)
+	if hello.AgentSecrets != nil && m.claim.Locator != nil {
+		// The daemon knows a request of the agent by this key, also where no broker takes the key.
+		m.pinHelloKey(m.claim.Locator.Incarnation, hello.AgentSecrets.Thumbprint)
+	}
+	if hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
 			identity.PodToken = ""
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.registers() {
-			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
-		}
 	}
 	dropped := m.dropWakeFor(ev)
 	if err := m.runParkedLaunchNow(ctx, ev); err != nil {

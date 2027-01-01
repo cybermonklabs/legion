@@ -87,7 +87,7 @@ func (m *Machine) pinHelloKey(incarnation, thumbprint string) {
 	case m.helloKey.incarnation != incarnation || m.helloKey.thumbprint == "":
 		m.helloKey = helloKey{incarnation: incarnation, thumbprint: thumbprint}
 	case thumbprint != m.helloKey.thumbprint:
-		m.log.Warn("supervise: agent-secrets: a later hello of the same process names another key; its session's registration keeps the key the first hello named",
+		m.log.Warn("supervise: agent-secrets: a later hello of the same process names another key; the one that the first hello named stays",
 			"incarnation", incarnation, "first", m.helloKey.thumbprint, "named", thumbprint)
 	}
 }
