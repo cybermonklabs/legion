@@ -180,33 +180,55 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		Rank              *delivery.MergeBotRankV2ForTest `json:"rank"`
 		HistoryIncomplete bool                            `json:"history_incomplete"`
 	}
-	const path = "/api/internal/merges?kind=first_readiness&repo=acme/widgets&numbers=7,8,9"
+	const (
+		readinessPath = "/api/internal/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9"
+		statePath     = "/api/internal/merge-bot/state?repo=acme/widgets&at="
+	)
 	expiredStart := url.QueryEscape(floor.PassAt.Format(time.RFC3339Nano))
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path+"&at="+expiredStart, nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, statePath+expiredStart, nil, "alice"),
 		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/state?repo=acme/widgets", nil, "alice"),
+		http.StatusBadRequest, "INVALID_QUERY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merge-bot/first-readiness?repo=acme/widgets", nil, "alice"),
+		http.StatusBadRequest, "INVALID_QUERY")
+	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merges?kind=first_readiness&repo=acme/widgets&numbers=7", nil, "alice"); old.Code != http.StatusNotFound {
+		t.Errorf("the old address /api/internal/merges = %d %s, want 404", old.Code, old.Body.String())
+	}
 	at := url.QueryEscape(now.Add(-60 * time.Hour).Format(time.RFC3339Nano))
 	for _, login := range []string{"alice", "bob"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"&at="+at, nil, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, statePath+at, nil, login)
 		if response.Code != http.StatusOK {
-			t.Fatalf("first readiness as %s = %d %s, want 200", login, response.Code, response.Body.String())
+			t.Fatalf("merge bot state as %s = %d %s, want 200", login, response.Code, response.Body.String())
 		}
-		var answer struct {
+		var state struct {
 			FirstGroupAt   time.Time                           `json:"first_group_at"`
-			FirstReadiness []readiness                         `json:"first_readiness"`
 			GroupAt        *delivery.MergeBotGroupV2ForTest    `json:"group_at"`
 			ActiveStagings []delivery.MergeBotStagingV2ForTest `json:"active_stagings"`
 		}
-		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
 			t.Fatal(err)
 		}
-		if len(answer.FirstReadiness) != 2 || !answer.FirstGroupAt.Equal(first) {
-			t.Fatalf("first readiness as %s = %+v, want two requested rows and first group at %s", login, answer, first)
+		if !state.FirstGroupAt.Equal(first) || state.GroupAt == nil || state.GroupAt.ID != floor.ID.String() ||
+			len(state.ActiveStagings) != 1 || state.ActiveStagings[0].ID != stagingID.String() {
+			t.Fatalf("merge bot state as %s = first group at %s, group %+v, stagings %+v, want %s, %s and %s",
+				login, state.FirstGroupAt, state.GroupAt, state.ActiveStagings, first, floor.ID, stagingID)
 		}
-		if answer.GroupAt == nil || answer.GroupAt.ID != floor.ID.String() || len(answer.ActiveStagings) != 1 ||
-			answer.ActiveStagings[0].ID != stagingID.String() {
-			t.Fatalf("boundary as %s = group %+v, stagings %+v, want %s and %s", login, answer.GroupAt, answer.ActiveStagings, floor.ID, stagingID)
+		response = apitest.DispatchRequest(t, handler, http.MethodGet, readinessPath, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("first readiness as %s = %d %s, want 200", login, response.Code, response.Body.String())
 		}
-		ok, expired := answer.FirstReadiness[0], answer.FirstReadiness[1]
+		var page struct {
+			Items []readiness     `json:"items"`
+			Total int             `json:"total"`
+			Next  json.RawMessage `json:"next"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 2 || page.Total != 2 || string(page.Next) != "null" {
+			t.Fatalf("first readiness as %s = %s, want the two requested rows with a record, total 2 and next null", login, response.Body.String())
+		}
+		ok, expired := page.Items[0], page.Items[1]
 		if ok.Number != 7 || ok.FirstReadyAt == nil || !ok.FirstReadyAt.Equal(first) || ok.FirstReadyGroup != g.ID.String() || ok.Rank == nil {
 			t.Fatalf("first readiness of #7 as %s = %+v", login, ok)
 		}

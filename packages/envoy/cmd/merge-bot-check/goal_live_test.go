@@ -267,16 +267,18 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					}
 				}
 				_ = json.NewEncoder(w).Encode(pulls)
-			case path == "/api/internal/merges" && r.URL.Query().Get("kind") == "first_readiness":
+			case path == "/api/internal/merge-bot/state":
 				query := r.URL.Query()
-				answer := map[string]any{"first_group_at": fixture.Groups[0].PassAt, "first_readiness": []any{}, "active_stagings": []any{}}
-				if query.Get("at") != "" {
-					if query.Get("at") != fixture.From.Format(time.RFC3339) {
-						t.Errorf("boundary query at = %q, want %s", query.Get("at"), fixture.From.Format(time.RFC3339))
-					}
-					answer["group_at"] = fixture.Groups[1]
+				if query.Get("repo") != "acme/widgets" || query.Get("at") != fixture.From.Format(time.RFC3339) {
+					t.Errorf("state query = %q, want repo acme/widgets and at %s", r.URL.RawQuery, fixture.From.Format(time.RFC3339))
 				}
-				var rows []map[string]any
+				_ = json.NewEncoder(w).Encode(map[string]any{"first_group_at": fixture.Groups[0].PassAt, "group_at": fixture.Groups[1], "active_stagings": []any{}})
+			case path == "/api/internal/merge-bot/first-readiness":
+				query := r.URL.Query()
+				if query.Get("repo") != "acme/widgets" || query.Get("numbers") == "" || query.Has("at") || query.Has("kind") {
+					t.Errorf("first readiness query = %q, want repo acme/widgets and numbers alone", r.URL.RawQuery)
+				}
+				rows := []map[string]any{}
 				for number := range strings.SplitSeq(query.Get("numbers"), ",") {
 					switch number {
 					case "1", "2", "3":
@@ -295,10 +297,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						rows = append(rows, row)
 					}
 				}
-				if len(rows) != 0 {
-					answer["first_readiness"] = rows
-				}
-				_ = json.NewEncoder(w).Encode(answer)
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": rows, "total": len(rows), "next": nil})
 			case path == "/api/v2/merge-bot/groups":
 				if r.URL.Query().Get("day") <= "2026-12-07" {
 					w.WriteHeader(http.StatusGone)
