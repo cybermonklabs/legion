@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -581,12 +582,8 @@ func (r *installationReads) awaitTurn(ctx context.Context, held func() error, gu
 			return errPastDeadline
 		}
 		if wait := time.Until(turn); wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
+			if err := clock.Real().Sleep(ctx, wait); err != nil {
+				return err
 			}
 		}
 		if r.turnTaken != nil {
@@ -825,11 +822,7 @@ func (s *RepairStep) readCountInTime(ctx context.Context, r *installationReads, 
 		if err == nil || endsThePass(err) || !again.Before(until) || r.countsKnown(id) {
 			return reading, err
 		}
-		timer := time.NewTimer(time.Until(again))
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
+		if clock.Real().Sleep(ctx, time.Until(again)) != nil {
 			return reading, err
 		}
 	}

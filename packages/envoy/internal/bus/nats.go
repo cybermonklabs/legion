@@ -514,7 +514,7 @@ type Client struct {
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
 	subjectGuard            JetStreamAPI
-	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
 	batchVersion            string
@@ -1504,7 +1504,6 @@ func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscr
 func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
-	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
 	subscription := c.slotLocked(transport, subject)
 	c.awaitBindLocked(subscription)

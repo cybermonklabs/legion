@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // shortBound is the bound a row that reads past it gives the proxy in place of
@@ -482,7 +483,7 @@ func heldBeforeGrantReads(t *testing.T) {
 	clk := clocktest.New(asked)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
 	askedAgain, releaseAnswer := make(chan struct{}), make(chan struct{})
-	gate := servedGate(t, clk, dispatch, conditionalRoundTrip(func(r *http.Request) (*http.Response, error) {
+	gate := servedGate(t, clk, dispatch, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if !clk.Now().Before(expires) {
 			close(askedAgain)
 			select {
@@ -649,7 +650,7 @@ func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
 	defer reply()
 	var asks atomic.Int32
 	st := storetest.Open(t)
-	gate := servedGate(t, clk, dispatch, conditionalRoundTrip(func(r *http.Request) (*http.Response, error) {
+	gate := servedGate(t, clk, dispatch, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if asks.Add(1) == 2 {
 			close(asked)
 			select {

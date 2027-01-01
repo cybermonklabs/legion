@@ -11,11 +11,7 @@ const DETAILS_CONTROL = `button[${DETAILS_ATTRIBUTE}]`;
 export const standingDetailsControl: FocusFallback = ({ lost }) =>
   lost.matches(DETAILS_CONTROL) ? document.querySelector<HTMLElement>(DETAILS_CONTROL) : null;
 
-export function DetailsControl({
-  variant,
-}: {
-  variant: "secondary" | "secondary-small";
-}): ReactNode {
+export function DetailsControl({ variant }: { variant: "quiet" | "secondary" }): ReactNode {
   const details = useMarginDrawer();
   if (details === undefined) return null;
   return (
@@ -32,7 +28,7 @@ export function DetailsControl({
           details.setOpen(opening, "reader");
         }}
         onMouseDown={(event) => event.preventDefault()}
-        variant={variant}
+        variant={variant === "quiet" ? "ghost" : "secondary"}
       >
         {CONTROL_LABELS.details}
       </Button>

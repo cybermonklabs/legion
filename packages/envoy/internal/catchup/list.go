@@ -34,7 +34,10 @@ type sessionCalls interface {
 	Mail(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	Receipt(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	Refuse(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
-	MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, error)
+	MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error)
+	FollowUp(ctx context.Context, conns stores.Conns, read *calls.Followed) error
+	NamesStand(ctx context.Context, store *stores.Store, session string) error
+	GoThrough(ctx context.Context, store *stores.Store, session string) error
 }
 
 type servedCall struct {
