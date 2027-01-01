@@ -297,7 +297,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				Check: "a-proof", State: "no", Reason: "fail", Version: 1}))
 			receipt := f.ReportFor(t, check, checkBinding, tester, report.Facts{Summary: "Return first implementation", FailedTasks: []string{"work"}, Body: "{}"})
 			f.RequireStoredDecision(t, receipt.ID, "fail")
-			returned := apitest.TaskSlotIn(t, f.Workflow(t), "work").Attempt
+			returned := rig.Take(t, "work", f.Team)
 			if got := apitest.TaskAttemptIn(t, f.Workflow(t), returned); got.Previous != first {
 				t.Fatalf("returned attempt %s follows %q, want %s", returned, got.Previous, first)
 			}

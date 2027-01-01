@@ -748,14 +748,12 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 	observePull(renamed, secondHead, observedAt.Add(time.Second))
 	// A pull update wakes check publication. Read the launch offer after that work
 	// changes readiness, as the daemon does on the resulting check-state event.
-	var returned dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "Dispatch to publish checks for the renamed pull", func() bool {
-		returned = read()
-		return slices.ContainsFunc(returned.Checks, func(check dispatch.WorkflowCheckSet) bool {
+		return slices.ContainsFunc(read().Checks, func(check dispatch.WorkflowCheckSet) bool {
 			return check.Repository == renamed && check.Head == secondHead && check.Current
 		})
 	})
-	offered := typedPlanSlot(t, returned, "work")
+	returned, offered := take("work")
 	next, found := taskAttemptOf(returned, offered.Attempt)
 	if !found || !offered.LaunchReady || !next.Current || next.ID == first.Run || next.Previous != first.Run ||
 		len(next.Launches) != 0 || attestationAttempt(t, returned, failed.Run).Decision != "fail" {
