@@ -27,10 +27,11 @@ const usage = `usage:
 
 var digestReference = regexp.MustCompile(`\A[^\s@]+@sha256:[0-9a-f]{64}\z`)
 
-// Run runs the command line args, start or remove, writes the start's answer to stdout and every
-// message to stderr, and returns the exit status: 0 on success, 2 for a refusal before any container
-// exists, 1 for a failure after one may. extra customizes the start's container request after the
-// harness's own options, so a test can start the container with a wrong limit.
+// Run runs the command line args, start or remove, on the Docker that DOCKER_HOST names, writes the
+// start's answer to stdout and every message to stderr, and returns the exit status: 0 on success, 2
+// for a refusal before it creates or removes a container, 1 for a failure after it may have. extra
+// customizes the start's container request after the harness's own options, so a test can start the
+// container with a wrong limit.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer, extra ...testcontainers.ContainerCustomizer) int {
 	out := &messages{to: stderr}
 	logger := stdlog.New(out, "skew-postgres: testcontainers: ", 0)

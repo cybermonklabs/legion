@@ -38,6 +38,9 @@ func TestTheHarnessStartsPostgresWithEveryLimitAndAWrongLimitLeavesNoContainer(t
 	testbridge.RequireReaperOff(t)
 	image := required(t, "SKEW_POSTGRES_IMAGE")
 	pin := required(t, "SKEW_POSTGRES_PIN")
+	if os.Getenv("DOCKER_HOST") == "" {
+		t.Fatal("DOCKER_HOST is empty: skew-postgres runs only on the Docker that DOCKER_HOST names; with-tools.sh sets it to CI's test Docker, and outside CI it names your Docker")
+	}
 
 	t.Run("a correct start passes every check and its removal leaves no container", func(t *testing.T) {
 		a := newArm(t, image, pin)

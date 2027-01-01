@@ -17,6 +17,9 @@ const (
 
 func (w world) remove(ctx context.Context, o removeOptions, out *messages) int {
 	ctx = context.WithoutCancel(ctx)
+	if !w.namedDocker(ctx, out) {
+		return 2
+	}
 	if verified(o.private, o.name) {
 		done := make(chan struct{})
 		go func() {

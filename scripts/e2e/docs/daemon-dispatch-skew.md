@@ -53,13 +53,14 @@ It passes `--evidence`, which is the arm's `SKEW_ARM_EVIDENCE` or else `postgres
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
-The script exports the endpoint it checked as `DOCKER_HOST`, so `skew-postgres` starts and removes the container on that Docker.
+The script exports the endpoint it checked as `DOCKER_HOST`, and `skew-postgres` starts and removes the container only on that Docker: it refuses before any create or removal when Testcontainers would use another ([`skew-postgres.md`](skew-postgres.md#command-line)).
 Once the server answers, the script prints `postgres <name> on <address>:5432, max_connections 1039`
 and `test DSN postgres://postgres@<address>:5432/postgres?sslmode=disable`, the URL it gives the tests without the password.
 Just before go test it prints `wal_lsn_before_go_test=<LSN>`, the server's `pg_current_wal_lsn()`.
 Just after go test it prints `wal_lsn_after_go_test=<LSN>` and `wal_bytes_during_go_test=<n>`, the bytes between the two readings from `pg_wal_lsn_diff`.
 The WAL position covers every database of the server, so it also counts the writes of a test database that the test dropped before it ended.
 A reading that fails, that is no LSN, or after go test that is not one LSN, one space and a whole number, is `UNKNOWN (<reason>)` on its line.
+A reading of the wrong form shows in its reason on one line, with the password replaced by `[redacted]` and then cut to 80 characters.
 The script does not judge these readings itself:
 the pass arm of the Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, the script passes the prefix as `--prefix`, and the default prefix is `daemon-dispatch-skew-<8 hexadecimal digits>`, new for each run, so two runs on one Docker do not see each other's container under their prefix.
@@ -87,13 +88,13 @@ set `TMPDIR` to a plain path.
 
 `--test-binary <file>` and `--prebuilt-envoy <directory>` go together, in a local run only; `--job` refuses them.
 `<file>` is the daemon's test binary, as `go test -c -race ./internal/daemon` builds it, and `<directory>` holds an executable `dispatch`, as the pinned `testbuild` package takes it from `LEGION_E2E_PREBUILT_ENVOY`.
-The script makes the same worktrees, the same Postgres and the same WAL readings as above, and compiles nothing.
-In the daemon worktree's `packages/daemon/internal/daemon`, with `LEGION_TEST_BUILD_BAZEL` unset, it runs `go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/daemon` in command mode over a `bash -c` wrapper that runs the binary with `-test.v=test2json -test.paniconexit0 -test.timeout=<60 × count>m -test.count=<count> -test.run <pattern>` and writes the binary's exact exit status to a file.
+The script makes the same worktrees, the same Postgres and the same WAL readings as above, and compiles no test: it builds only `skew-postgres`, and only when `SKEW_POSTGRES` is unset, which the Bazel target sets.
+In the daemon worktree's `packages/daemon/internal/daemon`, with `LEGION_TEST_BUILD_BAZEL` unset, it runs `go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/daemon` in command mode over a `bash -c` wrapper that runs the binary with `-test.v=test2json -test.paniconexit0 -test.timeout=<60 × count>m -test.count=<count> -test.run <pattern>` and writes the binary's exact exit status to `test-binary.exit` in the `--out` directory.
 The binary's environment is that of go test above, with `GOROOT/bin` first on `PATH`, `PWD` the package directory, `LEGION_E2E_PREBUILT_ENVOY=<directory>`, `GOPROXY=off`, `GOTOOLCHAIN=local` and `GOFLAGS=-mod=readonly`.
 In command mode the converter marks the package `fail` when the process fails, also after a framed `PASS`, as `go test -json` does.
-The script writes the wrapper's status to `test-binary.exit`, or `UNKNOWN` when the wrapper wrote none, and prints `test binary exited <status>; go tool test2json exited <n>`.
+The script reads the status back from that file, writes `UNKNOWN` there in its place when the wrapper wrote no whole number, and prints `test binary exited <status>; go tool test2json exited <n>`.
 The converter exits 1 for any failed child, so the script requires it to exit 0 exactly when the status is 0, and exits 3 otherwise.
-The verdict takes the status that the wrapper wrote, the value it writes to `test-binary.exit`, never the converter's.
+The verdict takes the status that the wrapper wrote to `test-binary.exit`, never the converter's.
 This is the test binary's result under test2json, not a go test verdict.
 
 ## A run in a build Job
@@ -196,7 +197,7 @@ It checks that with `CC` set to a copy of `bazel/tools/zig-cc.sh`, go test's `CC
 Through a copy of `sed`, `grep` and each other command that records its arguments, it checks that `sed` redacts with `-f` and `grep` scans with `-f`, and that no argument of any command holds the password.
 It checks that `bash -x` prints only the first two lines of the trace and no copy of the password.
 The stand-in `psql` answers the WAL queries.
-The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, and one that is not an LSN and a byte count.
+The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, one that is not an LSN and a byte count, and a reading before and one after go test that hold the password, which the lines show as `[redacted]`.
 A stand-in `timeout` records each deadline, so the test checks the bound of each `skew-postgres` and `psql` call and that every one of them runs under `timeout --foreground -k`.
 With each call made to hang in turn, `skew-postgres start`, `psql`, `docker context inspect` and `skew-postgres remove`, the stand-in shortens the bound to 1 s, and each hung call fails the run by name.
 A start that fails its checks and a start that prints no address fail the run by name, and the container is still removed;

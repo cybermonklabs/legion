@@ -42,7 +42,7 @@ It packs the commit with [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispa
 
 - that module-proxy.sh, with a `go` that reads the stand-in proxy, makes a tree with `v1.2.0` and without `v1.1.0`;
 
-- that the imported commit builds with `GOPROXY` set to the main-like tree and then the pack's tree, two trees as the launcher sets them, and `GOFLAGS=-mod=readonly`;
+- that the imported commit builds with `GOPROXY` set to the main-like tree and then the pack's tree, two proxies of the fixture alone, and `GOFLAGS=-mod=readonly`;
 
 - that the same build fails with the main-like tree alone, with `example.com/skewdep/@v/v1.2.0.mod: no such file or directory`, the form of the pass arm's failure when main's tree lacked a version that a pack pins;
 

@@ -21,6 +21,10 @@ skew-postgres remove --name <name> --evidence <dir> --private <dir>
 `--evidence` is the arm's evidence directory and `--private` the arm's private directory.
 A command line that is not one of these two forms exits 2 with the usage, before any Docker call.
 
+Both commands work on the Docker that `DOCKER_HOST` names.
+Before either one creates or removes a container, it asks Testcontainers which Docker it would use, within 10 s, and exits 2 with the reason when `DOCKER_HOST` is empty, when the answer is another Docker, or when no answer comes.
+Testcontainers takes the `tc.host` of `~/.testcontainers.properties` before `DOCKER_HOST`, and moves on to another Docker when one does not answer, so without the check it could start or remove the container on a Docker that the caller did not check.
+
 ## Start
 
 Before any Docker call, `start` exits 2 with the reason when:
@@ -40,6 +44,7 @@ Before any Docker call, `start` exits 2 with the reason when:
 It records the env file's mode and form in `env-file.txt` as `env_file_mode=600` and `env_file_form=one line POSTGRES_PASSWORD=<32 hexadecimal digits>`, or `env_file_form=UNKNOWN (not one line POSTGRES_PASSWORD=<32 hexadecimal digits>)`.
 It writes, each with mode 0600, the password to `password`, the env file's path to `env-file`, and then the container's name to `intended-container` in the private directory, all before Docker creates the container.
 
+Next it checks which Docker Testcontainers would use, as [Command line](#command-line) says.
 It then starts the container with `testcontainers.GenericContainer` within 120 s: the image `--image`, the name `--name`, the server arguments as its command, and the password as `POSTGRES_PASSWORD` in the create request's environment, never in an argument.
 The host configuration sets the network mode `bridge`, 2 CPUs (`NanoCPUs` 2000000000), 2 GiB of memory, a 1 GiB `/dev/shm`, one tmpfs mount at `/var/lib/postgresql` and a private cgroup namespace.
 `testbridge.NoPublish` wraps that host configuration, so Docker publishes no port of the container.
@@ -78,10 +83,13 @@ The evidence files of the start:
 
 On success, `start` writes the name to `container` in the private directory, prints `id=<64 hexadecimal digits>` and `address=<IP address>` on standard output, and exits 0.
 On a failure after Docker may have created the container, it removes the container by name with its anonymous volumes within 60 s, says on standard error whether a container of that name is left, and exits 1; it writes no `container` file.
+This removal and `remove` both act by name, since a start that dies while Docker creates the container leaves no ID to act on.
+So after a name conflict they would remove another container of that name; the random part of a name is 64 bits in a local run of `daemon-dispatch-skew.sh` with its default prefix, and more in the live test.
 
 ## Remove
 
-When `container` in the private directory names the container, `remove` first takes the final evidence within a budget of 4.5 s:
+`remove` first checks which Docker Testcontainers would use, as [Command line](#command-line) says.
+Then, when `container` in the private directory names the container, it takes the final evidence within a budget of 4.5 s:
 
 - the bridge address, at most 1.5 s;
 
@@ -136,11 +144,14 @@ It checks:
 
 - a start that cannot write `postgres-limits.txt`, `cleanup-control.txt` or the private `container` file, and a failed start whose removal fails;
 
+- the Docker check, for the start and for the removal: an empty `DOCKER_HOST`, Testcontainers on another Docker, and a lookup that fails or hangs, each refused with exit 2 before a container is created or removed;
+
 - removals: after a final read that fails, within 6 s when every final read hangs or the bridge address lookup hangs, with no time left of the budget, after a lost or malformed private password, when the final evidence cannot be written (directories in the way, no evidence directory, or a pipe that nobody reads), of a container the start did not verify, of a missing container, and removals that fail, hang, leave the container listed or cannot list it.
 
 After every case it checks that no password is on standard output, on standard error, in any evidence file, in any query or in any Docker argument.
 
 `//packages/envoy/internal/skewpostgres/skewpostgresdocker:skewpostgresdocker_test` runs the real start and removal against the test Docker, with the image `//bazel/images:ci_pgvector_textsearch` loaded by its target.
+It fails by name when `DOCKER_HOST` is empty; `with-tools.sh` sets it to CI's test Docker.
 It is a small test with a deadline of 60 s, tagged `exclusive` and `requires-docker`, and its two cases run one after the other:
 
 - a correct start passes every check, the real query returns a count, the session list is exactly that container, Docker lists the container, and the removal records the final evidence and leaves no container of that name;

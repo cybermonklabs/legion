@@ -28,6 +28,7 @@ type request struct {
 }
 
 type docker interface {
+	daemon(ctx context.Context) (string, error)
 	start(ctx context.Context, r request) (started, error)
 	inspect(ctx context.Context, id string) (container.InspectResponse, error)
 	imageID(ctx context.Context, image string) (string, error)
@@ -92,6 +93,9 @@ func (w world) start(ctx context.Context, o startOptions, stdout io.Writer, out 
 			out.say("could not write %s in the private directory: %v", file.name, err)
 			return 2
 		}
+	}
+	if !w.namedDocker(ctx, out) {
+		return 2
 	}
 	rec := newRecord(o)
 	id, address, failure := w.verify(ctx, o, password, rec, out)
@@ -296,6 +300,24 @@ func (w world) gone(ctx context.Context, name, password string) (bool, string) {
 		return true, name + " is gone"
 	}
 	return false, name + " is still there: docker ps -a lists " + listed(names)
+}
+
+func (w world) namedDocker(ctx context.Context, out *messages) bool {
+	want := w.getenv("DOCKER_HOST")
+	if want == "" {
+		out.say("DOCKER_HOST is empty: skew-postgres starts and removes its container only on the Docker that DOCKER_HOST names")
+		return false
+	}
+	got, err := call(ctx, w.limits.inspect, w.docker.daemon)
+	switch {
+	case err != nil:
+		out.say("cannot tell which Docker Testcontainers would use: %s", dockerReason(err, out.password()))
+		return false
+	case got != want:
+		out.say("Testcontainers would use the Docker at %s, not %s, which DOCKER_HOST names: the tc.host of ~/.testcontainers.properties comes before DOCKER_HOST, and Testcontainers moves on to another Docker when one does not answer", got, want)
+		return false
+	}
+	return true
 }
 
 func listed(names []string) string {

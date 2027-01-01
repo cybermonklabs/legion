@@ -187,7 +187,7 @@ func TestAValidStartPassesEveryCheckAndTheRemovalTakesTheFinalEvidence(t *testin
 	if !reflect.DeepEqual(host, want) {
 		t.Errorf("the request's host configuration is %+v, want %+v", host, want)
 	}
-	if got, want := f.docker.called(), []string{"start", "inspect", "image", "address", "session", "prefix"}; !slices.Equal(got, want) {
+	if got, want := f.docker.called(), []string{"daemon", "start", "inspect", "image", "address", "session", "prefix"}; !slices.Equal(got, want) {
 		t.Errorf("asked Docker %v, want %v", got, want)
 	}
 	if got, want := statements["cgroup"], "select coalesce(pg_read_file('/proc/self/cgroup', true), 'UNKNOWN (no such file in the container)')"; got != want {
@@ -968,8 +968,8 @@ func TestNoTimeLeftOfTheBudgetReadsNothing(t *testing.T) {
 	f.final("memory.peak", reason)
 	f.final("memory.events", reason)
 	f.final("pg_stat_database", reason)
-	if got := f.docker.called()[calls:]; !slices.Equal(got, []string{"remove", "gone"}) {
-		t.Errorf("asked Docker %v at the removal, want [remove gone]", got)
+	if got := f.docker.called()[calls:]; !slices.Equal(got, []string{"daemon", "remove", "gone"}) {
+		t.Errorf("asked Docker %v at the removal, want [daemon remove gone]", got)
 	}
 	if got := f.db.asked()[asked:]; len(got) != 0 {
 		t.Errorf("asked Postgres %q with no time left", got)
@@ -998,8 +998,8 @@ func TestALostPrivatePasswordReadsNothingAndStillRemoves(t *testing.T) {
 			f.final("memory.peak", reason)
 			f.final("memory.events", reason)
 			f.final("pg_stat_database", reason)
-			if got := f.docker.called()[calls:]; !slices.Equal(got, []string{"remove", "gone"}) {
-				t.Errorf("asked Docker %v at the removal, want [remove gone]", got)
+			if got := f.docker.called()[calls:]; !slices.Equal(got, []string{"daemon", "remove", "gone"}) {
+				t.Errorf("asked Docker %v at the removal, want [daemon remove gone]", got)
 			}
 			if got := f.db.asked()[asked:]; len(got) != 0 {
 				t.Errorf("asked Postgres %q without a password", got)
@@ -1119,5 +1119,57 @@ func TestARemovalThatFailsExitsOne(t *testing.T) {
 			f.said(c.said)
 			f.final("memory.peak", "107757568")
 		})
+	}
+}
+
+func TestTheStartAndTheRemovalRefuseADockerOtherThanTheOneDockerHostNames(t *testing.T) {
+	t.Parallel()
+	const other = "unix:///run/user/1000/docker.sock"
+	for _, c := range []struct {
+		name  string
+		setup func(f *fixture)
+		want  string
+	}{
+		{"an empty DOCKER_HOST", func(f *fixture) { f.env["DOCKER_HOST"] = "" },
+			"DOCKER_HOST is empty: skew-postgres starts and removes its container only on the Docker that DOCKER_HOST names"},
+		{"Testcontainers on another Docker", func(f *fixture) { f.change(func(d *fakeDocker) { d.daemonAt = other }) },
+			"Testcontainers would use the Docker at " + other + ", not " + fixtureDocker + ", which DOCKER_HOST names: the tc.host of ~/.testcontainers.properties comes before DOCKER_HOST, and Testcontainers moves on to another Docker when one does not answer"},
+		{"a Docker client that fails", func(f *fixture) { f.change(func(d *fakeDocker) { d.fail["daemon"] = errors.New("no Docker answered") }) },
+			"cannot tell which Docker Testcontainers would use: no Docker answered"},
+		{"a Docker client that hangs", func(f *fixture) { f.change(func(d *fakeDocker) { d.hang["daemon"] = true }) },
+			"cannot tell which Docker Testcontainers would use: timed out after 0.3 s"},
+	} {
+		for _, command := range []string{"start", "remove"} {
+			t.Run(c.name+" refuses the "+command, func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				f.quick()
+				f.change(func(d *fakeDocker) { d.existing[f.name] = true })
+				c.setup(f)
+				run, left := f.start, []string{f.name}
+				if command == "remove" {
+					run = f.remove
+				}
+				if code := run(); code != 2 {
+					t.Errorf("the %s exited %d, want 2:\n%s", command, code, f.stderr)
+				}
+				f.said(c.want)
+				for _, call := range f.docker.called() {
+					if call != "daemon" {
+						t.Errorf("asked Docker %v, want nothing but which Docker it would use", f.docker.called())
+						break
+					}
+				}
+				if got := f.docker.left(); !slices.Equal(got, left) {
+					t.Errorf("left the containers %v, want %v", got, left)
+				}
+				if f.stdout.String() != "" {
+					t.Errorf("printed %q on standard output, want nothing", f.stdout)
+				}
+				if f.exists(f.evidence, "postgres-limits.txt") || f.exists(f.evidence, "postgres-final.txt") {
+					t.Errorf("wrote evidence of a container on a Docker it refused")
+				}
+			})
+		}
 	}
 }

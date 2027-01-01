@@ -448,7 +448,7 @@ check_database() {
     return 1
   fi
   printf '%s\n' "$bytes" >"$SKEW_ARM_PRIVATE/wal-bytes" || { echo 'database evidence: UNKNOWN (cannot keep the WAL count)'; return 1; }
-  echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during go test, from $before to $after"
+  echo "database evidence: the test DSN points at $container on $bridge:5432; the cluster wrote $bytes bytes of WAL during the test binary run, from $before to $after"
 }
 
 record_samples() {

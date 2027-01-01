@@ -285,6 +285,12 @@ psql_reason() {
   reason=${reason//$'\n'/ }
   printf 'UNKNOWN (psql exited %s%s)' "$1" "${reason:+: ${reason:0:200}}"
 }
+psql_value() {
+  local value
+  value=$(printf '%s\n' "$1" | redact) || value=''
+  value=${value//$'\n'/ }
+  printf '%s' "${value:0:80}"
+}
 connections=$(pg_query 'show max_connections') || {
   redact <"$work/psql.stderr" >&2 || true
   die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
@@ -296,7 +302,7 @@ shown_dsn=${dsn/":$password@"/"@"}
 echo "test DSN $shown_dsn"
 lsn='^[0-9A-F]+/[0-9A-F]+$'
 wal_before=$(pg_query 'select pg_current_wal_lsn()') || wal_before=$(psql_reason $?)
-[[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: ${wal_before:0:80})"
+[[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: $(psql_value "$wal_before"))"
 echo "wal_lsn_before_go_test=$wal_before"
 
 report_py=$(cat <<'PY'
@@ -371,7 +377,7 @@ run_tests() {
     unset LEGION_TEST_BUILD_BAZEL
     PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
       LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn \
-      LEGION_TEST_OMP=$omp GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly SKEW_STATUS_FILE=$work/binary.exit \
+      LEGION_TEST_OMP=$omp GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly SKEW_STATUS_FILE=$log_dir/test-binary.exit \
       go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/daemon \
       bash -c '"$@"; status=$?; echo "$status" >"$SKEW_STATUS_FILE"; exit "$status"' skew-test \
       "$test_binary" -test.v=test2json -test.paniconexit0 -test.timeout="$((60 * count))m" -test.count="$count" -test.run "$pattern"
@@ -392,7 +398,7 @@ set -e
 status=${statuses[0]}
 if [ "$form" = test-binary ]; then
   status=UNKNOWN
-  ! read -r value 2>/dev/null <"$work/binary.exit" || [[ ! $value =~ ^[0-9]+$ ]] || status=$value
+  ! read -r value 2>/dev/null <"$log_dir/test-binary.exit" || [[ ! $value =~ ^[0-9]+$ ]] || status=$value
 fi
 printf '%s\n' "$status" >"$log_dir/$form.exit" || die "could not write $log_dir/$form.exit"
 wal_after='UNKNOWN (no reading before go test)' wal_bytes='UNKNOWN (no reading before go test)'
@@ -401,7 +407,7 @@ if [[ $wal_before =~ $lsn ]]; then
     if [[ $reading =~ ^[0-9A-F]+/[0-9A-F]+\ -?[0-9]+$ ]]; then
       wal_after=${reading%% *} wal_bytes=${reading#* }
     else
-      wal_after="UNKNOWN (not an LSN and a byte count: ${reading:0:80})" wal_bytes=$wal_after
+      wal_after="UNKNOWN (not an LSN and a byte count: $(psql_value "$reading"))" wal_bytes=$wal_after
     fi
   else
     wal_after=$(psql_reason $?) wal_bytes=$wal_after

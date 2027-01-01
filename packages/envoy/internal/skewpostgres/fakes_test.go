@@ -27,6 +27,7 @@ const (
 	fixtureImage   = "fixture/postgres:pinned"
 	fixtureAddress = "192.0.2.7"
 	fixtureSession = "fixture-session"
+	fixtureDocker  = "unix:///fixture/docker.sock"
 	fixturePrefix  = "skew-fixture-pass"
 	fixtureName    = "skew-fixture-pass-0a1b2c3d"
 	goodEvents     = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n"
@@ -60,6 +61,7 @@ type fakeDocker struct {
 	existing map[string]bool
 	removed  []string
 	host     container.HostConfig
+	daemonAt string
 	id       string
 	image    string
 	localID  string
@@ -78,6 +80,7 @@ func newFakeDocker() *fakeDocker {
 		release:  make(chan struct{}),
 		existing: map[string]bool{},
 		id:       fixtureID,
+		daemonAt: fixtureDocker,
 		image:    fixtureImageID,
 		localID:  fixtureImageID,
 		address:  fixtureAddress,
@@ -102,6 +105,15 @@ func (d *fakeDocker) called() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.calls)
+}
+
+func (d *fakeDocker) daemon(context.Context) (string, error) {
+	if err := d.enter("daemon"); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.daemonAt, nil
 }
 
 func (d *fakeDocker) start(_ context.Context, r request) (started, error) {
@@ -377,7 +389,7 @@ func newFixture(t *testing.T) *fixture {
 		name:     fixtureName,
 		prefix:   fixturePrefix,
 		server:   []string{"postgres", "-c", "fsync=off", "-c", "max_connections=1039"},
-		env:      map[string]string{reaperOff: "true"},
+		env:      map[string]string{reaperOff: "true", "DOCKER_HOST": fixtureDocker},
 		docker:   newFakeDocker(),
 		db:       newFakeDatabase(),
 		limits:   defaultLimits,

@@ -55,6 +55,15 @@ func (d *realDocker) withClient(ctx context.Context, do func(*testcontainers.Doc
 	return do(cli)
 }
 
+func (d *realDocker) daemon(ctx context.Context) (string, error) {
+	var host string
+	err := d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
+		host = cli.DaemonHost()
+		return nil
+	})
+	return host, err
+}
+
 func (d *realDocker) inspect(ctx context.Context, id string) (container.InspectResponse, error) {
 	var info container.InspectResponse
 	err := d.withClient(ctx, func(cli *testcontainers.DockerClient) error {
