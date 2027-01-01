@@ -52,7 +52,7 @@ export function openSessionMail({ start, ...options }: SessionMailOpening): Sess
     change: (changes) => mail.change(changes),
     status: () => mail.status(),
     close: (withinMs) => mail.close(withinMs),
-    end: (withinMs) => mail.end(withinMs),
+    end: (withinMs, why) => mail.end(withinMs, why),
     sendFrame: links.sendFrame,
     onOrder: links.onOrder,
     ...rolesOf(mail),
