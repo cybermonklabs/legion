@@ -7,49 +7,31 @@ import { movesTheReader, thePageMovedIt } from "../doc/readers-scroll";
 import type { ConversationNode } from "./conversation-wire";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";
 
-export const FIRST_PAINT_WAIT_MS = 1_000;
+export const ASKS_WAIT_MS = 1_000;
 
 const NO_NODES: readonly ConversationNode[] = [];
-
-type Drawn = "not yet" | "with In short" | "without In short";
-
-export interface TreeFirstPaint {
-  readonly inShort: boolean;
-  readonly read: ConversationTreeRead;
-}
 
 function drawsFromAsks(node: ConversationNode): boolean {
   return node.kind === "ask" && (node.answer !== undefined || node.resolution === undefined);
 }
 
-export function useTreeFirstPaint(
-  issueKey: string,
-  visible: boolean,
-  inShortSettled: boolean
-): TreeFirstPaint {
+export function useTreeAfterAsks(issueKey: string, visible: boolean): ConversationTreeRead {
   const read = useConversationTree(issueKey, visible);
   const asks = useQuery(issueAsksQuery(issueKey));
-  const [drawn, setDrawn] = useState<Drawn>("not yet");
+  const [drawn, setDrawn] = useState(false);
   const [late, setLate] = useState(false);
-  const asksIn = asks.data !== undefined || asks.failureCount > 0 || asks.isError || asks.isPaused;
-  const waitsForAsks = !asksIn && read.nodes.some(drawsFromAsks);
+  const answered =
+    asks.data !== undefined || asks.failureCount > 0 || asks.isError || asks.isPaused;
   const held =
-    drawn === "not yet" && !late && read.first !== undefined && (waitsForAsks || !inShortSettled);
-  if (drawn === "not yet" && !held && read.first !== undefined) {
-    setDrawn(inShortSettled ? "with In short" : "without In short");
-  }
-  if (drawn === "without In short" && !visible && inShortSettled) setDrawn("with In short");
+    !drawn && !answered && !late && read.first !== undefined && read.nodes.some(drawsFromAsks);
+  if (!drawn && !held && read.first !== undefined) setDrawn(true);
   useEffect(() => {
     if (!held) return;
-    const wait = window.setTimeout(() => setLate(true), FIRST_PAINT_WAIT_MS);
+    const wait = window.setTimeout(() => setLate(true), ASKS_WAIT_MS);
     return () => window.clearTimeout(wait);
   }, [held]);
-  const inShort = drawn === "with In short";
-  if (!held) return { inShort, read };
-  return {
-    inShort,
-    read: { ...read, error: null, first: undefined, loading: true, nodes: NO_NODES, readAt: 0 },
-  };
+  if (!held) return read;
+  return { ...read, error: null, first: undefined, loading: true, nodes: NO_NODES, readAt: 0 };
 }
 
 const READERS_CONTROL =
