@@ -201,6 +201,17 @@ const (
 
 var ServerSearchKeywordListsForTest = (*Server).searchKeywordLists
 
+var KeywordListArgumentsForTest = keywordListArguments
+
+const SearchConditionMetShareForTest = searchConditionMetShare
+
+func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
+	return searchConditionScan, statement, arguments
+}
+
+func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
+
 type SearchKeywordListDepthsForTest struct {
 	Rows, Scan, KindRows, KindScan int
 	Again                          bool
@@ -208,8 +219,8 @@ type SearchKeywordListDepthsForTest struct {
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
 	read := depths.depths()
-	read.looked = searchBM25ConditionCandidateLimit
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, read, searchQueryParts{words: true, conditions: true}, true)
+	read.looked = searchConditionListed
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, read, searchQueryParts{words: true})
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
