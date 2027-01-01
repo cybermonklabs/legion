@@ -34,7 +34,7 @@ import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { NavCount } from "./NavCount";
 import { NavRow, NavSurface } from "./NavRow";
 import { NavSection } from "./NavSection";
-import { NAV_ROWS } from "./nav-look";
+import { NAV_CORNER, NAV_ROWS } from "./nav-look";
 
 const PEEK =
   "absolute inset-y-0 right-0 flex items-center opacity-0 group-focus-within/peek:opacity-100 group-hover/peek:opacity-100 any-pointer-coarse:static any-pointer-coarse:opacity-100";
@@ -90,7 +90,6 @@ function PinnedAgentRow({
         <IconButton
           aria-pressed
           icon="pin"
-          iconFilled
           label={`Unpin ${name} from the sidebar`}
           {...heldPress(false, onUnpin)}
         />
@@ -143,19 +142,18 @@ export function Sidebar({
   return (
     <NavSurface>
       {onHide ? (
-        <div className="absolute top-2 right-2">
+        <div className={`absolute ${NAV_CORNER}`}>
           <Tooltip label="Hide sidebar" shortcut="Shift+S">
             <IconButton icon="chevron-left" label="Hide sidebar" onClick={onHide} />
           </Tooltip>
         </div>
       ) : null}
       <div className={NAV_ROWS}>
-        <div className={`${CONTROL_ROW} group/peek relative min-w-0`}>
+        <div className={`${CONTROL_ROW} ${peek ? "group/peek" : ""} relative min-w-0`}>
           <NavRow
             active={routeIsInbox(pathname)}
             attention
             count={count || undefined}
-            givesWayToPeek={peek !== undefined}
             icon="inbox"
             label="Inbox"
             onNavigate={onNavigate}

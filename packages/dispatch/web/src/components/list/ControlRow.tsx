@@ -73,11 +73,11 @@ interface LineLayout {
   readonly byReader: boolean;
   readonly room: number;
   readonly gap: number;
-  readonly more: ReadonlyMap<number, number>;
+  readonly more: number;
   readonly widths: ReadonlyMap<string, number>;
 }
 
-type LineReading = Omit<LineLayout, "byReader">;
+type LineReading = Omit<LineLayout, "byReader" | "more"> & { readonly more: number | undefined };
 
 function chipRoom(box: HTMLElement, row: HTMLElement): number {
   const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
@@ -102,7 +102,6 @@ function readLine(
   box: HTMLElement,
   more: HTMLElement | null,
   drawn: readonly string[],
-  leftOut: number,
   searchGivesWay: boolean
 ): LineReading | null {
   const width = box.getBoundingClientRect().width;
@@ -112,8 +111,7 @@ function readLine(
   if (width === 0 && (row === null || row.getBoundingClientRect().width === 0)) return null;
   const room = searchGivesWay && row !== null ? chipRoom(box, row) : width;
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
-  const moreWidths = new Map<number, number>();
-  if (more !== null) moreWidths.set(leftOut, more.getBoundingClientRect().width);
+  const moreWidth = more?.getBoundingClientRect().width;
   strip.style.flex = "none";
   strip.style.width = "max-content";
   const widths = new Map<string, number>();
@@ -123,14 +121,7 @@ function readLine(
   }
   strip.style.flex = "";
   strip.style.width = "";
-  return { gap, more: moreWidths, room, widths };
-}
-
-function sameWidths<TKey>(
-  one: ReadonlyMap<TKey, number>,
-  other: ReadonlyMap<TKey, number>
-): boolean {
-  return one.size === other.size && [...one].every(([key, width]) => other.get(key) === width);
+  return { gap, more: moreWidth, room, widths };
 }
 
 function merged(
@@ -145,13 +136,14 @@ function merged(
     const width = reading.widths.get(key) ?? before?.widths.get(key);
     if (width !== undefined) widths.set(key, width);
   }
-  const more = new Map([...(before?.more ?? []), ...reading.more]);
+  const more = reading.more ?? before?.more ?? 0;
   const same =
     before !== null &&
     before.room === reading.room &&
     before.gap === reading.gap &&
-    sameWidths(before.more, more) &&
-    sameWidths(before.widths, widths);
+    before.more === more &&
+    before.widths.size === widths.size &&
+    [...widths].every(([key, width]) => before.widths.get(key) === width);
   return same ? before : { byReader, gap: reading.gap, more, room: reading.room, widths };
 }
 
@@ -160,15 +152,14 @@ function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean)
   let end = -gap;
   for (const key of keys) end += gap + (widths.get(key) ?? Number.POSITIVE_INFINITY);
   if (end <= room + SLACK_PX) return keys.length;
-  const undrawnMore = probe ? 0 : Math.max(0, ...more.values());
+  const limit = room - gap - more;
   let count = 0;
   end = -gap;
   for (const key of keys) {
     const width = widths.get(key);
     if (width === undefined) return probe ? count + 1 : count;
     end += gap + width;
-    const beside = more.get(keys.length - count - 1) ?? undrawnMore;
-    if (end > room - gap - beside + SLACK_PX) break;
+    if (end > limit + SLACK_PX) break;
     count += 1;
   }
   return count;
@@ -396,7 +387,7 @@ export function ControlRow<TData = unknown>({
     measure.current = (caused) => {
       const box = boxRef.current;
       if (box === null) return;
-      const reading = readLine(box, moreRef.current, drawn, inPanel.length, searchGivesWay);
+      const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
       setLayout((before) => merged(before, reading, keys, caused));
     };
     if (boxRef.current === null) {
@@ -503,7 +494,7 @@ export function ControlRow<TData = unknown>({
 
   const chipsBox = (
     <div
-      className={`flex flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 [&>button]:tabular-nums ${
         narrowBar && inPanel.length > 0
           ? "min-w-0 shrink-0"
           : searchGivesWay

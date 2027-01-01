@@ -1953,7 +1953,7 @@ test("the labels' count names every label the line does not draw whole after the
         await route.fallback();
       });
       const swapping = await held.newPage();
-      await swapping.setViewportSize(viewportAt(DESKTOP.width - 80));
+      await swapping.setViewportSize(DESKTOP);
       await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(swapping);
       await expect(labelsLeft(swapping)).toBeVisible();

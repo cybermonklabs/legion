@@ -137,7 +137,7 @@ import {
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
-import { NAV_GROUPS, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
+import { NAV_GROUPS, NAV_INSET, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
@@ -387,7 +387,7 @@ function ShellSkeleton(): ReactNode {
       </header>
       <aside
         // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-        className={`hidden p-2 xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
+        className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
       >
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <span className="text-lg font-semibold">Dispatch</span>
@@ -1055,7 +1055,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               aria-label="Navigation"
               aria-modal="true"
               // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-50 flex ${NAV_WIDTH} max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-2 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-50 flex ${NAV_WIDTH} max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b ${NAV_INSET} shadow-2xl ${railBorder} ${railBg} ${railText}`}
               onClick={(event) => {
                 if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
                 const link = event.target instanceof Element && event.target.closest("a[href]");
@@ -1111,7 +1111,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           >
             {}
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-2" tabIndex={-1}>
+            <div
+              className={`sticky top-0 flex h-dvh flex-col overflow-y-auto ${NAV_INSET}`}
+              tabIndex={-1}
+            >
               {navigation}
             </div>
           </aside>

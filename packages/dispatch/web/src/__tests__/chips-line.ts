@@ -40,7 +40,7 @@ export function layOutLine(
     const words = wordsOf(this);
     let width = widths[words] ?? 0;
     if (this.firstElementChild?.hasAttribute("data-chip-strip") === true) width = room.width;
-    else if (/^\+\d+ more$/.test(words)) width = widths[words] ?? MORE_WIDTH;
+    else if (/^\+\d+ more$/.test(words)) width = MORE_WIDTH;
     return new DOMRect(0, 0, width, 44);
   });
   const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");

@@ -42,7 +42,6 @@ interface NavRowProps {
   replace?: boolean;
   attention?: boolean;
   icon?: IconName;
-  givesWayToPeek?: boolean;
 }
 
 export function NavRow({
@@ -52,7 +51,6 @@ export function NavRow({
   count,
   description,
   detail,
-  givesWayToPeek = false,
   icon,
   label,
   onNavigate,
@@ -101,7 +99,7 @@ export function NavRow({
           <span className="min-w-0 wrap-anywhere text-text-muted">{projectKey}</span>
         ) : null}
         {count === undefined ? null : (
-          <span className={`ml-auto flex ${givesWayToPeek ? UNDER_PEEK : ""}`}>
+          <span className={`ml-auto flex ${UNDER_PEEK}`}>
             <NavCount attention={attention} value={count} />
           </span>
         )}
