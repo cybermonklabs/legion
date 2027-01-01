@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -142,9 +141,7 @@ func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue api
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
-	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
-	}, inserted)
+	apitest.WriteCraftedMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), inserted)
 	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	storeInOneUpdate(t, tour.Database, plan.ID)
 	tour.Set(t, sidebyside.State{Evicted: plan.ID})

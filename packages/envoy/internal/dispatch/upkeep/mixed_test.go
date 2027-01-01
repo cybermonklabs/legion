@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -276,13 +275,7 @@ func (f *fixture) insertedComment(t *testing.T, prefix string, issue model.Issue
 	ctx, ledger := f.documents.Join(t.Context(), tx)
 	defer ledger.Discard()
 	const markID = "inventory-insert"
-	_, err := f.documents.MarkQuote(ctx, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: markID,
-		Attrs: &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
-			ID: pmdoc.Some(markID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some("insert"),
-		}},
-	}, words, nil)
-	must(t, err)
+	must(t, f.documents.WriteBrowserMarkForTest(ctx, issue.PrimaryArtifactID, apitest.BrowserSuggestion(markID, "user:alice", "insert"), words))
 	must(t, ledger.Commit(t.Context()))
 	data := f.request(t, http.MethodPost, prefix+"/issues/"+issue.Key+"/comments", map[string]any{
 		"body":       "Propose the inserted words.",

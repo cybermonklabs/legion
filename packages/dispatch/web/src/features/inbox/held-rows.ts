@@ -1,7 +1,7 @@
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { issueFieldWrite } from "../issue/issue-field-writes";
+import { ofKind } from "../writes/write-kind";
 import { isLive, type Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
 import type { InboxGroup } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 

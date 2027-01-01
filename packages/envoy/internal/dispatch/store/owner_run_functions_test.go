@@ -31,6 +31,7 @@ var ownerRunFunctions = []string{
 	"check_states_owe_verification_approval",
 	"ci_check_map_heads_owe",
 	"comment_guard",
+	"comment_thread_follows_link",
 	"comments_fill",
 	"comments_guard",
 	"delivery_mirror_attribution",

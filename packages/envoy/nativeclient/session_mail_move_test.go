@@ -3,6 +3,7 @@ package nativeclient_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -242,25 +243,50 @@ func TestSessionMail_MV5_BackOnTheOldPathNothingMoreComesByThisOne(t *testing.T)
 func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the token names no path for ten minutes", func(t *testing.T, r *mailRig) {
-		from, tries := time.Now(), []time.Duration(nil)
+		var unknown error
+		var until time.Time
+		var tries []time.Time
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
-			if tries = append(tries, time.Since(from)); time.Since(from) < 10*time.Minute {
-				return nil, fmt.Errorf("the record of the session cannot be read: %w", nativeclient.ErrPathUnknown)
+			now := time.Now()
+			if tries = append(tries, now); now.Before(until) {
+				return nil, fmt.Errorf("the record of the session cannot be read: %w", unknown)
 			}
 			return r.svc.dial(ctx, rights, events)
 		}
-		r.hasList(topicOne)
-		r.svc.stores("one")
-		r.start()
-		after(11 * time.Minute)
-		r.host.got("one")
-		if told := r.host.hears(nativeclient.WordOldPath); len(told) != 0 {
-			t.Errorf("the host hears %+v, want no word on the old path", told)
-		}
-		for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
-			if d := tries[i+1] - tries[i]; d < pause || d > pause*5/4 {
-				t.Errorf("the host is asked for a connection after %s, want the pause %d to take %s and a quarter more at most", tries, i+1, pause)
+		hears := func(reasons ...string) {
+			t.Helper()
+			var want []nativeclient.Word
+			for _, reason := range reasons {
+				want = append(want, nativeclient.Word{Kind: nativeclient.WordPathUnknown, Reason: reason})
+			}
+			var got []nativeclient.Word
+			for _, w := range r.host.hears(nativeclient.WordPathUnknown, nativeclient.WordOldPath, nativeclient.WordSignInRefused) {
+				got = append(got, w.Word)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the host hears %+v of its path, want %+v", got, want)
 			}
 		}
+		r.hasList(topicOne)
+		r.svc.stores("one")
+		unknown, until = &nativeclient.PathUnknownError{Reason: "try_again"}, time.Now().Add(10*time.Minute)
+		r.start()
+		after(time.Second)
+		hears("try_again")
+		after(5 * time.Minute)
+		hears("try_again")
+		unknown = &nativeclient.PathUnknownError{Reason: "no_answer"}
+		after(6 * time.Minute)
+		r.host.got("one")
+		for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
+			if d := tries[i+1].Sub(tries[i]); d < pause || d > pause*5/4 {
+				t.Errorf("the host is asked for a connection at %s, want the pause %d to take %s and a quarter more at most", tries, i+1, pause)
+			}
+		}
+		hears("try_again", "no_answer")
+		unknown, until = nativeclient.ErrPathUnknown, time.Now().Add(time.Minute)
+		r.breaks()
+		after(2 * time.Minute)
+		hears("try_again", "no_answer", "")
 	})
 }
