@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,9 +33,9 @@ func NewPremortemRig(t *testing.T) PremortemRig {
 
 func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	t.Helper()
-	rig := PremortemRig{ReasoningRig: newReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
+	rig := PremortemRig{ReasoningRig: NewReasoningRigOn(t, options), Capture: apitest.ReadPremortemCapture(t)}
 	project := strings.Split(rig.Issue, "-")[0]
-	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	other := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": "The issue whose check a risk names",
 		"spec": ":::requirement{#r9}\nEvery node kind has a predicate.\n:::\n",
 	}, "alice")
@@ -44,8 +45,8 @@ func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	rig.OtherIssue = apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, other).Key
-	_, rig.CheckNode, _ = core.DecodeNodeAddressForTest(rig.Check)
-	_, rig.SecondCheckNode, _ = core.DecodeNodeAddressForTest(rig.SecondCheck)
+	_, rig.CheckNode, _ = graphkit.DecodeNodeAddressForTest(rig.Check)
+	_, rig.SecondCheckNode, _ = graphkit.DecodeNodeAddressForTest(rig.SecondCheck)
 	otherVerification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, "verification.md",
 		apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
 	rig.OtherIssueCheck = refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+otherVerification.Artifact.Slug, "k9")

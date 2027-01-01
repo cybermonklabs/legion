@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -174,6 +176,7 @@ func r3Queries() []string {
 type r3World struct {
 	searchAtCutWorld
 	deps                          core.Deps
+	stop                          func()
 	keys, specs                   []string
 	firstComments, messages, asks []string
 }
@@ -182,11 +185,47 @@ func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	handler, _, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
 	count := len(r3Issues)
-	return &r3World{searchAtCutWorld: searchAtCutWorld{handler: handler, database: database, served: served}, deps: deps,
-		keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
+	w := &r3World{keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
 		messages: make([]string, count), asks: make([]string, count)}
+	w.serve(t, database)
+	return w
+}
+
+func (w *r3World) serve(t *testing.T, database *store.Store) {
+	t.Helper()
+	handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
+	testcleanup.Add(t, stop)
+	w.searchAtCutWorld = searchAtCutWorld{handler: handler, database: database, served: served}
+	w.deps, w.stop = deps, stop
+}
+
+func (w *r3World) release(t *testing.T) string {
+	t.Helper()
+	databaseURL := w.database.Pool.Config().ConnString()
+	w.stop()
+	testwait.Returns(t, "every connection of W's pool to come back, so the pool closes", w.database.Pool.Close)
+	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
+		t.Fatalf("W holds a session after its server stopped and its pool closed, so it cannot be copied: %v", err)
+	}
+	return databaseURL
+}
+
+func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut) {
+	t.Helper()
+	database := r3Open(t, databaseURL, "A")
+	tables := make([]string, len(r3KeywordTables))
+	for index, table := range r3KeywordTables {
+		tables[index] = "public." + table
+	}
+	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
+		t.Fatalf("empty A's keyword table, its cursor and its marks: %v", err)
+	}
+	apitest.FillTextVersionsPast(t, database, cut)
+	testwait.Returns(t, "every connection of A's pool to come back, so the pool closes", database.Pool.Close)
+	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
+		t.Fatalf("A holds a session after its pool closed, so it cannot be copied: %v", err)
+	}
 }
 
 const (
@@ -322,12 +361,14 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 // versions (r3Issues), each with two comments, one of them edited, a message, edited, and an ask,
 // edited. Four databases hold it:
 //
-//   - A, filled with no sweep: every row whole, as the table is today. It is restored from a dump
-//     of W that holds no row of the keyword table, its cursor or its marks (r3KeywordTables), B is
-//     a file copy of it made before either is filled, and each is filled from no row.
-//   - B, filled and then swept to its end (textversions.SweepToEnd).
+//   - A, filled with no sweep: every row whole, as the table is today. It is a file copy of W,
+//     made once W's server stopped and its pool closed (r3World.release), whose keyword table,
+//     cursor and marks (r3KeywordTables) are emptied before the table is filled from no row
+//     (r3FillFromNoRow).
+//   - B, a file copy of A made once A is filled, then swept to its end (textversions.SweepToEnd).
 //   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
-//     again, so a version the second half replaced is narrowed by the second sweep.
+//     again, so a version the second half replaced is narrowed by the second sweep. Once W is
+//     copied to make A, C is served again, on a new pool (storetest.SecondProcess) and a new server.
 //   - D, B dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
 //     database, artifact_versions with it, since a narrowed row gives its whole vector back only
 //     from the artifact_versions.search it names, which a restore must bring with it.
@@ -386,11 +427,14 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	keywordless := clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...))
-	copied := storetest.CopyOf(t, keywordless)
-	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
-	apitest.FillTextVersionsPast(t, a, last.cut)
-	apitest.FillTextVersionsPast(t, b, last.cut)
+	wURL := w.release(t)
+	aURL := storetest.CopyOf(t, wURL)
+	c := storetest.SecondProcess(t, w.database)
+	c.TextVersionsReachMargin = apitest.AsOfReachMargin
+	w.serve(t, c)
+	r3FillFromNoRow(t, aURL, last.cut)
+	bURL := storetest.CopyOf(t, aURL)
+	a, b := r3Open(t, aURL, "A"), r3Open(t, bURL, "B")
 	swept, err := textversions.SweepToEnd(ctx, b)
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
@@ -517,7 +561,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
-	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
+	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, copy, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
 		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
 		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
 		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
@@ -622,26 +666,26 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	ctx := t.Context()
 	var queries []r3Query
 	for _, text := range r3Queries() {
-		reading := core.ReadSearchQueryForTest(text)
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
-		keys, err := core.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, core.SearchParametersNumberScopeForTest(parameters), (*core.SearchParametersViewerForTest(&parameters)))
+		reading := searchkit.ReadSearchQueryForTest(text)
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
+		keys, err := searchkit.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, searchkit.SearchParametersNumberScopeForTest(parameters), (*searchkit.SearchParametersViewerForTest(&parameters)))
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
-		(*core.SearchParametersOwnKeysForTest(&parameters)) = keys
+		(*searchkit.SearchParametersOwnKeysForTest(&parameters)) = keys
 		query := r3Query{text: text, sent: true}
 		if len(keys) == 0 {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', "+core.SearchWebsearchTextForTest+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
-				text, core.SearchReadingWordsOfForTest(core.SearchParametersQueryReadingForTest(parameters))).Scan(&nodes, &lexemes); err != nil {
+				"select numnode(websearch_to_tsquery('english', "+searchkit.SearchWebsearchTextForTest+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				text, searchkit.SearchReadingWordsOfForTest(searchkit.SearchParametersQueryReadingForTest(parameters))).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}
-			(*core.SearchParametersStopWordsOnlyForTest(&parameters)) = !lexemes
+			(*searchkit.SearchParametersStopWordsOnlyForTest(&parameters)) = !lexemes
 			query.sent = nodes > 0
 		}
-		query.ranksFirst, query.arguments = core.SearchParametersRanksFirstAtACutForTest(parameters), core.SearchQueryArgumentsForTest(t.Context(), parameters)
+		query.ranksFirst, query.arguments = searchkit.SearchParametersRanksFirstAtACutForTest(parameters), searchkit.SearchQueryArgumentsForTest(t.Context(), parameters)
 		queries = append(queries, query)
 	}
 	return queries
@@ -657,7 +701,7 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 		}
 		bound := map[bool]string{}
 		for _, ranksFirst := range []bool{true, false} {
-			statement := core.SearchAsOfQueryForTest(versions, ranksFirst, 0)
+			statement := searchkit.SearchAsOfQueryForTest(versions, ranksFirst, 0)
 			if storedRank {
 				if statement, err = r3RankOnStored(statement); err != nil {
 					return nil, err
@@ -684,16 +728,17 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(core.SearchScanSettingsForTest((*core.SearchKeywordScanForTest), core.SearchStatementBoundForTest), searchGenericPlanSetting) {
+	for _, setting := range append(searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForTest), searchGenericPlanSetting) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
+	conn := store.ConnForTest(tx)
 	for ranksFirst, statement := range bound {
-		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
+		if _, err := conn.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
 			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
 		}
-		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
+		defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
 	var batch pgx.Batch
 	for _, query := range queries {
@@ -732,12 +777,12 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
 	const fromVersions = " as r\n    from (select "
-	ranked := core.SearchKeywordRankForTest("v.search") + fromVersions
+	ranked := searchkit.SearchKeywordRankForTest("v.search") + fromVersions
 	if strings.Count(statement, carried) != 2 || strings.Count(statement, ranked) != 2 {
 		return "", fmt.Errorf("the keyword statement does not hold %q twice and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
 	statement = strings.ReplaceAll(statement, carried, "v.search, v.match_search from text_versions v")
-	return strings.ReplaceAll(statement, ranked, core.SearchKeywordRankForTest("v.match_search")+fromVersions), nil
+	return strings.ReplaceAll(statement, ranked, searchkit.SearchKeywordRankForTest("v.match_search")+fromVersions), nil
 }
 
 func r3IssueVersionsNotIn(t *testing.T, database *store.Store, returned map[string]bool) []string {
@@ -801,7 +846,7 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	t.Helper()
 	database, err := store.Open(t.Context(), databaseURL, store.WithDecorator(asof.Decorate))
 	if err != nil {
-		t.Fatalf("open the restored database %s: %v", what, err)
+		t.Fatalf("open the database %s: %v", what, err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin

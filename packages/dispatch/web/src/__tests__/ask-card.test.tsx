@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
+import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./press-places";
+
+pressEachControlAtItsOwnPlace();
+
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -2344,6 +2348,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     ).not.toBeInTheDocument();
 
     await user.click(view.getByRole("radio", { name: "Hold" }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(submitted).toHaveLength(2));
     expect(submitted[1]).toMatchObject({

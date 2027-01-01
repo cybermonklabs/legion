@@ -240,6 +240,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.RoleHolders(ctx, tx, "LEGION-7")
 			return err
 		}),
+		recordOne("internal/record LiveTaskWorkers 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := LiveTaskWorkers(ctx, tx, []string{"LEGION-7"})
+			return err
+		}),
 		recordOne("internal/record agentNow 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := agentNow(ctx, tx, recordToken)
 			return err
@@ -638,6 +642,19 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			must(t, err)
 			if launches["LEGION-610"] != 4 || generation != 4 || served != 40 {
 				t.Errorf("ArchitectLaunches = %d and ArchitectServed = %d, %d; want the lower token's (beta) 4, 4, 40", launches["LEGION-610"], generation, served)
+			}
+		})
+	})
+	t.Run("the root's architect answers while its claim works a task of another role", func(t *testing.T) {
+		inTx(t, st, func(tx pgx.Tx) {
+			insert(tx, "legion-legion-legion-620-architect", "legion", "LEGION-620", "LEGION-620", "", "idle", 5, 0)
+			insert(tx, "legion-legion-legion-620-aimplementer", "legion", "LEGION-620", "LEGION-620", "", "idle", 8, 0)
+			_, err := tx.Exec(ctx, `update claims set role = 'implementer' where issue = 'LEGION-620'`)
+			must(t, err)
+			launches, err := s.ArchitectLaunches(ctx, tx, "legion", []string{"LEGION-620"})
+			must(t, err)
+			if want := map[string]uint64{"LEGION-620": 5}; !maps.Equal(launches, want) {
+				t.Errorf("ArchitectLaunches = %v, want the launch of the architect's own claim, %v", launches, want)
 			}
 		})
 	})

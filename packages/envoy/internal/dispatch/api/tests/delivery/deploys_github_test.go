@@ -34,7 +34,7 @@ func TestARepeatedDeployAsksGitHubNothing(t *testing.T) {
 	}
 	requireUnknown := func(t *testing.T, what string, body map[string]any) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "DEPLOY_COMMIT_UNKNOWN") {
 			t.Fatalf("%s answered HTTP %d %s, want 400 DEPLOY_COMMIT_UNKNOWN", what, response.Code, response.Body)
 		}
