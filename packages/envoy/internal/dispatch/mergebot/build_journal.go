@@ -97,12 +97,10 @@ type BuildEvent struct {
 	Part                int               `json:",omitempty"`
 	Arch                string            `json:",omitempty"`
 	UID                 string            `json:",omitempty"`
-	OneShot             *bool             `json:"one_shot,omitempty"`
 	Worker              string            `json:",omitempty"`
 	Pod                 *BuildPod         `json:",omitempty"`
 	Reason              string            `json:",omitempty"`
 	Result              string            `json:",omitempty"`
-	Bound               bool              `json:"bound,omitempty"`
 	Labels              map[string]string `json:",omitempty"`
 	Digest              string            `json:",omitempty"`
 	Objects             []BuildObjectRef  `json:",omitempty"`
@@ -119,11 +117,6 @@ type BuildEvent struct {
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
-}
-
-// ReplayableResult reports whether the event can supply a result for a new decision.
-func (e BuildEvent) ReplayableResult() bool {
-	return e.Kind == BuildResult && (e.Bound || e.Result != "passed" && e.Result != "failed")
 }
 
 // MarshalJSON writes the event as the journal keeps it. The journal is PostgreSQL jsonb, which
@@ -154,7 +147,6 @@ type buildJobState struct {
 	part                             int
 	created                          bool
 	uid                              string
-	oneShot                          *bool
 	unknown                          bool
 	createdAt                        time.Time
 	admitted                         bool
@@ -217,7 +209,6 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			j.token, j.role, j.part, j.arch = e.Token, e.Role, e.Part, e.Arch
 		case BuildJobCreated:
 			j.created, j.jobName, j.uid, j.createdAt = true, e.Name, e.UID, e.At
-			j.oneShot = e.OneShot
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:

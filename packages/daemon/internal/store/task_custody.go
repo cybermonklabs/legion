@@ -28,6 +28,7 @@ type SavedTaskTake struct {
 	ReadinessRevision int64
 	Attempt           string
 	TakeBasis         string
+	ReturnBasis       string
 }
 
 func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
@@ -242,10 +243,11 @@ func TaskWaitReleaseAllowed(ctx context.Context, tx pgx.Tx, issue string, cleare
 func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedTaskTake, bool, error) {
 	saved, err := ReadOnly(ctx, s.pool, "read the pending task take", func(ctx context.Context, tx pgx.Tx) (SavedTaskTake, error) {
 		saved := SavedTaskTake{Issue: issue, Task: task}
-		err := tx.QueryRow(ctx, `select c.team_run::text, r.request_id::text, r.readiness_revision, coalesce(r.take_basis::text, '')
+		err := tx.QueryRow(ctx, `select c.team_run::text, r.request_id::text, r.readiness_revision,
+			coalesce(r.take_basis::text, ''), coalesce(r.return_basis::text, '')
 			from task_take_requests r join task_issue_custody c on c.team_run = r.team_run
 			where c.issue = $1 and r.issue = $1 and r.task_key = $2 and r.attempt is null and not r.refused`,
-			issue, task).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
+			issue, task).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis, &saved.ReturnBasis)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SavedTaskTake{}, nil
 		}
@@ -259,17 +261,22 @@ func (s *Store) ReserveTaskTake(ctx context.Context, issue, task string, revisio
 }
 
 func (s *Store) ReserveTaskTakeWithBasis(ctx context.Context, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
-	return s.reserveTaskTake(ctx, issue, "", issue, task, revision, basis)
+	return s.reserveTaskTake(ctx, issue, "", issue, task, revision, basis, "")
 }
 
 func (s *Store) ReserveOutsideTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
 	if teamIssue == issue || teamRun == "" || basis == "" {
 		return SavedTaskTake{}, ErrTaskCustodyChanged
 	}
-	return s.reserveTaskTake(ctx, teamIssue, teamRun, issue, task, revision, basis)
+	return s.reserveTaskTake(ctx, teamIssue, teamRun, issue, task, revision, basis, "")
 }
 
-func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, basis string) (SavedTaskTake, error) {
+// ReserveTaskReturn saves grouped evidence alongside the ordinary Take basis.
+func (s *Store) ReserveTaskReturn(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, basis, evidence string) (SavedTaskTake, error) {
+	return s.reserveTaskTake(ctx, teamIssue, teamRun, issue, task, revision, basis, evidence)
+}
+
+func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string, revision int64, basis, evidence string) (SavedTaskTake, error) {
 	saved := SavedTaskTake{Issue: issue, Task: task}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if teamIssue == issue {
@@ -287,23 +294,26 @@ func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, 
 		// Keep an unanswered request intact even when the caller has read newer inputs.
 		// Once answered, only that exact readiness and input basis can reuse its receipt.
 		var refused bool
-		err = tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, ''), coalesce(take_basis::text, ''), refused
+		err = tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, ''),
+			coalesce(take_basis::text, ''), coalesce(return_basis::text, ''), refused
 			from task_take_requests where issue = $1 and task_key = $2 and team_run = $3::uuid
 			  and (attempt is null and not refused or readiness_revision = $4
-			       and coalesce(take_basis, 'null'::jsonb) = coalesce(nullif($5, '')::jsonb, 'null'::jsonb))
-			order by (attempt is null and not refused) desc limit 1`, issue, task, saved.TeamRun, revision, basis).
-			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.Attempt, &saved.TakeBasis, &refused)
+			       and return_basis is not distinct from nullif($6, '')::jsonb
+			       and ($6 <> '' or coalesce(take_basis, 'null'::jsonb) = coalesce(nullif($5, '')::jsonb, 'null'::jsonb)))
+			order by (attempt is null and not refused) desc limit 1`, issue, task, saved.TeamRun, revision, basis, evidence).
+			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.Attempt, &saved.TakeBasis, &saved.ReturnBasis, &refused)
 		if refused {
 			return ErrTaskCustodyChanged
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return tx.QueryRow(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, take_basis, reserved_outbox_row)
-			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb, nextval(pg_get_serial_sequence('outbox', 'id')::regclass))
-			returning request_id::text, readiness_revision, coalesce(take_basis::text, '')`,
-			issue, task, saved.TeamRun, revision, basis).
-			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
+		return tx.QueryRow(ctx, `insert into task_take_requests
+			(issue, task_key, team_run, readiness_revision, take_basis, return_basis, reserved_outbox_row)
+			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb, nullif($6, '')::jsonb, nextval(pg_get_serial_sequence('outbox', 'id')::regclass))
+			returning request_id::text, readiness_revision, coalesce(take_basis::text, ''), coalesce(return_basis::text, '')`,
+			issue, task, saved.TeamRun, revision, basis, evidence).
+			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis, &saved.ReturnBasis)
 	})
 	return saved, err
 }
