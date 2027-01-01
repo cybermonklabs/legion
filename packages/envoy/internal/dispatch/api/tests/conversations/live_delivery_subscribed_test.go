@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,7 +87,19 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 			t.Parallel()
 			rig := newTimedSocketRig(t)
 			other := testserver.CreatePlainIssue(t, rig.Handler, "LATE")
-			reads := rig.holdableReads()
+			var holding atomic.Bool
+			reading, release := make(chan struct{}, 1), make(chan struct{})
+			(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
+				if holding.Load() {
+					select {
+					case reading <- struct{}{}:
+					default:
+					}
+					<-release
+				}
+				time.Sleep(400 * time.Millisecond)
+				return nil
+			})
 			open := func() *testserver.SocketClient {
 				client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
 				testserver.SubscribeEvents(t, client, "feed", nil)
@@ -94,7 +107,7 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 			}
 
 			first := open()
-			reads.hold(t)
+			holding.Store(true)
 			var want []int64
 			commitLate := func() {}
 			if test.earlierIDLater {
@@ -103,13 +116,14 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 				want = append(want, late.ID)
 			}
 			want = append(want, rig.rename(t))
-			testwait.Receive(t, "the relay to begin its read of the event", reads.began)
+			testwait.Receive(t, "the relay to begin its read of the event", reading)
 			rig.clock.Advance(time.Second)
 			second := open()
 			rig.clock.Advance(time.Second)
 			commitLate()
 			rig.clock.Advance(time.Second)
-			reads.release()
+			holding.Store(false)
+			close(release)
 			for _, client := range []*testserver.SocketClient{first, second} {
 				for _, id := range want {
 					rig.receive(t, client, id)
@@ -162,8 +176,23 @@ func TestAFrameWrittenMoreThanAMinuteAfterItsCommitIsTimed(t *testing.T) {
 		sends.Set(due)
 		dueAfter(due)
 	}
-	reads := rig.holdableReads()
-	letGo := sync.OnceFunc(reads.release)
+	var holding atomic.Bool
+	reading, release := make(chan struct{}, 1), make(chan struct{})
+	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
+		if holding.Load() {
+			select {
+			case reading <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		time.Sleep(400 * time.Millisecond)
+		return nil
+	})
+	letGo := sync.OnceFunc(func() {
+		holding.Store(false)
+		close(release)
+	})
 	testcleanup.Add(t, letGo)
 	open := func() *testserver.SocketClient {
 		client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
@@ -172,9 +201,9 @@ func TestAFrameWrittenMoreThanAMinuteAfterItsCommitIsTimed(t *testing.T) {
 	}
 
 	first := open()
-	reads.hold(t)
+	holding.Store(true)
 	id := rig.rename(t)
-	testwait.Receive(t, "the relay to begin its read of the event", reads.began)
+	testwait.Receive(t, "the relay to begin its read of the event", reading)
 	rig.clock.Advance(time.Second)
 	second := open()
 	rig.clock.Advance(time.Minute)

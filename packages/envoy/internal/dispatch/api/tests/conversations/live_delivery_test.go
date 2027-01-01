@@ -61,6 +61,7 @@ func (rig *timedSocketRig) committed(t *testing.T, ids ...int64) {
 	var created time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&id, &created}, func() error {
 		rig.delivery.Heard(fmt.Sprintf("[[%d,%d,%d]]", rig.clock.Now().UnixMicro(), id, created.UnixMicro()))
+		time.Sleep(400 * time.Millisecond)
 		return nil
 	}); err != nil {
 		t.Fatalf("read the events' created_at: %v", err)
@@ -122,48 +123,22 @@ func (rig *timedSocketRig) receive(t *testing.T, client *testserver.SocketClient
 	}
 }
 
-type heldReads struct {
-	holding         atomic.Bool
-	running         atomic.Int32
-	began, released chan struct{}
-}
-
-func (rig *timedSocketRig) holdableReads() *heldReads {
-	r := &heldReads{began: make(chan struct{}, 1), released: make(chan struct{})}
-	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
-		r.running.Add(1)
-		if !r.holding.Load() {
-			return func() { r.running.Add(-1) }
-		}
-		r.running.Add(-1)
-		select {
-		case r.began <- struct{}{}:
-		default:
-		}
-		<-r.released
-		return nil
-	})
-	return r
-}
-
-func (r *heldReads) hold(t *testing.T) {
-	t.Helper()
-	r.holding.Store(true)
-	testwait.Until(t, "the end of each read that the relay began before the hold", func() (int32, bool) {
-		running := r.running.Load()
-		return running, running == 0
-	})
-}
-
-func (r *heldReads) release() {
-	r.holding.Store(false)
-	close(r.released)
-}
-
 func TestALiveFrameIsTimedFromItsEventsCommit(t *testing.T) {
 	t.Parallel()
 	rig := newTimedSocketRig(t)
-	reads := rig.holdableReads()
+	var holding atomic.Bool
+	reading, release := make(chan struct{}, 1), make(chan struct{})
+	(*api.ServerEventRelayForTest(rig.Served)).AroundReadForTest(func() func() {
+		if holding.Load() {
+			select {
+			case reading <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		time.Sleep(400 * time.Millisecond)
+		return nil
+	})
 	open := func(since *int64) *testserver.SocketClient {
 		client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
 		testserver.SubscribeEvents(t, client, "feed", since)
@@ -171,11 +146,12 @@ func TestALiveFrameIsTimedFromItsEventsCommit(t *testing.T) {
 	}
 
 	first := open(nil)
-	reads.hold(t)
+	holding.Store(true)
 	slow := rig.write(t)
-	testwait.Receive(t, "the relay to begin its read of the slow event", reads.began)
+	testwait.Receive(t, "the relay to begin its read of the slow event", reading)
 	rig.clock.Advance(7 * time.Second)
-	reads.release()
+	holding.Store(false)
+	close(release)
 	rig.receive(t, first, slow.ID)
 	rig.awaitObserved(t, "the slow frame's observation", 1)
 	if all, finite, under := rig.within(t, "+Inf"), rig.within(t, "60"), rig.within(t, "5"); all != 1 || finite != 1 || under != 0 {
