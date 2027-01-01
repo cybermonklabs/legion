@@ -303,8 +303,8 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 }
 
 // CarriedSideQuestion is what CarryOwedSideQuestions did with one side question: Answer is delivered
-// or kept where the listener took it, owed where no listener of an earlier release took it and the
-// question stays owed, and unsent where the listener refused it for good; Error is that send's failure.
+// or kept where the listener took it, and owed where the send failed and the question stays owed;
+// Error is that send's failure.
 type CarriedSideQuestion struct {
 	Definition, Session, Answer, Error string
 }
@@ -323,8 +323,9 @@ func carriedSideQuestion(claimBound string) string {
 // were when it clears writer and agent_question, and sends the question on the send route of the
 // earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). A send the listener took sets
 // side_question_sent_at and logs the definition, the recipient session and whether the listener kept
-// it; a send no listener of an earlier release took leaves the question owed; a send the listener
-// refused for good settles it unsent, as the routine route's refusal does (ResumeSideQuestion).
+// it; a send that failed leaves the question owed, whatever the earlier release's listener answered,
+// since the refusal of its route says nothing of what this release's forward path would get for the
+// question, and the question then ends only as the forward path ends it.
 func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuestion, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from definitions where `+carriedSideQuestion("$1::interval")+`
 		order by created_at`, IntervalOf(SideQuestionClaimBound))
@@ -376,16 +377,11 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 		slog.Info("dispatch: sent a definition's side question", "definition", id, "session", carried.Session,
 			"answer", carried.Answer, "route", "earlier release")
 		err = s.SettleSideQuestion(claim, true)
-	case errors.Is(err, dispatchenvoy.ErrControllerDeliveryUnavailable), errors.Is(err, dispatchenvoy.ErrUnreachable):
+	default:
 		carried.Answer, carried.Error = "owed", err.Error()
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
 			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
 		err = s.leaveSideQuestionOwed(claim)
-	default:
-		carried.Answer, carried.Error = "unsent", err.Error()
-		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
-			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
-		err = s.SettleSideQuestion(claim, false)
 	}
 	if err != nil {
 		return carried, fmt.Errorf("settle definition %s's side question after its send: %w", id, err)
