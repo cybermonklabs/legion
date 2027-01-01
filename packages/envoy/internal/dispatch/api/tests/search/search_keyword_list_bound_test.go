@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -121,7 +122,7 @@ func requireBoundedAnswer(t *testing.T, name string, response *httptest.Response
 		return
 	}
 	if status != http.StatusOK {
-		if !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) {
+		if apitest.GateRefusalOf(response).Code != apicode.SearchTimeout.V1Name() {
 			t.Errorf("%s: the search answered %s, want SEARCH_TIMEOUT", name, response.Body)
 		}
 		return

@@ -22,7 +22,6 @@ export function Tabs<Id extends string>({
   idPrefix,
   onBeforeTabChange,
   onSelect,
-  oneLine = false,
   subject = "",
   tabs,
 }: {
@@ -33,7 +32,6 @@ export function Tabs<Id extends string>({
   idPrefix: string;
   onBeforeTabChange?: (current: Id) => void;
   onSelect: (tab: Id) => void;
-  oneLine?: boolean;
   /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
    *  the subject stays, and a count shown for one subject keeps no room for another. */
   subject?: string;
@@ -53,7 +51,7 @@ export function Tabs<Id extends string>({
       onValueChange={onSelect}
       value={activeTab}
     >
-      <TabList aria-label={ariaLabel} lineBelow={false} oneLine={oneLine}>
+      <TabList aria-label={ariaLabel} lineBelow={false}>
         {tabs.map((tab) => (
           <Tab
             aria-controls={`${idPrefix}-${tab.id}-panel`}

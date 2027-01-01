@@ -297,8 +297,8 @@ document you cannot edit, it does nothing.
 
 | Keys | Action |
 | --- | --- |
-| `j` / `k` | Next / previous agent |
-| `Enter` | Message the focused agent |
+| `j` / `k` | Next / previous agent, or closed machine when the list is grouped by machine |
+| `Enter` | Message the focused agent, or open the focused machine |
 | `i` | Pick an issue for the message |
 | `Shift+P` | Pin or unpin the focused agent |
 | `x` | Select or deselect the focused agent |

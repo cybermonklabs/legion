@@ -149,9 +149,10 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"UploadArtifact": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes"))
+			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
-		routes: []string{"POST /api/v2/issues/{key}/artifacts"},
+		refusals: keyedRefusals,
+		routes:   []string{"POST /api/v2/issues/{key}/artifacts"},
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -510,8 +511,9 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
-		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
+		dropsAnswer: true,
+		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
+		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -541,6 +543,17 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
+	},
+	"DeclareTaskWaitBody": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			body, err := json.Marshal(map[string]any{"task_wait": sampled[report.TaskWaitDeclaration](d, "TaskWaitDeclaration")})
+			if err != nil {
+				return err
+			}
+			return errorOf(c.DeclareTaskWaitBody(ctx, callIssue, "wait", body))
+		},
+		dropsAnswer: true,
+		routes:      []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
 	},
 	"EndTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -756,7 +769,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
-			"AttemptPlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
+			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
@@ -766,7 +779,9 @@ var fieldExceptions = map[exception]map[string][]string{
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
+			"PlanRecordWithTrees attempts plan_group text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
+			"PlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
 			"TaskCheck ci_case",

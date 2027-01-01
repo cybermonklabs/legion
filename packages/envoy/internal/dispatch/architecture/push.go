@@ -22,35 +22,46 @@ const (
 	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
 )
 
-const markDueTimeout = 5 * time.Second
-
 type pushedSource struct {
 	branch string
 	at     []time.Time
 }
 
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+// Pushed marks each enabled source on repo at branch for the importer's next pass in tx, its
+// caller's transaction: succeeded_at null, which scheduledSources reads as due. It answers start,
+// which begins the import of those sources, and starts nothing itself. The caller runs start only
+// once tx has committed, so a mark that did not commit starts no import, and a mark that committed
+// leaves the source due at the next pass of any process until an import covers it: a process that
+// stops before start runs, and an import that fails without recording a refusal of the notes,
+// leave it due. An import that records a refusal of the notes clears the mark, as one that
+// succeeds does, and the pass then leaves the source until its next push or a person's sync.
+// start returns without waiting for the import.
+//
+// An importer with no GitHub App (HasApp false) marks nothing and answers a nil start. A start
+// run once the importer has begun to close (Close) starts nothing and logs so; the next process's
+// pass imports the marked sources.
+func (i *Importer) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error) {
 	if !i.HasApp() {
-		return nil
+		return nil, nil
 	}
-	sources, err := i.markDue(ctx, repo, branch)
+	sources, err := markDue(ctx, tx, repo, branch)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if i.owner.Err() != nil {
-		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
-		return nil
-	}
-	for _, source := range sources {
-		i.recordPush(source, branch)
-	}
-	return nil
+	return func() {
+		if i.owner.Err() != nil {
+			slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
+			return
+		}
+		for _, source := range sources {
+			i.recordPush(source, branch)
+		}
+	}, nil
 }
 
-func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
-	defer cancel()
-	rows, err := i.store.Pool.Query(ctx, `
+// markDue marks each enabled source on repo at branch for the next pass in tx and answers them.
+func markDue(ctx context.Context, tx pgx.Tx, repo, branch string) ([]EnabledSource, error) {
+	rows, err := tx.Query(ctx, `
 		update architecture_sources set succeeded_at = null
 		where enabled and lower(repo) = lower($1) and branch = $2
 		returning project_key, repo

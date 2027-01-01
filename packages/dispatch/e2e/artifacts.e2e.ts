@@ -783,12 +783,17 @@ test.describe("with touch on, as on a phone", () => {
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
-          const [listBox, box] = await Promise.all([tablist.boundingBox(), tab.boundingBox()]);
+          const [listBox, box, scrolls] = await Promise.all([
+            tablist.boundingBox(),
+            tab.boundingBox(),
+            tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
+          ]);
           const listLeft = listBox?.x ?? 0;
           const listRight = listLeft + (listBox?.width ?? 0);
           const left = box?.x ?? Number.NEGATIVE_INFINITY;
           const right = left + (box?.width ?? 0);
           return (
+            !scrolls &&
             left >= listLeft - 0.5 &&
             right <= listRight + 0.5 &&
             (box?.height ?? Number.POSITIVE_INFINITY) <= 48
@@ -801,7 +806,7 @@ test.describe("with touch on, as on a phone", () => {
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
-    expect(new Set(tops).size, "the tabs stand on one line at 390 px").toBe(1);
+    expect(new Set(tops).size).toBeGreaterThan(1);
     const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);
@@ -826,12 +831,6 @@ test.describe("with touch on, as on a phone", () => {
     await activityTab.click();
     await expect(activityTab).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "Show margin" }).click();
-    await expect
-      .poll(
-        () => tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
-        "the tabs wrap at 1280 px and leave nothing to scroll"
-      )
-      .toBe(false);
     for (const tab of await tabs.all()) {
       await wholeInTablist(tab);
     }
@@ -1185,10 +1184,15 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     spec: "# Spec\n\nThe visible issue body.\n",
     title: "Small first issue read",
   });
-  for (let version = 1; version <= 4; version++) {
+  const audit = await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nRevision 1.\n",
+    name: "audit.md",
+  });
+  for (let version = 2; version <= 4; version++) {
     await createIssueArtifact(issue.key, {
       content: `# Audit\n\nRevision ${version}.\n`,
       name: "audit.md",
+      precondition: await documentBase(audit.artifact.id),
     });
   }
   const image = await uploadIssueFile(issue.key, {
