@@ -36,7 +36,7 @@ const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.tit
 
 const (
 	upkeepExpandedBuildVariable = "DISPATCH_UPKEEP_EXPANDED_BUILD"
-	upkeepExpandedCommit        = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf"
+	upkeepExpandedCommit        = "969fb0aa51165c0d98fea264b31f077605f845c3"
 )
 
 func openUpkeepBuild(t *testing.T, variable, commit, what string) previousBuild {
