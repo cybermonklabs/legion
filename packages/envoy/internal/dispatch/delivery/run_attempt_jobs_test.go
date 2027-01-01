@@ -440,6 +440,15 @@ func TestAFormerReconcileHolderStoresNoRunAttemptEvidence(t *testing.T) {
 	if logged := jobChanges() - changesBefore; logged != 0 {
 		t.Fatalf("marking a job row listed with every attempt logged %d changes of the run's jobs, want none", logged)
 	}
+	changesBefore = jobChanges()
+	if _, err := pool.Exec(ctx, `update delivery_run_jobs
+		set completed_at = completed_at + interval '1 second', attempts_listed_completed_at = completed_at + interval '1 second'
+		where repo = $1 and run_id = $2 and name = $3`, latest.Repo, latest.RunID, jobs[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	if logged := jobChanges() - changesBefore; logged != 1 {
+		t.Fatalf("a write of a job row's completion and its listing mark logged %d changes of the run's jobs, want 1", logged)
+	}
 	if err := RecordAttemptRead(current, pool, latest.Repo, latest.RunID, 2, new(attemptStart(2))); err != nil {
 		t.Fatal(err)
 	}

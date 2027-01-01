@@ -31,13 +31,15 @@
 --                      the release before this one writes it. The row is listed once as it stands:
 --                      while both equal the row's own start and completion, it is not listed again.
 --                      A write that changes the row's start or completion, by this release or the one
---                      before, leaves them, so the row is listed again.
+--                      before, leaves them, so the row is listed again. A write of the two alone logs
+--                      no delivery change (20270101032304_delivery_run_jobs_listing_marks).
 --   delivery_settings.deploys_decided_through
 --                      the latest job completion the database held when this migration ran, which it
---                      fills on the settings row: a deploy run's completion at or before it is history
---                      the release before decided, which creates and moves no deploy
---                      (delivery.RecordProductionDeploys). PutSettings names no such column, so it keeps
---                      it.
+--                      fills on the settings row and, where there is history, sets as the column's
+--                      default, for a settings row inserted later: a deploy run's completion at or
+--                      before it is history the release before decided, which creates and moves no
+--                      deploy (delivery.RecordProductionDeploys). PutSettings names no such column, so
+--                      it keeps it.
 --   deploys.source_job_observation
 --                      the observation a delivery deploy was recorded from, null on a deploy recorded
 --                      before this migration or by the release before it, which leaves it as it was
@@ -95,31 +97,22 @@ alter table delivery_run_jobs
 
 alter table delivery_settings add column deploys_decided_through timestamptz;
 
-update delivery_settings set deploys_decided_through = greatest(
-  (select max(d.run_completed_at) from deploys d where d.source = 'delivery_run'),
-  (select max(j.completed_at) from delivery_run_jobs j
-    join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
-    where r.kind = 'deploy'))
-where singleton;
-
--- The two listing columns are the reconcile's marks, which the delivery view does not show: a write
--- that changes them alone logs no change of the row.
-create or replace function delivery_run_jobs_changed() returns trigger language plpgsql as $$
+-- The fill computes the cutoff once. It sets it on the settings row, and, where there is history,
+-- as the column's default, so a settings row that either release inserts later holds it too.
+do $$
 declare
-  r record;
-  v_kind text;
-  v_t timestamptz;
-  marks constant text[] := array['attempts_listed_started_at', 'attempts_listed_completed_at'];
+  decided constant timestamptz := greatest(
+    (select max(d.run_completed_at) from deploys d where d.source = 'delivery_run'),
+    (select max(j.completed_at) from delivery_run_jobs j
+      join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
+      where r.kind = 'deploy'));
 begin
-  if tg_op = 'DELETE' then r := old; else r := new; end if;
-  if tg_op = 'UPDATE' and (to_jsonb(old) - marks) is not distinct from (to_jsonb(new) - marks) then
-    return null;
+  update delivery_settings set deploys_decided_through = decided where singleton;
+  if decided is not null then
+    execute format('alter table delivery_settings alter column deploys_decided_through set default %L::timestamptz', decided);
   end if;
-  select kind, greatest(head_commit_at, started_at) into v_kind, v_t
-    from delivery_runs where repo = r.repo and run_id = r.run_id;
-  perform delivery_change_log('run_job', v_kind, r.repo, r.run_id::text, v_t, v_t);
-  return null;
-end $$;
+end
+$$;
 
 alter table deploys add column source_job_observation bigint;
 
