@@ -289,18 +289,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "Client.CreateConsumer",
-    "Helper": "requestConfirmed",
-    "Calls": 1,
-    "RecoversIn": "cmd/listener.createListenerDurable under durableReceiver.prepare, which reads the durable again before it creates it after a lost answer",
-    "Kind": "write-twice-safe",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
-    "Source": "INFRA-10477"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "Client.HandoverSuccessors",
     "Helper": "RequestOnConnection",
     "Calls": 1,
@@ -358,6 +346,18 @@
     "Holds": "none",
     "Test": "cmd/listener.TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect",
     "Source": "main"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "Client.CreateConsumer",
+    "Helper": "requestConfirmed",
+    "Calls": 1,
+    "RecoversIn": "dispatch/delivery addDurable under finishTakeOver.retryHeld, which waits for Reconnected before repeating the same-config create; cmd/listener.createListenerDurable under durableReceiver.prepare, which reads the durable again before it creates it after a lost answer",
+    "Kind": "write-twice-safe",
+    "OnLoss": "sends-again",
+    "Holds": "none",
+    "Test": "internal/dispatch/delivery.TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying; cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
+    "Source": "INFRA-10477"
   },
   {
     "Package": "internal/bus",
