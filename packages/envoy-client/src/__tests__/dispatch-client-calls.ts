@@ -41,6 +41,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   outsideDeadline: (client) => client.outsideDeadline(() => client.whoami()),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
+  projectIssues: (client) => client.projectIssues("DSP", "todo"),
   listProjectArtifacts: (client) => client.listProjectArtifacts("DSP", false, AT),
   listProjectDocuments: (client) => client.listProjectDocuments("DSP", { reference: "notes.md" }),
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),

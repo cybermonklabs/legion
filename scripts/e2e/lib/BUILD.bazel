@@ -509,6 +509,7 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     data = glob(["**"]) + [
+        "//packages/claude-envoy:owner_client",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -516,6 +517,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:owner_client",
         "//packages/pi-legion:package.json",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
@@ -592,6 +594,20 @@ filegroup(
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "sign_in_files",
+    testonly = True,
+    srcs = [
+        "dispatch-read.sh",
+        "model-endpoint.sh",
+        "operator-dispatch.sh",
+        "role-namespaces.sh",
+        "tmux-deployment.sh",
+        "tmux-proof.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -751,6 +767,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
+        "operator-dispatch.sh",
         "pack-plugin.sh",
         "plugin_pack.bzl",
         "step-models-check.ts",

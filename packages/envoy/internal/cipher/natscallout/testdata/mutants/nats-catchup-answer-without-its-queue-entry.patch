@@ -5,8 +5,9 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -51,6 +51,6 @@
+@@ -48,7 +48,7 @@
  // CatchupAnswer cannot publish into a store or answer outside the dedicated session prefix.
+ // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
  func CatchupAnswer() Permissions {
 -	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue}
 +	subscribe := []string{CatchupHeartbeats}

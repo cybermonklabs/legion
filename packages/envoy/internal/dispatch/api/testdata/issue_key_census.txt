@@ -696,10 +696,10 @@ core.DefineInput version none
 core.DefineInput words[] none
 documents.deleteMarkInput action none
 issues.deliveryRankOrderRequest issues[] issue
-issues.deliveryRankRequest holding[] issue
-issues.deliveryRankRequest returned[] issue
-issues.deliveryRankRequest starting[] issue
-issues.deliveryRankRequest waiting[] issue
+issues.DeliveryRankRequest holding[] issue
+issues.DeliveryRankRequest returned[] issue
+issues.DeliveryRankRequest starting[] issue
+issues.DeliveryRankRequest waiting[] issue
 delivery.deliverySettingsInput actor.act.agent none
 delivery.deliverySettingsInput actor.act.run none
 delivery.deliverySettingsInput actor.act.scopes[] none
@@ -1384,6 +1384,7 @@ core.PlanRecordInput artifact_id none
 core.PlanRecordInput cancellations[].reason none
 core.PlanRecordInput cancellations[].task none
 core.PlanRecordInput generation none
+core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none
@@ -1552,7 +1553,7 @@ checks.putArchitectureSourceInput actor.project none
 checks.putArchitectureSourceInput actor.proven none
 checks.putArchitectureSourceInput actor.service none
 checks.putArchitectureSourceInput branch none
-api.putLegionFenceInput epoch none
+core.PutLegionFenceInput epoch none
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none

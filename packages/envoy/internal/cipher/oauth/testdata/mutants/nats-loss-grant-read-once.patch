@@ -1,0 +1,14 @@
+# nats-loss-grant-read-once: the mint does not read its grant again once it holds the counts, so a grant that a loss has deleted still gives a token.
+# package: ./internal/cipher/oauth/
+# must fail: TestAMintHoldsTheGrantItReads
+--- a/packages/envoy/internal/cipher/oauthstore/minted.go
++++ b/packages/envoy/internal/cipher/oauthstore/minted.go
+@@ -38,7 +38,7 @@
+ 		or exists (select from `+approveGrantsLive+` and a.id = $1)`, grant.ID).Scan(&live); err != nil {
+ 		return fmt.Errorf("oauthstore: read the grant again: %w", err)
+ 	}
+-	if !live {
++	if !live && grant.ID == "" {
+ 		return ErrMintedGrantNotLive
+ 	}
+ 	return nil
