@@ -440,7 +440,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 		t.Parallel()
 		database, broker, event := keptRoleEvent(t, "T-1", tooLong)
 		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Delivered}}
-		deps := Deps{Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+		deps := Deps{Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served, ControllerDeliveryGate: true}
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -462,7 +462,7 @@ func TestARoleTooLongToClaimIsServedWhileItsClaimStands(t *testing.T) {
 		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		event := rig.routedEvent(t, "T-1", role, alice)
 
-		holding(t, rig.deps()).scan(context.Background(), unfenced{})
+		holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 		if forward := handedNow(t, recv, "the event of a stored claim"); forward.SourceEventID != fmt.Sprint(event.ID) {
 			t.Fatalf("the holder took %+v, want event %d", forward, event.ID)
@@ -712,7 +712,8 @@ func TestARoleWhoseReadsNeverEndLeavesNoOtherRolesCopyBehind(t *testing.T) {
 	kept := rig.routedEvent(t, key, role, alice)
 	ctx, claims, bounded := testwait.Context(t), make(chan error, 2), make(chan struct{})
 	clk := clocktest.New(time.Time{})
-	deps := rig.publisherOn(&takenKeeps{Publisher: rig.client, takers: []func(func() <-chan error) <-chan error{
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = &takenKeeps{Publisher: rig.client, takers: []func(func() <-chan error) <-chan error{
 		func(publish func() <-chan error) <-chan error {
 			claims <- rig.claimUnder(endless, "ses_kept_reads_never_end", roleresolution.SessionEntry{SelfSubscribed: true})
 			return publish()
@@ -730,7 +731,7 @@ func TestARoleWhoseReadsNeverEndLeavesNoOtherRolesCopyBehind(t *testing.T) {
 			}()
 			return acknowledged
 		},
-	}})
+	}}
 	deps.Clock = clk
 	deps.KeptLanes = endlessLane{KeptLaneReader: rig.client, subject: envoybustest.KeptRoleSubject(endless), began: sync.OnceFunc(func() {
 		clk.Advance(probeTimeout)

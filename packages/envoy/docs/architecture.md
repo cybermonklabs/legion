@@ -574,7 +574,11 @@ A running listener logs a fault as an error,
 and a run of the listener's own tests fails on any fault a test drove the listener to, whether or not that test read the answer.
 A listener a test starts as a separate process only logs it,
 so such a test catches a wrong or missing code only where it asserts the code itself.
-A refusal of what the caller sent, which the caller must change before it asks again, names no code.
+A refusal of what the caller sent, which the caller must change before it asks again, names no code,
+with one exception: a send or role publish of Dispatch's that names no controller delivery class (`refuseClasslessDispatch`) is answered `503` with the code `controller_delivery_class_required` and `Retry-After: 1`.
+Earlier Dispatch workers retry it as an outage, because their client reads a code it does not know as no code:
+`listenerResponseError` acts on `maybe_stored` and `role_not_kept` alone, and `listenerRefusal` makes every other `503` an unreachable `ErrUnavailable`
+(`internal/dispatch/envoy/client.go` lines 1390-1423 at legion-envoy v69.0.0 and v70.0.0, 1380-1413 at v79.0.0, 1433-1467 at v80.1.0, and 1383-1416 at Legion 92451087c5).
 `/readyz` and `/healthz` are probes, not refusals: their `503` says the listener is not ready or not healthy, names no code, and is served outside the check.
 
 A webhook route's `503` is the same JSON refusal, its `error` keeping the words it had (`service unavailable`, `webhook body budget full`).
@@ -617,6 +621,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `role_pass_unavailable` | 503 | A role send that the role service handed over to a listener that takes none now, because the NATS connection that it took this one on has ended or because the NATS server asks its clients for no credential; nothing was sent |
 | `relay_sockets_full` | 503 | A relay socket past the replica's cap |
 | `body_budget_full` | 503 | A webhook delivery whose body found no room in the webhook body budget within the route's wait for room |
+| `controller_delivery_class_required` | 503 | A send or role publish of Dispatch's that names no controller delivery class, with `Retry-After: 1`; nothing was published, and a Dispatch that reads no code retries it as an outage |
 | `holder_condition_failed` | 409 | `POST /v1/roles/set-if-holder` found the role held by another session the caller may see |
 | `role_not_kept` | 404 | A role send with no `source_session` found no live holder, and nothing was kept |
 

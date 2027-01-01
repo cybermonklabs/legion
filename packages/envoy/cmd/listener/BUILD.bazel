@@ -1052,6 +1052,7 @@ go_test(
         "dispatch_endpoints_test.go",
         "dispatch_frames_test.go",
         "dispatch_kept_expiry_retention_test.go",
+        "dispatch_kept_role_hooks_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
         "dispatch_listener_reply_test.go",

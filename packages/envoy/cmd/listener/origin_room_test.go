@@ -52,7 +52,7 @@ func TestACopyAtItsRoomNamesItsFirstSubjectAfterEachOfTwoReplacements(t *testing
 			rig.register(t, a, nil)
 
 			event := func(eventID, body string) contracts.Envelope {
-				return fixedIDs(formsEnvelope(t, routed(t, issueEvent("ROOM", "comment.created", comment("ROOM-1", body)), row.topic, eventID)), eventID)
+				return fixedIDs(formsEnvelope(t, deliberateFrame(t, routed(t, issueEvent("ROOM", "comment.created", comment("ROOM-1", body)), row.topic, eventID))), eventID)
 			}
 			sentBytes := func(item contracts.Envelope) int {
 				return storedBytes(natsgo.Header{natsgo.ExpectedStreamHdr: {bus.Stream}, natsgo.MsgIdHdr: {row.msgID(item)}}, marshalListenerEnvelope(t, item))

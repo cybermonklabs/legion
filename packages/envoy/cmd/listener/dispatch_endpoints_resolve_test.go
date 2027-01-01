@@ -695,9 +695,11 @@ func TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn(t *t
 				item.Sender, item.ControllerDelivery = stamp, contracts.ControllerDeliveryDeliberate
 				return item
 			}
-			text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp))) }, copyrules.MaxFinishedBody+1)
+			text := bandText(t, func(text string) int {
+				return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp).ForBroker()))
+			}, copyrules.MaxFinishedBody+1)
 			item := build(text, nil)
-			if bare := readersFormSize(t, marshalListenerEnvelope(t, item)); bare > copyrules.MaxFinishedBody {
+			if bare := readersFormSize(t, marshalListenerEnvelope(t, item.ForBroker())); bare > copyrules.MaxFinishedBody {
 				t.Fatalf("UNKNOWN: the item takes %d bytes before its stamp, so the hand-off's check is not the one that refuses it", bare)
 			}
 			if !limit {

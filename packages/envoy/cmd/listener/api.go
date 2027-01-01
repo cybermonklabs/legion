@@ -574,7 +574,9 @@ func refuseClasslessDispatch(w http.ResponseWriter, record *requestRecord, item 
 	}
 	w.Header().Set("Retry-After", "1")
 	err := bus.ControllerDeliveryClassError(item.Topic, item)
-	record.refuse(w, http.StatusServiceUnavailable, outcomeBusUnavailable, err.Error(), controllerDeliveryField)
+	record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable, listenerwire.APIError{
+		Code: listenerwire.CodeControllerDeliveryClassRequired, Error: err.Error(), Expected: []string{controllerDeliveryField},
+	})
 	return true
 }
 
