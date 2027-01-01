@@ -829,6 +829,104 @@ func requireAttestationReturn(t *testing.T, view dispatch.WorkflowSnapshot, prov
 	return repair
 }
 
+func TestADependentImplementerReportsAfterItsProtectedInputBranchIsDeleted(t *testing.T) {
+	t.Parallel()
+	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+	base := r.repo.Head(t, "main")
+	inputLink := "dispatch://" + r.key + "/artifact/plan-md#b-input"
+	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#input role="implementer" merges="true" workspace="worktree"}
+Implement the prerequisite.
+:::
+
+:::plan_task{#follow role="implementer" merges="true" workspace="worktree" needs=%q}
+Implement the dependent change.
+:::
+`, inputLink))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register the plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
+
+	input := takeAttestationTask(r, client, "input", claim.RoleImplementer, base, 0)
+	inputName := briefBranch.FindStringSubmatch(input.message)
+	if len(inputName) != 2 {
+		t.Fatalf("the input launch names no branch: %q", input.message)
+	}
+	inputBranch := inputName[1]
+	inputHead := r.repo.Commit(t, inputBranch, map[string]string{"prerequisite.txt": "first\n"}, "Implement the prerequisite")
+	provider, inputPull := attestationPull(r, inputBranch, inputHead, base)
+	input.submit(t, client, report.Facts{Summary: "Implemented the prerequisite.", Commit: inputHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: inputPull}})
+	before := typedPlanSlot(t, readTypedPlan(t, client, r.key), "follow")
+	if before.Ready || before.LaunchReady || before.Attempt != "" {
+		t.Fatalf("the dependent became ready before its input merged: %+v", before)
+	}
+	landed := mergeAttestationInput(r, "main", inputBranch)
+	if landed == inputHead || landed == base || !r.ancestor(inputHead, landed) {
+		t.Fatalf("main at %s does not have a distinct merge of %s over %s", landed, inputHead, base)
+	}
+	inputRef := "refs/heads/" + inputBranch
+	r.git.Run(r.repo.Dir(), "git", "show-ref", "--verify", inputRef)
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "-d", inputRef, inputHead)
+	r.hub("join", http.MethodGet, "/repos/"+liveRepo+"/git/ref/heads/"+inputBranch, nil, http.StatusNotFound, nil)
+	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())
+		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha, read_at = excluded.read_at`,
+		liveRepo, landed); err != nil {
+		t.Fatalf("record the provider's default branch and tip: %v", err)
+	}
+	var mergedAt time.Time
+	if err := provider.QueryRow(t.Context(), `update pull_request_heads
+		set state = 'merged', merge_commit_sha = $4, merged_at = now(), event_at = now(), checked_at = now(),
+		    verified_repository_event_at = now()
+		where repo = $1 and number = $2 and head_sha = $3 and base_ref = 'main'
+		returning merged_at`, liveRepo, inputPull, inputHead, landed).Scan(&mergedAt); err != nil {
+		t.Fatalf("record the provider's protected merge after the branch was deleted: %v", err)
+	}
+	view := readTypedPlan(t, client, r.key)
+	if !attestationAttempt(t, view, input.start.Run).Delivered || !slices.ContainsFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
+		return p.Number == inputPull && p.Protected && p.Merge == landed && p.State == "merged"
+	}) {
+		t.Fatalf("Dispatch did not confirm the protected input %s#%d at %s: %+v", liveRepo, inputPull, landed, view.PullRequests)
+	}
+
+	follow := takeAttestationTask(r, client, "follow", claim.RoleImplementer, landed, 0)
+	followName := briefBranch.FindStringSubmatch(follow.message)
+	if len(followName) != 2 || followName[1] == inputBranch ||
+		!strings.Contains(follow.message, "Use "+liveRepo+" at revision "+landed+".") {
+		t.Fatalf("the dependent did not get its own branch at the protected revision %s: %q", landed, follow.message)
+	}
+	branch := followName[1]
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, follow.placement.Revision)
+	if err := r.pod.runWorkingCopy(follow.worker.token, branch, false); err != nil {
+		t.Fatal(err)
+	}
+	dir := r.taskDir(branch)
+	if head := r.inPod(dir, "rev-parse", "HEAD"); head != landed {
+		t.Fatalf("the dependent checked out %s, want protected revision %s", head, landed)
+	}
+	if err := os.WriteFile(filepath.Join(r.local(r.key, dir), "dependent.txt"), []byte("second\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.inPod(dir, "add", "dependent.txt")
+	r.inPod(dir, "commit", "--quiet", "-m", "Implement the dependent change")
+	head := r.inPod(dir, "rev-parse", "HEAD")
+	r.inPod(dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
+	_, pull := attestationPull(r, branch, head, landed)
+	if pull == inputPull || !slices.ContainsFunc(r.repo.PullRequests(), func(p githubtest.PullRequest) bool {
+		return p.Number == pull && p.Head == branch && p.Base == "main"
+	}) {
+		t.Fatalf("the dependent's pull #%d is not its own request against main", pull)
+	}
+	receipt := follow.submit(t, client, report.Facts{Summary: "Implemented the dependent change.", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
+	got := attestationAttempt(t, readTypedPlan(t, client, r.key), follow.start.Run)
+	if got.Report == nil || got.Report.ID != receipt.ID || got.Report.PullRequest == nil || got.Report.PullRequest.Number != pull ||
+		got.Report.Commit != head || len(got.Inputs) != 1 || got.Inputs[0].Attempt != input.start.Run {
+		t.Fatalf("Dispatch did not keep the dependent's report for its own pull #%d at %s: %+v", pull, head, got)
+	}
+}
+
 func mergeAttestationInput(r *tasksRig, target, input string) string {
 	r.t.Helper()
 	var merge struct {
