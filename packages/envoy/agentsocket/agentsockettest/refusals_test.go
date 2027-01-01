@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 )
 
-// draft11Routes is the "Errors" table of local contract draft 11 with the routes whose answer
-// each code can be, read from the contract apart from Refusals: invalid for a request that
-// cannot be read or a topic or role name of a wrong form; role_held and role_fixed for POST
-// /role; refused for a role and for a subagent's reply address (GET /session); no_session for
-// GET /session before a conversation; not_connected for GET /session, a role, and an
-// unsubscribe from every topic; turn_over for GET /session in the Go harness.
 var draft11Routes = map[string][]string{
 	"invalid":       {"GET /inbox", "POST /role", "POST /subscribe", "POST /unsubscribe"},
 	"role_held":     {"POST /role"},

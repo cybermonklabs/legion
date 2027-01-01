@@ -39,8 +39,6 @@ func TestCompatibilityDiff(t *testing.T) {
 		RecordDir: os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"),
 	})
 	if len(releases) == 0 && len(results.Reports) == 1 {
-		// The spec's table, not the catalogue's, gives the count: an unchanged row is one form,
-		// and each new form of another row is one form, or two when it holds an optional [part].
 		spec := specMigration(t)
 		forms := 0
 		for _, row := range spec.Rows {

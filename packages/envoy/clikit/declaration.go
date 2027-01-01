@@ -92,9 +92,6 @@ type Declaration struct {
 	Operation    string
 	Steps        []WriteStep
 	Checks       []ClientCheck
-	// RefusedFlags names flags of another command that this one lacks: each key is a flag name and
-	// its value the path, without the program name, of the command that takes it. A call that gives
-	// one exits 2 before any request and names that command.
 	RefusedFlags map[string]string
 }
 

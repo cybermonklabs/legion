@@ -145,17 +145,15 @@ type FakeServer struct {
 	server   *http.Server
 	routes   map[string][]FakeAnswer
 	requests []FakeRequest
-	answered [][]byte // the body each request was answered with; nil for no route or a drop
-	fed      int      // the index fake-fed and fake-mark start from
-	idleFrom int      // the count of connections fake-mark saw; fake-idle counts from it
+	answered [][]byte
+	fed      int
+	idleFrom int
 	arrived  []time.Time
 	contacts int
 	accepted []time.Time
 	refuse   int
 }
 
-// countingListener counts each connection it accepts, with its time, and closes before a byte is
-// read each connection that the fake refuses.
 type countingListener struct {
 	net.Listener
 	fake *FakeServer
@@ -419,8 +417,6 @@ func fakeFed(ts *testscript.TestScript, neg bool, args []string) {
 	}
 }
 
-// fedBy says why an answer fed no part of output: it was no answer, or it holds values and the
-// output holds none of them.
 func fedBy(answer []byte, output string) error {
 	if answer == nil {
 		return errors.New("the fake gave it no answer (no route, or a drop)")
@@ -437,8 +433,6 @@ func fedBy(answer []byte, output string) error {
 	return fmt.Errorf("the output holds none of the %d values of its answer %q", len(values), cut(string(answer)))
 }
 
-// answerValues gives the JSON strings and numbers of 3 or more characters in an answer, with each
-// string also in its JSON-escaped form; a body that is not JSON is one value, trimmed.
 func answerValues(answer []byte) []string {
 	decoder := json.NewDecoder(bytes.NewReader(answer))
 	decoder.UseNumber()
@@ -550,8 +544,6 @@ func fakeRequestGaps(ts *testscript.TestScript, neg bool, args []string) {
 	checkGaps(ts, "fake-request-gaps "+args[0]+" "+args[1]+" "+args[2], times, args[3], args[4], false)
 }
 
-// checkGaps fails unless times hold two or more instants and each gap between neighbours, or
-// their mean, is from least to most milliseconds.
 func checkGaps(ts *testscript.TestScript, name string, times []time.Time, least, most string, mean bool) {
 	lo, err := strconv.Atoi(least)
 	ts.Check(err)
@@ -648,8 +640,6 @@ func fakeFieldAbsent(ts *testscript.TestScript, args []string) {
 	}
 }
 
-// pointer gives the value at a JSON Pointer of value: a string as it is, another value as its
-// JSON text.
 func pointer(value any, path string) (string, bool) {
 	if path != "" {
 		for _, token := range strings.Split(strings.TrimPrefix(path, "/"), "/") {

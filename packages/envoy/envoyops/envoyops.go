@@ -67,24 +67,14 @@ import (
 
 // Config is what the caller gives: its environment, its ancestry and how to reach the listener.
 type Config struct {
-	// Lookup reads the caller's environment; envoyops reads no other environment.
-	Lookup func(name string) (value string, ok bool)
-	// Ancestry reads the caller's process ancestry for the session predicate.
-	Ancestry agentsession.Ancestry
-	// Hostname names this machine for Broadcast's default machine when ENVOY_MACHINE_ID is
-	// unset; nil uses os.Hostname.
-	Hostname func() (string, error)
-	// SettingsPath replaces the envoy.json chain with this one file when it is not empty.
-	SettingsPath string
-	// UserAgent goes on every listener, broker and agent socket request.
-	UserAgent string
-	// SocketTimeout bounds each call to the agent socket; zero is agentsocket's 10 s.
+	Lookup        func(name string) (value string, ok bool)
+	Ancestry      agentsession.Ancestry
+	Hostname      func() (string, error)
+	SettingsPath  string
+	UserAgent     string
 	SocketTimeout time.Duration
-	// Transport carries the listener requests; nil is http.DefaultTransport.
-	Transport http.RoundTripper
-	// Detect replaces agentsession.Detect as the session predicate that New runs; nil is
-	// agentsession.Detect. With a socket the socket's GET /session still names the session.
-	Detect func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
+	Transport     http.RoundTripper
+	Detect        func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection
 }
 
 // Ops runs the operations for one caller. It is safe for concurrent use.
@@ -159,17 +149,11 @@ func (o *Ops) socketSessionError(err error) error {
 	return &Error{Code: CodeInvalidSocketSession, Detail: err.Error(), Applied: listenerclient.AppliedNo}
 }
 
-// checked is what the check of one local operation saw: whether it ran, and the session it
-// resolved from the GET /session answer of the operation's own connection.
 type checked struct {
 	ran      bool
 	resolved resolved
 }
 
-// checkedSocket is the socket client for the call of one local operation (spec R17 P1: one GET
-// /session). The call's own connection reads GET /session, the client's binding checks it, and
-// then the check resolves it as resolve does (agentsession.Resolve: a malformed session is
-// INVALID_SOCKET_SESSION) before the call's request goes out.
 func (o *Ops) checkedSocket(ctx context.Context) (*agentsocket.Client, *checked) {
 	got := &checked{}
 	view := o.socket.WithCheck(func(session agentsocket.Session) error {
@@ -186,8 +170,6 @@ func (o *Ops) checkedSocket(ctx context.Context) (*agentsocket.Client, *checked)
 	return view, got
 }
 
-// failed is a local operation's error: a failure before its check ran failed to read the session,
-// and says so as resolve does; any other is the call's error as it came.
 func (o *Ops) failed(got *checked, err error) error {
 	if err != nil && !got.ran {
 		return o.socketSessionError(err)
@@ -302,9 +284,6 @@ func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, 
 			return nil, "", err
 		}
 	}
-	// The socket's session is read again before the listener client is made, since making it
-	// trades the session's login with the broker: a read that fails or names another session ends
-	// the write with no trade (c-socket part (3)).
 	if r.socket != nil {
 		prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: route, Destination: destination, Key: key})
 		if errors.Is(err, agentsession.ErrInvalidSocketSession) {
@@ -402,7 +381,6 @@ func (f SessionFilter) query() listenerwire.SessionsQuery {
 	}
 }
 
-// listQuery is the filter's query, with Local resolved to this machine.
 func (o *Ops) listQuery(f SessionFilter) (listenerwire.SessionsQuery, error) {
 	query := f.query()
 	if !f.Local {
@@ -416,8 +394,6 @@ func (o *Ops) listQuery(f SessionFilter) (listenerwire.SessionsQuery, error) {
 	return query, err
 }
 
-// thisMachine is the name of this machine that the session selectors use (spec v58 line 2031):
-// ENVOY_MACHINE_ID, else HOSTNAME, else the host name, which is what hostname prints.
 func (o *Ops) thisMachine() (string, error) {
 	if machine, _ := o.config.Lookup("ENVOY_MACHINE_ID"); strings.TrimSpace(machine) != "" {
 		return strings.TrimSpace(machine), nil
@@ -1030,7 +1006,6 @@ func Problem(err error) problem.Problem {
 			p.Hint = "The agent socket may have applied the change, and it is not sent again. Read the session's state before you repeat it."
 		}
 	case errors.As(err, &slack):
-		// A slackpost.Error's Detail is the Bun poster's whole message, printed as it is.
 		p = problem.Problem{Code: string(slack.Code), Detail: slack.Detail, Applied: problem.AppliedNo}
 		if slack.SlackError != "" {
 			p.Problems = []string{"Slack answered " + slack.SlackError + "."}
@@ -1045,10 +1020,6 @@ func Problem(err error) problem.Problem {
 	return p
 }
 
-// broadcastProblem lists every step. Each failed step whose message may have landed (unknown) or
-// whose answer was lost after the write (answer_lost) gets the session send that recovers it with
-// its key: the listener does not deliver one key twice, and gives a landed message's receipt back.
-// Only an unknown step makes the broadcast's outcome unknown.
 func broadcastProblem(result BroadcastResult) problem.Problem {
 	p := problem.Problem{Code: "BROADCAST_INCOMPLETE", InvocationID: result.InvocationID}
 	var failures, reruns []string
@@ -1081,9 +1052,6 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 	return p
 }
 
-// sentence ends text with a period and capitalises its first word only when that word is made of
-// letters, so a detail that starts with an identifier (a variable, a topic, a file) keeps it as
-// written.
 func sentence(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {

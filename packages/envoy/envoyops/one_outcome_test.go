@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-// switched is config with every bool field set, so that any switch of Config that selects another
-// outcome of a rule is on.
 func switched(t *testing.T, config envoyops.Config) envoyops.Config {
 	t.Helper()
 	v := reflect.ValueOf(&config).Elem()

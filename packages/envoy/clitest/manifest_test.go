@@ -72,7 +72,6 @@ func TestInventoryProblems(t *testing.T) {
 	}
 }
 
-// A whole set of tagged blocks for leaf "a b", one per kind; each case removes or breaks one.
 const testBlocks = `fake-start listener ENVOY_URL
 
 # leaf: a b output

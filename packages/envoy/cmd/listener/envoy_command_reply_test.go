@@ -22,17 +22,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// envoyRun is one run of the envoy command: its exit code and its output.
 type envoyRun struct {
 	exit           int
 	stdout, stderr string
 }
 
-// envoyCommandRig runs the envoy command, built with the testhooks tag, as a session whose fake
-// socket (local contract draft 11) names it, against this head's listener handlers. A proxy in
-// front of the handlers signs each request with the token of the session whose command it
-// carries, so the handlers' own checks (taskSubagentRegistered, sessionNotBound, the publish
-// families) decide.
 type envoyCommandRig struct {
 	t        *testing.T
 	urls     map[string]string
@@ -70,8 +64,6 @@ func newEnvoyCommandRig(t *testing.T, rig *edgeRig, token func(session string) s
 	return r
 }
 
-// register registers session with topics as a consumer-delivery session and answers the
-// listener's answer.
 func (r *envoyCommandRig) register(session string, topics ...string) listenerwire.SubscribeResponse {
 	r.t.Helper()
 	answer, err := r.callers[session].Subscribe(r.t.Context(), listenerwire.SubscribeRequest{SessionID: session, Topics: topics, Capabilities: []string{"aside"}, SelfSubscribed: true, Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "envoy-command-" + session}})
@@ -81,8 +73,6 @@ func (r *envoyCommandRig) register(session string, topics ...string) listenerwir
 	return answer.Value
 }
 
-// run runs the envoy command with args as session, whose socket GET /session answer carries
-// member after its other fields, with "hello from <session>" on stdin.
 func (r *envoyCommandRig) run(session, member string, args ...string) envoyRun {
 	r.t.Helper()
 	socket := agentsockettest.New(r.t)
@@ -107,8 +97,6 @@ func (r *envoyCommandRig) run(session, member string, args ...string) envoyRun {
 	return result
 }
 
-// receipt answers the event_id of a run that exited 0 with the listener's receipt, and fails
-// the test for any other run.
 func (r *envoyCommandRig) receipt(what string, run envoyRun) string {
 	r.t.Helper()
 	var answer struct {
@@ -153,8 +141,6 @@ func TestEnvoyCommandReplyAddressWithTheHeadsListener(t *testing.T) {
 		peerRelay.noneBefore(t, contracts.Envelope{EventID: event})
 	}
 
-	// Part (2): the registered alias is the source, the listener takes it, and a reply to the
-	// alias reaches the calling subagent through its owner's relay.
 	event := env.receipt("part (2)", send(`,"reply_address":"`+child+`"`, peer))
 	frame := peerRelay.receive(t, 1)[0].item
 	if frame.EventID != event || frame.SourceSession != child || frame.Topic != "notifications.agent."+peer {
@@ -168,18 +154,12 @@ func TestEnvoyCommandReplyAddressWithTheHeadsListener(t *testing.T) {
 		t.Fatalf("part (2): the owner's relay got %+v; want the reply %s on notifications.agent.%s", got, reply.Value.EventID, child)
 	}
 
-	// Part (3): an alias of this owner that the owner did not register: the listener answers 403
-	// from taskSubagentRegistered, the command exits 1, and nothing is delivered.
 	r := send(`,"reply_address":"`+unregistered+`"`, peer)
 	if r.exit != 1 || r.stdout != "" || !strings.Contains(r.stderr, `"status":403`) || !strings.Contains(strings.ToLower(r.stderr), "has not registered this task subagent address") {
 		t.Fatalf("part (3): exit %d, stdout %q, stderr %q; want exit 1 with the listener's 403 from taskSubagentRegistered", r.exit, r.stdout, r.stderr)
 	}
 	marker("part (3)")
 
-	// Part (4): an alias that another owner registered, with this owner's credential. The command
-	// refuses it before any request (the owner check of listenerclient, CREDENTIAL_SESSION_MISMATCH),
-	// exits 1 and sends nothing. The listener's own check, sessionNotBound, refuses the same send
-	// with 403 when a request carries it.
 	before := env.requests[owner].Load()
 	r = send(`,"reply_address":"`+othersChild+`"`, peer)
 	if sent := env.requests[owner].Load() - before; r.exit != 1 || r.stdout != "" || !strings.Contains(r.stderr, `"code":"CREDENTIAL_SESSION_MISMATCH"`) || sent != 0 {
@@ -226,16 +206,11 @@ func TestEnvoyCommandPublishFamiliesWithTheHeadsListener(t *testing.T) {
 	if got := peerRelay.receive(t, 1)[0].item; got.EventID != published || got.SourceSession != publisher {
 		t.Fatalf("c-writes (9): the peer got %+v; want the publication %s from %s", got, published, publisher)
 	}
-	// c-reply part (9) at the head's listener: with a reply_address alias on the socket, a topic
-	// publish still names the session, and the listener takes it (it refuses a publish from an
-	// alias with 403).
 	alias := contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(publisher)) + "~task"
 	aliased := env.receipt("c-reply (9)", env.run(publisher, `,"reply_address":"`+alias+`"`, "topic", "publish", team, "--message-file", "-", "--json"))
 	if got := peerRelay.receive(t, 1)[0].item; got.EventID != aliased || got.SourceSession != publisher {
 		t.Fatalf("c-reply (9): the peer got %+v; want the publication %s from %s, not from the alias", got, aliased, publisher)
 	}
-	// Each probe's marker goes to the probed subject itself, so the agent subject probed is that of
-	// a session with no relay here: a marker on the peer's subject would reach the peer's relay.
 	conn := testnats.Connect(t, rig.url)
 	for _, tc := range []struct{ topic, reason string }{
 		{"notifications.agent." + other, "cannot publish to agent topics"},
@@ -254,8 +229,6 @@ func TestEnvoyCommandPublishFamiliesWithTheHeadsListener(t *testing.T) {
 		nothingHeardBefore(t, probe, "the refused publish to "+tc.topic)
 		_ = probe.Unsubscribe()
 	}
-	// The marker: a second publish to the team topic is the next frame the peer gets, so none of
-	// the refused publishes reached it.
 	marker := env.receipt("c-writes (9): the marker publish", publish(team))
 	peerRelay.noneBefore(t, contracts.Envelope{EventID: marker})
 }

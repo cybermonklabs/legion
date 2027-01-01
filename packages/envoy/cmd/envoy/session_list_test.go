@@ -16,15 +16,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// pageOf answers a bounded read of the session list with its total.
 func pageOf(items ...string) listenerclienttest.Answer {
 	answer := wholeList(items...)
 	answer.Header = http.Header{listenerwire.SessionsTotalHeader: {"2"}}
 	return answer
 }
 
-// onlyRead is the query of the one session list read a call made; it fails when the call made
-// another number of reads.
 func onlyRead(t *testing.T, r *envoyopstest.Rig) url.Values {
 	t.Helper()
 	reads := r.Requests("/v1/sessions")
@@ -42,7 +39,6 @@ func sameQuery(got url.Values, want map[string]string) bool {
 	return maps.Equal(flat, want)
 }
 
-// withJSON gives a call in text and with --json.
 func withJSON(args []string) map[string][]string {
 	return map[string][]string{"text": args, "json": append(slices.Clone(args), "--json")}
 }
@@ -86,8 +82,6 @@ func TestSessionListQueryOfEachFlag(t *testing.T) {
 	}
 }
 
-// refusedFlag checks a usage refusal: exit 2, nothing on stdout, each text on stderr, and no
-// request of any kind (listener requests and broker trades counted).
 func refusedFlag(t *testing.T, r *envoyopstest.Rig, c call, texts ...string) {
 	t.Helper()
 	if c.exit != 2 || c.stdout != "" {
@@ -177,12 +171,8 @@ func TestThisMachine(t *testing.T) {
 	}
 }
 
-// plantedRows is a session list whose rows carry a member that listenerwire.SessionInfo does not
-// declare, which --all --json must keep.
 const plantedRows = `[{"session_id":"` + sessionB + `","planted_member":{"kept":[1,2]}},{"session_id":"` + sessionC + `","planted_member":"kept"}]`
 
-// keptItems checks that items holds the listener's rows of plantedRows byte for byte, after
-// compaction, and that total is their number.
 func keptItems(t *testing.T, stdout string) {
 	t.Helper()
 	var out struct {

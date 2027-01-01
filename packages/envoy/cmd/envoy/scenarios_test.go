@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-// scenarioKind is one way a scenario directory runs: on a socket kind, or with no socket
-// (standalone) when socket is nil.
 type scenarioKind struct {
 	name   string
 	socket *agentsockettest.SocketKind
@@ -33,8 +31,6 @@ type kindKey struct{}
 
 type brokerKey struct{}
 
-// socketKinds are the three socket kinds of c-socket; standaloneAndSocketKinds adds the
-// standalone listener path of c-writes.
 func socketKinds() []scenarioKind {
 	var kinds []scenarioKind
 	for _, kind := range agentsockettest.SocketKinds() {
@@ -67,14 +63,6 @@ func TestReplyScripts(t *testing.T) {
 	kindScripts(t, "reply", []scenarioKind{{agentsockettest.TerminalSocket.Name, &agentsockettest.TerminalSocket}})
 }
 
-// kindScripts runs the scenarios of testdata/DIR once for each kind. Each scenario sees KIND, the
-// kind's name; ENVOY_AGENT_SOCKET_KIND for the Go harness; ALIAS, the reply address of the task
-// subagent of session A; and SOURCE, the source_session that a direct send of session A names on
-// the kind. The condition [kind:NAME] holds on the kind NAME, and [socket] on every socket kind.
-// On a socket kind the broker variables name a fake broker of the scenario's own, since a write
-// in a session trades the session's login. The commands are envoy-exit CODE ARGS, envoy-timed
-// MINMS MAXMS CODE ARGS, kind-session [-extra MEMBERS] FILE SESSION..., socket-dead ENV, subst IN
-// OUT, broker-trades none|only SESSION and problem-only.
 func kindScripts(t *testing.T, dir string, kinds []scenarioKind) {
 	scenarios, err := filepath.Glob(filepath.Join("testdata", dir, "*.txtar"))
 	if err != nil || len(scenarios) == 0 || len(kinds) == 0 {
@@ -125,7 +113,6 @@ func kindScripts(t *testing.T, dir string, kinds []scenarioKind) {
 	}
 }
 
-// envoyTimed is envoy-exit that also bounds the run's time: envoy-timed MINMS MAXMS CODE ARGS.
 func envoyTimed(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) < 4 {
 		ts.Fatalf("use envoy-timed MINMS MAXMS CODE ARGS...")
@@ -143,9 +130,6 @@ func envoyTimed(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Logf("envoy took %v", took)
 }
 
-// kindSession writes FILE, a fake-route file whose answers are the kind's GET /session answer for
-// each SESSION in turn, connected and with no topics, each with MEMBERS (",\"k\":v" form)
-// appended after the kind's own members, so that a member of MEMBERS wins over the kind's.
 func kindSession(ts *testscript.TestScript, neg bool, args []string) {
 	extra := ""
 	if len(args) >= 2 && args[0] == "-extra" {
@@ -168,7 +152,6 @@ func kindSession(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Check(os.WriteFile(ts.MkAbs(args[0]), []byte("["+strings.Join(answers, ",")+"]\n"), 0o600))
 }
 
-// socketDead makes a Unix socket file on which nothing listens and names it in ENV.
 func socketDead(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 1 {
 		ts.Fatalf("use socket-dead ENV")
@@ -187,8 +170,6 @@ func socketDead(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Setenv(args[0], path)
 }
 
-// brokerTrades checks the scenario's broker: broker-trades none says that no trade reached it,
-// and broker-trades only SESSION that at least one did and each named SESSION.
 func brokerTrades(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || !(len(args) == 1 && args[0] == "none" || len(args) == 2 && args[0] == "only") {
 		ts.Fatalf("use broker-trades none or broker-trades only SESSION")
@@ -203,8 +184,6 @@ func brokerTrades(ts *testscript.TestScript, neg bool, args []string) {
 	ts.Logf("broker-trades: %d trades named %q", len(got), got)
 }
 
-// problemOnly checks that the last envoy run printed nothing on stdout and one JSON object, with
-// a code, on stderr: one RFC 9457 problem.
 func problemOnly(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 0 {
 		ts.Fatalf("use problem-only")
@@ -225,7 +204,6 @@ func problemOnly(ts *testscript.TestScript, neg bool, args []string) {
 	}
 }
 
-// subst writes OUT, IN with each $NAME or ${NAME} replaced by the scenario's variable.
 func subst(ts *testscript.TestScript, neg bool, args []string) {
 	if neg || len(args) != 2 {
 		ts.Fatalf("use subst IN OUT")

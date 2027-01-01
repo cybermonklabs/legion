@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// testSeamVariables are the variables of envoyopstest/seam that the testhooks build reads.
 var testSeamVariables = []string{"ENVOY_TEST_ANCESTRY", "ENVOY_TEST_SOCKET_TIMEOUT", "ENVOY_TEST_DETECTION", "ENVOY_TEST_LISTENER_REFUSED_DIALS"}
 
 // The test seams are in the testhooks build alone: the release binary holds no text that starts

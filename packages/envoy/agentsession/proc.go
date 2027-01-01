@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// procfs reads the files of /proc that the Linux ancestry reads, by their full paths.
 type procfs interface {
 	ReadFile(name string) ([]byte, error)
 	Readlink(name string) (string, error)
@@ -35,9 +34,6 @@ func procAncestry(fs procfs) ([]Process, error) {
 	return chain, err
 }
 
-// nestedNamespace reads NSpid in /proc/self/status, which names this process's id in each PID
-// namespace from the one /proc shows down to its own. A status with no NSpid line, as before Linux
-// 4.1 and under gVisor, shows no nesting.
 func nestedNamespace(fs procfs) error {
 	status, err := fs.ReadFile("/proc/self/status")
 	if err != nil {

@@ -23,14 +23,10 @@ type Program struct {
 	Settings    *Settings
 	Before      func([]string) (*cobra.Command, error)
 	GroupError  func(*cobra.Command, []string) error
-	// VersionJSON gives the value that NAME --version --json prints. When it is nil, the program
-	// prints {"name":NAME,"version":Version}.
 	VersionJSON func() any
-	// Migration is the program's migration table. help --json lists it whole as its migration
-	// member, an empty list for a program with no table.
-	Migration []MigrationRow
-	decls     map[*cobra.Command]Declaration
-	prepared  bool
+	Migration   []MigrationRow
+	decls       map[*cobra.Command]Declaration
+	prepared    bool
 }
 
 // Declare registers metadata for a command already in the tree or about to be added to it.

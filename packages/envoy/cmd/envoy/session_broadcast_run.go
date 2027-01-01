@@ -44,7 +44,6 @@ func runSessionBroadcast(cmd *cobra.Command, _ []string) error {
 	return emitValue(cmd, clikit.Composite, result, text.String())
 }
 
-// previewText is the dry run's text: each session the preview read and the count.
 func previewText(preview envoyops.BroadcastPreview) string {
 	var items []listenerwire.SessionInfo
 	if preview.Sessions != nil {

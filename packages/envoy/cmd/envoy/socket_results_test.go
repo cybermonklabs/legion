@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-// socketLeaves are the calls whose result comes from the socket alone (spec v96 R17 rows P1, P2
-// and P4, and the other local operations).
 var socketLeaves = map[string][]string{
 	"topic follow":         {"topic", "follow", topic},
 	"topic unfollow":       {"topic", "unfollow", topic},
@@ -23,7 +21,6 @@ var socketLeaves = map[string][]string{
 	"session view --self":  {"session", "view", "--self"},
 }
 
-// hasMember reports whether the JSON value holds name as a member at any depth.
 func hasMember(value any, name string) bool {
 	switch v := value.(type) {
 	case map[string]any:

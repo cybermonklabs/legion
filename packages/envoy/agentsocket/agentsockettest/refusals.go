@@ -78,8 +78,7 @@ func NewRefusalCase(t testing.TB, kind SocketKind, session string, r SessionRefu
 // ENVOY_AGENT_SOCKET_KIND=go-harness selects and whose GET /session names the turn's mode.
 type SocketKind struct {
 	Name string
-	// Env is the kind's ENVOY_AGENT_SOCKET_KIND, empty for none.
-	Env string
+	Env  string
 }
 
 // The socket kinds.

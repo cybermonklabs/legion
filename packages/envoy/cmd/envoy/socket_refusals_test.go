@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 )
 
-// refusalCalls are the command lines that reach r's route: for GET /session a local read and a
-// send, which both read the session first; for the other routes the one leaf that sends that
-// route, with the topic or role of r's request.
 func refusalCalls(t *testing.T, r agentsockettest.SessionRefusal) [][]string {
 	t.Helper()
 	var request struct {
@@ -99,8 +96,6 @@ func TestCommandEachRefusalOfDraft11IsItsOwnError(t *testing.T) {
 	}
 }
 
-// sameJSON reports whether got and want hold the same JSON value; an empty want matches an empty
-// body.
 func sameJSON(got, want string) bool {
 	if strings.TrimSpace(want) == "" {
 		return strings.TrimSpace(got) == ""

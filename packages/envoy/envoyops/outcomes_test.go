@@ -27,8 +27,6 @@ const (
 	interestUpdate = int64(42)
 )
 
-// routes counts a case's requests by fake and route, such as "socket GET /session" or "listener
-// POST /v1/roles/set". A route with no request is absent.
 func routes(r *envoyopstest.Rig) map[string]int {
 	out := map[string]int{}
 	if r.Socket != nil {
@@ -78,10 +76,6 @@ func scriptSocketRoutes(r *envoyopstest.Rig) {
 	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
 }
 
-// scriptListenerRoutes answers the listener's interest and role routes as the listener does for
-// a role whose live holder is holder, or that no session holds when holder is empty. POST
-// /v1/roles/set with no soft flag and no condition takes the role whoever holds it, as
-// store.SetRoleWithPrevious does: only a soft or conditional claim is refused with 409.
 func scriptListenerRoutes(r *envoyopstest.Rig, holder string) {
 	for _, session := range []string{sessionA, sessionB} {
 		r.Listener.Script(http.MethodGet, "/v1/interests/"+session, listenerclienttest.Answer{Body: interestOf(session)})

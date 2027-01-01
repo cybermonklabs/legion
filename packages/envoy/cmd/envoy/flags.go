@@ -10,11 +10,8 @@ import (
 
 const outcomeUnknown = 75
 
-// thisMachineHelp says where both commands read this machine's name (spec v58 line 2031).
 const thisMachineHelp = "ENVOY_MACHINE_ID, else HOSTNAME, else the host name"
 
-// listFilterFlags are the filter flags of session list (spec v58, Design "Lists and the
-// listener's pages"): every machine unless --machine or --local selects one.
 func listFilterFlags(cmd *cobra.Command) {
 	cmd.Flags().String("machine", "", "Select sessions on this machine ID; otherwise list every machine")
 	cmd.Flags().Bool("local", false, "Select sessions on this machine: "+thisMachineHelp)
@@ -24,8 +21,6 @@ func listFilterFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("subagents", false, "Include subagent sessions")
 }
 
-// broadcastFilterFlags are the filter flags of session broadcast: this machine unless --machine
-// or --all-machines selects others. Subagent sessions are always left out.
 func broadcastFilterFlags(cmd *cobra.Command) {
 	cmd.Flags().String("machine", "", "Select sessions on this machine ID; otherwise this machine")
 	cmd.Flags().Bool("local", false, "Select sessions on this machine, the default: "+thisMachineHelp)

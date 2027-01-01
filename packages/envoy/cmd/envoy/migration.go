@@ -19,10 +19,6 @@ const (
 
 const sourceNote = "The new form of the rest of the call, without --source envoy. Every message has source agent."
 
-// migration is the envoy migration table of spec v58 (INFRA-3469, Design "The envoy migration
-// table"): one row for each row of the spec, in its order, with its class, its new forms in the
-// order a refusal names them, and the rest of the row's text. help --json lists it, and
-// refuseOldForm refuses each old form by it.
 var migration = []clikit.MigrationRow{
 	{Old: "bun packages/claude-envoy/bin/envoy-send.ts [--idempotency-key KEY] SESSION WORD...", Class: retiredName, New: []string{"envoy session send SESSION --message-file - [--idempotency-key KEY]"}, Note: "No executable named envoy-send ships, so a shell answers 127."},
 	{Old: "envoy help", Class: unchanged, Note: "Help on stdout, exit 0."},
@@ -65,17 +61,12 @@ var migration = []clikit.MigrationRow{
 	{Old: "envoy seed-check FILE", Class: retired, New: []string{"envoy config view --config FILE --fields seed"}},
 }
 
-// sessionTarget is the script's test of a target: a lower-case UUID is a session, and any other
-// target is a topic.
 var sessionTarget = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// oldCall is the rows of the table that one call of an old form takes.
 type oldCall struct {
 	table map[string]clikit.MigrationRow
 	rows  []clikit.MigrationRow
-	// rest is the row whose new forms the refusal names for send and notify; the other rows of
-	// the call add only their notes. With no rest, the new form combines the rows.
-	rest *clikit.MigrationRow
+	rest  *clikit.MigrationRow
 }
 
 func newOldCall(table []clikit.MigrationRow) oldCall {
@@ -92,10 +83,6 @@ func (c *oldCall) take(old string) {
 	}
 }
 
-// refuseOldForm refuses a call of an old form that the table retires or splits, before any
-// request: exit 2, each new form on its own line in the order of its row, then each note. A call
-// of a form the table keeps, or of no old command, is not its business. The plain form envoy
-// role ROLE is refused by groupRefusal instead.
 func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []string) error {
 	if len(args) == 0 {
 		return nil
@@ -113,14 +100,9 @@ func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []stri
 			return err
 		}
 	case "role":
-		// envoy role with no ROLE stays invalid and exits 2 (spec v58 line 1837), so the bare group
-		// is refused rather than shown as help.
 		if len(args) == 1 {
 			return clikit.Usage("envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands.")
 		}
-		// Without --json the call reaches the role group as a word it does not know, and
-		// groupRefusal refuses it there; --json is no flag of the group, so that form is refused
-		// here, before the flag reader refuses the flag alone.
 		if !slices.Contains(args[1:], "--json") {
 			return nil
 		}
@@ -134,8 +116,6 @@ func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []stri
 	return call.refusal(args[0])
 }
 
-// psRows: ps takes any mix and order of --json, --local, and --sub-agents or --subagents, and
-// ignores other words (spec line 1777).
 func psRows(call *oldCall, args []string) {
 	call.take("envoy ps")
 	for _, arg := range args {
@@ -148,14 +128,8 @@ func psRows(call *oldCall, args []string) {
 	}
 }
 
-// sourceRefusal refuses --source as an unknown flag: every message has source agent (spec v58
-// R5), and line 1834 gives the old --source with a value other than envoy no row.
 const sourceRefusal = "Remove --source. Envoy sends every message as source agent."
 
-// sendRows: send takes --source envoy and --message-file P in any order before the target, and
-// notify --message-file P (spec lines 1778 and 1779). The rest of the call picks the row whose
-// forms the refusal names: its target, a session or a topic, and its body, a file, stdin or
-// words. Any other --source is refused as an unknown flag (line 1834).
 func sendRows(call *oldCall, command string, args []string) error {
 	file := ""
 	i := 0
@@ -194,10 +168,6 @@ flags:
 	return nil
 }
 
-// broadcastRows reads broadcast as the script's _envoy_broadcast does (spec line 1780): flags in
-// any order, then -- and the words, or the words with no --; the first word that does not start
-// with - ends the flags, and another word that starts with - before -- is an unknown option. Of
-// --all-machines and --machine, the last one counts, as in the script.
 func broadcastRows(call *oldCall, args []string) error {
 	machine := -1
 	selectMachine := func(old string) {
@@ -245,9 +215,6 @@ func broadcastRows(call *oldCall, args []string) error {
 	return nil
 }
 
-// roleRows: role [--json] ROLE, --json before or after ROLE. Any other flag (--help among them),
-// more than one word, no word, or a word that names a command of the role group is no form of
-// the old role, so the new tree reads the call.
 func roleRows(call *oldCall, root *cobra.Command, args []string) {
 	asJSON := false
 	var words []string
@@ -278,9 +245,6 @@ func roleRows(call *oldCall, root *cobra.Command, args []string) {
 	}
 }
 
-// groupRefusal is the program's GroupError. A word the role group does not know is the old form
-// envoy role ROLE; clikit puts its refusal after the unknown-command problem and keeps cobra's
-// suggestion, so a misspelt role subcommand still names the subcommand it may mean.
 func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		if cmd.Parent() != root || cmd.Name() != "role" {
@@ -295,8 +259,6 @@ func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.
 	}
 }
 
-// plainRows reads the rows with no form rule: the call's first word picks the row, the one whose
-// words fit the call when several do. A placeholder fits any word.
 func plainRows(call *oldCall, table []clikit.MigrationRow, args []string) {
 	var picked *clikit.MigrationRow
 	for i, row := range table {
@@ -313,9 +275,6 @@ func plainRows(call *oldCall, table []clikit.MigrationRow, args []string) {
 	}
 }
 
-// refusal names the new forms of the call and the notes of its rows. A combined call's new form
-// is the command path its rows share, then the further words of each row in the order of the
-// call, each once (spec line 1775).
 func (c *oldCall) refusal(command string) error {
 	var forms, notes []string
 	note := func(row clikit.MigrationRow) {
@@ -360,8 +319,6 @@ func (c *oldCall) refusal(command string) error {
 	return clikit.Usage(slices.Concat([]string{header}, forms, notes)...)
 }
 
-// splitForm splits a new form into its command path and the words after it: the path ends at the
-// first flag or placeholder.
 func splitForm(form string) (string, []string) {
 	words := strings.Fields(form)
 	end := 0

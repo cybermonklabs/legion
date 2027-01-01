@@ -12,14 +12,6 @@ import (
 
 var dryRunFlagLine = regexp.MustCompile(`(?m)^\s+(?:-\w, )?--dry-run\b`)
 
-// dryRun is case 8. Every dry run makes no connection to the server, apart from the dry runs of
-// the commands in Case.DryRunReads, read-only previews such as envoy's session broadcast (spec
-// R15 of INFRA-3469): each of their runs makes exactly one request, a GET with no limit and no
-// page_token, so one complete read, and no write. The dry runs are Case.DryRuns and each help
-// example, of each listed command, that holds --dry-run. A command whose help shows the flag
-// --dry-run and none of whose dry runs case 8 runs fails, named. A program takes part in case 8 by
-// listing Case.DryRuns or Case.DryRunReads; a Case that lists neither skips case 8 and names each
-// command whose help shows --dry-run, since another program's dry run may be a server-side one.
 func (h *harness) dryRun(t *testing.T) {
 	type dry struct {
 		command []string
@@ -87,8 +79,6 @@ func (h *harness) dryRun(t *testing.T) {
 	}
 }
 
-// completeRead says why request, "METHOD URI", is no complete read: a method other than GET is a
-// write, and a limit or page_token asks for one page of the set.
 func completeRead(request string) error {
 	method, target, _ := strings.Cut(request, " ")
 	if method != "GET" {
@@ -106,7 +96,6 @@ func completeRead(request string) error {
 	return nil
 }
 
-// commandOf is the longest listed command that args start with.
 func (h *harness) commandOf(args []string) []string {
 	var found []string
 	for _, command := range h.commands {
@@ -117,8 +106,6 @@ func (h *harness) commandOf(args []string) []string {
 	return found
 }
 
-// examples are the command lines of a help's Examples section that run program, as the words
-// after the program's name.
 func examples(help, program string) [][]string {
 	var found [][]string
 	in := false

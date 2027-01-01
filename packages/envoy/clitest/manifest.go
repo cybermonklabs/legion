@@ -26,13 +26,13 @@ type Manifest struct {
 // The kinds of scenario that each leaf of a manifest needs in its scenario files, beside the
 // scenarios that Leaves runs itself (help with no request, unknown flags, typos and completion).
 const (
-	KindOutput       = "output"        // the leaf's declared output kind, with the requests its output needs
-	KindJSON         = "json"          // --json, with the requests its output needs
-	KindFields       = "fields"        // --fields
-	KindRefusedField = "refused-field" // a --fields name the output lacks: exit 2 before any request
-	KindWhole        = "whole"         // a body or a stream kept whole, byte for byte
-	KindStderr       = "stderr"        // a failure: nothing on stdout, the error on stderr
-	KindOldForms     = "old-forms"     // an old form of the leaf, refused as its row says
+	KindOutput       = "output"
+	KindJSON         = "json"
+	KindFields       = "fields"
+	KindRefusedField = "refused-field"
+	KindWhole        = "whole"
+	KindStderr       = "stderr"
+	KindOldForms     = "old-forms"
 )
 
 // LeafKinds are the kinds each leaf needs; KindOldForms is needed by the leaves that rows of the
@@ -177,8 +177,6 @@ func (h *harness) inventory(t *testing.T, m Manifest) {
 	}
 }
 
-// inventoryProblems names each leaf and frame path of m that a help --json document lacks; a
-// document with no command row is UNKNOWN.
 func inventoryProblems(helpJSON []byte, m Manifest) []string {
 	var doc struct {
 		Commands []struct {
@@ -242,9 +240,6 @@ func checkScenarios(t *testing.T, m Manifest, s LeafScenarios) {
 	}
 }
 
-// scenarioProblems names each leaf and kind of m with no scenario in the files of s.Dirs, and each
-// tagged block that does not hold what its kind asserts. Directories with no txtar file, or files
-// with no tag, are UNKNOWN.
 func scenarioProblems(m Manifest, s LeafScenarios) []string {
 	var problems []string
 	var blocks []scenarioBlock
@@ -301,8 +296,6 @@ func scenarioProblems(m Manifest, s LeafScenarios) []string {
 	return problems
 }
 
-// readBlocks reads the tagged blocks of the script part of a txtar file; a tag line that names
-// several kinds, joined by commas, gives one block of the same lines for each kind.
 func readBlocks(file string) ([]scenarioBlock, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -338,13 +331,6 @@ func readBlocks(file string) ([]scenarioBlock, error) {
 	return blocks, nil
 }
 
-// checkBlock says what a block of its kind lacks: its first command line must run its leaf
-// (any command for KindOldForms), with --json for KindJSON, with --fields for KindFields and
-// KindRefusedField; KindRefusedField exits 2 and the block holds fake-idle (no request);
-// KindStderr exits other than 0 and the block holds "! stdout ."; KindOutput and KindJSON hold
-// fake-fed (each request fed the output) or fake-idle (none made); KindWhole holds cmp, cmpenv,
-// fake-field or fake-expect (bytes compared whole); KindOldForms exits 2, holds "! stdout ." and a stderr line that
-// names "envoy PATH" (the refusal names the new form).
 func checkBlock(b scenarioBlock) error {
 	var args string
 	code := "0"

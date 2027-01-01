@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// branchManifest is the manifest of this branch, read apart from the command tree (c-tree part (1),
-// c-scenarios, spec R30): the inventory's leaves less the branch's leaves_out, and its frame paths.
 func branchManifest(t *testing.T) clitest.Manifest {
 	t.Helper()
 	manifest, err := clitest.ReadManifest(filepath.Join("testdata", "tree", "inventory.json"), filepath.Join("testdata", "tree", "branch.json"))
@@ -31,8 +29,6 @@ func branchManifest(t *testing.T) clitest.Manifest {
 	return manifest
 }
 
-// expectedPaths is the path set that envoy help --json must list on this branch: the manifest's
-// leaves and frame paths, and each group above them.
 func expectedPaths(t *testing.T) []string {
 	t.Helper()
 	var paths []string
@@ -57,7 +53,6 @@ func TestEnvoyLeafScenarios(t *testing.T) {
 	})
 }
 
-// oldFormLeaves are the leaves that the new forms of the migration table name.
 func oldFormLeaves(t *testing.T) []string {
 	t.Helper()
 	set := map[string]bool{}
@@ -82,13 +77,9 @@ func TestEnvoyConformance(t *testing.T) {
 	bin := cmdtest.Build(t, "envoy")
 	clitest.Conformance(t, bin, clitest.Case{
 		Commands: branchManifest(t).Commands(), Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder,
-		DryRuns: broadcastDryRuns(t),
-		// Spec R15: the broadcast preview reads the listener; case 8 fails every other dry run
-		// that connects.
+		DryRuns:     broadcastDryRuns(t),
 		DryRunReads: [][]string{{"session", "broadcast"}},
 	})
-	// Case 8 lets the broadcast preview make its complete read of the listener (spec R15); any
-	// other request fails.
 	var other []string
 	for _, contact := range recorder.Requests() {
 		if !strings.HasPrefix(contact, "GET /v1/sessions?") || strings.Contains(contact, "limit=") || strings.Contains(contact, "page_token=") {
@@ -100,9 +91,6 @@ func TestEnvoyConformance(t *testing.T) {
 	}
 }
 
-// broadcastDryRuns are the dry runs of session broadcast with each filter form of the spec's
-// migration table (new forms of the path session broadcast that take no message), read apart
-// from the command tree, so case 8 runs the preview under each filter.
 func broadcastDryRuns(t *testing.T) [][]string {
 	t.Helper()
 	values := map[string]string{"ID": "machine-1", "SUBSTR": "example"}

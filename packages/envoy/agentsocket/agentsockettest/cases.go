@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 )
 
-// The sessions of the cases: A is agentsessiontest.SessionA and B is agentsessiontest.SessionB.
 const (
 	sessionA = agentsessiontest.SessionA
 	sessionB = agentsessiontest.SessionB
