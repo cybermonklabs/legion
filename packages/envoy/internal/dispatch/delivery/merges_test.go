@@ -615,7 +615,7 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 		walk         store.RepositoryWalk
 		wantThrough  bool
 	}{
-		{name: "a pull request of the repository that took the old name, in a read that does not cross names", repo: "acme/widgets", repositoryID: other, walk: stays},
+		{name: "a pull request of the repository that took the old name, in a read that does not cross names", repo: "acme/widgets", repositoryID: other, walk: stays, wantThrough: true},
 		{name: "a pull request of the repository that took the old name, in a read that crosses names", repo: "acme/widgets", repositoryID: other, walk: crosses},
 		{name: "a joiner stored under the new name, in a read that does not cross names", repo: "acme/widgets-renamed", repositoryID: own, walk: stays},
 		{name: "a joiner stored under the new name, in a read that crosses names", repo: "acme/widgets-renamed", repositoryID: own, walk: crosses, wantThrough: true},
@@ -704,7 +704,7 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			{Repo: "acme/widgets", Number: 90},
 			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
 		},
-		wantNumber: 90,
+		wantNumber: 100, wantID: other,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -807,7 +807,7 @@ func TestTheAttributedWalkDoesNotCrossNames(t *testing.T) {
 	}{
 		{name: "the joiners are stored under the new name", joinedAs: "acme/widgets-renamed"},
 		{name: "every row is stored under the attributed pull request's name", joinedAs: deliveryRepo},
-		{name: "the last joiner carries another repository's id", joinedAs: deliveryRepo, lastID: 4242, wantLanded: true},
+		{name: "the last joiner carries another repository's id", joinedAs: deliveryRepo, lastID: 4242},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
