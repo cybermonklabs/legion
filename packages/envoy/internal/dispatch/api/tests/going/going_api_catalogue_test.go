@@ -500,7 +500,7 @@ func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T)
 	}) {
 		t.Errorf("the control: an operation that may run in Auto-review while its route says nothing passed the walk (%q)", faults)
 	}
-	undone := goingWithAddedRoute(t, served, goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, core.CallerSignedInForTest)
+	undone := goingWithAddedRoute(t, served, goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body"}}}, core.CallerSignedInForTest)
 	withUndo, err := api.BuildGoingAPIForTest(undone)
 	if err != nil {
 		t.Fatalf("%s with an added route that declares an Undo: %v", goingCatalogueFor, err)

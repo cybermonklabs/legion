@@ -190,7 +190,9 @@ const TrialMember = "dry_run"
 // record the row made, as the record's own read answers them, that must still hold what the row's
 // answer held of them: the Undo takes away only a record nobody wrote in since. Held names, by a
 // body member, the Undo of a row whose body holds that member, in place of this one: a comment that
-// holds a suggestion is taken back by rejecting the suggestion, and the comment stays.
+// holds a suggestion is taken back by rejecting the suggestion, and the comment stays. An Undo
+// that takes no body from the answer checks the record before it writes: one that states Earlier
+// needs the route's Since read, and any other needs that read or a Compare.
 type Undo struct {
 	Method  string
 	Pattern string
@@ -372,6 +374,11 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		}):
 			return Catalogue{}, fmt.Errorf("%s names an Undo for a body that holds a member that states no call, names Undos of its own, "+
 				"or takes its body from its answer and also states body members", operation.Name)
+		case operation.Undo.Made() && !operation.Since.Kept() && slices.ContainsFunc(operation.Undo.Calls(), func(undo Undo) bool {
+			return len(undo.Earlier) != 0 || undo.Answer == "" && len(undo.Compare) == 0
+		}):
+			return Catalogue{}, fmt.Errorf("%s names an Undo that writes without checking that its record still holds what the row wrote: "+
+				"an Undo writes earlier values back only over a Since read, and any other names what it compares or takes its body from its answer", operation.Name)
 		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
