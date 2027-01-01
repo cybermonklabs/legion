@@ -15,7 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -80,7 +81,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	routes := rig.GatedRoutes(t)
-	principal := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
+	principal := ciphertoken.Caller{Person: apitest.BrokerTestPerson, ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{apitest.BrokerTestProject}}.Principal()
 	named := apitest.ReadAsBeforeSuccessors{Successors: []string{apitest.SuccessorSession}, Principal: principal}
 	rig.Listener.NameSuccessors(apitest.DirectSession, named)
 	s, w := rig.SessionToken(apitest.DirectSession, false), rig.SessionToken(apitest.ConversationWriter, false)

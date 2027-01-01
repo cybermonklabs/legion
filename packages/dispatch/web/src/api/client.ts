@@ -538,6 +538,10 @@ export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
 
+export function isInvalidQuery(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -1859,15 +1863,6 @@ export class DispatchApiClient {
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
-  }
-
-  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
-    return this.read(
-      "/api/v2/projects/{key}/plans",
-      { key },
-      { offset },
-      { signal, cache: "no-store" }
-    );
   }
 
   getSessionAskCounts() {
