@@ -54,7 +54,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type approvalRequestReviewInput struct {
-	createArtifactReviewInput
+	Actor                   *model.Actor            `json:"actor"`
+	State                   string                  `json:"state" required:"true" closedset:"review_state"`
+	Reason                  *string                 `json:"reason"`
 	AskID                   string                  `json:"ask_id" required:"true"`
 	Documents               []approvalReviewVersion `json:"documents" required:"true"`
 	ExpectedWaitingOnPerson *string                 `json:"expected_waiting_on_person"`
@@ -101,7 +103,7 @@ func (s *Server) createApprovalRequestReview(w http.ResponseWriter, r *http.Requ
 		}
 		snapshot.versions[id.String()] = document.Version
 	}
-	s.recordReview(w, r, actor, input.createArtifactReviewInput, nil, &snapshot)
+	s.recordReview(w, r, actor, createArtifactReviewInput{Actor: input.Actor, State: input.State, Reason: input.Reason}, nil, &snapshot)
 }
 
 func (expected approvalReviewSnapshot) check(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, lock store.OwnerLock, artifact model.Artifact, open *asks.Ask) error {

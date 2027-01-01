@@ -43,6 +43,7 @@ var ClosedSets = map[string][]string{
 	"ask_state":        pmdoc.AskStateChoices,
 	"ask_state_or_all": slices.Concat(pmdoc.AskStateChoices, []string{asks.StateAll}),
 	"all_or_ask_state": slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices),
+	"review_state":     {"approved", "changes_requested"},
 	"urgency":          pmdoc.AskUrgencyChoices,
 	"urgency_filter":   slices.Concat(pmdoc.AskUrgencyChoices, []string{QueryNone}),
 }

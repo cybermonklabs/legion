@@ -35,6 +35,10 @@
       ]
     },
     "state": {
+      "enum": [
+        "approved",
+        "changes_requested"
+      ],
       "type": "string"
     }
   },
