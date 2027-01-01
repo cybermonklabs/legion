@@ -196,12 +196,14 @@ func addedMoves(ctx context.Context, r *gitx.Repo, entry comparison) ([]manifest
 	return moves, nil
 }
 
-// mapsAtOnce is how many maps compareDeclared checks beside each other, and the cpu tag of the target.
 const mapsAtOnce = 4
 
 func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, target string) (report check.Report, err error) {
 	var checks sync.WaitGroup
 	slots := make(chan struct{}, mapsAtOnce)
+	if target == registryFormatTarget {
+		slots = make(chan struct{}, 1)
+	}
 	var found []*error
 	defer func() {
 		checks.Wait()
@@ -217,12 +219,13 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, ta
 			return report, err
 		}
 		for _, move := range moves {
-			if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
+			tested := registryTargetOf(move.Manifest)
+			if !slices.Contains(registryTargets, tested) {
 				problem := fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", "))
 				found = append(found, &problem)
 				continue
 			}
-			if target != "" && registryTargetOf(move.Manifest) != target {
+			if target != "" && tested != target {
 				continue
 			}
 			report.Moves = append(report.Moves, move.ID)

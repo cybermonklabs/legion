@@ -410,8 +410,8 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 			wait := time.Duration(page.RetryAfterMs) * time.Millisecond
 			switch each.want {
 			case short:
-				require.GreaterOrEqual(t, wait, rowRetryMin)
-				require.LessOrEqual(t, wait, rowRetryMax)
+				require.GreaterOrEqual(t, wait, shortRetryMin)
+				require.LessOrEqual(t, wait, shortRetryMax)
 			case long:
 				require.GreaterOrEqual(t, wait, RetryMin)
 				require.LessOrEqual(t, wait, RetryMax)
