@@ -226,9 +226,13 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
 		return out
 	}
+	// The planner asks for each test not tagged manual and for the tests a test_suite names, manual
+	// ones included (mergebot/build_command/common.sh); buildTargetBatch
+	// (mergebot/build_target_reports.go) reaches and reports each planned test.
+	named := checkSuiteLabels(&out, r.Query)
 	var tests []queryTarget
 	for _, target := range r.Query {
-		if target.test() && !target.manual() {
+		if _, byName := named[target.Label]; target.test() && (!target.manual() || byName) {
 			tests = append(tests, target)
 		}
 	}
