@@ -35,7 +35,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 	}
 	stateTuple := func(node Node, value string) Tuple {
 		return Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: value,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeState, ToKind: KindValue, ToID: value,
 			At: at, Who: who, SourceEvent: NoEvent, Asserted: true,
 		}
 	}
@@ -107,7 +107,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("the transaction of the refused write does not commit, so the write sent a statement: %v", err)
 			}
-			requireNoNode(t, ctx, database, node.Kind, node.ID)
+			requireNoNode(t, ctx, database, node.Type.Kind(), node.ID)
 		})
 	}
 	var carrying int
@@ -122,7 +122,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 
 	t.Run("WriteArms, a claim that points at a value", func(t *testing.T) {
 		claim := Claim{
-			FromKind: KindIssue, FromID: "REFUSED-CLAIM", Kind: AttributeState, ToKind: KindValue, ToID: StateLive,
+			FromKind: KindIssue, FromID: "REFUSED-CLAIM", Kind: LinkPartOf, ToKind: KindValue, ToID: StateLive,
 			At: at, Who: who, SourceEvent: NoEvent,
 		}
 		if _, _, err := WriteArms(1, nil, nil, []Claim{claim}); !errors.Is(err, errClaimOfAValue) {
@@ -146,11 +146,11 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state
 			writeNode(t, ctx, database, node)
-			held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
+			held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
 			if err != nil || !found || held.State != state {
 				t.Errorf("the row of a node written %s reads %q (found %t, %v)", state, held.State, found, err)
 			}
-			logged, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+			logged, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeState)
 			if err != nil || !stated || logged != state {
 				t.Errorf("the log of a node written %s reads %q (stated %t, %v)", state, logged, stated, err)
 			}

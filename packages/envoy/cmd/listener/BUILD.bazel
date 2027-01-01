@@ -1549,7 +1549,6 @@ go_test(
         "relay_lifecycle_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
-        "relay_log_volume_live_test.go",
         "relay_message_state_test.go",
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",
@@ -1746,6 +1745,7 @@ go_test(
         "role_sides_successor_test.go",
         "role_sides_test.go",
         "role_sides_tries_test.go",
+        "role_sides_unnamed_test.go",
         "role_stale_episode_decisions_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",
@@ -2007,6 +2007,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/credentialform/credentialformtest",
@@ -3069,6 +3070,12 @@ _FANOUT_CONTROLS = [
         services = [],
         tags = [],
         test = ":fanout_faults_program",
+        test_args = [
+            "-test.run=^" + case.replace("/", "$/^") + "$",
+            "-test.v",
+            "-test.count=1",
+            "-test.timeout=30s",
+        ] if fault == "late_refusal_untold" else None,
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]

@@ -1,4 +1,0 @@
--- replaces: 20261115100924_server_processes_owner_lock_protocol.up.sql sha256:5d6704a7e1348a50496e6f083a8ae8872bcc9aa33fc19fdb5ddd1e120ac98d42
--- replaces: 20261115100924_server_processes_owner_lock_protocol.up.sql sha256:ec9d45b745c39da5278fc7252fdd4fe4998bddf77e358919e000f4b73de747f4
-alter table server_processes
-  add column owner_lock_protocol integer not null default 0;

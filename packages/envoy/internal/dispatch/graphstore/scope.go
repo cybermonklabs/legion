@@ -47,12 +47,13 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 			),
 			stated as (
 				insert into graph_tuples (`+tupleWriteColumns+`)
-				select kind, id,
-				       case when project_key is not null then '`+AttributeProject+`' else '`+AttributeParties+`' end,
-				       '`+KindValue+`', coalesce(project_key, array_to_string(parties, ' ')),
-				       made_at, made_by, source_event, null::bigint, true
-				from filled
-				order by kind, id`+repeatKey+`
+				select `+storedTupleColumns+` from `+storedTuples(`select filled.kind as from_kind, filled.id as from_id,
+			       case when filled.project_key is not null then '`+AttributeProject+`' else '`+AttributeParties+`' end as kind,
+			       '`+KindValue+`' as to_kind, coalesce(filled.project_key, array_to_string(filled.parties, ' ')) as to_id,
+			       filled.made_at as at, filled.made_by as who, filled.source_event, null::bigint as legacy_source_seq, true as asserted,
+			       filled.project_key as project
+			from filled`, projectInRow)+`
+				order by from_kind, from_id`+repeatKey+`
 			)
 			select count(*) from filled
 		`, kinds, ids, projects, parties).QueryRow(func(row pgx.Row) error { return row.Scan(&filled) })

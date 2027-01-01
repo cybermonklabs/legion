@@ -14,10 +14,10 @@ import (
 // dropOwableIndexes drops each index of the store's owable set (store.Store.OwableIndexes) and no
 // other. Open's clone holds the whole set before the call: each owable index that does not stand on
 // it, as none does where store.WithoutOwableIndexesEnv dropped them from Open's template, is built first
-// by its migration's own statement. After the call the catalog lists none of them,
-// graph_tuples_current_in among them, and every other index it listed before, graph_tuples' primary
-// key among them. The two retired repeat keys of graph_tuples, whose replacement is owable, stand
-// again too, so that graph_tuples still refuses a repeated claim, as a deployment's does.
+// by its migration's own statement. After the call the catalog lists none of them, and every other
+// index it listed before, graph_tuples' primary key among them. The two retired repeat keys of
+// graph_tuples, whose replacement is owable, stand again too, so that graph_tuples still refuses a
+// repeated claim, as a deployment's does.
 func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 	t.Parallel()
 	database := Open(t)
@@ -35,7 +35,7 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 		}
 	}
 	before := indexNames(t, database)
-	for _, name := range append(names, "public.graph_tuples_current_in", "public.graph_tuples_pkey") {
+	for _, name := range append(slices.Clone(names), "public.graph_tuples_pkey") {
 		if !slices.Contains(before, name) {
 			t.Fatalf("the clone lists no index %s before the call; want every owable index and graph_tuples' primary key", name)
 		}
@@ -61,31 +61,32 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 			t.Errorf("the retired index %s is absent after the call, which dropped its replacement; want it standing", name)
 		}
 	}
-	if slices.Contains(after, "public.graph_tuples_current_in") || !slices.Contains(after, "public.graph_tuples_pkey") {
-		t.Errorf("after the call the clone lists graph_tuples_current_in: %t and graph_tuples_pkey: %t; want only the primary key",
-			slices.Contains(after, "public.graph_tuples_current_in"), slices.Contains(after, "public.graph_tuples_pkey"))
-	}
 }
 
 // An owable index that stands on what Open clones fails the Open under store.WithoutOwableIndexesEnv: a
-// clone of Open's template whose owable indexes are dropped and graph_tuples_current_in built
-// again by hand is the template of Open's own clone (clone), which fails its test naming
-// public.graph_tuples_current_in; without the variable the same clone opens. DropOwableIndexes,
-// given a clone with the index built so, drops it under the variable alone and leaves
-// graph_tuples' primary key. The control is an Open that does not check its clone, which opens it
-// under the variable too.
+// clone of Open's template whose owable indexes are dropped and one of them, standingIndex, built
+// again by its migration is the template of Open's own clone (clone), which fails its test naming
+// that index; without the variable the same clone opens. DropOwableIndexes, given a clone with the
+// index built so, drops it under the variable alone and leaves graph_tuples' primary key.
 func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	const standingIndex = "public.graph_tuples_person_nodes_in"
 	withTheIndex := func() *store.Store {
 		t.Helper()
 		database := Open(t)
+		owable, err := database.OwableIndexes()
+		if err != nil {
+			t.Fatalf("read the owable indexes: %v", err)
+		}
+		at := slices.IndexFunc(owable, func(index store.OwableIndex) bool { return index.Schema+"."+index.Index == standingIndex })
+		if at < 0 {
+			t.Fatalf("%s is not owable; name an index that a marked build of the set makes", standingIndex)
+		}
 		if err := dropOwableIndexes(ctx, database); err != nil {
 			t.Fatalf("drop the owable indexes: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, `create index graph_tuples_current_in on graph_tuples (to_kind, to_id, kind, from_kind, from_id, seq desc)`); err != nil {
-			t.Fatalf("build graph_tuples_current_in by hand: %v", err)
-		}
+		buildByItsMigration(t, database, owable[at])
 		return database
 	}
 	template := withTheIndex()
@@ -95,17 +96,17 @@ func TestAnOwableIndexThatStandsFailsTheOpenUnderTheVariable(t *testing.T) {
 	failure := fatalOf(t, func(t testing.TB) { clone(t, name, nil) })
 
 	switch {
-	case WithoutOwableIndexes() && !strings.Contains(failure, "public.graph_tuples_current_in"):
-		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q under %s=1; want a failure naming public.graph_tuples_current_in", failure, store.WithoutOwableIndexesEnv)
+	case WithoutOwableIndexes() && !strings.Contains(failure, standingIndex):
+		t.Fatalf("Open's clone of a database that holds %s failed with %q under %s=1; want a failure naming it", standingIndex, failure, store.WithoutOwableIndexesEnv)
 	case !WithoutOwableIndexes() && failure != "":
-		t.Fatalf("Open's clone of a database that holds graph_tuples_current_in failed with %q without %s; want it opened", failure, store.WithoutOwableIndexesEnv)
+		t.Fatalf("Open's clone of a database that holds %s failed with %q without %s; want it opened", standingIndex, failure, store.WithoutOwableIndexesEnv)
 	}
 	t.Logf("Open's clone answered %q", failure)
 	restored := withTheIndex()
 	DropOwableIndexes(t, restored)
 	after := indexNames(t, restored)
-	if stands := slices.Contains(after, "public.graph_tuples_current_in"); stands == WithoutOwableIndexes() {
-		t.Errorf("after restoring the fixture graph_tuples_current_in stands=%t with index-free mode=%t", stands, WithoutOwableIndexes())
+	if stands := slices.Contains(after, standingIndex); stands == WithoutOwableIndexes() {
+		t.Errorf("after restoring the fixture %s stands=%t with index-free mode=%t", standingIndex, stands, WithoutOwableIndexes())
 	}
 	if !slices.Contains(after, "public.graph_tuples_pkey") {
 		t.Error("restoring the fixture dropped graph_tuples' primary key")

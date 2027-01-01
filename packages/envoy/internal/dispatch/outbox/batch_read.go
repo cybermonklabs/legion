@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
@@ -45,6 +46,8 @@ type pendingEvent struct {
 	readAt         time.Time
 	earlierTrace   bool
 	protected      access.ProtectedProjects
+	// replacesLimited says that the event's answer took the place of a limited member's, which the event carries too.
+	replacesLimited bool
 }
 
 func (e *pendingEvent) project() string {
@@ -68,8 +71,9 @@ type routing struct {
 	claimant string
 }
 
-// protectionUnread stands for access.ProtectedProjectsSQL's two columns in a read whose events are not sent.
-const protectionUnread = `'{}'::text[], false`
+// protectionUnread stands for the columns of access.ProtectedProjectsSQL and access.LoginsSQL, and for replacesLimited, in a
+// read whose events are not sent.
+const protectionUnread = `'{}'::text[], false, null::text[], null::jsonb, false`
 
 func eventRowsSQL(from, recordTypes, protection string) string {
 	return eventRowsWithPayloadSQL(from, recordTypes, "*", "e.payload", "e.payload ->> 'issue'", protection)
@@ -155,14 +159,25 @@ var readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	), ` + access.HiddenProjectsCTE + eventRowsSQL("ranked", "$3",
-	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")) + `
+	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$3",
+	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")+`,
+	       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)")+`,
+	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`)`) + `
 	cross join lateral (
 		select subject_project, owner, target_project_keys, copied_project_keys from events where id = r.id limit 1
 	) item
+	` + eventShownJoin + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+var eventShownJoin = access.ShownJoin(askrows.EventAskersSQL("e.id"), askrows.EventCommentersSQL, askrows.EventQuotedSQL)
+
+const replacedAnswererSQL = `public.user_threads_login(e.payload->'previous_answer'->>'user')`
+
+func eventLoginsSQL(project string) string {
+	return access.LoginsSQL(askrows.EventWriterLoginsSQL, "array["+replacedAnswererSQL+"]", project)
+}
 
 // Catch-up rows describe prior deliveries and decide nothing; including them would add copies.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
@@ -283,6 +298,9 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.earlierTrace,
 		&item.protected.Keys,
 		&item.protected.Undecided,
+		&item.protected.Login,
+		&item.protected.Own,
+		&item.replacesLimited,
 	); err != nil {
 		item.failure = fmt.Errorf("read event: %w", err)
 		item.failureLog = "dispatch outbox: read event"

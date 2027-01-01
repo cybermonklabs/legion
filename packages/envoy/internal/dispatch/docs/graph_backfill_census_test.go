@@ -181,6 +181,7 @@ func drainBlockIndex(t *testing.T, service *Service, what string) int {
 		cursor = tick.Cursor.Documents
 		t.Logf("%s: tick %d indexed %d document(s), %d owed after it", what, ticks, tick.Documents, tick.OwedDocuments)
 		if tick.Documents == 0 && tick.OwedDocuments == 0 {
+			reconcileObjectNodes(t, service)
 			return ticks
 		}
 	}
@@ -295,7 +296,7 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	}
 	for _, block := range members {
 		held, err := graphstore.CurrentOut(context.Background(), database.Pool,
-			refs.BlockNodeKind, block.address, []string{refs.TupleInDocument})
+			refs.BlockNodeKind, block.address, []string{graphstore.TupleInDocument})
 		if err != nil {
 			t.Fatalf("read the document %s is in: %v", block.address, err)
 		}
