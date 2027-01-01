@@ -5,7 +5,6 @@ package issues_test
 import (
 	"cmp"
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
@@ -362,6 +362,13 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		run := runOf(stage.name, work)
 		same(stage.name, member{"task", run.Task, "work"}, member{"step", run.Step, 1}, member{"generation", run.Generation, int64(1)},
 			member{"attempt", run.Attempt, 1}, member{"session", run.Session, stage.session}, member{"result", run.Result, stage.result})
+		if stage.session == "" {
+			continue
+		}
+		for name, read := range readsOfRun(t, rig, work, "alice") {
+			step := read()
+			same(stage.name+" in "+name, member{"session", step["session"], stage.session}, member{"result", step["result"], stage.result})
+		}
 	}
 
 	dropped := rig.Take(t, "again", team)
@@ -544,13 +551,22 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	rig := testserver.NewTaskWorkflowRig(t)
 	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
 	early := cutNow()
+	apitest.WantStatus(t, "write the plan that the import replaces", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+		apitest.DefaultPlanBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(rig.Issue.Key)), 1)), http.StatusOK)
+	rig.WriteEarlierTester(t, nil, nil)
+	path := "/api/v2/issues/" + rig.Issue.Key + "/runs"
+	before, unimported := readAs[apiissues.IssueRuns](t, rig.Handler, path, "alice"), cutNow()
+	if len(before.Tasks) != 1 || !slices.ContainsFunc(before.Tasks[0].Planned, func(step model.PlannedStep) bool {
+		return step.Step == 2 && step.State == contracts.PlannedStepRunning
+	}) {
+		t.Fatalf("before the import the tasks are %+v, want one whose second step is running", before.Tasks)
+	}
 	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
 	held, recorded := runs(rig.Issue.Key, ""), cutNow()
 	if len(held) != 1 || held[0].(map[string]any)["id"] != continued.Attempt["id"] {
 		t.Fatalf("before the import is continued the runs are %v, want the record of %v", held, continued.Attempt["id"])
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
-		continued.Import, continued.Plan, 1)
+	continueTheImport(t, rig, continued)
 	if now := runs(rig.Issue.Key, ""); len(now) != 1 || now[0].(map[string]any)["id"] != continued.Attempt["id"] {
 		t.Fatalf("after the import is continued the runs are %v, want %v alone", now, continued.Attempt["id"])
 	}
@@ -562,7 +578,12 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	task, team, run := continued.Attempt["task"].(string), continued.Attempt["team_run"].(string), continued.Attempt["id"].(string)
 	letGoOf(t, rig, task, team, run, report.LaunchEnd{Attempt: run, Number: 1,
 		BindingID: continued.Attempt["launches"].([]map[string]any)[0]["binding_id"].(string)})
-	requireRunsOfThen(t, held, runs(rig.Issue.Key, recorded), map[string][]string{run: {"result"}})
+	letGo := map[string][]string{run: {"ended_at", "model", "result"}}
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, recorded), letGo)
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, unimported), letGo)
+	if past := readAs[apiissues.IssueRuns](t, rig.Handler, path+unimported, "alice").Tasks; !reflect.DeepEqual(past, before.Tasks) {
+		t.Errorf("at a time before the import the tasks are %+v, want those of then %+v", past, before.Tasks)
+	}
 	again := rig.Take(t, task, team)
 	then := runs(rig.Issue.Key, "")
 	if len(then) != 2 || then[1].(map[string]any)["id"] != again || then[1].(map[string]any)["attempt"] != float64(2) {
@@ -571,9 +592,8 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	if result := then[0].(map[string]any)["result"]; result != "stopped" {
 		t.Errorf("the continued run that its task let go has the result %q, want stopped", result)
 	}
-	letGo := maps.Clone(held[0].(map[string]any))
-	letGo["ended_at"] = then[0].(map[string]any)["ended_at"]
-	requireRunsOfThen(t, []any{letGo, then[1]}, runs(rig.Issue.Key, cutNow()), map[string][]string{run: {"result"}, again: {"result"}})
+	letGo[again] = []string{"result"}
+	requireRunsOfThen(t, []any{held[0], then[1]}, runs(rig.Issue.Key, cutNow()), letGo)
 }
 
 func endFirstLaunchNow(t *testing.T, rig testserver.TaskWorkflowRig, continued testserver.TaskContinuation) {
@@ -589,8 +609,7 @@ func TestARunThatAContinuedImportBroughtNamesWhatItsLaterLaunchHidesAtAPastTime(
 	rig := testserver.NewTaskWorkflowRig(t)
 	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
 	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
-		continued.Import, continued.Plan, 1)
+	continueTheImport(t, rig, continued)
 	run, held := continued.Attempt["id"].(string), runs(rig.Issue.Key, "")
 	endFirstLaunchNow(t, rig, continued)
 	apitest.WantStatus(t, "retire the launch 1", rig.Call(t, http.MethodDelete, "/runs/"+run+"/launches/1", rig.Daemon, nil), http.StatusOK)
@@ -598,32 +617,21 @@ func TestARunThatAContinuedImportBroughtNamesWhatItsLaterLaunchHidesAtAPastTime(
 	if stopped["ended_at"] == nil || stopped["result"] != "stopped" {
 		t.Fatalf("between its two launches the run has the end %v and the result %q, want an end and stopped", stopped["ended_at"], stopped["result"])
 	}
-	before := maps.Clone(held[0].(map[string]any))
-	before["ended_at"] = stopped["ended_at"]
-	requireRunsOfThen(t, []any{before}, runs(rig.Issue.Key, between), map[string][]string{run: {"result"}})
+	undated := map[string][]string{run: {"ended_at", "model", "result"}}
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, between), undated)
 
 	next := rig.Worker(t, "issue-runs-next-worker")
 	apitest.WantStatus(t, "bind the launch 2", rig.Call(t, http.MethodPut, "/runs/"+run+"/launches/2"+apitest.DurableReportBind, rig.Daemon, map[string]any{
 		"team_run": continued.Attempt["team_run"], "session": next.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, run)}), http.StatusOK)
-	requireRunsOfThen(t, held, runs(rig.Issue.Key, between), map[string][]string{run: {"ended_at", "model", "result"}})
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, between), undated)
 	if now := runs(rig.Issue.Key, "")[0].(map[string]any); now["ended_at"] != nil || now["result"] != "" {
 		t.Errorf("with its second launch the run has the end %v and the result %q, want neither", now["ended_at"], now["result"])
 	}
 }
 
-func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
-	t.Parallel()
+func readsOfRun(t *testing.T, rig testserver.TaskWorkflowRig, id, login string) map[string]func() map[string]any {
+	t.Helper()
 	type answer = map[string]any
-	rig := testserver.NewTaskWorkflowRig(t)
-	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
-	const session = "session-0123456789abcdef"
-	worker := rig.Worker(t, session)
-	continued := testserver.PrepareTaskContinuation(t, rig, worker.Token, testserver.TesterWithEmptyPlan)
-	id := continued.Attempt["id"].(string)
-	launch := continued.Attempt["launches"].([]map[string]any)[0]
-	launch["placement"].(map[string]any)["repository"] = apitest.SettlementRepo
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
-		continued.Import, continued.Plan, 1)
 	runOf := func(what string, records []any) answer {
 		t.Helper()
 		for _, record := range records {
@@ -640,16 +648,21 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 		}
 		return steps
 	}
-	reads := map[string]func() answer{
-		"the runs": func() answer { return runOf("the runs", runs(rig.Issue.Key, "")) },
+	return map[string]func() answer{
+		"the runs": func() answer {
+			return runOf("the runs", readAs[answer](t, rig.Handler, "/api/v2/issues/"+rig.Issue.Key+"/runs", login)["runs"].([]any))
+		},
 		"the steps of /api/v1": func() answer {
-			return runOf("the steps of /api/v1", stepsOf(readAs[answer](t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key+"/steps", "alice")["tasks"].([]any)))
+			return runOf("the steps of /api/v1", stepsOf(readAs[answer](t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key+"/steps", login)["tasks"].([]any)))
 		},
 		"the steps of /api/v2": func() answer {
-			return runOf("the steps of /api/v2", readAs[answer](t, rig.Handler, "/api/v2/issues/"+rig.Issue.Key+"/steps", "alice")["items"].([]any))
+			return runOf("the steps of /api/v2", readAs[answer](t, rig.Handler, "/api/v2/issues/"+rig.Issue.Key+"/steps", login)["items"].([]any))
+		},
+		"the step-tasks": func() answer {
+			return runOf("the step-tasks", stepsOf(readAs[answer](t, rig.Handler, "/api/v2/issues/"+rig.Issue.Key+"/step-tasks", login)["items"].([]any)))
 		},
 		"the list with its steps": func() answer {
-			for _, item := range readAs[answer](t, rig.Handler, "/api/v2/issues?include=steps&limit=20", "alice")["items"].([]any) {
+			for _, item := range readAs[answer](t, rig.Handler, "/api/v2/issues?include=steps&limit=20", login)["items"].([]any) {
 				if issue := item.(answer); issue["key"] == rig.Issue.Key {
 					return runOf("the list with its steps", issue["steps"].([]any))
 				}
@@ -658,6 +671,21 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 			return nil
 		},
 	}
+}
+
+func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
+	t.Parallel()
+	type answer = map[string]any
+	rig := testserver.NewTaskWorkflowRig(t)
+	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
+	const session = "session-0123456789abcdef"
+	worker := rig.Worker(t, session)
+	continued := testserver.PrepareTaskContinuation(t, rig, worker.Token, testserver.TesterWithEmptyPlan)
+	id := continued.Attempt["id"].(string)
+	launch := continued.Attempt["launches"].([]map[string]any)[0]
+	launch["placement"].(map[string]any)["repository"] = apitest.SettlementRepo
+	continueTheImport(t, rig, continued)
+	reads := readsOfRun(t, rig, id, "alice")
 	before := map[string]answer{}
 	for name, read := range reads {
 		before[name] = read()
@@ -667,17 +695,23 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 	}
 	then, unreported := runs(rig.Issue.Key, ""), cutNow()
 	endFirstLaunchNow(t, rig, continued)
-	ended := maps.Clone(then[0].(answer))
-	ended["ended_at"] = reads["the runs"]()["ended_at"]
 	between := cutNow()
 	failTheCheckAt(t, rig, apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the continued run", rig.Submit(t, id, launch["binding_id"].(string), worker,
 		report.Facts{Summary: "Tested to the end", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: `{"tested":"HEAD"}`}), http.StatusOK))
 
+	apitest.SeedExec(t, rig.Database, "give the launch and the report values that the old record does not hold", `
+		with launched as (
+			update workflow_run_launches set execution_model = 'provider/ran', placement = placement || jsonb_build_object('pull_request', 7, 'revision', $2::text)
+			where run_id = $1
+		)
+		update workflow_run_reports set rating = 4, rating_reason = 'It held.' where run_id = $1`, id, apitest.HeadX)
+
 	for name, read := range reads {
 		got, want := read(), before[name]
 		want["result"], want["report"], want["end_commit"] = "failed", reported.HandoffID, apitest.TaskWorkflowHead
-		want["session"] = session
+		want["session"], want["model"], want["start_commit"] = session, "provider/ran", apitest.HeadX
+		want["repo"], want["pull_request"], want["rating"], want["rating_reason"] = apitest.SettlementRepo, float64(7), float64(4), "It held."
 		if got["ended_at"] == nil {
 			t.Errorf("%s: the continued run has no end after its report", name)
 		}
@@ -687,15 +721,97 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 		}
 	}
 	requireRunsOfThen(t, then, runs(rig.Issue.Key, unreported), nil)
-	if ended["ended_at"] == nil {
-		t.Errorf("the continued run has no end after its launch ended")
-	}
-	requireRunsOfThen(t, []any{ended}, runs(rig.Issue.Key, between), nil)
+	requireRunsOfThen(t, then, runs(rig.Issue.Key, between), map[string][]string{id: {"ended_at", "model", "result"}})
 	now, undated := runs(rig.Issue.Key, ""), map[string][]string{}
 	for _, run := range now {
 		undated[run.(answer)["id"].(string)] = []string{"result"}
 	}
 	requireRunsOfThen(t, now, runs(rig.Issue.Key, cutNow()), undated)
+}
+
+func continueTheImport(t *testing.T, rig testserver.TaskWorkflowRig, continued testserver.TaskContinuation) {
+	t.Helper()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
+		continued.Import, continued.Plan, 1)
+}
+
+func TestAContinuedRunWhoseNewestLaunchHasNoSessionStopsInEveryRead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	worker := rig.Worker(t, "session-0123456789abcdef")
+	continued := testserver.PrepareTaskContinuation(t, rig, worker.Token, testserver.TesterWithEmptyPlan)
+	continueTheImport(t, rig, continued)
+	run := continued.Attempt["id"].(string)
+	launches := "/runs/" + run + "/launches/"
+	retire := func(launch string) {
+		t.Helper()
+		apitest.WantStatus(t, "retire the launch "+launch, rig.Call(t, http.MethodDelete, launches+launch, rig.Daemon, nil), http.StatusOK)
+	}
+	endFirstLaunchNow(t, rig, continued)
+	retire("1")
+	for _, stage := range []struct {
+		name string
+		act  func()
+	}{
+		{"with its launch retired", func() {}},
+		{"with a second launch that has no session yet", func() {
+			apitest.WantStatus(t, "bind the launch 2", rig.Call(t, http.MethodPut, launches+"2"+apitest.DurableReportBind, rig.Daemon, map[string]any{
+				"team_run": continued.Attempt["team_run"], "binding_id": uuid.NewString(), "readiness_revision": rig.LaunchRevision(t, run)}), http.StatusOK)
+		}},
+		{"with that launch retired before it had one", func() { retire("2") }},
+	} {
+		stage.act()
+		for name, read := range readsOfRun(t, rig, run, "alice") {
+			if step := read(); step["result"] != "stopped" || step["ended_at"] == nil || step["session"] != "session-0123456789abcdef" {
+				t.Errorf("%s: the run %s has the result %v, the end %v and the session %v, want stopped, the end and the session of its first launch",
+					name, stage.name, step["result"], step["ended_at"], step["session"])
+			}
+		}
+	}
+}
+
+func TestAContinuedRunOfAHiddenTeamIsItsOldRecordForAReaderWhoDoesNotSeeTheTeam(t *testing.T) {
+	t.Parallel()
+	const hidden = "RUNTEAM"
+	rig := testserver.NewTaskWorkflowRig(t)
+	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
+	continueTheImport(t, rig, continued)
+	run := continued.Attempt["id"].(string)
+	before := map[string]map[string]any{}
+	for name, read := range readsOfRun(t, rig, run, "bob") {
+		before[name] = read()
+	}
+	endFirstLaunchNow(t, rig, continued)
+	apitest.WantStatus(t, "retire the launch 1", rig.Call(t, http.MethodDelete, "/runs/"+run+"/launches/1", rig.Daemon, nil), http.StatusOK)
+	testserver.CreateTestIssue(t, rig.Handler, hidden, "An issue of the team's project")
+	apitest.SeedExec(t, rig.Database, "make the team's project private", `update projects set visibility = 'private' where key = $1`, hidden)
+	apitest.SeedExec(t, rig.Database, "give the run to that team", `update workflow_task_attempts set team_project = $2 where id = $1`, run, hidden)
+	for name, read := range readsOfRun(t, rig, run, "alice") {
+		if step := read(); step["result"] != "stopped" || step["ended_at"] == nil {
+			t.Errorf("%s: for a reader who sees the team the run has the result %v and the end %v, want stopped and an end", name, step["result"], step["ended_at"])
+		}
+	}
+	for name, read := range readsOfRun(t, rig, run, "bob") {
+		if step := read(); !reflect.DeepEqual(step, before[name]) {
+			t.Errorf("%s: for a reader who does not see the team the run is %v, want its old record %v", name, step, before[name])
+		}
+	}
+}
+
+func TestAStepThatHasAnEndOfItsOwnKeepsItWhenItsImportIsContinued(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterPassed)
+	reads, before := readsOfRun(t, rig, continued.Attempt["id"].(string), "alice"), map[string]map[string]any{}
+	for name, read := range reads {
+		before[name] = read()
+	}
+	continueTheImport(t, rig, continued)
+	for name, read := range reads {
+		if got := read(); got["result"] != "passed" || got["ended_at"] == nil || !reflect.DeepEqual(got, before[name]) {
+			t.Errorf("%s: after the import is continued the step is %v, want the one of before %v", name, got, before[name])
+		}
+	}
 }
 
 func failTheCheckAt(t *testing.T, rig testserver.TaskWorkflowRig, repo, head string) {

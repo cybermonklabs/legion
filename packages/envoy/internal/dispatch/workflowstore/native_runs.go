@@ -33,8 +33,9 @@ type NativeRun struct {
 // With a cut it reads them as they stood then: an attempt from its start, or from the import that
 // brought it, a report from its acceptance, and a launch's end from the end's own time. An attempt
 // that a continued import brought is OfItsStep until a report of it is accepted, since that import has no
-// time and the attempt's step record, which was there before it, answers for the run until then: the
-// attempt gives its id, its end and its result alone. No
+// time. Until then the attempt's step record, which was there before it, answers for the run, and the
+// attempt gives its id alone: its end, its model and its result are Undated where its launch had ended
+// by then, is retired or is not the only one. No
 // record gives the time of a launch's confirmation, its retirement or its execution model, of a task's
 // decision, or of the moment at which a task let an attempt go or left the plan.
 func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string, cut *time.Time, plans []MadePlan, visible func(string) bool) ([]NativeRun, error) {
@@ -61,11 +62,8 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 			}
 			unreported := attempt.Report == nil
 			if run.OfItsStep = unreported && facts.continued[attempt.ID]; run.OfItsStep {
-				if _, later := facts.undatedReports[attempt.ID]; later {
-					run.Result = ""
-				}
-				run.StepRecord = model.StepRecord{ID: run.ID, EndedAt: run.EndedAt, Result: run.Result}
-				run.Undated = nativeRunUnknowns{latestLaunch: len(attempt.Launches) > 1, result: run.Result != ""}.members()
+				run.Undated = nativeRunUnknowns{latestLaunch: run.EndedAt != nil || launch.Retired || len(attempt.Launches) > 1}.members()
+				run.StepRecord = model.StepRecord{ID: run.ID}
 				runs = append(runs, run)
 				continue
 			}

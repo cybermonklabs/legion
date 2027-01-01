@@ -25,8 +25,8 @@ const runAttemptText = "attempt its place from 1, for a taken run among the take
 const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the attestations as Dispatch held them then, from the values that " +
 	"each write of a run, a plan or an attestation recorded with its time: a run first written after the cut is not there, and an end, a result " +
 	"or any other value written after it is left as it was before that write. A taken run is there from its start, or from the import that " +
-	"brought it to Dispatch, and one that an import carried on is given by its record of the older form until Dispatch accepted its report, " +
-	"with the end of its launch where that had one by then, and without model, ended_at and result where the run has more than one launch now. " +
+	"brought it to Dispatch, and one that an import carried on is its record of the older form until Dispatch accepted its report, " +
+	"without ended_at, model and result where its launch had ended by then or is retired now, or where the run has more than one launch now. " +
 	"Its report is there from the time Dispatch accepted it, and a launch's end from its own time. No record gives the time of " +
 	"the rest of a taken run, so a past answer leaves those members out of that run and never gives the present value for them: model where " +
 	"the run has one; result where the run has a report by then, has no launch or its launch is retired now; for a run with a launch and no report by then, " +
