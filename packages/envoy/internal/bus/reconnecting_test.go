@@ -333,7 +333,7 @@ func TestARequestThatMayHaveGoneOutIsNamedAsLostAndNotAsUnsentWhileNatsReconnect
 	if got := namedOn(testwait.Context(t), conn, cancelled); got != error(cancelled) {
 		t.Errorf("control: namedOn(%v) = %v on a connected client, want the error as it is", cancelled, got)
 	}
-	late := client.confirmFlushed(testwait.Context(t), conn, subject, connState{}, time.Now().Add(-time.Second))
+	late := confirmFlushed(testwait.Context(t), client.ownFlushClock(), conn, subject, connState{}, time.Now().Add(-time.Second))
 	reconnecting := conn.StatusChanged(nats.RECONNECTING)
 	hold.Cut()
 	testwait.Receive(t, "the client's RECONNECTING once the hold cut its connection", reconnecting)
@@ -363,6 +363,18 @@ func TestARequestThatMayHaveGoneOutIsNamedAsLostAndNotAsUnsentWhileNatsReconnect
 	if !Reconnected(testwait.Context(t), lost) {
 		t.Errorf("Reconnected(%v) = false once the client's connection was back, want true: a caller goes on with its work then", lost)
 	}
+}
+
+func TestAFaultThatIsNoMissingMessageStillEndsAStoredRead(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if failure := recover(); failure == nil {
+			t.Error("a read that broke on an index gave an ordinary error")
+		}
+	}()
+	var none []*nats.RawStreamMsg
+	_, err := messageOrError(func() (*nats.RawStreamMsg, error) { return none[len(none)], nil })
+	t.Errorf("the read went on with %v", err)
 }
 
 func TestAStoredReadWhoseAnswerHoldsNoMessageIsAnError(t *testing.T) {
