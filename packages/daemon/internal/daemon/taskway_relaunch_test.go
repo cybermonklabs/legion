@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,8 @@ type taskwayRelaunchBoard struct {
 	dispatch.RunReports
 	store *store.Store
 	texts map[claim.TaskLaunch]*report.SavedTaskText
+
+	retired []uint64
 }
 
 func (b *taskwayRelaunchBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
@@ -48,10 +51,14 @@ func (b *taskwayRelaunchBoard) ConfirmTaskLaunch(ctx context.Context, issue, att
 }
 
 func (b *taskwayRelaunchBoard) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if slices.Contains(b.retired, number) {
+		return report.Retirement{}, nil
+	}
 	row, found, err := b.store.LatestTaskLaunch(ctx, issue, "build", attempt)
 	if err != nil || !found || row.Launch != number || row.EndedAt == nil {
 		return report.Retirement{}, fmt.Errorf("retirement has no ended launch: %+v, %v", row, err)
 	}
+	b.retired = append(b.retired, number)
 	return report.Retirement{}, nil
 }
 

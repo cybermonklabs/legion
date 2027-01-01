@@ -1154,8 +1154,16 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 }
 
 func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
-	for _, workspace := range []string{"worktree", "pod"} {
-		t.Run(workspace, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, workspace string
+		sealed          bool
+	}{
+		{name: "worktree", workspace: "worktree"},
+		{name: "pod", workspace: "pod"},
+		{name: "worktree, each launch after a number that Dispatch never got", workspace: "worktree", sealed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := tc.workspace
 			rig := testserver.NewTaskWorkflowRig(t)
 			repo := rig.ArchitectureRepo(t)
 			rig.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
@@ -1196,7 +1204,20 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 			team := uuid.NewString()
 			attempt := rig.Take(t, task, team)
 			revision := rig.LaunchRevision(t, attempt)
-			path := "/runs/" + attempt + "/launches/1"
+			number := 0
+			nextLaunch := func() string {
+				t.Helper()
+				number++
+				launch := fmt.Sprintf("/runs/%s/launches/%d", attempt, number)
+				if tc.sealed {
+					apitest.WantStatus(t, "seal a launch that Dispatch never got",
+						rig.Call(t, http.MethodDelete, launch+"?downgrade=true", rig.Daemon, nil), http.StatusOK)
+					number++
+					launch = fmt.Sprintf("/runs/%s/launches/%d", attempt, number)
+				}
+				return launch
+			}
+			path := nextLaunch()
 			body := report.Binding{BindingID: uuid.NewString(), TeamRun: team, ReadinessRevision: revision}
 			want := report.Placement{Workspace: workspace, PlaceKey: rig.Issue.Key + "/default/" + task, Repository: repo, Revision: apitest.TaskWorkflowHead}
 			requirePlacement := func(answer *httptest.ResponseRecorder) {
@@ -1219,7 +1240,7 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 			body.BindingID = uuid.NewString()
 			body.ReadinessRevision = rig.LaunchRevision(t, attempt)
 			want.Revision = next
-			requirePlacement(rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/2", rig.Daemon, body))
+			requirePlacement(rig.Call(t, http.MethodPut, nextLaunch(), rig.Daemon, body))
 			if reads := headReads.Load() - before; reads != 2 {
 				t.Fatalf("read the default head %d times across two launch numbers, want 2", reads)
 			}

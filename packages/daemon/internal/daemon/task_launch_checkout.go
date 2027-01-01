@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -18,8 +20,11 @@ func (w *workflowRuntime) endTaskCheckoutMismatch(ctx context.Context, launch st
 	return client.EndTaskCheckoutMismatch(ctx, launch.TaskLaunch, launch.TaskLaunchProof)
 }
 
-func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (report.Retirement, error) {
-	if launch.ProcessGeneration == 0 && launch.Session == "" {
+func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) (report.Retirement, error) {
+	bound := slices.ContainsFunc(attempt.Launches, func(held dispatch.WorkflowLaunch) bool {
+		return held.Number == launch.Launch && held.Session != ""
+	})
+	if launch.ProcessGeneration == 0 && launch.Session == "" && !bound {
 		return w.endTaskCheckoutMismatch(ctx, launch)
 	}
 	client, ok := w.dispatch.(dispatch.RunReports)
@@ -29,12 +34,23 @@ func (w *workflowRuntime) retireSelectedTaskLaunch(ctx context.Context, launch s
 	return client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
 }
 
-func (w *workflowRuntime) sealPassedTaskLaunches(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch) (report.Retirement, error) {
-	known := uint64(0)
-	for _, held := range attempt.Launches {
-		known = max(known, held.Number)
+func (w *workflowRuntime) reportStands(issue string, retirement report.Retirement) bool {
+	if retirement.Receipt == nil {
+		return false
 	}
-	if launch.Launch <= known+1 {
+	if w.life != nil {
+		go w.wakeTaskObservation(w.life, issue)
+	}
+	return true
+}
+
+func (w *workflowRuntime) endPassedTaskLaunches(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, retired uint64) (report.Retirement, error) {
+	for _, held := range attempt.Launches {
+		if held.Retired || held.Number == launch.Launch {
+			retired = max(retired, held.Number)
+		}
+	}
+	if launch.Launch <= retired+1 {
 		return report.Retirement{}, nil
 	}
 	saved, err := w.bootStore.TaskLaunches(ctx, launch.Issue, launch.Task)
@@ -42,11 +58,11 @@ func (w *workflowRuntime) sealPassedTaskLaunches(ctx context.Context, attempt di
 		return report.Retirement{}, err
 	}
 	for _, passed := range saved {
-		if passed.Attempt != launch.Attempt || passed.Launch <= known || passed.Launch >= launch.Launch {
+		if passed.Attempt != launch.Attempt || passed.Launch <= retired || passed.Launch >= launch.Launch {
 			continue
 		}
-		retirement, err := w.retireSelectedTaskLaunch(ctx, passed)
-		if dispatch.Missing(err) {
+		retirement, err := w.retireSelectedTaskLaunch(ctx, attempt, passed)
+		if dispatch.ReportMissing(err) {
 			client, ok := w.dispatch.(dispatch.RunReports)
 			if !ok {
 				return report.Retirement{}, errors.New("the daemon cannot seal a launch that Dispatch never got")
@@ -54,7 +70,7 @@ func (w *workflowRuntime) sealPassedTaskLaunches(ctx context.Context, attempt di
 			retirement, err = client.SealReportLaunch(ctx, passed.Issue, passed.Attempt, passed.Launch)
 		}
 		if taskCustodyRefusal(err) {
-			err = taskLaunchRefusal{err}
+			err = taskLaunchRefusal{error: fmt.Errorf("end launch %d, which launch %d waits for: %w", passed.Launch, launch.Launch, err), launch: passed.TaskLaunch}
 		}
 		if err != nil || retirement.Receipt != nil {
 			return retirement, err
