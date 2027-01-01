@@ -105,7 +105,7 @@ export async function runArchitectCommand(
   try {
     if (dryRun) {
       io.stdout(
-        `${JSON.stringify(requestOf(command, flags, flags.document ?? "", lists), null, 2)}\n`
+        `${JSON.stringify(requestOf(command, flags, flags["document"] ?? "", lists), null, 2)}\n`
       );
       return OK;
     }
@@ -161,7 +161,7 @@ function readFlags(
 }
 
 function planLists(flags: Flags, problems: string[]): Readonly<Record<string, unknown>> {
-  if (flags.version !== undefined && !/^[1-9][0-9]*$/.test(flags.version)) {
+  if (flags["version"] !== undefined && !/^[1-9][0-9]*$/.test(flags["version"])) {
     problems.push("--version is a whole number from 1");
   }
   const shape = LegionPlanRegisterRequest.shape;
@@ -195,15 +195,19 @@ function requestOf(
       return {
         method: "POST",
         path: "/legion/v1/plans/register",
-        body: { issue, artifactId: documentId, version: Number(flags.version), ...lists },
+        body: { issue, artifactId: documentId, version: Number(flags["version"]), ...lists },
       };
     case TASK_TAKE_COMMAND:
-      return { method: "POST", path: "/legion/v1/tasks/take", body: { issue, task: flags.task } };
+      return {
+        method: "POST",
+        path: "/legion/v1/tasks/take",
+        body: { issue, task: flags["task"] },
+      };
     case REQUEST_CLOSE_COMMAND:
       return {
         method: "POST",
         path: "/legion/v1/roots/close",
-        body: { issue, reason: flags.reason },
+        body: { issue, reason: flags["reason"] },
       };
     case START_STATE_COMMAND:
       return { method: "GET", path: "/legion/v1/state" };
@@ -249,7 +253,7 @@ async function askDaemon(
     new NotDone(
       request.method === "GET"
         ? `the Legion daemon gave no answer: ${messageFor(error)}. Run the command again.`
-        : `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags.issue} in Dispatch before you run the command again.`
+        : `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags["issue"]} in Dispatch before you run the command again.`
     );
   let nonce: string | undefined;
   let late = "did not answer in time";
@@ -326,11 +330,11 @@ function jsonOf(text: string): unknown {
 }
 
 function answerText(command: ArchitectCommand, flags: Flags, answer: unknown): string {
-  const issue = flags.issue ?? "";
+  const issue = flags["issue"] ?? "";
   switch (command) {
     case PLAN_REGISTER_COMMAND: {
       const { plan } = read(LegionPlanRegisterResponse, answer, issue);
-      const registered = `Version ${flags.version} of the plan of ${issue} is registered.`;
+      const registered = `Version ${flags["version"]} of the plan of ${issue} is registered.`;
       return plan === undefined ? registered : `${registered}\n${JSON.stringify(plan, null, 2)}`;
     }
     case TASK_TAKE_COMMAND: {
