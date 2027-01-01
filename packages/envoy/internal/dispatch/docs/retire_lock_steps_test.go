@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +115,7 @@ func TestRetireDocumentTakesTheStoreLockOrder(t *testing.T) {
 						return err
 					}
 					defer tx.Rollback(ctx)
-					if _, err := RetireDocument(ctx, tx, retired, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+					if _, err := RetireDocument(ctx, tx, events.NewBroker(), retired, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 						return fmt.Errorf("retire %s: %w", retired, err)
 					}
 					return tx.Commit(ctx)

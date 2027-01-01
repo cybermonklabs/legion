@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -294,7 +295,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 				t.Fatalf("begin the retirement of retired.md: %v", err)
 			}
 			defer tx.Rollback(ctx)
-			if _, err := docs.RetireDocument(ctx, tx, retired, alice, "The drive retires it."); err != nil {
+			if _, err := docs.RetireDocument(ctx, tx, events.NewBroker(), retired, alice, "The drive retires it."); err != nil {
 				t.Fatalf("retire retired.md: %v", err)
 			}
 			if err := tx.Commit(ctx); err != nil {

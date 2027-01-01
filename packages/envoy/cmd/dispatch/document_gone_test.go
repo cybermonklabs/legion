@@ -398,7 +398,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
 	}
-	if _, err := docs.RetireDocument(ctx, retirement, decisions, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires it."); err != nil {
+	if _, err := docs.RetireDocument(ctx, retirement, events.NewBroker(), decisions, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires it."); err != nil {
 		_ = retirement.Rollback(ctx)
 		t.Fatalf("retire the decisions document: %v", err)
 	}
