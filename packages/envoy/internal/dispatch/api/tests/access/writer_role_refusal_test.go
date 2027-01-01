@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -22,8 +23,8 @@ import (
 // NOSUCH-1, a role of a project that nobody made and nobody holds. Dispatch refuses the first before it asks who holds the role, and
 // the listener answers the second that nobody holds it. After both are settled, the outsider and an agent of the outsider read each
 // attempt as failed with the listener's no-holder text, and not as kept for the role: in the answer to the write sent again under its
-// key, and in each read of the two posts. The two roles read alike, byte for byte but for names, ids and times, in each of those
-// answers and in the issue's conversation tree, which names the failed mention. Control: a restricted member, another person who
+// key, in each read of the two posts, and in the failed mention of the comment's node in the issue's conversation tree. The two roles
+// read alike, byte for byte but for names, ids and times, in each of those answers. Control: a restricted member, another person who
 // reads neither project, reads each attempt as kept for the role, with no reason, and no failed mention in the tree.
 func TestAWriterReadsItsRefusedSendToALegionRoleAsFailed(t *testing.T) {
 	t.Parallel()
@@ -61,6 +62,10 @@ func TestAWriterReadsItsRefusedSendToALegionRoleAsFailed(t *testing.T) {
 		posted.comment = id(write("a comment", onIssue+"/comments", ofMention, mention))
 		posted.message = id(write("a message", onIssue+"/messages", ofNote, note))
 		testserver.RelaySeededIntents(t, w.Rig.Served, w.Rig.Database, posted.comment, posted.message)
+		apitest.SeedExec(t, w.Rig.Database, "place the comment in the issue's conversation", `insert into graph_tuples
+			(from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, 'part_of', $3, $4, statement_timestamp(), $5::jsonb, 0, true)`,
+			graphstore.KindComment, posted.comment, graphstore.KindIssue, key, `{"kind":"session","id":"conversation-agent"}`)
 		testserver.SettleServed(t, w.Rig.Served)
 		posted.recipients = map[string]model.WriteRecipients{
 			"the comment sent again": recipientsOf(t, write("the comment again", onIssue+"/comments", ofMention, mention)),
@@ -129,6 +134,10 @@ func TestAWriterReadsItsRefusedSendToALegionRoleAsFailed(t *testing.T) {
 			}
 		}
 		ownTree, othersTree := tree(writer, posted), tree(other, posted)
+		if !strings.Contains(ownTree, posted.comment) || !strings.Contains(othersTree, posted.comment) {
+			t.Errorf("the conversation tree of %s lists the comment to %s to its writer: %t, and to %s: %t; want it to both",
+				posted.issue, target, strings.Contains(ownTree, posted.comment), other.name, strings.Contains(othersTree, posted.comment))
+		}
 		if !strings.Contains(ownTree, refused) || strings.Contains(othersTree, refused) {
 			t.Errorf("the conversation tree of %s names the failed mention of %s to its writer: %t, and to %s: %t; want it to the writer alone",
 				posted.issue, target, strings.Contains(ownTree, refused), other.name, strings.Contains(othersTree, refused))

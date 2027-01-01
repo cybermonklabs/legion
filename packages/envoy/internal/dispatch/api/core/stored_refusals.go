@@ -106,7 +106,9 @@ func StoredRefusals(ctx context.Context, q store.Queryer, readers []model.Viewer
 			}
 			authors[string(attempt.author)] = writer
 		}
-		other := func(reader model.Viewer) bool { return untold(attempt.Target)(reader) && reader.Person != writer.Person }
+		other := func(reader model.Viewer) bool {
+			return untold(attempt.Target)(reader) && reader.Person != writer.Person
+		}
 		if writer.Person != "" && untold(attempt.Target)(writer) && !slices.ContainsFunc(readers, other) {
 			shown[attempt.RoleAttempt] = true
 		}
