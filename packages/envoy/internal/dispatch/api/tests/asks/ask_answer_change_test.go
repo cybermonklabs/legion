@@ -451,3 +451,27 @@ func TestWithdrawAnswerReopensItsDocumentBlock(t *testing.T) {
 		t.Errorf("block ask = %+v, want open with no answer", got)
 	}
 }
+
+func TestWithdrawAnswerRefusesPersonPodAndApproveOnlyTokens(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	version := testserver.ApproveV2
+	asks := testserver.OpenApproveOnlyAsks(t, rig, version)
+	answered := rig.Serve(version.Answering(t, rig, rig.Person, asks.Question, []string{"Yes"}, ""))
+	apitest.RequireTaken(t, "answer with person scope", answered, http.StatusOK)
+	answer := apitest.DecodeBody[displaymodel.AskWriteV2](t, answered).Answer
+	pod := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	pod.PersonPod = true
+	rig.Broker.Says("a-person-pod-token", pod)
+	for _, token := range []struct{ value, code string }{
+		{rig.ApproveOnly, "APPROVE_ONLY_TOKEN"},
+		{"a-person-pod-token", "PERSON_POD_TOKEN"},
+	} {
+		t.Run(token.code, func(t *testing.T) {
+			response := rig.Send(t, token.value, http.MethodPut, "/api/v2/asks/"+asks.Question+"/state", map[string]any{
+				"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
+			})
+			apitest.RequireRefused(t, response, http.StatusForbidden, token.code)
+		})
+	}
+}

@@ -124,3 +124,31 @@ func TestNoPayloadGivesAnArmToAnEventMayAdmitArmTurnsAway(t *testing.T) {
 		}
 	}
 }
+
+func TestAskWithdrawalAdmitsFollowerAndClaimantArmsWithoutSpecCredits(t *testing.T) {
+	t.Parallel()
+	payload, err := recipients.DecodePayload([]byte(`{
+		"id":"0f8fad5b-d9cb-469f-a165-70867728950e",
+		"under":"dispatch://PP-1",
+		"withdrawn_answer":{"user":"alice","selected":["Ship"],"text":null,"at":"2026-12-01T00:00:00Z"}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := recipients.Event{Type: "ask.opened", Notify: true, ActorKind: "user", ActorID: "alice", IssueKey: new("PP-1"), Payload: payload}
+	arms, err := recipients.Arms(event, events.StaticRecipientsRules, func(any) string { return "$1" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"2", "5"} {
+		if !slices.ContainsFunc(arms, func(arm recipients.Arm) bool { return arm.Route == route }) {
+			t.Errorf("withdrawal arms = %+v, missing route %s", arms, route)
+		}
+	}
+	if tells, _ := recipients.TellsSpecCredits(event); tells {
+		t.Error("a withdrawal reaches spec credits as if it were a new question")
+	}
+	if !recipients.MayAdmitArm(event.Type, false) {
+		t.Error("a quiet withdrawal cannot reach the follower arm")
+	}
+}
