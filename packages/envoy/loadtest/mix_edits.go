@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -487,6 +488,7 @@ type mixEditWalks struct {
 	next     int
 	noEdit   map[string]bool
 	noEditBy map[string]int64
+	turns    []editTurn
 
 	moved     atomic.Int64
 	keptBytes atomic.Int64
@@ -557,7 +559,14 @@ func (ws *mixEditWalks) slot(id string) *mixEditSlot {
 
 func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 	slot := ws.slot(id)
-	slot.mu.Lock()
+	turn := editTurn{asked: time.Now()}
+	if !slot.mu.TryLock() {
+		slot.mu.Lock()
+		turn.waited = time.Since(turn.asked)
+	}
+	ws.mu.Lock()
+	ws.turns = append(ws.turns, turn)
+	ws.mu.Unlock()
 	if !slot.read {
 		ws.load(ctx, id, slot)
 	}
@@ -584,6 +593,35 @@ func (ws *mixEditWalks) load(ctx context.Context, id string, slot *mixEditSlot) 
 		slot.walk = planEditWalk(vs)
 	}
 	slot.read = slot.walk == nil || ws.alignToNewest(ctx, id, slot.walk) == nil
+}
+
+type editTurn struct {
+	asked  time.Time
+	waited time.Duration
+}
+
+func (ws *mixEditWalks) waits(from, to time.Time) *editWaits {
+	if ws == nil {
+		return nil
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	out := &editWaits{}
+	for _, turn := range ws.turns {
+		if turn.asked.Before(from) || !turn.asked.Before(to) {
+			continue
+		}
+		out.Saves++
+		if turn.waited > 0 {
+			out.Waited++
+		}
+		if turn.waited > time.Second {
+			out.OverSecond++
+		}
+		out.WaitedS += turn.waited.Seconds()
+		out.LongestS = max(out.LongestS, turn.waited.Seconds())
+	}
+	return out
 }
 
 func (ws *mixEditWalks) alignToNewest(ctx context.Context, id string, walk *mixEditWalk) error {
