@@ -1,9 +1,8 @@
-//go:build twobuild
+//go:build upkeepbuild
 
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,13 +30,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const upkeepFixtureProject = "UPKP"
+
 const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')`
 
-func release(t *testing.T, holder pgx.Tx) {
+const (
+	upkeepExpandedBuildVariable = "DISPATCH_UPKEEP_EXPANDED_BUILD"
+	upkeepExpandedCommit        = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf"
+)
+
+func openUpkeepBuild(t *testing.T, variable, commit, what string) previousBuild {
 	t.Helper()
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("end the transaction that holds the lock: %v", err)
+	if _, set := os.LookupEnv(variable); !set {
+		t.Fatalf("%s is required for %s; build commit %s with packages/envoy/scripts/build-dispatch-build.sh --commit %s --out <dir>, then set %s=<dir>",
+			variable, what, commit, commit, variable)
 	}
+	return openPinnedBuild(t, variable, commit, what, "upkeep compatibility fixture")
 }
 
 func TestAColdStartWithTheKeptTriggersKeepsEverySeededItem(t *testing.T) {
@@ -386,13 +395,26 @@ func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, t
 	}
 }
 
+func prepareUpkeepProjectWithoutGate(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
+}
+
+func createUpkeepIssue(t *testing.T, p *dispatchProcess, title string) model.Issue {
+	t.Helper()
+	var issue model.Issue
+	body, err := json.Marshal(map[string]any{"project": upkeepFixtureProject, "title": title, "spec": "The first specification.", "force": true})
+	upkeepRequire(t, err)
+	upkeepRequire(t, json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/issues", string(body), http.StatusCreated), &issue))
+	if issue.Key == "" {
+		t.Fatal("create issue returned no issue key")
+	}
+	return issue
+}
+
 func upkeepTitle(t *testing.T, p *dispatchProcess, key, title string) {
 	t.Helper()
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+key, fmt.Sprintf(`{"title":%q}`, title), http.StatusOK)
-}
-
-func upkeepBlockIndexWake() map[string]string {
-	return map[string]string{blockIndexWakeSetting: "1"}
 }
 
 func readModelRequest(t *testing.T, w http.ResponseWriter, r *http.Request, request any) bool {
@@ -444,6 +466,12 @@ func upkeepModelEnv(url string) map[string]string {
 		"AWS_REGION": "us-west-2", "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
 		"AWS_ENDPOINT_URL": url, "AWS_MAX_ATTEMPTS": "1",
 	}
+}
+
+func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
+	t.Helper()
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
+	return marking, activated
 }
 
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {
