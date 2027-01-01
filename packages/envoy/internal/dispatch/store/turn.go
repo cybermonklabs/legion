@@ -246,7 +246,8 @@ func (p *Pool) TurnLimits() TurnLimits {
 // opening is what the write does up to its last owner's lock. It reads what tells the owner, and
 // takes locks through this package's functions (LockOwner, LockOwners, LockOwnerAndRead,
 // LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesShared,
-// LockAdvisoryTimed, LockDependencyGraph, LockDependencyTrees, LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
+// LockRegistered, LockAdvisoriesLast, LockDependencyGraph, LockDependencyTrees, LockRows). On the
+// transaction it gets, each of these tries and never waits. When a lock is busy,
 // BeginInTurn rolls the transaction back, waits with no connection, and runs opening again in a new
 // one. So opening does nothing outside its transaction, and returns the error of a lock as it got
 // it, wrapped or not.

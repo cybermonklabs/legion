@@ -153,7 +153,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `person-nodes-session`
 - `person-nodes-person`
 - `clickhouse-migration`
-- `deferred-index-build`
 - `migration-run`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->
@@ -165,7 +164,7 @@ So each of these takes waits past the default: those of `access` (`access-group-
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
-The registry times no take that goes through `store`, but for the locks of the dependency graph and the try of `issue-rank` that a create makes (`Granted`, below).
+The registry times no take that goes through `store`, but for the locks of the dependency graph, the deploy locks of a close, and the tries of `issue-rank` that a create and a board move make (`Granted`, below).
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
 
@@ -206,7 +205,7 @@ A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBa
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
 
-The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), and the `issue-rank` keys of a create and a board move (`boardrank.Lock`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), the deploy locks of a close (`delivery.LockCheckedDeploys`), and the `issue-rank` keys of a create and a board move (`boardrank.Lock`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
 Its wait runs from the write's first ask for that lock to the grant, with the waits in memory.
 A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 

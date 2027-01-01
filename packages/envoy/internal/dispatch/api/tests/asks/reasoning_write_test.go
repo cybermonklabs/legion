@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -117,10 +116,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		}
 		recorder := httptest.NewRecorder()
 		api.ServerWriteHandlerErrorForTest(served, recorder, nil, err)
-		body := apitest.DecodeBody[apitest.RefusalAnswer](t, recorder)
-		if recorder.Code != status || body.Code != code || !graphstoretest.NamesAsAWord(body.Error, names...) {
-			t.Errorf("the refusal answers %d %s %q, want %d %s naming %q", recorder.Code, body.Code, body.Error, status, code, names)
-		}
+		t.Run("its refusal", func(t *testing.T) { apitest.RequireRefused(t, recorder, status, code, names...) })
 	}
 
 	t.Run("a project lens and its finding on a cookie", func(t *testing.T) {

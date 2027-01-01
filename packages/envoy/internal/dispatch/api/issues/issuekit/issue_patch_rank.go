@@ -26,14 +26,13 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 	call.FirstRead = &core.FirstIssueRead{}
 	var noConnection time.Time
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
-		began := s.Clock().Now()
 		written, err := s.writeIssueWithRank(ctx, call)
 		waited := errors.Is(err, store.ErrAcquireWait)
 		switch {
 		case waited && noConnection.IsZero():
-			noConnection = began
+			noConnection = s.Clock().Now()
 		case waited:
-		case errors.Is(err, core.ErrCloseBranchesOld):
+		case errors.Is(err, errCloseBranchesOld):
 		case errors.Is(err, core.ErrStaleCloseChecks):
 			changed++
 		default:
@@ -41,10 +40,10 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		}
 		if !waited {
 			noConnection = time.Time{}
-		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
+		} else if s.Clock().Now().Sub(noConnection) >= CloseSampleAge {
 			break
 		} else {
-			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
+			_ = s.Clock().Sleep(ctx, CloseConnectionRetryDelay)
 		}
 		call.CloseRead = nil
 	}

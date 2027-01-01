@@ -83,7 +83,7 @@ func (rig deployCloses) requireDone(t *testing.T) {
 	}
 }
 
-func TestClosesThatWaitForOneRepositorysDeploysHoldAtMostEightConnections(t *testing.T) {
+func TestClosesThatWaitForOneRepositorysDeploysHoldOneConnection(t *testing.T) {
 	t.Parallel()
 	rig := newDeployCloses(t, turnPoolSize+2)
 	process := rig.process(t, "turn-one")
@@ -97,9 +97,9 @@ func TestClosesThatWaitForOneRepositorysDeploysHoldAtMostEightConnections(t *tes
 		return turnState(key, "the state write that closes "+key, done)
 	}))
 	count := process.awaitPlaces(t, "each close to wait somewhere", waiting...)
-	if count.AtLock > turnPlaces || count.ForConnection != 0 || count.AtLock+count.InMemory != len(waiting) {
-		t.Errorf("of %d closes that wait for the deploys of one repository, %s; want at most %d at a lock and the others in memory",
-			len(waiting), count, turnPlaces)
+	if count.AtLock > 1 || count.ForConnection != 0 || count.AtLock+count.InMemory != len(waiting) {
+		t.Errorf("of %d closes that wait for the deploys of one repository, %s; want at most one at a lock and the others in memory",
+			len(waiting), count)
 	}
 	release()
 	requireTurnsSucceed(t, waiting...)

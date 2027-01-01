@@ -28,17 +28,17 @@ func LockDependencyGraph(ctx context.Context, tx pgx.Tx, mode advisorystore.Mode
 // LockRegistered is LockAdvisory for a lock of the registry, which times and holds it as take.
 func LockRegistered(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, take advisorystore.Take, mode advisorystore.Mode) error {
 	takes := []advisorystore.Take{take}
-	return lockTimed(ctx, tx, []turnLock{{advisory: lock}}, takes, takes, turnModeOf(mode))
+	return lockTimed(ctx, tx, []turnLock{{advisory: lock}}, takes, takes, turnModeOf(mode), false)
 }
 
 // LockAdvisoriesLast takes the locks of LockAdvisories, each of them Last. They are locks of the
 // registry, which times and holds each one: as its take of waits where the write waits in Postgres, and
 // as its take of tries where it only tries.
 func LockAdvisoriesLast(ctx context.Context, tx pgx.Tx, key string, args []string, waits, tries []advisorystore.Take) error {
-	return lockTimed(ctx, tx, advisoriesOf(AdvisoryLock{Key: key, Last: true}, args), waits, tries, turnExclusive)
+	return lockTimed(ctx, tx, advisoriesOf(AdvisoryLock{Key: key, Last: true}, args), waits, tries, turnExclusive, true)
 }
 
-func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []advisorystore.Take, mode turnMode) error {
+func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []advisorystore.Take, mode turnMode, listed bool) error {
 	turn := openingTurn(tx)
 	if turn == nil {
 		for _, take := range waits {
@@ -48,7 +48,7 @@ func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []
 		}
 		return nil
 	}
-	return turn.takeTimed(ctx, tx, locks, tries, mode)
+	return turn.takeTimed(ctx, tx, locks, tries, mode, listed)
 }
 
 // LockDependencyTrees takes the lock of each of trees, which stand in the order of their numbers. It
@@ -81,14 +81,14 @@ func LockDependencyTrees(ctx context.Context, tx pgx.Tx, trees []DependencyTree)
 		if len(locks) == 0 {
 			continue
 		}
-		if err := turn.takeTimed(ctx, tx, locks, takes, mode); err != nil {
+		if err := turn.takeTimed(ctx, tx, locks, takes, mode, true); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, takes []advisorystore.Take, mode turnMode) error {
+func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, takes []advisorystore.Take, mode turnMode, listed bool) error {
 	w, now := t.writer, time.Now()
 	if w.asked == nil {
 		w.asked = map[turnLock]time.Time{}
@@ -98,7 +98,7 @@ func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, tak
 			w.asked[lock] = now
 		}
 	}
-	if err := t.take(ctx, tx, locks, mode, true, nil); err != nil {
+	if err := t.take(ctx, tx, locks, mode, listed, nil); err != nil {
 		return err
 	}
 	for index, lock := range locks {
