@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "../../../api/types";
+import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "@legion/contracts";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { withEntries } from "../../issue/decision-entries";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";

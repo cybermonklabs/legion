@@ -491,6 +491,8 @@ func (in *Intake) pullRequestWriter() pullRequestWriter {
 	}
 }
 
+// storeMergedDelivery reads current labels before deciding whether to store the merged pull
+// request or delete an older row. Labels can change after a merge.
 func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
@@ -524,11 +526,7 @@ func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings Del
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		left, err := DeletePullRequest(ctx, w.pool, settings, repoFull, number, readFrom)
-		if err == nil && left {
-			err = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
-		}
-		return false, err
+		return false, deleteMergedDelivery(ctx, w.pool, settings, repoFull, number, readFrom)
 	}
 
 	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -585,14 +583,20 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return false, fmt.Errorf("%w: the run_id of a workflow run of %s: %w", errMalformedPayload, repoFull, err)
 	}
+	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+	handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, eventAttempt)
+	if err != nil {
+		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
+	}
+	if handled {
+		return true, nil
+	}
 
 	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
-
 	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
-		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
 			readAttempt = *fetched.RunAttempt
@@ -616,14 +620,32 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
+	listing := listedAfterEnd(fetched.RunAttempt, whole).withJobAttempts(fetchedJobs)
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listing); err != nil {
 		return true, err
 	}
 	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
 		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
 	}
 	return true, nil
+}
+
+// workflowDeliveryReceipt reports whether a repeat of this workflow delivery can skip GitHub: the
+// delivery holds its run receipt (effectRun), the stored run has the delivery's route, and its jobs
+// are verified final for the attempt the delivery names. Main's repeat of such a delivery reads the
+// run and its jobs and writes no run: the run receipt stands. The jobs it would write are the ones
+// the store holds, final for that attempt.
+func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, eventAttempt int) (bool, error) {
+	ran, err := effectClaimed(ctx, pool, effectRun)
+	if err != nil || !ran {
+		return false, err
+	}
+	stored, err := storedRunJobs(ctx, pool, repo, runID)
+	if err != nil {
+		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
+	}
+	return stored.kind == kind && stored.final && eventAttempt > 0 && stored.attempt == eventAttempt, nil
 }
 
 const maxCommitPages = 5

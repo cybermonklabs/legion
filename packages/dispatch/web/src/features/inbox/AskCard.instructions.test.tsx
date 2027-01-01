@@ -250,8 +250,8 @@ test("instructions whose answer a reload cut off are in Pending changes after it
   const instructions = "shorter, keep the term lease mirror";
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
   const sent = answerRoute<(id: string, body: unknown, bounds: WriteBounds) => Promise<never>>(
-    "POST",
-    "/api/v2/asks/*/instructed-rewrites"
+    "PUT",
+    "/api/v2/asks/*/rewrite"
   ).mockImplementation(() => new Promise<never>(() => {}));
   const { view } = renderCard(keyedCard(ask));
   let key = "";

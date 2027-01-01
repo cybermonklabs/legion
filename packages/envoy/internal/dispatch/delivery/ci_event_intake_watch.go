@@ -124,7 +124,7 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	reading := ciStreamReading{
 		firstSeq: after.FirstSeq, lastSeq: after.LastSeq,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
-		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
+		now: stream.Now, ruleNow: after.Now, maxAge: after.MaxAge, metadataOnly: true, answer: after,
 		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
 		handBackLost: c.open.lostBefore(after.FirstSeq, messages),
 	}

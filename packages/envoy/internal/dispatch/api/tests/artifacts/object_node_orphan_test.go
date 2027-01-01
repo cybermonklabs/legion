@@ -36,7 +36,7 @@ func TestTheSweepStatesAnEarlierBuildsOrphanGoneAndLeavesADeletedDocumentsNode(t
 	}
 
 	deleted, swept := readDocumentNode(t, database, here.RefKey), readDocumentNode(t, database, there.RefKey)
-	if deleted.Supertag != swept.Supertag || deleted.Visibility != swept.Visibility ||
+	if deleted.Type.Supertag() != swept.Type.Supertag() || deleted.Visibility != swept.Visibility ||
 		deleted.Project != swept.Project || !slices.Equal(deleted.Parties, swept.Parties) || deleted.MadeBy != swept.MadeBy ||
 		deleted.State != graphstore.StateLive || swept.State != graphstore.StateGone {
 		t.Errorf("the deleted node is %+v and the swept one %+v, want them alike but for their address, the first live and the second gone", deleted, swept)
