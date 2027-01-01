@@ -1,7 +1,8 @@
-/** @stack real the search bar's Filter panel lists the projects the server holds, and the Inbox
- *  draws its empty state once the server has answered for the reader's asks */
+/** @stack real the search bar's Filter panel lists the projects the server holds, the Inbox draws
+ *  its empty state once the server has answered for the reader's asks, and the other dialogs open
+ *  over a project's issues, whose rows the server holds */
 import { CONTROL } from "../web/src/components/control-names";
-import { createProject } from "./api";
+import { createIssue, createProject } from "./api";
 import { control, controlRow } from "./filters";
 import { describeFocus, holdsFocus } from "./focus";
 import { nextFrames, withAnimationFramesHeld } from "./frames";
@@ -70,3 +71,30 @@ test("the search bar's frame, run after a pick in its Filter panel, leaves the f
     `the search bar's frame took the focus from the Filter panel's next control to ${await describeFocus(page)}`
   ).toBe(true);
 });
+
+for (const { key, name } of [
+  { key: "/", name: "Search" },
+  { key: "c", name: "Create issue" },
+  { key: "?", name: "Keyboard shortcuts" },
+]) {
+  test(`after a press on the words of ${name} Tab and Shift+Tab stay in it`, async ({ page }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "A row behind the dialog" });
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByText("A row behind the dialog", { exact: true }).first()).toBeVisible();
+    await page.keyboard.press(key);
+    const dialog = page.getByRole("dialog", { name, exact: true });
+    const words =
+      name === "Search"
+        ? dialog.getByText("Type at least 2 characters", { exact: true })
+        : dialog.getByRole("heading", { name, exact: true });
+    const inHand = dialog.locator(":focus");
+    await expect(inHand).toHaveCount(1);
+    for (const tab of ["Tab", "Shift+Tab"]) {
+      await words.click({ position: { x: 3, y: 3 } });
+      await expect(inHand).toHaveCount(0);
+      await page.keyboard.press(tab);
+      await expect.soft(inHand, `${tab} after a press on the dialog's words`).toHaveCount(1);
+    }
+  });
+}

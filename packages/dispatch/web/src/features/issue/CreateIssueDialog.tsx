@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
@@ -23,19 +23,14 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  inputClasses,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
+import { settingsFieldLabel, settingsFormListTrigger, settingsListText } from "../settings/classes";
+import { AppDialog } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
-import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import { useCloseOnNavigation } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -58,8 +53,7 @@ export function CreateIssueDialog({
   const queryClient = useQueryClient();
   const titleRef = useRef<HTMLInputElement>(null);
   const specRef = useRef<MentionFieldHandle | null>(null);
-  const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
-  useTakeCaret(early, titleRef);
+  const takeCaret = useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
   const routeProject = useProjectHere(location.pathname, location.search);
   const [project, setProject] = useState<string | undefined>(undefined);
@@ -153,141 +147,137 @@ export function CreateIssueDialog({
   };
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        {}
-        <form
-          aria-label="Create issue"
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          onSubmit={handleSubmit}
-          ref={dialog.containerRef}
-          role="dialog"
+    <AppDialog
+      backdrop={50}
+      className="space-y-3"
+      initialFocusRef={titleRef}
+      label="Create issue"
+      onClose={onClose}
+      placement="top"
+      render={<form onSubmit={handleSubmit} />}
+      width="lg"
+    >
+      <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
+      <div className={settingsFieldLabel}>
+        <span aria-hidden="true">Project</span>
+        <MultiSelect
+          disabled={mutation.isPending}
+          emptyMessage={
+            projects.isPending
+              ? "Loading projects…"
+              : projects.isError || available.length > 0
+                ? "No project matches that."
+                : "No projects yet"
+          }
+          error={projects.isError ? "Could not load projects." : null}
+          label="Project"
+          mode="single"
+          onOpenChange={setProjectListOpen}
+          onPick={setProject}
+          open={projectListOpen}
+          optionLabel={(key) => projectLabels.get(key)}
+          options={available.map((candidate) => candidate.key)}
+          searchLabel="Search projects"
+          triggerClassName={settingsFormListTrigger}
+          triggerTextClassName={settingsListText}
+          value={selectedProject === "" ? undefined : selectedProject}
         >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
-          <div className={`text-sm font-medium ${textSecondaryOnSurface}`}>
-            <span aria-hidden="true">Project</span>
-            <MultiSelect
-              disabled={mutation.isPending}
-              emptyMessage={
-                projects.isPending
-                  ? "Loading projects…"
-                  : projects.isError || available.length > 0
-                    ? "No project matches that."
-                    : "No projects yet"
-              }
-              error={projects.isError ? "Could not load projects." : null}
-              label="Project"
-              mode="single"
-              onOpenChange={setProjectListOpen}
-              onPick={setProject}
-              open={projectListOpen}
-              optionLabel={(key) => projectLabels.get(key)}
-              options={available.map((candidate) => candidate.key)}
-              searchLabel="Search projects"
-              triggerClassName={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
-              value={selectedProject === "" ? undefined : selectedProject}
-            >
-              {selectedProject === ""
-                ? projects.isPending
-                  ? "Loading projects…"
-                  : "Choose a project"
-                : undefined}
-            </MultiSelect>
-          </div>
-          {projects.isSuccess && available.length === 0 ? (
-            <p className={`text-sm ${textMutedOnSurface}`}>
-              No projects yet — create one under Settings first.
-            </p>
-          ) : null}
-          {projects.isError ? (
-            <QueryError
-              message="Could not load projects."
-              onRetry={() => projects.refetch()}
-              retrying={projects.isFetching}
-            />
-          ) : null}
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            Title
-            <input
-              {...heldField(held)}
-              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
-              maxLength={ISSUE_TITLE_MAX}
-              onChange={(event) => {
-                mutation.forgetUnanswered();
-                setTitle(event.target.value);
-              }}
-              ref={titleRef}
-              type="text"
-              value={title}
-            />
-          </label>
-          <MentionField
-            body={spec}
-            fieldRef={specRef}
-            held={held}
-            label="Spec (optional)"
-            onChange={(change) => setSpec(change.body)}
-            onKeyDown={(event) => submitOnModifiedEnter(event)}
-            project={selectedProject}
-            start="noteThreeByTouch"
-            writing={dispatchWritingBox("create-issue-spec", "issue-spec")}
-          />
-          <RelatedItems project={selectedProject} title={title} />
-          {mutation.unanswered === undefined ? null : (
-            <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
-          )}
-          {showCreateAnyway ? (
-            <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
-              {duplicateMessage}
-            </p>
-          ) : mutation.isError ? (
-            <QueryError
-              message={failure.message}
-              onRetry={
-                failure.retryable
-                  ? () => {
-                      if (!held && submitGuard.retryLast(mutation))
-                        setForcedDuplicateMessage(undefined);
-                    }
-                  : undefined
-              }
-              retrying={mutation.isPending}
-            />
-          ) : null}
-          {}
-          {refusal === null ? null : (
-            <p className={`text-right text-xs ${textMutedOnSurface}`} id={refusalId}>
-              {refusal}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <Button onClick={onClose}>Cancel</Button>
-            {showCreateAnyway ? (
-              <Button
-                onClick={(event) => {
-                  armHeldClick(event);
-                  submit(true);
-                }}
-                pending={held}
-                refused={refused}
-              >
-                {held ? "Creating…" : "Create anyway"}
-              </Button>
-            ) : null}
-            <Button
-              onClick={armHeldClick}
-              pending={held}
-              refused={refused}
-              type="submit"
-              variant="primary"
-            >
-              {held ? "Creating…" : "Create"}
-            </Button>
-          </div>
-        </form>
+          {selectedProject === ""
+            ? projects.isPending
+              ? "Loading projects…"
+              : "Choose a project"
+            : undefined}
+        </MultiSelect>
       </div>
-    </>
+      {projects.isSuccess && available.length === 0 ? (
+        <p className={`text-sm ${textMutedOnSurface}`}>
+          No projects yet — create one under Settings first.
+        </p>
+      ) : null}
+      {projects.isError ? (
+        <QueryError
+          message="Could not load projects."
+          onRetry={() => projects.refetch()}
+          retrying={projects.isFetching}
+        />
+      ) : null}
+      <Field label="Title">
+        <Input
+          {...heldField(held)}
+          maxLength={ISSUE_TITLE_MAX}
+          onChange={(event) => {
+            mutation.forgetUnanswered();
+            setTitle(event.target.value);
+          }}
+          ref={takeCaret}
+          value={title}
+        />
+      </Field>
+      <MentionField
+        body={spec}
+        className="text-sm font-normal"
+        fieldRef={specRef}
+        held={held}
+        label="Spec (optional)"
+        labelClassName="block text-xs font-semibold text-text-muted"
+        onChange={(change) => setSpec(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event)}
+        project={selectedProject}
+        start="noteThreeByTouch"
+        writing={dispatchWritingBox("create-issue-spec", "issue-spec")}
+      />
+      <RelatedItems project={selectedProject} title={title} />
+      {mutation.unanswered === undefined ? null : (
+        <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
+      )}
+      {showCreateAnyway ? (
+        <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
+          {duplicateMessage}
+        </p>
+      ) : mutation.isError ? (
+        <QueryError
+          message={failure.message}
+          onRetry={
+            failure.retryable
+              ? () => {
+                  if (!held && submitGuard.retryLast(mutation))
+                    setForcedDuplicateMessage(undefined);
+                }
+              : undefined
+          }
+          retrying={mutation.isPending}
+        />
+      ) : null}
+      {}
+      {refusal === null ? null : (
+        <p className={`text-right text-xs ${textMutedOnSurface}`} id={refusalId}>
+          {refusal}
+        </p>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        <Button onClick={onClose}>Cancel</Button>
+        {showCreateAnyway ? (
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              submit(true);
+            }}
+            pending={held}
+            refused={refused}
+          >
+            {held ? "Creating…" : "Create anyway"}
+          </Button>
+        ) : null}
+        <Button
+          onClick={armHeldClick}
+          pending={held}
+          refused={refused}
+          type="submit"
+          variant="primary"
+        >
+          {held ? "Creating…" : "Create"}
+        </Button>
+      </div>
+    </AppDialog>
   );
 }

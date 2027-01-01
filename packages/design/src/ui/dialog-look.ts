@@ -26,7 +26,15 @@ const WIDE_WIDTHS: Record<DialogWidth, string> = {
   "2xl": "xl:max-w-2xl",
 };
 
-export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom" | "full";
+export type DialogPlacement =
+  | "center"
+  | "top"
+  | "under-bar"
+  | "top-card"
+  | "left"
+  | "right"
+  | "bottom"
+  | "full";
 const PLACEMENTS: Record<
   DialogPlacement,
   { box: string; padding?: string; widths?: Readonly<Record<DialogWidth, string>> }
@@ -37,6 +45,10 @@ const PLACEMENTS: Record<
   },
   top: {
     box: "max-h-dvh border inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
+    widths: WIDE_WIDTHS,
+  },
+  "under-bar": {
+    box: "max-h-[calc(100dvh_-_var(--spacing)*12)] border inset-x-0 top-12 w-full rounded-b-lg shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
     widths: WIDE_WIDTHS,
   },
   "top-card": {

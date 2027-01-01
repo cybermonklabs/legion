@@ -80,7 +80,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export type { DialogPlacement } from "./dialog-look";
+export type { DialogPlacement, DialogWidth } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
