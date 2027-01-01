@@ -959,3 +959,37 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 		})
 	}
 }
+
+// A landing whose stack GitHub merged only in part owes the full run on main at the lower layer's
+// squash once it ends, with that squash's first parent and tree (spec R6).
+//
+// Fails where the landing stores the lower layer's commit alone: the intent needs the parent and
+// the tree, so the landing owes no run on main.
+func TestALandingWhoseStackMergedInPartOwesTheMainBuildOfTheLowerLayer(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t, 2, 3)
+	g.autoMerge[2] = true
+	r.b.Writes = refusedStackAnswer{g}
+	for range 6 {
+		if !r.first(t).EndedAt.IsZero() {
+			break
+		}
+		r.landSteps(t, g, 1)
+	}
+	staging := r.first(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, staging.ID)
+	if err != nil || len(rows) != 2 || staging.EndedAt.IsZero() || rows[1].Layers[0].Commit == "" || rows[1].Layers[1].Commit != "" {
+		t.Fatalf("setup: journal = %+v, %v; staging = %+v; want an ended landing whose stack merged #2 alone", rows, err, staging)
+	}
+	first, lower := rows[0].Layers[0].Commit, rows[1].Layers[0].Commit
+	g.mu.Lock()
+	commit := g.commits[lower]
+	g.mu.Unlock()
+	if len(commit.Parents) != 1 || commit.Parents[0] != first || commit.Tree == "" {
+		t.Fatalf("setup: #2's squash %s = %+v; want one parent, #1's squash %s, and a tree", lower, commit, first)
+	}
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
+	if err != nil || len(intents) != 1 || intents[0].MainCommit != lower || intents[0].MainBase != first || intents[0].MainTree != commit.Tree {
+		t.Fatalf("main build intents = %+v, %v; want one at #2's squash %s on %s with tree %s", intents, err, lower, first, commit.Tree)
+	}
+}
