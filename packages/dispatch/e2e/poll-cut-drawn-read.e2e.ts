@@ -227,16 +227,12 @@ async function seedWalk() {
     comment(p.key, `${top}/ask/${under}`, `dispatch://${cited.key}/comment/${post}`, false);
   const sLine = await citing(askE, sPost.id);
   const tLine = await citing(askF, tPost.id);
-  const moveTo = await createComment(
-    p.key,
-    { body: "Picking this up." },
-    writer(pHolder.session_id, pHolder.title)
-  );
+  const moveTo = await comment(p.key, top, "Picking this up.", true, holder);
   return {
     askE,
     askF,
     citedKey: cited.key,
-    moveTo: moveTo.id,
+    moveTo,
     p: p.key,
     q: q.key,
     sLine,

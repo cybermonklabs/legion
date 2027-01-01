@@ -4,6 +4,7 @@ import { expectTimeout } from "./expect-timeout";
 import { wideNoteTable } from "./issue-page-g";
 import { historyPanel, openWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { expandedComment } from "./reference-surfaces";
 import { issueFileVideoRoute, scannedRoutes, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
@@ -82,6 +83,7 @@ test("on the pages of an issue's own words, every box that scrolls, found by com
       for (const shown of conversationPages(issue.key, placed)) {
         const where = `${shown.name} at ${size.width}`;
         await page.goto(shown.address);
+        if (shown.expands) await expandedComment(page, placed);
         await expectRunsPast(
           page.locator(shown.words).locator("pre"),
           `${where}: the code block in the comment's words`,
@@ -148,6 +150,7 @@ const OWN_PROJECT = "SWEEP";
 interface WordsPage {
   readonly name: string;
   readonly address: string;
+  readonly expands: boolean;
   readonly words: string;
 }
 
@@ -157,11 +160,13 @@ function conversationPages(issue: string, comment: string): readonly WordsPage[]
   return [
     {
       address: `${conversation}?conversation=tree`,
+      expands: false,
       name: "the tree of the Conversation",
       words: `[data-tree-row="comment/${comment}"] [data-tree-words]`,
     },
     {
       address: `${conversation}?conversation=today`,
+      expands: true,
       name: "today's Conversation",
       words: `[data-turn="comment:${comment}"]`,
     },
@@ -245,15 +250,20 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
 
     for (const shown of conversationPages(issue.key, placed)) {
       await page.goto(shown.address);
+      if (shown.expands) await expandedComment(page, placed);
       const words = page.locator(shown.words);
       await expectRunsPast(
         words.locator("table").filter({ has: page.locator(`a[href="${LINK}"]`) }),
         `${shown.name}: the table holding the link`,
         { axis: "either" }
       );
-      await expectRunsPast(words.locator("pre"), `${shown.name}: the code block`, {
-        axis: "either",
-      });
+      await expectRunsPast(
+        words.locator('pre[data-language="text"]'),
+        `${shown.name}: the code block`,
+        {
+          axis: "either",
+        }
+      );
       await expectRunsPast(
         words.locator(".dispatch-mermaid-preview"),
         `${shown.name}: the Mermaid preview`,

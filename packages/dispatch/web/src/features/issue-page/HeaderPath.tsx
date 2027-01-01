@@ -15,7 +15,11 @@ export const PATH_TITLE_ATTRIBUTE = "data-path-title";
 
 function Chevron(): ReactNode {
   return (
-    <span aria-hidden="true" className="shrink-0" {...pageChrome}>
+    <span
+      aria-hidden="true"
+      className="shrink-0 max-[761px]:min-w-0 max-[761px]:shrink max-[761px]:overflow-hidden"
+      {...pageChrome}
+    >
       ›
     </span>
   );
@@ -31,7 +35,7 @@ function AncestorLink({
   const title = parent ? ancestor.title : undefined;
   return (
     <Link
-      className={`${CONTROL_TARGET} inline-flex min-w-0 items-baseline gap-1 ${linkHoverText}`}
+      className={`${CONTROL_TARGET} inline-flex min-w-0 items-baseline gap-1 max-[761px]:shrink-[99] ${linkHoverText}`}
       to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
       {...authorText}
     >

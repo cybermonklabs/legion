@@ -16,10 +16,11 @@ export async function comment(
   key: string,
   under: string,
   body: string,
-  agent: boolean
+  agent: boolean,
+  actor: { readonly id: string; readonly kind: "session" } = SESSION
 ): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
+    body: JSON.stringify(agent ? { actor, body, under } : { body, under }),
     headers: agent
       ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
       : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
