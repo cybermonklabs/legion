@@ -37,11 +37,12 @@ func TestTheListOfDefinitionsHoldsTheCallersNewest(t *testing.T) {
 		var answer struct {
 			Items []graphkit.DefinitionReadForTest `json:"items"`
 			Total int                              `json:"total"`
+			Next  *string                          `json:"next"`
 		}
 		decoder := json.NewDecoder(response.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&answer); err != nil {
-			t.Fatalf("GET /definitions%s answers more than items and total: %v", query, err)
+			t.Fatalf("GET /definitions%s answers more than items, total and next: %v", query, err)
 		}
 		got, ids := []string{}, []string{}
 		for _, read := range answer.Items {
@@ -58,7 +59,7 @@ func TestTheListOfDefinitionsHoldsTheCallersNewest(t *testing.T) {
 	rig.TakeOffTheList(first)
 	list("?limit=2", 3, pair...)
 	list("?limit=0", 3)
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, "carol"); strings.TrimSpace(response.Body.String()) != `{"items":[],"total":0}` {
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, "carol"); strings.TrimSpace(response.Body.String()) != `{"items":[],"total":0,"next":null}` {
 		t.Errorf("GET /definitions of a person who asked for none: %d %s, want an empty list and 0", response.Code, response.Body)
 	}
 }

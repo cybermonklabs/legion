@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -130,17 +131,39 @@ func ReadingAs(credential string) string {
 	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
 }
 
+// DefinitionsByCreation is the order of a person's definitions by the time they were made, the oldest first.
+var DefinitionsByCreation = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{SQL: "definitions.created_at", Type: keyset.Time}, {SQL: "definitions.id", Type: keyset.UUID},
+}}
+
+// PlaceOfDefinition is where read stands in DefinitionsByCreation.
+func PlaceOfDefinition(read DefinitionRead) keyset.Place {
+	return keyset.Place{keyset.IntegerValue(read.CreatedAt.UnixMicro()), keyset.UUIDValue(uuid.MustParse(read.ID))}
+}
+
+// DefinitionsPage is the part of a person's definitions that a read takes in an order: Limit of them, from
+// Offset or from behind the place After.
+type DefinitionsPage struct {
+	Order         keyset.Order
+	Limit, Offset int
+	After         keyset.Place
+}
+
 // DefinitionsOf reads one page of the definitions that a person keeps and the request's caller may
-// see, the newest first, and how many there are. Each statement decides the access in its own snapshot.
-func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+// see, and how many there are. Each statement decides the access in its own snapshot.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, page DefinitionsPage) (items []DefinitionRead, total int, err error) {
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", ReadingViewer)
-	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
-		order by created_at desc, id desc limit $4 offset $5`,
-		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
+	arguments, behind := []any{person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset}, ""
+	if page.After != nil {
+		behind = ` and ` + page.Order.After(len(arguments)+1)
+		arguments = append(arguments, page.Order.Arguments(page.After)...)
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+behind+`
+		order by `+page.Order.Terms()+` limit $4 offset $5`, arguments...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -156,7 +179,7 @@ func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.Pag
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
+	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0 || page.After != nil) {
 		err = s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$2")+`select count(*) from definitions where person = $1 and `+
 			core.DefinitionVisible("definitions", ReadingViewer), person, credential).Scan(&total)
 	}

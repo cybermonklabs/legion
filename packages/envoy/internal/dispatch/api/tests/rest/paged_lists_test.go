@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -48,6 +50,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/definitions": pagedDefinitions,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -451,6 +454,59 @@ func pagedIssues(t *testing.T) pagedList {
 					status = model.IssueStatuses[0]
 				}
 				apitest.SeedExec(t, database, "the status of "+key, `update issues set status = $2 where key = $1`, key, status)
+			},
+		},
+	}
+}
+
+func pagedDefinitions(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, _, _ := testserver.NewInteractionServer(t, nil)
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	apitest.SeedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ('PAGE', 'PAGE', 'alice')`)
+	document := uuid.NewString()
+	apitest.SeedExec(t, database, "the document", `
+		insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1::uuid, 'PAGE', 'brief', 'brief.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb)`, document)
+	definition := func(number int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", number) }
+	put := func(person string, number, minute int) {
+		t.Helper()
+		apitest.SeedExec(t, database, fmt.Sprintf("definition %d of %s", number, person), `
+			insert into definitions (id, person, artifact_id, words, created_at)
+			values ($1::uuid, $2, $4::uuid, '{word}', $3)
+			on conflict (id) do update set failure = null`,
+			definition(number), person, start.Add(time.Duration(minute)*time.Minute), document)
+	}
+	leave := func(id string) {
+		t.Helper()
+		apitest.SeedExec(t, database, id+" leaves", `delete from definitions where id = $1::uuid`, id)
+	}
+	const first, last = 90, 91
+	return pagedList{
+		target: "/api/v2/definitions", id: "id", leave: leave,
+		noHidden: "a person's list holds their own definitions, and no other reader has it",
+		send: func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		},
+		seed: func() {
+			for number, minute := range []int{1, 2, 2, 3, 4, 5} {
+				put("alice", number+1, minute)
+			}
+			put("bob", 50, 2)
+			for _, number := range []int{first, last} {
+				leave(definition(number))
+			}
+		},
+		join: func(atStart bool) {
+			if atStart {
+				put("alice", first, 0)
+			} else {
+				put("alice", last, 9)
+			}
+		},
+		change: map[string]func(string, bool){
+			"failure": func(id string, toStart bool) {
+				apitest.SeedExec(t, database, "the failure of "+id, `update definitions set failure = $2 where id = $1::uuid`, id, strconv.FormatBool(toStart))
 			},
 		},
 	}

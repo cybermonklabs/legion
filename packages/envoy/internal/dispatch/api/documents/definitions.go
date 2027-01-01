@@ -17,7 +17,9 @@ func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[myDefinitionsQuery](r).PageQuery
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, query)
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, graphkit.DefinitionsPage{
+		Order: graphkit.DefinitionsByCreation.Reversed(), Limit: query.Limit, Offset: query.Offset,
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

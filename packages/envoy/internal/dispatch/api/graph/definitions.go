@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -385,13 +387,17 @@ func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 }
 
 type definitionsQuery struct {
-	Limit int `query:"limit"`
+	routing.ListQuery `dispatch:"private"`
+	Sort              core.QuerySort `query:"sort" enum:"created_at" default:"-created_at"`
 }
 
-// DefinitionList is the newest of a person's definitions, and how many the person has.
+var definitionOrders = []keyset.Order{graphkit.DefinitionsByCreation}
+
+// DefinitionList is a page of a person's definitions, how many the person has, and where the next page is.
 type DefinitionList struct {
 	Items []graphkit.DefinitionRead `json:"items"`
 	Total int                       `json:"total"`
+	Next  *string                   `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 }
 
 func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
@@ -399,12 +405,15 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
+	page := core.V2Page(r)
+	order, _ := core.OrderNamed(definitionOrders, core.V2Query[definitionsQuery](r).Sort)
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, graphkit.DefinitionsPage{Order: order, Limit: page.Fetch(), After: page.After})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
+	items, next := keyset.Cut(*page, items, graphkit.PlaceOfDefinition)
+	core.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total, Next: next})
 }
 
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
