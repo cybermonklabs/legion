@@ -111,11 +111,13 @@ type DispatchIssue struct {
 
 	ParkSeq int64
 
-	StatusChanged     bool
-	CancelledCloseSeq int64
-	VerifiedCloseAt   *time.Time
-	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
-	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
+	StatusChanged              bool
+	CancelledCloseSeq          int64
+	VerifiedCloseAt            *time.Time
+	TaskRootHistory            *TaskRootHistoryRead `json:",omitempty"`
+	TaskBound                  bool                 `json:"-"`
+	TaskParentChangeAfterClose int64                `json:"-"`
+	TaskCloseWorkers           []TaskCloseWorker    `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
 	// the reported commit of each delivered attempt and the head of each merged pull request on a
 	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends

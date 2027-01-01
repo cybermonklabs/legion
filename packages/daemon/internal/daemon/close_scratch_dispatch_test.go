@@ -1200,8 +1200,8 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
 	if !missed {
 		return
 	}
-	if held, err := w.reopenedRootCloseWaits(ctx, after); err != nil || held == controller {
-		t.Fatalf("automatic close hold after readmission with event ranges unavailable: %t, want %t, error %v", held, !controller, err)
+	if held, err := w.reopenedRootCloseWaits(ctx, after); err != nil || !held {
+		t.Fatalf("automatic close hold after readmission with event ranges unavailable: %t, error %v", held, err)
 	}
 	start := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleArchitect, Generation: 2, ServingGeneration: 1, State: supervise.StateLaunching}

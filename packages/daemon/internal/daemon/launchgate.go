@@ -156,7 +156,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		if err != nil && !dispatch.Missing(err) {
 			return fmt.Errorf("confirm the readmission of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}
-		if snapshot.Parent != nil {
+		if snapshot.Parent != nil && (record.OnNextChange(*issue) || snapshot.Parent.Issue != intake.ParentKey(issue.Parent)) {
 			return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 		}
 		if fact := intake.TaskReadmissionFact(snapshot); fact != nil {

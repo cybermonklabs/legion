@@ -135,7 +135,8 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			continue
 		}
 		recorded := records[fact.Key]
-		if w.taskIssues != nil && recorded != nil && recorded.Project == w.dispatchProject && recorded.VerifiedClosedRoot() {
+		if w.taskIssues != nil && recorded != nil && recorded.Project == w.dispatchProject &&
+			recorded.Behind(fact.Seq) && recorded.VerifiedClosedRoot() {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
 				w.taskIssues.deferRead(hint)

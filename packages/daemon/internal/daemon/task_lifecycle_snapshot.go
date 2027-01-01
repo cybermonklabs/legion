@@ -281,9 +281,58 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	return stop, err
 }
 
+func rootParentChangeAfterClose(snapshot dispatch.WorkflowSnapshot) int64 {
+	fact := intake.TaskReadmissionFact(snapshot)
+	if fact != nil && fact.Close != nil && fact.Close.Seq == snapshot.Lifecycle.CloseSeq && fact.ParentChangeSeq > fact.Close.Seq {
+		return fact.ParentChangeSeq
+	}
+	return 0
+}
+
+func recordedRootParentChangeAfterClose(snapshot dispatch.WorkflowSnapshot, local record.Issue) bool {
+	change := rootParentChangeAfterClose(snapshot)
+	return change > 0 && change <= local.LastDispatchSeq
+}
+
+func snapshotFencesRootTodo(snapshot dispatch.WorkflowSnapshot, todo int64) bool {
+	proof := intake.TaskReadmissionFact(snapshot)
+	return proof != nil && proof.RootStartFenceSeq > todo ||
+		snapshot.Lifecycle != nil && snapshot.Lifecycle.Last != nil && snapshot.Lifecycle.Last.Seq > todo
+}
+
+func (q *taskIssueQueue) recoverSnapshotOrdinaryRootTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue,
+	applied int64, readEvent taskIssueEventRead,
+) error {
+	proof := snapshot.Lifecycle.Readmission
+	todo := proof.Todo
+	if todo == nil {
+		todo = proof.CloseClear
+	}
+	if people := snapshot.People; people != nil && people.Status.Value == "todo" && people.Status.IssueRevision == snapshot.Revision {
+		source := people.Status.Changed
+		if source != nil && source.EventID > 0 && (todo == nil || source.Sequence > todo.Seq) {
+			todo = &report.TaskLifecycleEventRef{ID: source.EventID, Seq: source.Sequence}
+		}
+	}
+	if todo == nil || todo.ID == applied || todo.Seq <= local.LastDispatchSeq || todo.Seq > snapshot.Revision ||
+		snapshotFencesRootTodo(snapshot, todo.Seq) {
+		return nil
+	}
+	hint := intake.IssueHint{Issue: snapshot.Issue, Event: todo.ID, Revision: todo.Seq, Kind: "issue.updated", Lifecycle: true}
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+	if err != nil || !change.Resumed || fact.DispatchUser() == "" || !fact.HandedOver || fact.Parent != intake.ParentKey(local.Parent) {
+		return err
+	}
+	_, err = q.applyTaskLifecycleFact(ctx, snapshot, hint, change, fact, false, taskLifecycleApply{fromSnapshot: true})
+	return err
+}
+
 func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*intake.TaskRootHistoryRead, bool, error) {
 	fact := intake.TaskReadmissionFact(snapshot)
 	knownClose := local.VerifiedClosedRoot()
+	if knownClose && recordedRootParentChangeAfterClose(snapshot, local) {
+		return nil, false, nil
+	}
 	close := snapshotVerifiedRootClose(snapshot)
 	if !knownClose && !local.TaskRootNeedsHistory(snapshot.Revision) &&
 		(close == nil || close.Seq <= local.LastDispatchSeq || !claim.IsTreeRoot(local.Key, local.Tree)) {

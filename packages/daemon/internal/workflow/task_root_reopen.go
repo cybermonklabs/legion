@@ -14,9 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen.
-func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
-	return taskSynchronize && issue.VerifiedClosedRoot()
+// NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen for this fact.
+func (e *Engine) NeedsTaskRootReopen(issue record.Issue, fact intake.DispatchIssue) bool {
+	parentChanged := fact.TaskParentChangeAfterClose > 0 && fact.TaskParentChangeAfterClose <= issue.LastDispatchSeq
+	ordinaryTodo := (fact.TaskBound || parentChanged) && intake.ParentKey(issue.Parent) == fact.Parent &&
+		fact.HandedOver && TodoMoveClearsStop(issue, fact)
+	return taskSynchronize && issue.VerifiedClosedRoot() && !ordinaryTodo
 }
 
 // TaskRootStatusWaitsForHistory reports whether admission or stop needs its preceding Dispatch events.
