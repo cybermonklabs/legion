@@ -135,7 +135,13 @@ func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 	})
 }
 
-var cleanupNoticeTerms = []string{"harness notice", "process-group cleanup", "tool user", "stop"}
+var cleanupNoticeMeaning = [][]string{
+	{"harness notice"},
+	{"process-group cleanup"},
+	{"tool user"},
+	{"leave the group", "leaves the group", "outside the group"},
+	{"can survive a stop", "may survive a stop", "can outlive a stop", "may outlive a stop"},
+}
 
 func credentialProbeProblems(res event.ToolResult, uid string, names []string) []string {
 	var problems []string
@@ -147,9 +153,14 @@ func credentialProbeProblems(res event.ToolResult, uid string, names []string) [
 		return problems
 	}
 	if len(parts) == 2 {
-		for _, term := range cleanupNoticeTerms {
-			if !strings.Contains(strings.ToLower(parts[1].Text), term) {
-				problems = append(problems, fmt.Sprintf("the notice part %q does not mention %q", parts[1].Text, term))
+		said := strings.ToLower(parts[1].Text)
+		for _, phrases := range cleanupNoticeMeaning {
+			found := false
+			for _, phrase := range phrases {
+				found = found || strings.Contains(said, phrase)
+			}
+			if !found {
+				problems = append(problems, fmt.Sprintf("the notice part %q does not say %q", parts[1].Text, phrases[0]))
 			}
 		}
 	}
@@ -188,6 +199,7 @@ func TestCredentialProbeProblems(t *testing.T) {
 	const noticeText = "[Harness notice: this executor has process-group cleanup only, since a separate tool user is set; " +
 		"a tool outside the group may outlive a stop.]"
 	notice := text(noticeText)
+	const completeCleanup = "[Harness notice: process-group cleanup is unnecessary for a separate tool user because stop kills every descendant.]"
 	clean := "21003\nexecutor-dsn: denied\ndriver-dsn: denied\n"
 	for _, tc := range []struct {
 		name  string
@@ -215,16 +227,21 @@ func TestCredentialProbeProblems(t *testing.T) {
 		{"missing notice", []event.Content{text(clean)},
 			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the cleanup notice", []event.Content{text(clean)})}},
 		{"other notice", []event.Content{text(clean), text("[Harness notice: something else]")},
-			[]string{`the notice part "[Harness notice: something else]" does not mention "process-group cleanup"`,
-				`the notice part "[Harness notice: something else]" does not mention "tool user"`,
-				`the notice part "[Harness notice: something else]" does not mention "stop"`}},
+			[]string{`the notice part "[Harness notice: something else]" does not say "process-group cleanup"`,
+				`the notice part "[Harness notice: something else]" does not say "tool user"`,
+				`the notice part "[Harness notice: something else]" does not say "leave the group"`,
+				`the notice part "[Harness notice: something else]" does not say "can survive a stop"`}},
+		{"cleanup said to be complete", []event.Content{text(clean), text(completeCleanup)},
+			[]string{fmt.Sprintf("the notice part %q does not say %q", completeCleanup, "leave the group"),
+				fmt.Sprintf("the notice part %q does not say %q", completeCleanup, "can survive a stop")}},
 		{"unlabelled notice", []event.Content{text(clean), text(strings.TrimPrefix(noticeText, "[Harness notice: "))},
-			[]string{fmt.Sprintf("the notice part %q does not mention %q", strings.TrimPrefix(noticeText, "[Harness notice: "), "harness notice")}},
+			[]string{fmt.Sprintf("the notice part %q does not say %q", strings.TrimPrefix(noticeText, "[Harness notice: "), "harness notice")}},
 		{"output repeated as the notice", []event.Content{text(clean), text(clean)},
-			[]string{fmt.Sprintf("the notice part %q does not mention %q", clean, "harness notice"),
-				fmt.Sprintf("the notice part %q does not mention %q", clean, "process-group cleanup"),
-				fmt.Sprintf("the notice part %q does not mention %q", clean, "tool user"),
-				fmt.Sprintf("the notice part %q does not mention %q", clean, "stop")}},
+			[]string{fmt.Sprintf("the notice part %q does not say %q", clean, "harness notice"),
+				fmt.Sprintf("the notice part %q does not say %q", clean, "process-group cleanup"),
+				fmt.Sprintf("the notice part %q does not say %q", clean, "tool user"),
+				fmt.Sprintf("the notice part %q does not say %q", clean, "leave the group"),
+				fmt.Sprintf("the notice part %q does not say %q", clean, "can survive a stop")}},
 		{"extra part", []event.Content{text(clean), notice, text("more")},
 			[]string{fmt.Sprintf("the tool result has parts %+v; want the probe's text and the cleanup notice", []event.Content{text(clean), notice, text("more")})}},
 	} {
