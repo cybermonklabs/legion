@@ -73,7 +73,8 @@ def missed_by_git(files, paths):
 
 
 def plugin_packages(family):
-    """The family's own package and each workspace package it depends on, through the others too."""
+    """The family's own package and each workspace package it depends on, through the others too.
+    The walk reads dependencies and devDependencies; a workspace dependency of any other kind fails it."""
     manifests = {}
     for file in ROOT.glob("packages/*/package.json"):
         manifest = json.loads(file.read_text())
@@ -84,6 +85,10 @@ def plugin_packages(family):
         if name in found:
             continue
         found[name], manifest = manifests[name]
+        for kind in ("optionalDependencies", "peerDependencies"):
+            unread = [dependency for dependency, version in manifest.get(kind, {}).items() if version.startswith("workspace:")]
+            if unread:
+                raise AssertionError(f"{name} names workspace packages under {kind}, which this walk does not read: {unread}")
         for kind in ("dependencies", "devDependencies"):
             waiting += [
                 dependency for dependency, version in manifest.get(kind, {}).items()
@@ -241,4 +246,6 @@ class ReleasePathsTest(unittest.TestCase):
             with self.subTest(family=family):
                 packages = plugin_packages(family)
                 self.assertIn("packages/pi-shared", packages)
+                for key in ("paths", "patch_paths"):
+                    self.assertEqual([entry for entry in FAMILIES[family][key] if entry.startswith(":")], [])
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
