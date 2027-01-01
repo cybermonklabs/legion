@@ -668,7 +668,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
-	if needsDelivery && workflow.Plan.SeparatelyMerges(*task) {
+	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {
 		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
 		if err != nil || pull == nil {
 			return nil, err

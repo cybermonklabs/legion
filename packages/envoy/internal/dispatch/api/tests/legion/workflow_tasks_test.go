@@ -2173,13 +2173,15 @@ func TestAnOlderDaemonCanReportItsAttestingJoinToNewDispatch(t *testing.T) {
 	if len(started.Launches) != 1 || started.Launches[0].RoleType != "" {
 		t.Fatalf("the older daemon's launch unexpectedly recorded a role type: %+v", started.Launches)
 	}
-	const joinedHead = "abcdef0123456789abcdef0123456789abcdef01"
-	receipt := f.ReportFor(t, join, binding, joiner,
-		report.Facts{Summary: "Joined the change", Body: "{}", Verdict: "pass", Commit: joinedHead})
+	const changed = "abcdef0123456789abcdef0123456789abcdef01"
+	facts := report.Facts{Summary: "Checked the change", Body: "{}", Verdict: "pass", Commit: changed}
+	apitest.WantStatus(t, "the untyped checker cannot report on another revision", f.Submit(t, join, binding, joiner, facts), http.StatusBadRequest)
+	facts.Commit = head
+	receipt := f.ReportFor(t, join, binding, joiner, facts)
 	settled := apitest.TaskAttemptIn(t, f.Workflow(t), join)
-	if settled.Report == nil || settled.Report.ID != receipt.ID || settled.Report.Commit != joinedHead ||
+	if settled.Report == nil || settled.Report.ID != receipt.ID || settled.Report.Commit != head ||
 		settled.Decision != report.TaskPass || !settled.PassStands {
-		t.Fatalf("the older join's report did not stand as produced work: %+v", settled)
+		t.Fatalf("the older join's assigned check did not stand: %+v", settled)
 	}
 }
 
@@ -2213,8 +2215,8 @@ func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
 	joinTask := map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "attests": []string{"build"}}
 	reviewTask := map[string]any{"id": "review", "role": "reviewer", "needs": []string{"join"}, "attests": []string{"build", "join"}}
 	initialJoin := joinTask
-	if tc.amendPlan {
-		initialJoin = map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "merges": true}
+	if tc.roleType == "" {
+		initialJoin = map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "merges": tc.amendPlan}
 	}
 	f := testserver.NewTaskSettlementFixture(t, buildTask, initialJoin, reviewTask)
 	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
@@ -2248,18 +2250,12 @@ func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
 				integrations, qualified, owed, err, wantIntegrations, wantQualified, wantOwed)
 		}
 	}
-	if tc.amendPlan {
-		before := duties()
-		if !storedMerges() || len(before) != 2 || joinSlot.Attempt != "" {
-			t.Fatalf("the untaken merging task must already have two duties: %+v", before)
-		}
-		f.SetPlan(t, buildTask, joinTask, reviewTask)
-		after := duties()
-		if storedMerges() || !slices.EqualFunc(before, after, func(a, b workflowstore.TaskSlot) bool { return a.Key == b.Key }) {
-			t.Fatalf("the plan edit must clear the merge flag and keep the same duties: before=%+v after=%+v", before, after)
-		}
-	} else if slots := duties(); len(slots) != 0 {
-		t.Fatalf("the selected plan already has merge duties: %+v", slots)
+	before := duties()
+	if tc.amendPlan && (!storedMerges() || len(before) != 2 || joinSlot.Attempt != "") {
+		t.Fatalf("the untaken merging task must already have two duties: %+v", before)
+	}
+	if !tc.amendPlan && len(before) != 0 {
+		t.Fatalf("the selected plan already has merge duties: %+v", before)
 	}
 	build := f.Take(t, "build", f.Team)
 	builder := f.Worker(t, "session-default-build")
@@ -2278,6 +2274,13 @@ func testDefaultJoinMerger(t *testing.T, tc defaultJoinMergerCase) {
 			BindingID: binding, TeamRun: f.Team, Session: joiner.Token, AgentKey: joiner.Token, RoleType: tc.roleType,
 			Repository: pull.Repository, PullRequest: launchPull, Revision: head, ReadinessRevision: f.LaunchRevision(t, join),
 		}), http.StatusOK)
+	if tc.roleType == "" {
+		f.SetPlan(t, buildTask, joinTask, reviewTask)
+		after := duties()
+		if storedMerges() || !slices.EqualFunc(before, after, func(a, b workflowstore.TaskSlot) bool { return a.Key == b.Key }) {
+			t.Fatalf("the plan edit must clear the merge flag and keep the same duties: before=%+v after=%+v", before, after)
+		}
+	}
 	facts := report.Facts{Summary: "Joined the change", Body: "{}", Commit: head, Verdict: "pass", PullRequest: &pull}
 	receipt := f.ReportFor(t, join, binding, joiner, facts)
 	t.Logf("launch pull %d, result pull %s#%d, receipt %s", launchPull, pull.Repository, pull.Number, receipt.ID)

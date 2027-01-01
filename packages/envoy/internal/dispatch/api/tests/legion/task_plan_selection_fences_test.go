@@ -505,7 +505,7 @@ func TestAnOlderImplementerLaunchCannotMergeUncheckedWork(t *testing.T) {
 			at, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, pull.Repository, "", pull.Number)
 			t.Logf("launch %+v, target %s at %s (%s#%d), receipt %s, b independent %v, b merge flag %t, b generated duties %d",
 				binding, akey, head, pull.Repository, pull.Number, receipt.ID, built.Independent, bMerges, bDuties)
-			if !built.PassStands || built.RoleType != "" || !slices.Equal(built.Independent, []string{akey}) ||
+			if !built.PassStands || built.RoleType != "" || w.TaskForAttempt(w.Attempt(b)).ProducesWork() || !slices.Equal(built.Independent, []string{akey}) ||
 				mergeA == nil || !mergeA.Ready || err != nil || !at.Read || !at.AcceptancePassed || len(at.Failing) != 0 {
 				t.Fatalf("a's merger must be ready with b's independent pass")
 			}
@@ -540,11 +540,11 @@ func TestAnOlderImplementerLaunchCannotMergeUncheckedWork(t *testing.T) {
 func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) {
 	t.Parallel()
 	const head = apitest.TaskWorkflowHead
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "base", "role": "implementer", "merges": false},
-		map[string]any{"id": "build", "role": "repo-builder", "type": "implementation", "merges": true,
-			"needs": []string{"base"}, "attests": []string{"base"}},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"base", "build"}})
+	start := strings.Repeat("d", 40)
+	baseTask := map[string]any{"id": "base", "role": "implementer", "merges": false}
+	buildTask := map[string]any{"id": "build", "role": "repo-builder", "needs": []string{"base"}}
+	reviewTask := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"base", "build"}}
+	f := testserver.NewTaskSettlementFixture(t, baseTask, buildTask, reviewTask)
 	apitest.SeedExec(t, f.Database, "record the protected default branch", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
@@ -563,7 +563,7 @@ func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) 
 	build := f.Take(t, "build", f.Team)
 	builder := f.Worker(t, "session-repository-builder")
 	binding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: builder.Token,
-		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, build)}
+		Repository: apitest.SettlementRepo, Revision: start, ReadinessRevision: f.LaunchRevision(t, build)}
 	path := "/runs/" + build + "/launches/1" + apitest.DurableReportBind
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "reserve the repository worker launch",
 		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK))
@@ -571,10 +571,8 @@ func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) 
 	binding.Session, binding.RoleType = builder.Token, "implementation"
 	apitest.WantStatus(t, "bind the repository worker with its implementation type",
 		f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
-	replay := binding
-	replay.RoleType = "review"
-	apitest.WantStatus(t, "replay the older producer binding after upgrading",
-		f.Call(t, http.MethodPut, path, f.Daemon, replay), http.StatusOK)
+	buildTask["attests"] = []string{"base"}
+	f.SetPlan(t, baseTask, buildTask, reviewTask)
 	pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
 	receipt := f.ReportFor(t, build, binding.BindingID, builder, report.Facts{
 		Summary: "Published the repository worker's pull request", Commit: head, Verdict: "pass", PullRequest: pull,
@@ -585,8 +583,9 @@ func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) 
 	}
 	producer := w.Attempt(build)
 	if producer == nil || producer.Report == nil || producer.Report.ID != receipt.ID ||
-		producer.Definition.Type != "implementation" || !slices.Equal(producer.Definition.Attests, []string{"base"}) ||
-		producer.RoleType != "implementation" || w.MergeProducer(pull.Repository, pull.Number) != producer {
+		producer.Definition.Type != "" || len(producer.Definition.Attests) != 0 || len(w.Plan.TaskByKey(producer.TaskKey).Attests) == 0 ||
+		producer.RoleType != "implementation" || producer.Launches[0].Placement.Revision != start ||
+		w.MergeProducer(pull.Repository, pull.Number) != producer {
 		t.Fatalf("the retained repository launch and its pull request were not selected: %+v", producer)
 	}
 	review := f.Take(t, "review", f.Team)
@@ -641,7 +640,8 @@ func TestARepositoryAttesterKeepsItsCheckAcrossLaunchReplay(t *testing.T) {
 	const head = apitest.TaskWorkflowHead
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "build", "role": "implementer", "merges": false},
-		map[string]any{"id": "check", "role": "repo-builder", "type": "implementation", "attests": []string{"build"}})
+		map[string]any{"id": "check", "role": "repo-builder", "type": "implementation", "attests": []string{"build"}},
+		map[string]any{"id": "next", "role": "planner", "needs": []string{"check"}})
 	build := f.Take(t, "build", f.Team)
 	writer := f.Worker(t, "session-build")
 	buildBinding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: writer.Token, Session: writer.Token,
@@ -652,44 +652,22 @@ func TestARepositoryAttesterKeepsItsCheckAcrossLaunchReplay(t *testing.T) {
 
 	check := f.Take(t, "check", f.Team)
 	worker := f.Worker(t, "session-check")
-	path := "/runs/" + check + "/launches/"
+	path := "/runs/" + check + "/launches/1" + apitest.DurableReportBind
 	body := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), AgentKey: worker.Token,
-		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, check)}
-	bind := func(number, roleType, message string) {
-		t.Helper()
-		body.RoleType = roleType
-		apitest.WantStatus(t, message, f.Call(t, http.MethodPut, path+number+apitest.DurableReportBind, f.Daemon, body), http.StatusOK)
+		Repository: apitest.SettlementRepo, Revision: head, ReadinessRevision: f.LaunchRevision(t, check),
+		RoleType: "implementation"}
+	apitest.WantStatus(t, "save the old launch reservation before its reply is lost",
+		f.Call(t, http.MethodPut, path, f.Daemon, body), http.StatusOK)
+	body.RoleType, body.Session = "review", worker.Token
+	apitest.WantStatus(t, "bind the worker to the same launch after replacement",
+		f.Call(t, http.MethodPut, path, f.Daemon, body), http.StatusOK)
+	started := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+	if len(started.Launches) != 1 || started.Launches[0].Session != worker.Token || started.Launches[0].RoleType != "implementation" {
+		t.Fatalf("the replacement did not keep the original launch and its saved type: %+v", started.Launches)
 	}
-	roleTypes := []string{"implementation", "review"}
-	requireLaunches := func(sessions ...string) {
-		t.Helper()
-		attempt := apitest.TaskAttemptIn(t, f.Workflow(t), check)
-		if len(attempt.Launches) != len(sessions) {
-			t.Fatalf("check launch history = %+v, want sessions %v", attempt.Launches, sessions)
-		}
-		for i, session := range sessions {
-			l := attempt.Launches[i]
-			if l.Number != int64(i+1) || l.Session != session || l.RoleType != roleTypes[i] {
-				t.Fatalf("check launch %d = %+v, want session %q with %s type", i+1, l, session, roleTypes[i])
-			}
-		}
-	}
-	bind("1", "implementation", "store the 51.0.0 launch reservation whose reply is lost")
-	bind("1", "review", "replay the same launch after upgrading")
-	requireLaunches("")
-
-	retire := f.RequestFor(t, http.MethodDelete, path+"1?result=checkout_mismatch", f.Daemon, nil)
-	retire.Header.Set("X-Dispatch-Task-Binding", body.BindingID)
-	apitest.WantStatus(t, "retire the first launch on the same attempt", f.Serve(retire), http.StatusOK)
-	body.BindingID = uuid.NewString()
-	body.Session = worker.Token
-	body.ReadinessRevision = f.LaunchRevision(t, check)
-	bind("2", "review", "start the next launch after upgrading")
-	bind("2", "implementation", "resume the same session after rolling back")
-	requireLaunches("", worker.Token)
 
 	pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
-	request := f.ReportRequest(t, check, worker, report.Submission{Launch: 2, BindingID: body.BindingID, Facts: report.Facts{
+	request := f.ReportRequest(t, check, worker, report.Submission{Launch: 1, BindingID: body.BindingID, Facts: report.Facts{
 		Summary: "The implementation passes", Commit: head, Verdict: "pass", PullRequest: pull,
 	}}, uuid.NewString())
 	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the report that names an unrelated pull", f.Serve(request), http.StatusOK))
@@ -700,8 +678,9 @@ func TestARepositoryAttesterKeepsItsCheckAcrossLaunchReplay(t *testing.T) {
 	checked := w.Attempt(check)
 	if checked.Report == nil || checked.Report.ID != receipt.ID || !slices.Contains(checked.Independent, w.Attempt(build).TaskKey) ||
 		w.TaskForAttempt(checked).ProducesWork() || w.MergeProducer(pull.Repository, pull.Number) != nil ||
-		slices.ContainsFunc(w.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Serves != nil && *slot.Serves == checked.TaskKey }) {
-		t.Fatalf("the pass must count for build without creating work or duties for check: %+v", checked)
+		slices.ContainsFunc(w.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Serves != nil && *slot.Serves == checked.TaskKey }) ||
+		!apitest.TaskSlotIn(t, f.Workflow(t), "next").Ready {
+		t.Fatalf("launch 1 report must check build and release next without making check a producer or creating merge duties: %+v", checked)
 	}
 }
 

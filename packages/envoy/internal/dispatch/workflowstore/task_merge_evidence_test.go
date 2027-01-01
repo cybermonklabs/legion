@@ -86,8 +86,10 @@ func TestAnAttesterCannotPassAChangeContainingTheirEarlierWork(t *testing.T) {
 		recorded    []string
 		selected    []string
 		independent bool
+		imported    bool
 	}{
 		{name: "earlier writer became a checker in the plan", selected: []string{"unrelated"}},
+		{name: "the imported author returns under a short native key", selected: []string{"unrelated"}, imported: true},
 		{name: "earlier check became a writer in the plan", recorded: []string{"unrelated"}, independent: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -107,6 +109,11 @@ func TestAnAttesterCannotPassAChangeContainingTheirEarlierWork(t *testing.T) {
 				Plan:      &Plan{Tasks: []PlanTask{{ID: "dependency", Role: "repo-builder", Merges: new(false), Attests: test.selected}}},
 				Attempts:  []TaskAttempt{earlier, source, check},
 				byAttempt: map[string]taskAttemptState{earlier.ID: {index: 0}, source.ID: {index: 1}, check.ID: {index: 2}},
+				Issue:     "TEST-1",
+			}
+			if test.imported {
+				w.Attempts[0].Launches[0].Agent = "legion-test-test-1-" + agent
+				w.Attempts[2].TeamIssue = w.Issue
 			}
 			if got := w.IndependentOf(w.Attempt(check.ID), w.Attempt(source.ID)); got != test.independent {
 				t.Fatalf("check independence = %t, want %t", got, test.independent)

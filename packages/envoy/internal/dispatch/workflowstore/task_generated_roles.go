@@ -48,14 +48,16 @@ func (task generatedTask) occurrence(issue string) string {
 }
 
 func defaultMergeNeedsAttempt(task PlanTask) bool {
-	return task.Merges == nil && len(task.Attests) != 0 && report.IsProducerTask(task.Role, task.Type, nil)
+	return len(task.Attests) != 0 && (task.Merges == nil || *task.Merges)
 }
 
 func (w *TaskWorkflow) sourceSeparatelyMerges(task PlanTask) bool {
-	if defaultMergeNeedsAttempt(task) {
-		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && ResultPullRequest(attempt) != nil && w.TaskForAttempt(attempt).ProducesWork() {
-			task.Attests = nil
+	if len(task.Attests) != 0 {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		if attempt == nil || ResultPullRequest(attempt) == nil {
+			return false
 		}
+		task = w.resultMergeTask(attempt, &task)
 	}
 	return w.SeparatelyMerges(task)
 }

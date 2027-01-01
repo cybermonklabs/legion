@@ -1007,7 +1007,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
-	needsPullIdentity := taskReport != nil && taskReport.workflow.TaskForAttempt(taskReport.attempt).ProducesWork()
+	needsPullIdentity := taskReport != nil && taskReport.task.ProducesWork()
 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
 	if err != nil {
 		return write.keepRefusal(launch.Number, err)
@@ -1030,8 +1030,8 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.Decision, taskReport.Serial, taskReport.Failed, taskReport.Tested); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
-		if taskReport.Decision == report.TaskPass && taskReport.attempt.RoleType == "" {
-			if err := taskReport.workflow.SyncLegacyProducerSlots(ctx, write.tx, taskReport.attempt); err != nil {
+		if taskReport.Decision == report.TaskPass {
+			if err := taskReport.workflow.SyncProducerSlots(ctx, write.tx, taskReport.attempt); err != nil {
 				return nil, err
 			}
 		}

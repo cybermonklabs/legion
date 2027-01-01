@@ -2340,17 +2340,22 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 	if launch == nil || launch.Agent == "" {
 		return false
 	}
-	agent := canonicalTaskAgent(launch.Agent)
 	contributors := w.MergeContributors(contribution)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if contributors[a.TaskKey] == nil || a.Report == nil {
+		if a.Report == nil {
 			continue
 		}
+		task, ambiguous := w.classifyAttempt(a)
 		source := reportingTaskLaunch(a)
-		if w.TaskForAttempt(a).ProducesWork() &&
-			(source == nil || source.Agent == "" || canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session) {
+		if contributors[a.TaskKey] != nil && task.ProducesWork() && (source == nil || source.Agent == "" || w.sameTaskAuthor(a, source, check, launch)) {
 			return false
+		}
+		if ambiguous && a.ID != check.ID && source != nil && w.sameTaskAuthor(a, source, check, launch) &&
+			contribution.Report != nil && a.Report.Commit == contribution.Report.Commit {
+			if pull := w.ReportedPull(a); pull != nil && pull == w.ReportedPull(contribution) {
+				return false
+			}
 		}
 	}
 	return true
@@ -2375,6 +2380,61 @@ func canonicalTaskAgent(agent string) string {
 	return agent
 }
 
+func (w *TaskWorkflow) sameTaskAuthor(a *TaskAttempt, first *AttemptLaunch, b *TaskAttempt, second *AttemptLaunch) bool {
+	issue := cmp.Or(a.TeamIssue, w.Issue)
+	return first.Session != "" && first.Session == second.Session ||
+		a.TeamProject == b.TeamProject && issue == cmp.Or(b.TeamIssue, w.Issue) && sameTaskAgent(first.Agent, second.Agent, issue)
+}
+
+func sameTaskAgent(first, second, issue string) bool {
+	if first == "" || second == "" {
+		return false
+	}
+	firstProject, firstIssue, firstAgent, firstClaim := legionclaim.CutClaimToken(first)
+	secondProject, secondIssue, secondAgent, secondClaim := legionclaim.CutClaimToken(second)
+	if firstClaim && firstIssue != issue || secondClaim && secondIssue != issue || firstClaim && secondClaim && firstProject != secondProject {
+		return false
+	}
+	return canonicalTaskAgent(cmp.Or(firstAgent, first)) == canonicalTaskAgent(cmp.Or(secondAgent, second))
+}
+
+// ReportAuthorMatches identifies the producer or possible producer of a result pull in any of its agent's sessions.
+func (w *TaskWorkflow) ReportAuthorMatches(ctx context.Context, q store.Queryer, a *TaskAttempt, session string) (bool, error) {
+	task, ambiguous := w.classifyAttempt(a)
+	source := reportingTaskLaunch(a)
+	if source == nil || !task.ProducesWork() && !ambiguous || ResultPullRequest(a) == nil {
+		return false, nil
+	}
+	if source.Session == session {
+		return true, nil
+	}
+	for i := range w.Attempts {
+		other := &w.Attempts[i]
+		for j := range other.Launches {
+			launch := &other.Launches[j]
+			if launch.Session == session && w.sameTaskAuthor(a, source, other, launch) {
+				return true, nil
+			}
+		}
+	}
+	if source.Agent == "" {
+		return false, nil
+	}
+	issue := cmp.Or(a.TeamIssue, w.Issue)
+	rows, err := q.Query(ctx, `select claim from issue_role_session_holders
+		where issue_key = $1 and session = $2 and daemon_proven and claim <> ''`, issue, session)
+	if err != nil {
+		return false, err
+	}
+	claims, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(claims, func(token string) bool {
+		return sameTaskAgent(source.Agent, token, issue)
+	}), nil
+}
+
 func (task PlanTask) Testing() bool {
 	duty, generated := generatedTaskOf(task.TaskKey())
 	return !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
@@ -2394,61 +2454,28 @@ func (task PlanTask) ProducesWork() bool {
 
 // TaskForAttempt reads the reporting launch, or the latest launch while the attempt is running.
 func (w *TaskWorkflow) TaskForAttempt(attempt *TaskAttempt) PlanTask {
+	task, _ := w.classifyAttempt(attempt)
+	return task
+}
+
+func (w *TaskWorkflow) classifyAttempt(attempt *TaskAttempt) (PlanTask, bool) {
 	launch := attempt.LatestLaunch()
 	if attempt.Report != nil {
 		launch = reportingTaskLaunch(attempt)
 	}
 	if launch != nil {
-		task := TaskForLaunch(attempt, launch.RoleType)
-		if len(task.Attests) != 0 && !slices.Contains(legionclaim.Roles, task.Role) &&
-			!report.IsLegacyProducerLaunch(task.Role, "") && task.RolePrompt == nil &&
-			report.IsProducerTask("", attempt.Definition.Type, nil) && report.IsProducerTask("", launch.RoleType, nil) &&
-			w.reportNamesOwnPull(attempt) {
-			task.Attests = nil
-		}
-		return task
+		return TaskForLaunch(attempt, launch.RoleType)
 	}
-	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt)
+	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt), false
 }
 
-func (w *TaskWorkflow) reportNamesOwnPull(attempt *TaskAttempt) bool {
-	if attempt.Report == nil || attempt.Report.PullRequest == nil {
-		return false
-	}
-	pull := attempt.Report.PullRequest
-	if pull.Repository == "" || pull.Number <= 0 {
-		return false
-	}
-	pullID := cmp.Or(w.byAttempt[attempt.ID].pullRequestID, pull.PullID)
-	hasAttestedInput := false
-	for _, edge := range attempt.Inputs {
-		if !edge.Attests {
-			continue
-		}
-		hasAttestedInput = true
-		input := w.Attempt(edge.Attempt)
-		if input == nil || input.Report == nil {
-			return false
-		}
-		if source := ResultPullRequest(input); source != nil && source.Number == pull.Number {
-			sourceID := cmp.Or(w.byAttempt[input.ID].pullRequestID, source.PullID)
-			if pullID <= 0 || sourceID <= 0 || sourceID == pullID {
-				return false
-			}
-		}
-	}
-	return hasAttestedInput
-}
-
-// TaskForLaunch classifies a confirmed or proposed launch. Older daemons left the role type
-// unset when launching implementers and joiners as producers, even for tasks with attests.
-func TaskForLaunch(attempt *TaskAttempt, roleType string) PlanTask {
-	task := PlanTask(attempt.Definition)
-	if report.IsLegacyProducerLaunch(task.Role, roleType) {
-		task.Attests = nil
-	}
+// TaskForLaunch classifies a launch from its saved assignment, treating ambiguous history as a check that releases dependents without a merger duty and bars its possible author from passing or carrying a pass over that work.
+func TaskForLaunch(attempt *TaskAttempt, roleType string) (task PlanTask, ambiguous bool) {
+	task = PlanTask(attempt.Definition)
 	task.Type = cmp.Or(task.Type, roleType)
-	return task
+	ambiguous = len(task.Attests) != 0 && (report.IsProducerTask("", roleType, nil) ||
+		roleType == "" && report.IsProducerTask(task.Role, task.Type, nil))
+	return task, ambiguous
 }
 
 func (task PlanTask) withRoleTypeFrom(attempt *TaskAttempt) PlanTask {

@@ -588,14 +588,10 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	return TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
-// SyncLegacyProducerSlots adds missing merge duties when an older daemon's producer report is accepted.
-func (w *TaskWorkflow) SyncLegacyProducerSlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
-	launch := reportingTaskLaunch(attempt)
-	if launch == nil || !report.IsLegacyProducerLaunch(attempt.Definition.Role, launch.RoleType) {
-		return nil
-	}
+// SyncProducerSlots adds missing merge duties when a retained producer's report is accepted.
+func (w *TaskWorkflow) SyncProducerSlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
 	task := w.Plan.TaskByKey(attempt.TaskKey)
-	if task == nil || !defaultMergeNeedsAttempt(*task) || w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt ||
+	if task == nil || len(task.Attests) == 0 || w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt ||
 		!w.sourceSeparatelyMerges(*task) {
 		return nil
 	}

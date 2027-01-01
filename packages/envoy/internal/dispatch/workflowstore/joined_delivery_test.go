@@ -60,16 +60,19 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 	for _, tc := range []struct {
 		name, role, declaredType, roleType, assigned string
 		merges                                       *bool
-		produced                                     bool
+		produced, possibleAuthor                     bool
+		pullOnLaunch                                 bool
 	}{
 		{name: "older daemon", merges: new(true), produced: true},
 		{name: "older daemon with default merge", produced: true},
-		{name: "typed launch", roleType: "joining", merges: new(true)},
+		{name: "typed launch", roleType: "joining", merges: new(true), possibleAuthor: true},
+		{name: "typed launch with an implicit result pull", roleType: "joining", assigned: head, merges: new(true), possibleAuthor: true, pullOnLaunch: true},
 		{name: "older repository producer", role: "repo-builder", declaredType: "implementation", roleType: "implementation",
 			assigned: "5555555555555555555555555555555555555555", merges: new(true), produced: true},
 		{name: "repository attester on its assigned revision", role: "repo-builder", declaredType: "implementation", roleType: "implementation",
-			assigned: head, merges: new(true)},
-		{name: "older repository role type only", role: "repo-builder", roleType: "implementation", assigned: head, merges: new(true)},
+			assigned: head, merges: new(true), possibleAuthor: true},
+		{name: "older repository role type only", role: "repo-builder", roleType: "implementation", assigned: head, merges: new(true), possibleAuthor: true},
+		{name: "recorded check", role: "repo-builder", declaredType: "implementation", roleType: "review", assigned: head, merges: new(true)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
@@ -90,6 +93,9 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 			w.Plan.Tasks[1].Merges = tc.merges
 			base.Definition = report.AttemptPlanTask(w.Plan.Tasks[0])
 			join.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
+			if tc.produced {
+				join.Definition.Attests = nil
+			}
 			join.Inputs[0].Attests = true
 			base.Decision, join.Decision = report.TaskPass, report.TaskPass
 			base.Launches[0].Agent = "builder"
@@ -99,6 +105,10 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 			}
 			if tc.assigned != "" {
 				join.Launches[0].Placement = &report.Placement{Repository: repo, Revision: tc.assigned}
+			}
+			if tc.pullOnLaunch {
+				join.Report.PullRequest = nil
+				join.Launches[0].Placement.PullRequest = pull.Number
 			}
 			w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
 			w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
@@ -124,9 +134,10 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 				t.Error("the older join launch lost its pull request binding")
 			}
 			settled := w.Attempt(reviewer.ID)
-			if !settled.PassStands || slices.Contains(settled.Independent, join.TaskKey) == tc.produced {
-				t.Errorf("the join author's review stands = %t, independent for %v, want independent = %t",
-					settled.PassStands, settled.Independent, !tc.produced)
+			independent := !tc.produced && !tc.possibleAuthor
+			if !settled.PassStands || slices.Contains(settled.Independent, join.TaskKey) != independent {
+				t.Errorf("the reporting agent's review stands = %t, independent for %v, want independent = %t",
+					settled.PassStands, settled.Independent, independent)
 			}
 			if tc.produced && tc.role != "" {
 				settled.Launches[0].Agent = "independent-reviewer"
@@ -192,7 +203,7 @@ func TestPlannerWaitsForAnOlderJoinsProtectedDelivery(t *testing.T) {
 	w.Plan.Tasks[1].Role = "joiner"
 	w.Plan.Tasks[1].Attests = []string{"base"}
 	join.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
-	join.Inputs[0].Attests = true
+	join.Definition.Attests = nil
 	join.Launches = []AttemptLaunch{{Number: 1, Session: "top-session", Agent: "joiner"}}
 	w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
 	w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
