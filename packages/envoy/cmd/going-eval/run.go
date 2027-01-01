@@ -311,6 +311,7 @@ func (e *evalRun) models(checks map[string]answerCheck) error {
 	default:
 		e.server.chatKeyFile = o.chatKeyFile
 		e.server.decisionModel, e.server.decisionURL, e.server.decisionKey = os.Getenv("DISPATCH_DECISION_MODEL"), os.Getenv("DISPATCH_DECISION_MODEL_ENDPOINT"), os.Getenv("DISPATCH_DECISION_MODEL_TOKEN_FILE")
+		e.server.extraEnv = strings.Fields(os.Getenv("GOING_EVAL_SERVER_ENV"))
 		if o.control == controlAllAsk {
 			fakes, err := startFakeModels(filepath.Join(o.out, "fake"), e.tasks, checks, true)
 			if err != nil {

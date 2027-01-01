@@ -243,6 +243,9 @@ func (p person) start(ctx context.Context, asked runRequest, shown firstLine) (s
 	if taken == "file" {
 		start["kind"], start["level"] = newIssueKind, "fast"
 	}
+	if asked.continues != "" {
+		start["continues"] = asked.continues
+	}
 	var run goingrun.Run
 	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-runs", start, &run)
 	if err != nil {
@@ -253,11 +256,21 @@ func (p person) start(ctx context.Context, asked runRequest, shown firstLine) (s
 
 type runRequest struct {
 	words, page, level, mode string
+	continues                string
 	approve                  bool
 	timeout                  time.Duration
 }
 
 func (p person) drive(ctx context.Context, asked runRequest) driven {
+	if earlier, words, split := strings.Cut(asked.words, " ||| "); split {
+		first := asked
+		first.words = earlier
+		before := p.drive(ctx, first)
+		if before.Run == "" || before.Error != "" {
+			return before
+		}
+		asked.words, asked.continues = words, before.Run
+	}
 	var d driven
 	shown, lines, err := p.lineOf(ctx, asked.words, pageContext(asked.page))
 	d.Line, d.Late, d.LineAnswers = shown.Line, !shown.Decided, lines

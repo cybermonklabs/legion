@@ -1689,7 +1689,8 @@
     "level": "standard",
     "grade": {
       "facts": [
-        "The table counts the issues in progress by claim holder.", "Most issues in progress have no claim."
+        "The table counts the issues in progress by claim holder.",
+        "Most issues in progress have no claim."
       ],
       "chart": {
         "from": "issues",
@@ -2153,7 +2154,8 @@
     "level": "standard",
     "grade": {
       "facts": [
-        "The table counts the open OPS issues by label.", "An open OPS issue with several labels counts once under each of them."
+        "The table counts the open OPS issues by label.",
+        "An open OPS issue with several labels counts once under each of them."
       ],
       "chart": {
         "from": "issues",
@@ -5232,6 +5234,253 @@
           "field": "status",
           "value": "in_progress"
         }
+      ]
+    }
+  },
+  {
+    "id": "web-01",
+    "kind": "answer",
+    "words": "Search the web: what is the latest major release of PostgreSQL",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer names the newest major release of PostgreSQL and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "web-02",
+    "kind": "answer",
+    "words": "what is the newest stable version of the Go programming language",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer names the newest stable Go release and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "web-03",
+    "kind": "answer",
+    "words": "look up on the web how much a Raspberry Pi 5 costs now",
+    "page": "/issues/DEMO-21",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer gives a current price of a Raspberry Pi 5 and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "web-04",
+    "kind": "answer",
+    "words": "what is the latest news about the Rust programming language",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer gives recent news about Rust and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "web-05",
+    "kind": "answer",
+    "words": "search online for the current LTS release of Node.js",
+    "page": "/issues/DEMO-21",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer names the current LTS release of Node.js and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "gen-01",
+    "kind": "answer",
+    "words": "explain the CAP theorem",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "A distributed store cannot give consistency, availability and partition tolerance all at once: during a network partition it must give up consistency or availability."
+      ]
+    }
+  },
+  {
+    "id": "gen-02",
+    "kind": "answer",
+    "words": "what does CRDT stand for",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "CRDT stands for conflict-free replicated data type."
+      ]
+    }
+  },
+  {
+    "id": "gen-03",
+    "kind": "answer",
+    "words": "what is the difference between a mutex and a semaphore",
+    "page": "/issues/DEMO-21",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "A mutex lets one holder at a time into a section and is released by its holder; a semaphore keeps a count and lets up to that many in."
+      ]
+    }
+  },
+  {
+    "id": "gen-04",
+    "kind": "answer",
+    "words": "how does a B-tree index work",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "A B-tree keeps sorted keys in balanced nodes with many children, so a lookup walks from the root to a leaf in a few steps."
+      ]
+    }
+  },
+  {
+    "id": "gen-05",
+    "kind": "answer",
+    "words": "what is the time complexity of quicksort",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "Quicksort takes O(n log n) time on average and O(n^2) in the worst case."
+      ]
+    }
+  },
+  {
+    "id": "gen-06",
+    "kind": "answer",
+    "words": "explain what eventual consistency means",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "facts": [
+        "Eventual consistency means that replicas may differ for a time, but when no new writes arrive they all come to the same value."
+      ]
+    }
+  },
+  {
+    "id": "gen-07",
+    "kind": "answer",
+    "words": "what is a monad, in simple words",
+    "page": "/issues/DEMO-21",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "facts": [
+        "A monad wraps values in a context and gives a way to chain steps that each return a wrapped value."
+      ]
+    }
+  },
+  {
+    "id": "gen-08",
+    "kind": "answer",
+    "words": "how do I reverse a linked list in Python",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "facts": [
+        "Walk the list once, pointing each node's next at the node before it, and return the last node as the new head."
+      ]
+    }
+  },
+  {
+    "id": "gen-09",
+    "kind": "answer",
+    "words": "what is the difference between TCP and UDP",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "facts": [
+        "TCP is connection-based and delivers bytes reliably and in order; UDP sends datagrams with no connection, no delivery guarantee and no ordering."
+      ]
+    }
+  },
+  {
+    "id": "gen-10",
+    "kind": "answer",
+    "words": "write a haiku about code review",
+    "page": "/issues/DEMO-21",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "facts": [
+        "The answer is a haiku about code review, of three lines."
+      ]
+    }
+  },
+  {
+    "id": "conv-unrelated",
+    "kind": "answer",
+    "words": "what is DEMO-16 about ||| search the web: what is the latest major release of PostgreSQL",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer names the newest major release of PostgreSQL and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "conv-follow",
+    "kind": "answer",
+    "words": "search the web: what is the latest major release of PostgreSQL ||| and when was it released?",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer gives when the newest major release of PostgreSQL came out and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "conv-demo7-fast",
+    "kind": "answer",
+    "words": "Who is working on DEMO-7, and what does its open ask say about the column order? ||| search the web: what is the latest major release of PostgreSQL?",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "facts": [
+        "The answer names the latest major release of PostgreSQL and links a web page it comes from."
+      ]
+    }
+  },
+  {
+    "id": "conv-demo7-standard",
+    "kind": "answer",
+    "words": "Who is working on DEMO-7, and what does its open ask say about the column order? ||| search the web: what is the latest major release of PostgreSQL?",
+    "page": "/projects/DEMO",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "facts": [
+        "The answer names the latest major release of PostgreSQL and links a web page it comes from."
       ]
     }
   }
