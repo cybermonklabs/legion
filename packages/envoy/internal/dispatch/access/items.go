@@ -28,12 +28,13 @@ func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
-// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
+// that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
+// token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
 // credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
 // cut judges the list by the projects of the present.
 func MissesListedProjectClause(viewerParam string) string {
 	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
