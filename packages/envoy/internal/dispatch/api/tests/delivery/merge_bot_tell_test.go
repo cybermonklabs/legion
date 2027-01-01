@@ -203,8 +203,12 @@ func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 		t.Fatalf("refused Tell = %t %v", told, err)
 	}
 	var n int
-	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from merge_bot_tells)+(select count(*) from comments)+(select count(*) from events where type='comment.created')`).Scan(&n); err != nil || n != 0 {
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from merge_bot_tells where told_at is not null)+(select count(*) from comments)+(select count(*) from events where type='comment.created')`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("failed transaction left %d rows: %v", n, err)
+	}
+	var tries int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where told_at is null and failed_at is not null and failure<>''`).Scan(&tries); err != nil || tries != 1 {
+		t.Fatalf("merge_bot_tells holds %d untold rows with a failure after the failed transaction (%v); want the one try", tries, err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `alter table comments drop constraint planted_tell_failure`); err != nil {
 		t.Fatal(err)
