@@ -486,15 +486,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		operator, err := s.verifyHoldOperator(r)
-		switch {
-		case err == nil:
-			return s.admitOperator(w, r, operator)
-		case errors.Is(err, oidc.ErrIssuerUnavailable):
-			refuseIssuerUnavailable(w, "verify the operator's platform token", err)
-			return caller{}, false
-		}
-		return s.accountWithPower(w, r, route)
+		return s.accountOrOperatorCaller(w, r, route)
 	case authService:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
