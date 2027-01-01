@@ -1,6 +1,7 @@
 /** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
 import type { Artifact } from "../web/src/api/types";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,
@@ -11,6 +12,7 @@ import {
 } from "./document-files";
 import {
   DOCUMENT_PAGES,
+  DOCUMENT_PAGES_WITHOUT_MENUS,
   documentViewport,
   expectSaved,
   insertButton,
@@ -31,7 +33,8 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
-import { watchWritesUnder } from "./keyed-writes";
+import { expectOpeningLanded, focusRow } from "./issue-page-g";
+import { pendingWrites, watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -500,6 +503,65 @@ for (const removal of ["peer deletion", "Undo"] as const) {
       await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
       await expectSaved(page, document, original);
     });
+  });
+}
+
+const waysOut = [
+  {
+    name: "the Spec view for the Inbox",
+    text: original,
+    open: async (page: Page, text: string) => {
+      const document = await spec.seed(text);
+      await openSpec(page, document.owner.issue, "catXhat");
+      return document;
+    },
+    leave: (page: Page) => page.getByRole("link", { name: /^Inbox/ }).click(),
+  },
+  {
+    name: "the new issue page's document box by Escape",
+    text: `:::requirement{#r1}\n${original}:::\n`,
+    open: async (page: Page, text: string) => {
+      const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(page, text);
+      await page.goto(document.path);
+      await expectOpeningLanded(page);
+      await focusRow(page, blockNodeId(document.slug, "r1"));
+      await page.keyboard.press("Enter");
+      await expect(documentEditor(page)).toBeFocused();
+      return document;
+    },
+    leave: (page: Page) => page.keyboard.press("Escape"),
+  },
+];
+
+for (const { leave, name, open, text } of waysOut) {
+  // SLOW(>=2s): hold two uploads, leave the document, then read the saved text after both answers.
+  test(`pending picture: after the reader left ${name}, a stored upload lands and a refused one takes its words back @webkit`, async ({
+    page,
+  }) => {
+    const document = await open(page, text);
+    const uploads = await holdUploads(page, uploadPath(document));
+    await pastePending(page);
+    await expect.poll(uploads.posts).toBe(1);
+    await pasteFiles(documentEditor(page), [photo]);
+    await expect.poll(uploads.posts).toBe(2);
+    await expectSaved(
+      page,
+      document,
+      /shot\.png\]\(pending-upload:.*photo\.jpg\]\(pending-upload:/u
+    );
+    await leave(page);
+    await expect(documentEditor(page)).toHaveCount(0);
+
+    const reason = "The picture exceeds the allowed file size.";
+    uploads.release(2, { status: 413, code: "FILE_TOO_LARGE", error: reason });
+    await expect(pendingWrites(page)).toContainText(`Not saved: Upload of photo.jpg — ${reason}`);
+    uploads.release(1);
+    const pic = await uploaded(page, document, shot);
+    await expectSaved(
+      page,
+      document,
+      text.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+    );
   });
 }
 

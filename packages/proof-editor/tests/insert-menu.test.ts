@@ -172,6 +172,7 @@ test("a host kept when access changes to comment shows no Insert and takes no fi
       view.focus();
       let calls = 0;
       handle.setInsertHost({
+        menus: true,
         receiveFiles: () => {
           calls++;
         },
@@ -377,6 +378,7 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
       view.focus();
       const calls: (readonly FileInsertion[])[] = [];
       handle.setInsertHost({
+        menus: true,
         receiveFiles(insertions) {
           const paragraph = view.state.doc.child(1);
           expect(blockIdOf(paragraph)).toBe(line);

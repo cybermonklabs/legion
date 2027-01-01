@@ -86,6 +86,7 @@ function pendingAttrs({ address, name }: PendingPicture) {
 function host(handle: ProofEditorHandle) {
   const calls: (readonly FileInsertion[])[] = [];
   handle.setInsertHost({
+    menus: true,
     receiveFiles(insertions) {
       expect(attrs(handle.view.state.doc).slice(-insertions.length)).toEqual(
         insertions.map(({ picture }) => pendingAttrs(picture))

@@ -28,7 +28,7 @@ export interface FileInsertion {
 }
 
 export interface EditorInsertHost {
-  readonly menus?: boolean;
+  readonly menus: boolean;
   receiveFiles(insertions: readonly FileInsertion[]): void;
 }
 
@@ -46,8 +46,7 @@ export function insertHostOf(view: EditorView): EditorInsertHost | undefined {
 }
 
 export function insertMenusOf(view: EditorView): boolean {
-  const host = insertHosts.get(view);
-  return host !== undefined && host.menus !== false;
+  return insertHosts.get(view)?.menus === true;
 }
 
 export function setEditorInsertHost(view: EditorView, host: EditorInsertHost | null): void {

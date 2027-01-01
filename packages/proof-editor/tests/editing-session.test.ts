@@ -450,6 +450,20 @@ test("on pagehide the input a closed connection left as not saved is kept in loc
   );
 });
 
+test("a held session closes once its last hold is let go", () => {
+  const connection = heldConnection();
+  const session = createEditingSession(artifactId());
+  session.open(connection);
+  const letGo = [session.hold(), session.hold()];
+
+  session.close();
+  expect(connection.destroyed).toBe(false);
+  letGo[0]();
+  expect(connection.destroyed).toBe(false);
+  letGo[1]();
+  expect(connection.destroyed).toBe(true);
+});
+
 test("an entry stops showing once the connection reports the edit was acknowledged", async () => {
   const artifact = artifactId();
   const connection = reportingConnection();

@@ -297,14 +297,16 @@ interface DraftUploadCounter<Draft> {
 }
 
 export function useDraftUpload<Draft = void>(
-  insert: (reference: string, draft: Draft) => void
+  insert: (reference: string, draft: Draft) => void,
+  lost?: (draft: Draft) => void
 ): DraftUpload<Draft> {
   const [pending, setPending] = useState(0);
   return useDraftUploadWithCounter<Draft>({
     add: (count) => setPending((current) => current + count),
     pending,
     settle: (reference, draft) => {
-      if (reference !== undefined) insert(reference, draft);
+      if (reference === undefined) lost?.(draft);
+      else insert(reference, draft);
       setPending((current) => current - 1);
     },
   });

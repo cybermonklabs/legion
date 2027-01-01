@@ -21,6 +21,7 @@ export interface EditingSession {
   takeUnreadInput(): void;
   saveUnreadInput(): Promise<void>;
   saveBeforeUnload(): Promise<SaveOutcome>;
+  hold(): () => void;
   close(): void;
 }
 
@@ -148,11 +149,13 @@ export function createEditingSession(artifactId: string): EditingSession {
     );
   };
   let stopReading: (() => void) | undefined;
+  let holds = 0;
+  let waiting = false;
   const registered: OpenSession = {
     save: take,
     unsavedRows: () => connection?.open.unsavedRows() ?? [],
   };
-  return {
+  const session: EditingSession = {
     open(next) {
       stopReading?.();
       connectionsOpened += 1;
@@ -175,7 +178,16 @@ export function createEditingSession(artifactId: string): EditingSession {
     },
     saveUnreadInput: () => take().then(() => {}),
     saveBeforeUnload: take,
+    hold() {
+      holds += 1;
+      return () => {
+        holds -= 1;
+        if (waiting) session.close();
+      };
+    },
     close() {
+      waiting = holds > 0;
+      if (waiting) return;
       void take();
       stopReading?.();
       stopReading = undefined;
@@ -190,4 +202,5 @@ export function createEditingSession(artifactId: string): EditingSession {
       closing.connection?.open.destroy();
     },
   };
+  return session;
 }

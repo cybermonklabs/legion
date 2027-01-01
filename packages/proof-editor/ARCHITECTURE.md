@@ -127,6 +127,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A host that can wait, as after a socket close, tears down once the session's save settles.
   A host that cannot, as on an unmount, only starts the save:
   its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
+  A host whose text still waits for an answer, as for an upload, holds the session (`hold`):
+  the view and the connection then outlive the unmount, out of the page, until the host lets the last hold go.
   The transport's `saved` answers what the store holds:
   an edit whose write the store refused, or that a browser with no store holds, and that no acknowledgement has cleared, is the document's unsaved input, which the session keeps, with its text, for the life of the page, after the view and the connection.
   A host shows it as not saved, with its text to copy, never as saved.

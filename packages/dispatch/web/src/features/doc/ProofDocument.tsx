@@ -262,7 +262,7 @@ export interface ProofDocumentProps {
   highlightTerm?: string;
   hostedBlockId?: string;
   insertMenus?: boolean;
-  pastePictures?: boolean;
+  pasteFiles?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -359,7 +359,7 @@ export function ProofDocument({
   highlightTerm = "",
   hostedBlockId,
   insertMenus = false,
-  pastePictures = false,
+  pasteFiles = false,
   isClosed,
   owner,
   onAskAnswered,
@@ -1634,12 +1634,13 @@ export function ProofDocument({
           This document could not load: {shownLoadError}
         </p>
       )}
-      {(insertMenus || pastePictures) && page ? (
+      {(insertMenus || pasteFiles) && page ? (
         <DocumentInsertions
           editor={editorHandle}
           menus={insertMenus}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
           owner={uploadOwner}
+          session={sessionRef}
         />
       ) : null}
       <article

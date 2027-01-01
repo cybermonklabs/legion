@@ -1,5 +1,15 @@
 import type { FileInsertion, PendingPicture, RetryPlace } from "@legion/proof-editor";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import type { EditingSession } from "@legion/proof-editor/editing-session";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import { DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
@@ -11,11 +21,13 @@ export function DocumentInsertions({
   enabled,
   menus,
   owner,
+  session,
 }: {
   editor: EditorHandle | undefined;
   enabled: boolean;
   menus: boolean;
   owner: ArtifactOwner;
+  session: RefObject<EditingSession | undefined>;
 }): ReactNode {
   const editorNow = useRef(editor);
   editorNow.current = editor;
@@ -43,6 +55,7 @@ export function DocumentInsertions({
       key={picture.address}
       owner={owner}
       picture={picture}
+      session={session}
     />
   ));
 }
@@ -53,21 +66,37 @@ function DocumentFileUpload({
   file,
   owner,
   picture,
+  session,
 }: FileInsertion & {
   discard: (address: string) => void;
   editorNow: RefObject<EditorHandle | undefined>;
   owner: ArtifactOwner;
+  session: RefObject<EditingSession | undefined>;
 }): ReactNode {
   const sent = useRef(false);
   const answered = useRef(false);
+  const letGo = useRef<(() => void) | undefined>(undefined);
   const [refusal, setRefusal] = useState<{ error: unknown; place: RetryPlace | undefined }>();
-  const upload = useDraftUpload<PendingPicture>((text, { address }) => {
-    editorNow.current?.resolvePendingPicture(address, text);
-    answered.current = true;
-  });
+  const upload = useDraftUpload<PendingPicture>(
+    (text, { address }) => {
+      editorNow.current?.resolvePendingPicture(address, text);
+      answered.current = true;
+      letGo.current?.();
+    },
+    ({ address }) => {
+      if (letGo.current === undefined) return;
+      editorNow.current?.removePendingPicture(address);
+      letGo.current();
+    }
+  );
   const { error, isError, madeUnanswered, pending, take } = upload;
   const stopped = endedStopped(upload);
   const { address } = picture;
+  const leave = useEffectEvent(() => {
+    if (pending > 0) letGo.current = session.current?.hold();
+    else if (stopped) editorNow.current?.removePendingPicture(address);
+  });
+  useLayoutEffect(() => () => leave(), []);
 
   useEffect(() => {
     if (sent.current) return;
