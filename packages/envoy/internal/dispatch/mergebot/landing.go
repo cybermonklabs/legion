@@ -1404,8 +1404,8 @@ func (l *landing) fail(ctx context.Context, reason string, lefts ...StagingLeft)
 }
 
 // failFor fails the landing because member was not ready at head. Its not-ready departure and the
-// landing's failure are one write: a stop between them would leave a departure that the next pass
-// cannot tell from a landing that merged without the member.
+// landing's failure are one write: after a stop between two writes, the next pass would find the
+// departure and fail the landing, also where the member is ready again.
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
