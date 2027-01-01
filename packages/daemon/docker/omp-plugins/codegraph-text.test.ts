@@ -58,7 +58,8 @@ const { BUILD_GATE } = await import(join(pluginSrc, "build_gate.ts"));
 // image's check, and the gate runs flock(1) from PATH: the rows that set PATH link the flock(1) on this test's own.
 BUILD_GATE.headroom_bytes = 0;
 const flock = Bun.which("flock");
-if (!flock) throw new Error("flock(1) is not on this test's PATH, and the plugin's build gate runs it.");
+if (!flock)
+  throw new Error("flock(1) is not on this test's PATH, and the plugin's build gate runs it.");
 // init and index refuse a project_path that is not an existing directory.
 const projectDir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "cg-project."));
 
@@ -136,7 +137,10 @@ describe("F rules catch the plugin's own maintenance advice", () => {
     ],
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 6],
     ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 7],
-    ["CodeGraph did not start the index: another build holds the lock. Retry once that build ends.", 7],
+    [
+      "CodeGraph did not start the index: another build holds the lock. Retry once that build ends.",
+      7,
+    ],
     ["Retry (once the lock is free).", 7],
     ['Use the "unlock" action.', 6],
     [
@@ -147,9 +151,33 @@ describe("F rules catch the plugin's own maintenance advice", () => {
       "CodeGraph's build lock /l was replaced during this init: another build may have run at the same time. Re-run index if the results look wrong.",
       3,
     ],
+    ["Use init on this project first.", 8],
+    ["Run the CodeGraph tool's init action in this worktree.", 8],
+    ["Call initialize before you query the graph.", 8],
+    ["If it is stale, delete /p/.codegraph/codegraph.lock.", 9],
+    ["rm -f /p/.codegraph/codegraph.lock", 9],
+    ["CodeGraph found a stale index lock. Run its unlock action.", 9],
+    ["Delete /p/.codegraph/writer.pid, then start the index.", 9],
   ] as const)
     test(`F${id} fires on: ${line}`, () => {
       expect(findForbiddenMatches(line).map(({ id }) => id)).toContain(id);
+    });
+  // Each rule reads an instruction, not a report of what a process did or could not do, a word inside a path, or a
+  // word in the next sentence.
+  for (const [line, id] of [
+    ["PID 42 has run CodeGraph's init action on /p/fix-init-race for 2 min.", 8],
+    ["PID 42 has already run init on /p.", 8],
+    ["Run the tests in /p/fix-init-race.", 8],
+    ["Use the file init.py in /p.", 8],
+    ["CodeGraph not initialized in /w/run init.", 8],
+    ['The runner prints "Run finished." Init was skipped.', 8],
+    ["The warm-up has run unlock on /p.", 9],
+    ["Delete nothing. The index holds a lock while it builds.", 9],
+    ["Lock file: /work/remove-lock/.codegraph/codegraph.lock.", 9],
+    ["CodeGraph could not remove the lock file: Permission denied.", 9],
+  ] as const)
+    test(`F${id} does not fire on: ${line}`, () => {
+      expect(findForbiddenMatches(line).map(({ id }) => id)).not.toContain(id);
     });
   for (const line of [
     LEGION_CODEGRAPH_RULE,

@@ -21,6 +21,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
 import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -229,6 +230,12 @@ export function VersionView({
         {}
         <ReadTogether waiting={renderError === undefined}>
           <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentParagraphs
+            classifier={classifyIssueQueryParagraph}
+            editor={editorHandle}
+            highlight={highlighted}
+            replacesSource={baseline === undefined}
+          />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
             return (
