@@ -31,7 +31,7 @@ func sendProjectRefusal(source, project string) string {
 		return projectField + " is taken only on a send whose source is dispatch"
 	}
 	if project != contracts.NoProject && !projectKey.MatchString(project) {
-		return fmt.Sprintf("%s %q is neither %s, for no project, nor a project key: %s",
+		return fmt.Sprintf("%s %.100q is neither %s, for no project, nor a project key: %s",
 			projectField, project, contracts.NoProject, contracts.ProjectKeyRule)
 	}
 	return ""

@@ -440,7 +440,7 @@ See [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-
 
 With `ENVOY_DISPATCH_ENDPOINTS=on` (off by default), the listener beside Dispatch also answers five NATS request subjects, with the functions of the `/v1` routes: `interests_list`, `interests_unfollow`, `sends_resolve`, `sessions_successors` and `sessions_roles`.
 Before it reads the session, `sends_resolve` refuses what `POST /v1/messages/send` refuses there, by the same functions (`sendProjectRefusal`, `taskSubagentRefusal`, `blankSenderRefusal`, `sendRefusal`).
-That is a message in a project that is no key or under another source than `dispatch`, one with a blank sender, one that is no valid send, one with a forged source or sender while the source check is on, one under another publisher's source, and one that leaves less than 8 KiB of the max payload free.
+That is a message in a project that is no key, one that names a project under another source than `dispatch`, one with a blank sender, one that is no valid send, one with a forged source or sender while the source check is on, one under another publisher's source, and one that leaves less than 8 KiB of the max payload free.
 It answers `bad_request` with the route's words.
 It also refuses each message from or to a task subagent's address, of which the route takes a plain message of an agent, and each message with a role mark, since a send for a role does not go through it.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
