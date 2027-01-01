@@ -173,7 +173,7 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     check: required("check"),
     context: context as ProbeContext,
     receipt: path.resolve(required("receipt")),
-    ...(typeof values.audience === "string" ? { audience: values.audience } : {}),
+    ...(typeof values["audience"] === "string" ? { audience: values["audience"] } : {}),
     defaultBranch: typeof values["default-branch"] === "string" ? values["default-branch"] : "main",
     ...(typeof values["negative-ref"] === "string" ? { negativeRef: values["negative-ref"] } : {}),
     ...(typeof values["negative-commit"] === "string"
