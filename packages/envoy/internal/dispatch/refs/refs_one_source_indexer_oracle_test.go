@@ -97,7 +97,7 @@ func oracleQuestions(t *testing.T, tx pgx.Tx, hashed []string) map[string]text.R
 			insert into asks (issue_key, author, question, block_id, block_artifact_id)
 			values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way?', $1, $2::uuid)`)
 	}
-	questions, err := questionMap(ctx, tx, nil, spec, defaultQuestionBlocksCache)
+	questions, err := questionMap(ctx, tx, spec, defaultQuestionBlocksCache)
 	if err != nil {
 		t.Fatalf("read the spec's question map: %v", err)
 	}
