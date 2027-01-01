@@ -38,6 +38,7 @@ func TestTheServerLogsOneLineAMinuteWhileItRefusesConnectionWaits(t *testing.T) 
 		time.Sleep(refusedWaitsEvery)
 		refuse(FirstWait)
 		time.Sleep(5 * refusedWaitsEvery)
+		synctest.Wait()
 		lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
 		if len(lines) != 2 {
 			t.Fatalf("two minutes with refusals logged %d lines, want 2:\n%s", len(lines), logged.String())
