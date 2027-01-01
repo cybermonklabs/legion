@@ -6,8 +6,7 @@ body: |-
   whose last callers were the copy tools, are removed too. `scripts/search-reads-compare.sh`
   still compares two checkouts on the corpus database that `DISPATCH_BENCH_DATABASE_URL`
   names, which can be a seeded one (`cmd/dispatch-seed`). `scripts/search-latency-compare.sh`
-  needs a database restored from production data, since its benchmark searches fixed terms
-  chosen for that data.
+  and its benchmark, which needed a database restored from production data, are removed.
 time: 2026-12-30T02:22:56Z
 custom:
   Issue: INFRA-4896
