@@ -338,9 +338,18 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 	for _, id := range []string{missing, "no-token-id"} {
 		apitest.WantAccess(t, "the administrator revokes "+id, atABrowser(t, id), http.StatusNotFound, apicode.AgentTokenNotFound)
 	}
-	t.Run("an administrator who is a restricted member revokes nobody's token", func(t *testing.T) {
+	t.Run("the address that the route replaced revokes nobody's token", func(t *testing.T) {
+		token := mint(t, apitest.AccessFull, nil, model.ScopePerson)
+		apitest.WantAccess(t, "the administrator's revoke at it",
+			f.Send(t, http.MethodDelete, "/api/v2/agent-tokens/"+token.ID, nil, apitest.AccessAdmin), http.StatusNotFound, apicode.NoRoute)
+		apitest.WantAccess(t, "the token after it", whoami(t, token.Token), http.StatusOK, apicode.Code{})
+	})
+	t.Run("an administrator who is a restricted member revokes their own token and nobody else's", func(t *testing.T) {
+		own := mint(t, apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson)
 		f.MakeRestricted(t, apitest.AccessAdmin)
 		refuses(t, atABrowser, http.StatusNotFound, apicode.AgentTokenNotFound)
+		apitest.WantAccess(t, "the revoke of their own", atABrowser(t, own.ID), http.StatusNoContent, apicode.Code{})
+		apitest.WantAccess(t, "their own token after it", whoami(t, own.Token), http.StatusUnauthorized, apicode.TokenRevoked)
 	})
 }
 
@@ -368,6 +377,20 @@ func TestATokenRevokesItsPersonsTokensWithinItsReach(t *testing.T) {
 				return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
 			}
 			ends := func(id string) string { return "/api/v2/tokens/" + id }
+			endsUnderAKey := func(id, credential string) *httptest.ResponseRecorder {
+				login := ""
+				if credential == "" {
+					login = person
+				}
+				request := apitest.NewDispatchRequest(t, http.MethodDelete, ends(id), nil, login)
+				if credential != "" {
+					request.Header.Set("Authorization", "Bearer "+credential)
+				}
+				request.Header.Set(contracts.IdempotencyKeyHeader, "ends-"+id)
+				answer := httptest.NewRecorder()
+				f.Handler.ServeHTTP(answer, request)
+				return answer
+			}
 			uses := func(token string) *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/whoami", nil, token)
 			}
@@ -381,7 +404,22 @@ func TestATokenRevokesItsPersonsTokensWithinItsReach(t *testing.T) {
 			apitest.WantAccess(t, "the revoke of the token that lists a private project",
 				apitest.AgentRequest(t, f.Handler, http.MethodDelete, ends(beyond.ID), nil, listing.Token), http.StatusNotFound, apicode.AgentTokenNotFound)
 			apitest.WantAccess(t, "that token after it", uses(beyond.Token), http.StatusOK, apicode.Code{})
-			apitest.WantAccess(t, "its person's revoke of it at a browser", f.Send(t, http.MethodDelete, ends(beyond.ID), nil, person), http.StatusNoContent, apicode.Code{})
+			for _, step := range []struct {
+				what, credential string
+				status           int
+				code             apicode.Code
+				replayed         bool
+			}{
+				{"its person's revoke of it at a browser", "", http.StatusNoContent, apicode.Code{}, false},
+				{"the listing token's repeat of that revoke", listing.Token, http.StatusNotFound, apicode.AgentTokenNotFound, false},
+				{"its person's repeat", "", http.StatusNoContent, apicode.Code{}, true},
+			} {
+				answer := endsUnderAKey(beyond.ID, step.credential)
+				apitest.WantAccess(t, step.what, answer, step.status, step.code)
+				if got := apitest.Replayed(answer); got != step.replayed {
+					t.Errorf("%s: it replays a saved answer: %t, want %t", step.what, got, step.replayed)
+				}
+			}
 		})
 	}
 }

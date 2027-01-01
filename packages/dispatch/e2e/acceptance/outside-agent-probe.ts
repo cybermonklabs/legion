@@ -651,7 +651,7 @@ async function main(): Promise<void> {
         typeof made === "object" && made !== null ? Reflect.get(made, "id") : undefined;
       if (answer.status < 300) {
         if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v2/tokens/${encodeURIComponent(id)}`)).catch(
+          await call("DELETE", dispatch(`/api/v2/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
             () => undefined
           );
         }
