@@ -86,6 +86,9 @@ type Codex struct {
 //     directory that the actor's launcher fills from the adoption, or empty for that directory.
 //   - LeakCheck is the operator's leak check: when it is configured, the role runs the installed
 //     public leak check with the checker of its manifest, as a pod's role does.
+//   - AgentSecretsURL is the secrets broker that the role enrolls with, AGENT_SECRETS_URL, and
+//     AgentSecretsKeyDir the directory that keeps the role's broker key, AGENT_SECRETS_KEY_DIR, as
+//     a pod's enrolled role is told them. Both are set or neither is.
 //   - SessionDSNFile is the file of the session store's DSN. Oh My Pi and Claude Code keep their
 //     sessions in the store, and the actor's launcher resumes a session only from there, so each of
 //     their starts needs it.
@@ -121,6 +124,8 @@ type Input struct {
 	ProviderSecrets       []string
 	GitHubOwner           string
 	LeakCheck             leakguard.Setting
+	AgentSecretsURL       string
+	AgentSecretsKeyDir    string
 	SessionDSNFile        string
 	Operator              []string
 	RoleConfigFiles       map[claim.Role][]string
@@ -355,6 +360,10 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 	case runtime.Of(spec.Backend) != runtime.BackendCodex && !filepath.IsAbs(in.SessionDSNFile):
 		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Oh My Pi and Claude Code keep their sessions in the store, and the actor's launcher resumes a session only from there",
 			in.SessionDSNFile)
+	case (in.AgentSecretsURL == "") != (in.AgentSecretsKeyDir == ""):
+		return spec, fmt.Errorf("the input names the secrets broker %q and the key directory %q: a role that enrolls needs both", in.AgentSecretsURL, in.AgentSecretsKeyDir)
+	case in.AgentSecretsKeyDir != "" && (!filepath.IsAbs(in.AgentSecretsKeyDir) || filepath.Clean(in.AgentSecretsKeyDir) != in.AgentSecretsKeyDir):
+		return spec, fmt.Errorf("the broker key directory %q is not a clean absolute path", in.AgentSecretsKeyDir)
 	case spec.AgentProgram != "" && runtime.Of(spec.Backend) != runtime.BackendClaude:
 		return spec, fmt.Errorf("its agent program %q runs Claude Code behind its adapter, and its backend is %q", spec.AgentProgram, spec.Backend)
 	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role):
@@ -431,6 +440,8 @@ func (s *start) environment() []string {
 		add(leakguard.CheckVar, leakguard.InstalledCheck)
 		add(leakguard.CheckerVar, s.in.LeakCheck.ManifestSHA256)
 	}
+	add("AGENT_SECRETS_URL", s.in.AgentSecretsURL)
+	add("AGENT_SECRETS_KEY_DIR", s.in.AgentSecretsKeyDir)
 	env = append(env, rolestart.RoleEnvironment(s.slot)...)
 	env = append(env, podUIDVariable+"="+s.in.ActorUID)
 	env = append(env, rolestart.StartOverlays(spec, s.in.RoleConfigFiles).OperatorEnvironment(s.in.Operator, spec)...)

@@ -40,6 +40,7 @@ func testActorsBlock() *config.Actors {
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
 			Cipher: "https://cipher-token.legion.example",
 		},
+		Egress: config.ActorEgress{CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443}},
 	}
 }
 
@@ -83,6 +84,9 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		t.Errorf("Operator = %q, want the block's env as NAME=value, by name", start.Operator)
 	case !slices.Equal(start.RoleConfigFiles[claim.RoleReviewer], []string{"/etc/legion/reviewer.json"}):
 		t.Errorf("RoleConfigFiles = %v, want the config's role_config_files", start.RoleConfigFiles)
+	case start.AgentSecretsURL != "https://cipher.legion.example:8443" || start.AgentSecretsKeyDir != "/var/run/legion/agent-secrets":
+		t.Errorf("AgentSecretsURL, AgentSecretsKeyDir = %q, %q, want the origin of egress.cipher_api and a pod's broker key directory",
+			start.AgentSecretsURL, start.AgentSecretsKeyDir)
 	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)

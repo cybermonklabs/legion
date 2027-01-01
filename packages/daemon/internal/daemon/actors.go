@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
@@ -55,7 +56,8 @@ func readActors(cfg config.Config) (actorReads, error) {
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
 // runtime fills each start's spec, actor, workspace and session. The operator's variables are the
-// block's env, by name, as a pod's are its pod.env.
+// block's env, by name, as a pod's are its pod.env. Each role enrolls with Cipher, the secrets broker
+// at the block's egress.cipher_api, and keeps its broker key where a pod's enrolled role keeps it.
 func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	operator := make([]string, 0, len(block.Env))
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
@@ -72,6 +74,8 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		NATSURLs:              cfg.NatsURLs,
 		DispatchURL:           cfg.DispatchURL,
 		LeakCheck:             cfg.LeakCheck,
+		AgentSecretsURL:       block.CipherAudience(),
+		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
 		OMPRules:              true,
 		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
 		StreamCAFile:          block.WorkerStreamCAFile,

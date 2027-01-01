@@ -384,6 +384,13 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 		{"a token route over http", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.Route = "http://model-token.legion.example" }, "is not an https origin"},
 		{"a token route with a path", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.Route = testTokenRoute + "/v1" }, "is not an https origin"},
 		{"a relative CA file", runtime.BackendCodex, func(in *actorstart.Input) { in.ModelToken.CAFile = "ca.pem" }, `CA file "ca.pem" is not an absolute path`},
+		{"a broker with no key directory", runtime.BackendOmp, func(in *actorstart.Input) { in.AgentSecretsURL = "https://cipher.legion.example" },
+			"a role that enrolls needs both"},
+		{"a key directory with no broker", runtime.BackendOmp, func(in *actorstart.Input) { in.AgentSecretsKeyDir = "/var/run/legion/agent-secrets" },
+			"a role that enrolls needs both"},
+		{"a relative key directory", runtime.BackendOmp, func(in *actorstart.Input) {
+			in.AgentSecretsURL, in.AgentSecretsKeyDir = "https://cipher.legion.example", "agent-secrets"
+		}, `broker key directory "agent-secrets" is not a clean absolute path`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -393,6 +400,28 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 				t.Errorf("Frame = %+v, %v; want a refusal that says %q", frame.Argv, err, tc.want)
 			}
 		})
+	}
+}
+
+// A role in an actor that enrolls with the secrets broker is told the broker and the directory of
+// its broker key as a pod's enrolled role is told them, AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR,
+// for every backend; a start whose input names no broker tells neither.
+func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex} {
+		in := input(t, issueSpec(t, claim.RoleImplementer, backend))
+		if env := frameOf(t, in).Env; hasVariable(env, "AGENT_SECRETS_URL") || hasVariable(env, "AGENT_SECRETS_KEY_DIR") {
+			t.Errorf("%s: a start whose input names no broker sets AGENT_SECRETS_URL=%q, AGENT_SECRETS_KEY_DIR=%q, want neither",
+				backend, shimwire.EnvValue(env, "AGENT_SECRETS_URL"), shimwire.EnvValue(env, "AGENT_SECRETS_KEY_DIR"))
+		}
+		in.AgentSecretsURL, in.AgentSecretsKeyDir = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets"
+		env := frameOf(t, in).Env
+		if got := shimwire.EnvValue(env, "AGENT_SECRETS_URL"); got != in.AgentSecretsURL {
+			t.Errorf("%s: AGENT_SECRETS_URL=%q, want the input's broker %q", backend, got, in.AgentSecretsURL)
+		}
+		if got := shimwire.EnvValue(env, "AGENT_SECRETS_KEY_DIR"); got != in.AgentSecretsKeyDir {
+			t.Errorf("%s: AGENT_SECRETS_KEY_DIR=%q, want the input's key directory %q", backend, got, in.AgentSecretsKeyDir)
+		}
 	}
 }
 
