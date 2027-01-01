@@ -28,5 +28,5 @@ func Shadows(cut Cut, tables ...string) string {
 			named[index] = true
 		}
 	}
-	return shadowList(cut, &named)
+	return shadowList(cut.Literal(), &named)
 }

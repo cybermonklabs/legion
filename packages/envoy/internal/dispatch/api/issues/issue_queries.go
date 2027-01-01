@@ -1091,8 +1091,10 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
+	var childrenQuery *pgx.QueuedQuery
 	if parts.Children {
-		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
+		childrenQuery = first.Queue(issueChildrenStatementAt(ctx), key)
+		childrenQuery.Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.Children = scanned
 			return err
@@ -1148,7 +1150,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
+	if err := asof.SendBatchWithPreparedCut(ctx, s.Deps.Store.Pool, first, childrenQuery).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {

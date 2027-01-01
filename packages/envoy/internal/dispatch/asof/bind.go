@@ -64,7 +64,11 @@ func (e *RefusedError) Error() string {
 // that scan.l refuses, such as a literal or a comment it does not close, $1events or e'\uD800',
 // rather than send it unbound, and the refusal names the byte of sql where scan.l refuses it.
 func Bind(sql string, cut Cut) (string, error) {
-	sql = strings.ReplaceAll(sql, store.CutArgument, cut.Literal())
+	return bind(sql, cut.Literal())
+}
+
+func bind(sql, cutExpr string) (string, error) {
+	sql = strings.ReplaceAll(sql, store.CutArgument, cutExpr)
 	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
 	first := r.next()
 	head := r.head(first)
@@ -95,7 +99,7 @@ func Bind(sql string, cut Cut) (string, error) {
 	if r.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
-	list := shadowList(cut, &r.named)
+	list := shadowList(cutExpr, &r.named)
 	if head.with {
 		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
 	}
