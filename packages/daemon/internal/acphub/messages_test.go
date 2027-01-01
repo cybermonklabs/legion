@@ -1,6 +1,7 @@
 package acphub_test
 
 import (
+	"bufio"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -194,4 +195,48 @@ func TestAStopComesDuringTheTurnOfALargeMessage(t *testing.T) {
 			t.Fatalf("the message got the error %v", answer.Error)
 		}
 	})
+}
+
+// TestTheRefusalWhileAdmissionIsClosedHasItsWordsOnTheWire sends a message while the agent refuses it with
+// AdmissionClosed, by steering and by a prompt: the client gets the code -32003, the message and the reason
+// admission_closed, by which Envoy's clients know the refusal.
+func TestTheRefusalWhileAdmissionIsClosedHasItsWordsOnTheWire(t *testing.T) {
+	const want = `{"error":{"code":-32003,"data":{"reason":"admission_closed"},"message":"Admission closed"},"id":2,"jsonrpc":"2.0"}`
+	for _, method := range []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				r.agent.refusal = acphub.AdmissionClosed()
+				c := r.dial()
+				lines := bufio.NewReader(c.conn)
+				answerTo := func(id int) string {
+					t.Helper()
+					for {
+						got, err := lines.ReadBytes('\n')
+						if err != nil {
+							t.Fatal(err)
+						}
+						var line map[string]any
+						if err := json.Unmarshal(got, &line); err != nil {
+							t.Fatalf("%s: %v", got, err)
+						}
+						if line["id"] == float64(id) {
+							sorted, err := json.Marshal(line)
+							if err != nil {
+								t.Fatal(err)
+							}
+							return string(sorted)
+						}
+					}
+				}
+				answerTo(c.ask(legionacp.MethodAttach, joiningAs(ana)))
+				if got := answerTo(c.ask(method, written("m-81", ""))); got != want {
+					t.Fatalf("the hub sent\n%s\nwant\n%s", got, want)
+				}
+				if len(r.agent.messages) != 0 {
+					t.Fatalf("the agent took %+v", r.agent.messages)
+				}
+			})
+		})
+	}
 }

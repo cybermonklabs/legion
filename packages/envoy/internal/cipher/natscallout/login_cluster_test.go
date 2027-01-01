@@ -428,6 +428,7 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		{"level 3 to 4", 3, 4},
 		{"level 4 to 5", 4, 5},
 		{"level 5 to 6", 5, 6},
+		{"level 7 to 8", 7, 8},
 		{"a lowering", 1, 0},
 	} {
 		t.Run(move.name, func(t *testing.T) {
@@ -680,8 +681,9 @@ func TestLoginLevelFollowShowsTheTag(t *testing.T) {
 	})
 }
 
-// TestLoginLevelFollowNamesEachKind signs a client of each kind in: the check of a raise reads a name of
-// the form <kind>/<id> as a client that the login service admitted.
+// TestLoginLevelFollowNamesEachKind signs a client of each kind in that a hub with no layout step admits,
+// every kind but the session watch: the check of a raise reads a name of the form <kind>/<id> as a client
+// that the login service admitted.
 func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	t.Parallel()
 	files := newLevelFiles(t)
@@ -697,7 +699,9 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
 	for _, kind := range config.NATSServiceKinds() {
-		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
+		if kind != config.NATSSessionWatch {
+			users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
+		}
 	}
 	for kind, user := range users {
 		client, err := nats.Connect(url, user, nats.Name(kind), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))

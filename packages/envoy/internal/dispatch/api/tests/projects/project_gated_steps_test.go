@@ -210,7 +210,7 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := envoybustest.ConnectOwningStream([]string{uri})
+	broker, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}

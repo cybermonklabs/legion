@@ -28,6 +28,8 @@ func applyStagedSetting(bootConfig) {}
 
 func applyCoverageSettings(bootConfig) {}
 
+func openAPIAtBoot(bootConfig) bool { return true }
+
 func documentTestHooks(bootConfig, *docs.Deps) {}
 
 func applyRoomSettings(bootConfig, *docs.Service) error { return nil }

@@ -28,7 +28,7 @@ var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 const ControllerFeedEventType = "controller.feed"
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
-// append for each write of a step record or a run's plan that sets a field (api/steps.go,
+// append for each write of a step record or a run's plan that sets a field (api/issues/steps.go,
 // commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
 // as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
 // which builds publish them.
