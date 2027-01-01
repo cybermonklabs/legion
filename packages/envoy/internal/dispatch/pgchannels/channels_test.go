@@ -92,10 +92,6 @@ var entries = map[string]entry{
 		sends: []string{"id::text"}, form: `[0-9]*`,
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
 	},
-	"dispatch_workflow_plans": {
-		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
-		why: "the number of a new workflow_tuples row, from one counter for all projects",
-	},
 	"dispatch_workflow_runs": {
 		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
 		why: "the number of a new workflow_tuples row, from one counter for all projects",

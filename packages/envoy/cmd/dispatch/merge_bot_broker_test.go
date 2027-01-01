@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const brokerBotRepo = "cybermonklabs/legion"
@@ -122,7 +125,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	github := newBrokerGitHub(rig)
 	boot := brokerBoot(rig, mergebot.ModeLand)
-	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
+	writer, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
@@ -437,7 +440,7 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 			boot := brokerBoot(rig, mergebot.ModeLand)
 			boot.MergeBotModes = mergebot.Modes{stageRepo: mergebot.ModeStage, landRepo: mergebot.ModeLand}
 			var logged logtest.Buffer
-			_, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{stageRepo, landRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
+			_, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{stageRepo, landRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
 			switch {
 			case deniedOn == stageRepo && err != nil:
 				t.Fatalf("the land repository's start with %s denied on the stage repository alone answered %v; want it to start", brokertokens.GITHUB_MERGE_BOT_LAND, err)
@@ -508,7 +511,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	boot := brokerBoot(rig, mergebot.ModeLand)
 	boot.GitHubAPIBase = "http://" + brokerGitHubHost
 	boot.MergeBotBroker.ProxyURL = server.URL
-	writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
+	writer, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
@@ -583,7 +586,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 				rig.Refuse(refused, "requester-not-listed")
 				var logged logtest.Buffer
 				boot := brokerBoot(rig, mode)
-				_, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
+				_, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.NewJSONHandler(&logged, nil)))
 				if slices.Contains(needed, refused) {
 					if err == nil || !strings.Contains(err.Error(), refused) || !strings.Contains(err.Error(), mode) {
 						t.Fatalf("the boot with %s refused answered %v; want a refusal naming %s and %s mode", refused, err, refused, mode)
@@ -608,7 +611,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	}
 	t.Run("a writing mode with no broker", func(t *testing.T) {
 		boot := bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeStage}}
-		if _, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
+		if _, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
 			t.Fatalf("stage mode with no broker answered %v; want a refusal naming DISPATCH_BROKER_URL", err)
 		}
 	})
@@ -616,7 +619,7 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 		t.Run(mode+" asks nothing", func(t *testing.T) {
 			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 			boot := brokerBoot(rig, mode)
-			writer, err := openMergeBotWriter(t.Context(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
+			writer, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 			if err != nil || writer != (mergeBotWriter{}) || rig.Trades() != 0 {
 				t.Fatalf("%s mode opened %+v, %v after %d trades; want no writer and no trade", mode, writer, err, rig.Trades())
 			}
@@ -662,7 +665,7 @@ func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
 				broker := brokerOf(t, boot)
 				ended := make(chan error, 1)
 				go func() {
-					_, err := openMergeBotWriter(t.Context(), boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+					_, err := openMergeBotWriter(t.Context(), clock.Real(), boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
 					ended <- err
 				}()
 				awaitBrokerWait(t, &logged, ended)
@@ -686,7 +689,7 @@ func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
 	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
-	_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
+	_, err := openMergeBotWriter(ctx, clock.Real(), boot, app, []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "requester-not-listed") {
 		t.Fatalf("a start whose first needed profile is refused while GitHub answers 502 = %v; want the refusal", err)
 	}
@@ -701,15 +704,17 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	jittered := false
 	for range 2 {
 		var logged logtest.Buffer
+		held := clocktest.Held()
 		ctx, stop := context.WithCancel(t.Context())
 		ended := make(chan error, 1)
 		go func() {
-			_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+			_, err := openMergeBotWriter(ctx, held, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
 			ended <- err
 		}()
 		awaitBrokerWait(t, &logged, ended)
+		held.AwaitArmed(t, "the start to wait for the broker", 1)
 		stop()
-		if err := <-ended; !errors.Is(err, context.Canceled) {
+		if err := testwait.Receive(t, "the stopped start to end its wait, which no clock ends", ended); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the stopped start = %v; want context.Canceled", err)
 		}
 		wait := firstBrokerWait(t, logged.String())
