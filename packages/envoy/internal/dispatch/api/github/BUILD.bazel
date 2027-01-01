@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "github",
     srcs = [
-        "bridge_github_evictions_testhooks.go",
         "bridge_github_testhooks.go",
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
@@ -39,9 +38,9 @@ go_library(
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
-        "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/issues",
@@ -49,6 +48,5 @@ go_library(
         "//packages/envoy/internal/dispatch/reponame",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/metrics",
-        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

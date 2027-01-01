@@ -301,10 +301,6 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 			if node.Index != storedUnlikeAbsentIndex || !condNamesID.MatchString(node.IndexCond) {
 				faults = append(faults, read+" under `"+node.IndexCond+"`: a loader reads its list's stored rows other than by (kind, id) of "+storedUnlikeAbsentIndex)
 			}
-		case node.Index == typedAddressIndex:
-			if !condNamesKind.MatchString(node.IndexCond) || !condNamesID.MatchString(node.IndexCond) {
-				faults = append(faults, read+" under `"+node.IndexCond+"`: a read of a decision or a reading by other than (kind, id)")
-			}
 		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
 		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
@@ -592,19 +588,6 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			explaintest.RequireControlFails(t, control.name+" under "+mode, "the control", control.cannotTell, planned,
 				func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, control.name+" under "+mode, planned) })
 		}
-	}
-
-	ownBlock := "n.kind = '" + BlockNodeKind + "' and n.id = $1 and " + writeStatedBlock("n")
-	owedReads := held(ownBlock)
-	if len(owedReads) == 0 {
-		t.Fatalf("no held statement reads an owed block by %q", ownBlock)
-	}
-	byKind := explaintest.Statement{SQL: strings.ReplaceAll(owedReads[0].SQL, ownBlock, strings.Replace(ownBlock, "n.id = ", "n.id || '' = ", 1)), Args: owedReads[0].Args}
-	for _, mode := range explaintest.PlanCacheModes {
-		name := "the owed block read by its kind alone under " + mode
-		planned := plan(byKind, mode)
-		explaintest.RequireControlFails(t, name, "the control", "a read of one decision by (kind, id) from one of every decision and reading", planned,
-			func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
 	}
 
 	loaders := held(listedStoredNodeAlias)

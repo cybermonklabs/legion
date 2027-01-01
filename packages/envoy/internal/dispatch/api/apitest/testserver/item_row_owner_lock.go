@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ItemRowFixture struct {
@@ -178,7 +179,7 @@ func (f ItemRowFixture) AskAnchorArtifactID(t *testing.T, askID string) string {
 	return artifactID
 }
 
-func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, uint32) {
+func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, storetest.CurrentPID) {
 	t.Helper()
 	return apitest.OneConnectionStoreOn(t, deps.Store.Pool.Config())
 }

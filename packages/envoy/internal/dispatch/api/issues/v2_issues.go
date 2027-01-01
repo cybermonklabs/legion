@@ -328,9 +328,10 @@ type IssueDecisionsV2Query struct {
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string               `json:"document"`
-	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
-	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
+	Document                         *string                 `json:"document"`
+	OpenQuestions                    *[]displaymodel.AskV2   `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry        `json:"entries,omitempty"`
+	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -636,8 +637,7 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
+	if s.AnsweredUnderWriteSchema(w, r, s.putDecisionStateV2) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)

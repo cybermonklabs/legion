@@ -12,11 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const typedAddressIndex = "graph_nodes_typed_address"
-
-func TestAnEditReadsTheTypedNodesOfItsDocumentAlone(t *testing.T) {
+func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	t.Parallel()
-	const targets, paragraphs, others = 40, 100, 400
+	const targets, paragraphs, others, plain = 40, 100, 40, 1000
 	database := parentDatabase(t)
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -30,8 +28,10 @@ func TestAnEditReadsTheTypedNodesOfItsDocumentAlone(t *testing.T) {
 	for index := range paragraphs {
 		fmt.Fprintf(&markdown, "Paragraph %d cites %s.\n\n", index, strings.Join(cited, " and "))
 	}
-	decision := ":::decision{#d1 shaped=\"" + cited[0] + "\"}\nWe chose it.\n:::\n\n"
-	placed := renderTypedVersion(t, markdown.String()+decision)
+	for _, decision := range []string{"row", "link"} {
+		fmt.Fprintf(&markdown, ":::decision{#%s shaped=%q}\nWe chose it.\n:::\n\n", decision, cited[0])
+	}
+	placed := renderTypedVersion(t, markdown.String())
 	indexWhole(t, database, document, 1, placed, document.writeVersion(t, 1, placed.markdown, alice))
 
 	other := newParentDocument(t, database, "OTHER", "notes")
@@ -39,15 +39,26 @@ func TestAnEditReadsTheTypedNodesOfItsDocumentAlone(t *testing.T) {
 	for index := range others {
 		fmt.Fprintf(&decisions, ":::decision{#d%d}\nWe chose it.\n:::\n\n", index)
 	}
+	for index := range plain {
+		fmt.Fprintf(&decisions, "Paragraph %d.\n\n", index)
+	}
 	elsewhere := renderTypedVersion(t, decisions.String())
 	indexWhole(t, database, other, 1, elsewhere, other.writeVersion(t, 1, elsewhere.markdown, alice))
 
-	var links int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1`, document.artifact).Scan(&links); err != nil {
-		t.Fatalf("count the links of the document: %v", err)
+	if taken, err := database.Pool.Exec(ctx, `delete from document_blocks where artifact_id = $1::uuid and block_id = 'link'`, document.artifact); err != nil || taken.RowsAffected() != 1 {
+		t.Fatalf("take the row of the decision that a link places: %v, want one row gone", err)
 	}
-	if links < targets*paragraphs {
-		t.Fatalf("the document holds %d links, want at least %d", links, targets*paragraphs)
+	var links, placing, typed float64
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from block_refs where artifact_id = $1::uuid),
+		       (select count(*) from block_refs where artifact_id = $1::uuid and block_id = 'link'),
+		       (select count(*) from graph_nodes where supertag in ('decision', 'reading'))
+	`, document.artifact).Scan(&links, &placing, &typed); err != nil {
+		t.Fatalf("count what the store holds: %v", err)
+	}
+	if links < targets*paragraphs || placing == 0 || typed < others+2 {
+		t.Fatalf("the store holds %g links of the document, %g of the decision that a link places, and %g typed nodes, want at least %d, 1 and %d",
+			links, placing, typed, targets*paragraphs, others+2)
 	}
 
 	recorder := &statementRecorder{Queryer: database.Pool}
@@ -57,15 +68,16 @@ func TestAnEditReadsTheTypedNodesOfItsDocumentAlone(t *testing.T) {
 	if len(recorder.statements) != 1 {
 		t.Fatalf("the read sent %d statements, want 1", len(recorder.statements))
 	}
+	statement := recorder.statements[0].sql
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection: %v", err)
 	}
 	defer connection.Release()
 
-	analyzed := []string{"analyze block_refs, graph_nodes, graph_tuples, document_blocks, asks"}
+	tables := []string{"block_refs", "graph_nodes", "graph_tuples", "document_blocks", "asks"}
 	var cleared []string
-	for _, table := range []string{"block_refs", "graph_nodes", "graph_tuples", "document_blocks", "asks"} {
+	for _, table := range tables {
 		cleared = append(cleared,
 			"select pg_clear_relation_stats('public', '"+table+"')",
 			"select pg_clear_attribute_stats('public', '"+table+"', attname::text, false) from pg_attribute "+
@@ -74,35 +86,47 @@ func TestAnEditReadsTheTypedNodesOfItsDocumentAlone(t *testing.T) {
 	for _, statistics := range []struct {
 		name     string
 		settings []string
-	}{{"fresh statistics", analyzed}, {"no statistics", cleared}} {
+	}{{"fresh statistics", []string{"analyze " + strings.Join(tables, ", ")}}, {"no statistics", cleared}} {
 		t.Run(statistics.name, func(t *testing.T) {
-			planned := func(settings ...string) json.RawMessage {
-				return explaintest.AnalyzedGenericPlan(t, ctx, connection, "typed_read", recorder.statements[0].sql,
+			planned := func(sql string) json.RawMessage {
+				return explaintest.AnalyzedGenericPlan(t, ctx, connection, "typed_read", sql,
 					[]string{"uuid", "text"}, []string{"'" + document.artifact + "'", "'" + document.refKey + "'"},
-					append(settings, statistics.settings...)...)
+					append([]string{"set local enable_seqscan = off"}, statistics.settings...)...)
 			}
 			check := func(plan json.RawMessage) func(testing.TB) {
 				return func(t testing.TB) {
 					t.Helper()
-					requireOneTypedNodeRead(t, plan)
+					requireTypedReads(t, plan, typed, placing)
 				}
 			}
-			check(planned())(t)
-			absent := planned("drop index " + typedAddressIndex)
-			explaintest.RequireControlFails(t, "the read of the typed nodes", "without its index",
-				"a read of the document's rows from one of the table's", absent, check(absent))
+			check(planned(statement))(t)
+			for _, control := range []struct{ name, condition, hidden, cannotTell string }{
+				{"with the links of the whole document", "r.node_address = node.id", "r.node_address || '' = node.id", "the links of one decision from those of the document"},
+				{"with every node", "node.supertag in (", "node.supertag || '' in (", "the decisions and readings from every node"},
+			} {
+				if strings.Count(statement, control.condition) != 1 {
+					t.Fatalf("the statement does not hold %q once", control.condition)
+				}
+				plan := planned(strings.Replace(statement, control.condition, control.hidden, 1))
+				explaintest.RequireControlFails(t, "the read of the typed nodes", control.name, control.cannotTell, plan, check(plan))
+			}
 		})
 	}
 }
 
-func requireOneTypedNodeRead(t testing.TB, plan json.RawMessage) {
+func requireTypedReads(t testing.TB, plan json.RawMessage, typed, placing float64) {
 	t.Helper()
-	taken, read := false, map[string]float64{}
-	for _, node := range explaintest.Nodes(t, plan) {
-		taken = taken || node.Index == typedAddressIndex
-		read[node.Relation] += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+	const few, indexAndTable = 12, 2
+	read := map[string]float64{}
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		read[scan.Relation] += scan.RowsRead
 	}
-	if links, nodes := read["block_refs"], read["graph_nodes"]; !taken || links > 1 || nodes > 1 {
-		t.Errorf("the plan takes %s: %t, and reads %g links and %g nodes, want at most one of each:\n%s", typedAddressIndex, taken, links, nodes, explaintest.Outline(t, plan))
+	if links := read["block_refs"]; links == 0 || links > 2*placing {
+		t.Errorf("the plan reads %g links, want those of the one decision that a link places, which has %g:\n%s", links, placing, explaintest.Outline(t, plan))
+	}
+	for table, most := range map[string]float64{"graph_nodes": indexAndTable*typed + few, "document_blocks": few, "graph_tuples": few, "asks": few} {
+		if rows := read[table]; rows > most {
+			t.Errorf("the plan reads %g rows of %s, want at most %g:\n%s", rows, table, most, explaintest.Outline(t, plan))
+		}
 	}
 }

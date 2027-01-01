@@ -61,21 +61,6 @@ groups:
         annotations:
           owner: catchup
           summary: More than 5 percent of the heartbeats of 5 minutes were refused or not written, or their answer did not reach the session.
-      - alert: envoy_waiting_items_near_full
-        expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > 0.7
-        for: 0s
-        annotations:
-          summary: The waiting-items store has used more than 70 percent of its byte limit.
-      - alert: envoy_waiting_items_old
-        expr: max(envoy_waiting_items_oldest_age_seconds) > 3600
-        for: 0s
-        annotations:
-          summary: The oldest item has been in the waiting-items store for more than an hour.
-      - alert: envoy_waiting_items_unreadable
-        expr: max(envoy_waiting_items_metadata_present) < 1 or absent(envoy_waiting_items_metadata_present)
-        for: 5m
-        annotations:
-          summary: No hub server reports readable waiting-items metadata.
       - alert: envoy_catchup_lists_failed
         expr: (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list"}[5m]) unless envoy_catchup_calls_total{call="list"} offset 5m or increase(envoy_catchup_calls_total{call="list"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19) > 0.05
         for: 0s
