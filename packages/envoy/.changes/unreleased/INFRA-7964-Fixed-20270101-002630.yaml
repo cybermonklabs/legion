@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The build-service tester's plan queries the native parts' targets, and the native parts test
+  them, on Bazel's default platform, the one main's full suite tests on, unless `native_platform`
+  is set. The default `arm_platform` is now `@rules_go//go/toolchain:linux_arm64`. The old defaults,
+  rules_go's `go/platform` labels, are config settings, which Bazel refuses as a platform, so every
+  plan Job failed at its first query.
+time: 2027-01-01T00:26:30Z
+custom:
+  Issue: INFRA-7964

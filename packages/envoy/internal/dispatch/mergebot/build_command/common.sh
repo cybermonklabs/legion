@@ -85,7 +85,7 @@ compatible() {
 		--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
 		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
 }
-compatible "$out/label-kinds.all" "--platforms=$MB_NATIVE_PLATFORM" >"$out/native"
+compatible "$out/label-kinds.all" ${MB_NATIVE_PLATFORM:+"--platforms=$MB_NATIVE_PLATFORM"} >"$out/native"
 awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
 compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"
