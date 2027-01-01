@@ -37,7 +37,8 @@
 //packages/envoy/internal/dispatch/api/tests/access:access_cases_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_access_cases_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne
-//packages/envoy/internal/dispatch/api/tests/access:hidden_answers_test	-	-	moved from //packages/envoy/internal/dispatch/asks:asks_test
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_3	-	-	moved from //packages/envoy/loadtest:loadtest_measurements_test
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_4	-	-	moved from //packages/envoy/loadtest:loadtest_restart_test
 //packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test	-	-	moved from //packages/envoy/internal/dispatch/platform/routing:routing_test
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite

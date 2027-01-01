@@ -383,14 +383,6 @@ _PARTS = {
             "git",
         ],
     ),
-    "hidden_answers_test": _part(
-        ["hidden_answers"],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:4",
-            "resources:memory:9600",
-        ],
-    ),
     "hidden_targets_test": _part(
         ["hidden_targets"],
         check = _SKIPS_CHECK,

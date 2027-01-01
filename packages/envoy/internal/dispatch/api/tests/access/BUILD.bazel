@@ -23,7 +23,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -152,10 +152,8 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["hidden_answers_test"],
     long_parts = [
         "access_cases_test",
         "hidden_targets_test",
-        "hidden_answers_test",
     ],
 )
