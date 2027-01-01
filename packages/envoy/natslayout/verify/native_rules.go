@@ -217,6 +217,8 @@ func callerShared(j *judge) {
 	}
 }
 
+const serversServiceReplies = "_R_"
+
 func writesAndAnswers(j *judge) {
 	if !j.onNewServers() {
 		return
@@ -232,7 +234,7 @@ func writesAndAnswers(j *judge) {
 			continue
 		}
 		for _, entry := range o.grant.Publish {
-			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
+			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == serversServiceReplies || first == "*" || first == ">" {
 				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), j.arrivals[written].Subject)
 			}
 		}
