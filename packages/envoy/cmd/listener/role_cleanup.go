@@ -25,19 +25,6 @@ const (
 	roleCleanServes  = 5 * time.Minute
 )
 
-// roleCleanup gives back, at the role service, each role that its session may no longer hold: one of a private
-// project that the session's token does not name, or on an edge listener one of a project that the token does not
-// list. Such a holder gets no mail. A registration only notes its session here, so a service that is away costs no
-// session its heartbeat.
-//
-// What cannot be given back now waits for the session's next registration: only a session of which nothing is left
-// to give back counts as clean. All those marks end together, since each session whose mark has ended costs a list
-// of the held roles, and marks that end one by one would have the service list them without a pause.
-//
-// A release can take a role from a newer registration that names its project: the holder epoch does not tell the
-// two apart, because a session that claims again keeps its epoch, and the service can carry a release out as late
-// as roleservice.ActLimit after the call. So each role is looked at from the moment when its release goes out, for
-// that long, and until a look gets an answer. A release that gives the role up for the session ends this (leave).
 type roleCleanup struct {
 	d      *listenerDeps
 	logger *logging.Logger
@@ -120,7 +107,6 @@ func (c *roleCleanup) wakeUp() {
 	}
 }
 
-// unsettle ends the session's mark: it may hold a role that no clean-up has judged.
 func (c *roleCleanup) unsettle(sessionID string) {
 	if c == nil {
 		return
@@ -130,9 +116,6 @@ func (c *roleCleanup) unsettle(sessionID string) {
 	delete(c.clean, sessionID)
 }
 
-// leave ends the looks at these roles of the session, and at each of them where none is named, for a release that
-// gives the role up, and answers whether it ended one. A process gives up the claim of its own that the clean-up
-// released, and the one that a look would make for it. Another process of the session gives up neither.
 func (c *roleCleanup) leave(sessionID string, by releaser, roles ...string) (ended bool) {
 	if c == nil {
 		return false
@@ -178,8 +161,6 @@ func (c *roleCleanup) waits() bool {
 	return len(c.noted)+len(c.released) > 0
 }
 
-// take gives the noted sessions and marks them as clean before they are judged, so that a claim which lands
-// meanwhile ends the mark.
 func (c *roleCleanup) take() map[string]notedSession {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -197,8 +178,6 @@ func (c *roleCleanup) watched() []releasedRole {
 	return slices.Collect(maps.Keys(c.released))
 }
 
-// pass leaves the other looks out after the first that used its whole time up, and the other sessions after the first
-// role that did: a service that is silent would cost as much for each of them.
 func (c *roleCleanup) pass(ctx context.Context) {
 	for _, of := range c.watched() {
 		if ctx.Err() != nil {
@@ -212,7 +191,6 @@ func (c *roleCleanup) pass(ctx context.Context) {
 	if len(noted) == 0 {
 		return
 	}
-	// A session that a kept list clears would stay marked for minutes, with a role that it took after that list.
 	c.d.lists.forget()
 	held, err := c.d.lists.of(ctx, slices.Collect(maps.Keys(noted)))
 	if err != nil {
@@ -270,11 +248,6 @@ func (c *roleCleanup) giveBack(ctx context.Context, hold *edgeTopicHold, role st
 	return done, late, err
 }
 
-// release releases role unless the session's stored entry names the role's project. It answers whether the service
-// may carry a release out, also after an error, and whether the session is left without the role.
-//
-// It reads the lease before the entry. A process that registers with the project and claims the role in between gets
-// a later epoch than the lease that was read, so the release does not reach its claim.
 func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role string) (sent, done bool, err error) {
 	d := c.d
 	caller := asItself(hold.sessionID)
@@ -305,8 +278,6 @@ func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role str
 	return true, err == nil, err
 }
 
-// look claims a released role back where its session may hold it and nobody does. It answers whether it used its
-// whole time up.
 func (c *roleCleanup) look(ctx context.Context, of releasedRole) (late bool) {
 	claim, waits := c.watches(of)
 	if !waits {
@@ -334,12 +305,6 @@ func (c *roleCleanup) watches(of releasedRole) (claim releasedClaim, waits bool)
 	return claim, waits
 }
 
-// claimBack claims the role for its session where the session's stored entry names the project and nobody holds
-// the role. The claim is a soft one, so a process or a session that took the role meanwhile keeps it.
-//
-// It answers that the looks are over where a claim later than released, the epoch that this listener released, has
-// been given up: each grant raises the epoch and a release keeps it, so that release was not this listener's. Where
-// no later epoch was granted, the service does not tell a release through another listener from this one's.
 func (c *roleCleanup) claimBack(ctx context.Context, of releasedRole, released uint64) (isOver bool, err error) {
 	d := c.d
 	entry, names, err := d.standingEntry(ctx, of.session, of.role)
@@ -377,13 +342,11 @@ func (c *roleCleanup) claimBack(ctx context.Context, of releasedRole, released u
 	}
 	_, stands := c.watches(of)
 	if stands {
-		// A session that another listener deleted ends no look of this one: only its entry shows it.
 		if _, stands, err = d.standingEntry(ctx, of.session, of.role); err != nil {
 			return false, err
 		}
 	}
 	if !stands {
-		// The session released the role itself, or ended, while this claim was on its way.
 		_, err := d.releaseAtService(ctx, caller, of.role, granted.epoch, granted.epoch, false)
 		return true, err
 	}
@@ -398,14 +361,6 @@ func (d *listenerDeps) standingEntry(ctx context.Context, sessionID, role string
 	return entry, roleOfProjects(role, entry.TokenProjects().Received()), err
 }
 
-// storedCaller is the session of entry with the rights that its registration stored. The recorded principal counts
-// only where the entry's own registration made it: one that changes it clears the record before it stores the entry,
-// and writes it again as it answers. In between nobody can say who is behind the session, so it stands for itself,
-// and until it claims the role again no other session counts as the same person's.
-//
-// The service compares sessions by oauthwire.Principal of who is behind them, which leaves a recorded principal as
-// it is; a person's own it leaves so only for the scope person. It refuses a caller who names a project that this
-// listener does not serve, and a session can register with one at another listener.
 func (d *listenerDeps) storedCaller(ctx context.Context, entry session.SessionEntry) roleCaller {
 	served := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !d.sides.service.serves(project) })
 	scope := native.CanonicalScope{

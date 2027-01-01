@@ -234,8 +234,6 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 	}
 }
 
-// withoutService is the group whose last answer says that the hub has no role service while the other group's says that
-// it has one, and is empty where the two agree. Its caller holds mu.
 func (s *roleSides) withoutService() string {
 	small, rest := s.keys[bus.RoleGroupSmall], s.keys[bus.RoleGroupRest]
 	switch {

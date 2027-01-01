@@ -119,7 +119,6 @@ func (r *sidesRig) watchCalls(t *testing.T) <-chan *natsgo.Msg {
 	return r.watch(t, "*")
 }
 
-// watchActs is watchCalls without the list of the holders, which a stamp has read beside a send at a time of its own.
 func (r *sidesRig) watchActs(t *testing.T) <-chan *natsgo.Msg {
 	t.Helper()
 	return r.watch(t, native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead)

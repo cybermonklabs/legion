@@ -507,9 +507,6 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 	}
 }
 
-// newLaneRig has the interest row of sidesHolder follow the notices of the controller of PRIV, which is private. So each
-// write of the row reads who holds the controller's role. After moves, the next call finds that the listener serves
-// that role, and hears that the role moves once it reads who holds it.
 func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
 	t.Helper()
 	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
@@ -540,7 +537,6 @@ func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
 	return rig, controller, rig.refusesFrom(controller, 2, rig.deps.sides.away(controller, roleMoves))
 }
 
-// refusesFrom gives what has the registry hear err from this ask on, whenever it asks whether the listener serves role.
 func (r *sidesRig) refusesFrom(role string, ask int32, err error) func() {
 	var asked atomic.Int32
 	return func() {
@@ -584,8 +580,6 @@ func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t
 	}, controller, moves)
 }
 
-// The write of the row drops the notice lane unless the session holds the controller's role, so only the holder's filter
-// update reads who holds it.
 func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.T) {
 	t.Parallel()
 	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix

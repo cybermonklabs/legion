@@ -193,9 +193,6 @@ func (d *listenerDeps) answerRoleHeld(ctx context.Context, w http.ResponseWriter
 
 type roleReleaser = func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error)
 
-// roleReleaserFor ends the clean-up's looks at a role only for a release that gives the role up: before one goes out,
-// and where the role is free. A claim of the clean-up can land between the read that finds the role free and the end of
-// the looks, so the lease is read once more then.
 func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process string, force bool) roleReleaser {
 	leaves := func(stands bool) store.ReleaseElsewhere {
 		return func(context.Context) (bool, error) { return stands, nil }

@@ -353,7 +353,6 @@ func TestTheRemovalOfASessionsInterestsFreesARoleOfAProjectThatItsRegistrationDo
 	epoch := rig.takes(t, nowhere, sidesHolder, sidesSecret)
 	rig.takes(t, infra, sidesOther, unserved)
 	rig.makePrivate(t, "PRIV")
-	// The service goes for a while by what it has read of a project, and it has read this one as public.
 	rig.stopService(t)
 	rig.startService(t)
 	stranger := roleCaller{Kind: native.RoleCallerSession, Identity: sidesOther, Session: sidesOther, Scope: publicScope(native.RoleUnverified)}

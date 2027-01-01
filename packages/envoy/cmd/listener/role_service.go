@@ -320,8 +320,6 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	return held, nil
 }
 
-// asItself is a session that asks for its own hold alone. The role service tells each session of that, and takes its
-// release, whatever projects its sign-in names.
 func asItself(sessionID string) roleCaller {
 	return roleCaller{Kind: native.RoleCallerSession, Identity: sessionID, Session: sessionID, Scope: publicScope(native.RoleUnverified)}
 }

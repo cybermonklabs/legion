@@ -75,7 +75,6 @@ func (r *sidesRig) storedAuthority(entry session.SessionEntry) native.RoleReques
 	return r.deps.sides.service.authority(&caller)
 }
 
-// nextPass waits for the pass that the watch over released roles asks for. Without such a role there is none.
 func (r *sidesRig) nextPass(t *testing.T) {
 	t.Helper()
 	if r.watched() > 0 {
@@ -94,8 +93,6 @@ func (r *sidesRig) watchEnds(t *testing.T) {
 	t.Errorf("the clean-up still looks at %d roles after five passes", r.watched())
 }
 
-// cleanupStep is what happens at one call of a clean-up to the service. For one role, call 1 lists the held roles,
-// 2 reads the lease and 3 releases it; for the claim back 4 and 5 read the lease, and 6 claims it.
 type cleanupStep struct {
 	call  int32
 	then  func()
@@ -177,7 +174,6 @@ func (r *sidesRig) connectOver(t *testing.T, dialer natsgo.CustomDialer) *natsgo
 	return conn
 }
 
-// endCallOver lets the time of a clean-up's call run out once the call is on conn.
 func (r *sidesRig) endCallOver(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	testwait.Eventually(t, "the call to go out", func() bool { return conn.Stats().OutMsgs > 0 })
@@ -335,9 +331,7 @@ func TestARoleThatCannotBeGivenBackNowWaitsForItsSessionsNextRegistration(t *tes
 func TestANewerRegistrationThatNamesTheProjectKeepsTheRole(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// at is the call to the service before which the newer registration comes: 1 lists the held roles, 2 reads
-		// the lease and 3 releases it.
+		name     string
 		at       int32
 		released bool
 		underWay bool
