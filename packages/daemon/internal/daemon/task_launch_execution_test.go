@@ -397,13 +397,17 @@ func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testi
 type unstartedOwnerLaunchClient struct {
 	localOwnerAloneLaunchClient
 	dispatch.RunReports
-	retired    []uint64
-	mismatched []uint64
+	retired       []uint64
+	mismatched    []uint64
+	retirementErr error
 }
 
 func (c *unstartedOwnerLaunchClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
 	if issue != c.snapshot.Issue || attempt != custodyTestAttempt {
 		return report.Retirement{}, fmt.Errorf("unexpected retirement of %s attempt %s launch %d", issue, attempt, number)
+	}
+	if c.retirementErr != nil {
+		return report.Retirement{}, c.retirementErr
 	}
 	c.retired = append(c.retired, number)
 	return report.Retirement{}, nil
@@ -422,12 +426,15 @@ func TestAFailedChildArchitectsUnstartedTaskLaunchIsRetiredAsAnEndedLaunch(t *te
 	}{{name: "the parent's tree"}, {name: "the child's own tree, as an earlier daemon wrote it", ownTree: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			retireUnstartedChildArchitectLaunch(t, tc.ownTree)
+			retireUnstartedChildArchitectLaunch(t, tc.ownTree, false)
+			t.Run("the roster replays after Dispatch retirement fails", func(t *testing.T) {
+				retireUnstartedChildArchitectLaunch(t, tc.ownTree, true)
+			})
 		})
 	}
 }
 
-func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
+func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree, replay bool) {
 	ctx := t.Context()
 	client := &unstartedOwnerLaunchClient{}
 	task := newLocalOwnerAloneTask(t, &client.localOwnerAloneLaunchClient)
@@ -456,13 +463,28 @@ func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
 	if _, err := task.st.PutClaim(ctx, failed); err != nil {
 		t.Fatalf("record the older daemon's failed architect claim: %v", err)
 	}
-	restarted, _ := newOutboxSupervisor(t, task.rig.project, t.TempDir())
-	restarted.store, restarted.deps.Store = task.st, task.st
-	restarted.deps.Runtime = task.rig.rt
-	restarted.deps.CheckProcessStart = task.work.checkArchitectProcessStart
-	restarted.deps.TaskClaim, restarted.deps.TaskProcessHeld = task.st.HasTaskClaim, task.st.TaskProcessHeld
-	task.work.outbox.supervisor = restarted
-	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err != nil {
+	runRoster := func() error {
+		restarted, _ := newOutboxSupervisor(t, task.rig.project, t.TempDir())
+		restarted.store, restarted.deps.Store = task.st, task.st
+		restarted.deps.Runtime = task.rig.rt
+		restarted.deps.CheckProcessStart = task.work.checkArchitectProcessStart
+		restarted.deps.TaskClaim, restarted.deps.TaskProcessHeld = task.st.HasTaskClaim, task.st.TaskProcessHeld
+		task.work.outbox.supervisor = restarted
+		return task.work.launchSelectedTask(ctx, client.snapshot, task.slot)
+	}
+	if replay {
+		unavailable := errors.New("Dispatch unavailable during retirement")
+		client.retirementErr = unavailable
+		if err := runRoster(); !errors.Is(err, unavailable) {
+			t.Fatalf("the first roster pass returned %v, want the retirement error", err)
+		}
+		ended, found, err := task.st.LatestTaskLaunch(ctx, task.member.Key, task.slot.Key, task.attempt.ID)
+		if err != nil || !found || ended.TaskLaunch != launch.TaskLaunch || ended.EndedAt == nil {
+			t.Fatalf("after the retirement error: launch %+v, found %t, error %v, want the original launch recorded as ended", ended, found, err)
+		}
+		client.retirementErr = nil
+	}
+	if err := runRoster(); err != nil {
 		t.Fatalf("the roster pass over the failed child architect's task: %v", err)
 	}
 	if !slices.Equal(client.retired, []uint64{launch.Launch}) || len(client.mismatched) != 0 {
