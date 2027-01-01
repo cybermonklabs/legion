@@ -422,7 +422,9 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
 }
 
 export function give(turn: Turn): void {
-  if (!isAnyRead(turn.state) || turn.state.end !== undefined || !free(turn.state)) return;
+  const { end, full } = turn.state;
+  if (!isAnyRead(turn.state) && full.page === undefined) return;
+  if (end !== undefined || !free(turn.state)) return;
   const { entries } = turn.state.row;
   const isHeld = turn.now < ownMailAt(turn);
   const own = entries.findIndex(

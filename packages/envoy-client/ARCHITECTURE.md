@@ -919,8 +919,17 @@ After an answer with a lower place that repeat waits with the place, and only a 
 A gap is known by its `gap_id` alone, and a receipt names it by the session and that id.
 So the host hears of a new id however like an older gap it is, and the receipt of a gap that was joined with a later loss ends nothing of the joined one.
 A page with `gaps_full` has no room for a gap that belongs to it, so it can end below the number that its read named and still be the page of that read: it is taken in, another read stays owed, and it never counts as the page past the gaps.
-While the service's record of losses is full, a list that would add one is `unavailable`, and no mail comes before that list is stored.
-The library does not read the page of a full record meanwhile, though that page alone would let the host confirm losses and make room.
+While the service's record of losses is full, a list that would add one is `unavailable` with `gaps_full`, and no mail comes before that list is stored.
+So a refusal with that word starts one read beside the owed list, and no other `unavailable` does (`session-full-record.ts`).
+The next such read waits for the next such refusal, and each wait that the service names holds it.
+An ordinary page that answers it while the sign-in is owed counts for nothing, since the host may not see a copy before that, and the first read after the sign-in brings those copies.
+A page that says `gaps_full` itself brings its gaps alone, whatever its read went out for: it moves no number, no place and no replaced mailbox, and it is no first page.
+It ends the other tries of its read all the same, so the page of an older one counts for nothing after it.
+The host gets these gaps also before the first page, and the receipt for the saved ones names nothing beside them, under the mailbox and the log of that page.
+The place of a handled copy still waits for the first page, or the service could not see that it passes a copy which was hidden until then.
+An ordinary page shows itself which gaps are left, so from then on they go with the other receipts.
+Once another mailbox is the present one they wait for its first page, and then go with its receipts.
+An own loss on a flagged page has `followsSlept` unless this connection's sign-in is stored and no recovery is open: until then the topics of the host's record may have collected no mail.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
 
 The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes, and `list-save.ts` for what a `save` does) keeps the agent's changes until the service has answered them and the host has saved that answer.
@@ -1147,6 +1156,7 @@ With three sign-ins out, the end can still name an older list, since a `no_list`
 From the host's word on a heartbeat owes no sign-in either, or the end would go out at once and leave behind the receipts that wait for the first page.
 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
+Only the receipt for the gaps of a full record goes before that page.
 The end of the list waits for the roles of the program as well, so that the end of the presence goes out in the same moment and no regular heartbeat goes between the two.
 Every end begins with that wait, also that of a program that only stops, and the event `roles-ended` is the end of it.
 After a lost connection the end of the presence can leave just before that of the list.
@@ -1507,7 +1517,7 @@ A start has one order:
 
 3. The first page is read after that, from the place that the service has for the session.
 
-4. Receipts go out after that page.
+4. Receipts go out after that page, but for the one that makes room in a full record of losses.
 
 A connection that takes the place of a lost one begins with the page, and one under other rights begins with the list.
 
