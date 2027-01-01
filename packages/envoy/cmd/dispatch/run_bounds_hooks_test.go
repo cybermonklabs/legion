@@ -251,11 +251,11 @@ func liveAfterCollection() uint64 {
 	}
 }
 
-// agentCall serves one call of the server's agent, and its func1 watches that call's
+// agentCall serves one call of the server's agent, and its func2 watches that call's
 // connection. An idle agent holds a claim and a renewal in flight while the server waits for a
 // change of its runs, so they are no leak; the leak line counts them apart, and c21 bounds them
 // (soakAgentCalls).
-const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api/core.(*AgentListener).serve"
+const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api/going.(*AgentListener).serve"
 
 func reportLeaksOnSignal(process string) {
 	signals := make(chan os.Signal, 1)
@@ -278,7 +278,7 @@ func reportLeaksOnSignal(process string) {
 			var found error
 			for range 20 {
 				http.DefaultTransport.(*http.Transport).CloseIdleConnections()
-				if found = goleak.Find(marked, goleak.IgnoreAnyFunction(agentCall), goleak.IgnoreAnyFunction(agentCall+".func1")); found == nil {
+				if found = goleak.Find(marked, goleak.IgnoreAnyFunction(agentCall), goleak.IgnoreAnyFunction(agentCall+".func2")); found == nil {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)
@@ -329,7 +329,7 @@ func goroutineCounts() (others, calls int) {
 }
 
 // agentCallStack reports whether one goroutine's stack, as runtime.Stack writes it, runs agentCall
-// or its func1. The line that names the goroutine that started it is no frame of it.
+// or its func2. The line that names the goroutine that started it is no frame of it.
 func agentCallStack(stack []byte) bool {
-	return bytes.Contains(stack, []byte("\n"+agentCall+"(")) || bytes.Contains(stack, []byte("\n"+agentCall+".func1("))
+	return bytes.Contains(stack, []byte("\n"+agentCall+"(")) || bytes.Contains(stack, []byte("\n"+agentCall+".func2("))
 }
