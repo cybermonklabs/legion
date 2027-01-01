@@ -85,7 +85,8 @@ func (s *Store) DocumentItemsQueued(ctx context.Context, ids []string) (bool, er
 	return queued, nil
 }
 
-// SearchItemsQueueBatch is the most queue rows one batch of the drain takes, or the most text files. A
+// SearchItemsQueueBatch is the most queue rows one batch of the drain takes, or the most text files. An
+// item goes with all its rows, so a batch of one item can take more. A
 // batch asks for fewer where the last ones were slow, so a loop over batches goes on by
 // SearchItemsBatch's More.
 const SearchItemsQueueBatch = 500
@@ -101,8 +102,6 @@ const searchItemsQueueRowIsATextFile = `case when q.kind = 'document'
 	    then coalesce((select f.state = 'text' from file_text f where f.artifact_id = q.item_id::uuid), false)
 	    else false end`
 
-// searchItemsWaitingRead is how many waiting queue rows a batch reads the lengths of before it chooses
-// its own. Each costs the read of one or two rows by key and none of its text.
 const searchItemsWaitingRead = 2 * SearchItemsQueueBatch
 
 func searchItemBytes(form versions.Form) string {
@@ -287,6 +286,12 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // inside the target leaves the size as it was, since its time says nothing of a full one's. The time
 // starts once the batch holds the search items lock, so no wait for it counts. more is
 // SearchItemsBatch's More.
+//
+// A batch of other rows than files ends at SearchItemsBatchBytes too. It reads the lengths of the first
+// rows that wait, and where those items hold more than one batch does, batches take turns: one of the
+// shortest texts, then one that begins with the item that waits longest, in a size of its own. So a
+// short text waits for no long one that came before it, and a long one waits for one batch of short
+// ones at most. Where less waits, the batch takes the rows in the queue's order.
 //
 // A batch of text files counts files where another counts rows, by the same rule and in a size of its
 // own: the time of one says nothing of the other's. It starts at one file each time a batch of files
@@ -498,7 +503,7 @@ type searchItemsSaid struct{ ofFiles, filesWait, othersWait, crowded bool }
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
 //
 // Taken is how many queue rows it took. More is whether rows may still wait: the batch took all that
-// it asked for, or it left text files behind. So a caller that wants the queue empty runs batches
+// it asked for, or it left other items behind. So a caller that wants the queue empty runs batches
 // until More is false, and compares Taken with no number.
 type SearchItemsBatch struct {
 	Taken    int
@@ -523,8 +528,9 @@ func (b SearchItemsBatch) counted() int {
 // rows it takes go only with tx's commit. It tries for no worker's lease, so a caller other than the
 // worker, as cmd/dispatch-seed is, waits for the search items lock whoever holds it.
 //
-// The batch takes the oldest rows that name no text file, at most ask.Rows, wherever in the queue they
-// stand. Where none waits it takes text files, the oldest first and at most ask.Files, each with every
+// The batch takes rows that name no text file, wherever in the queue they stand: at most ask.Rows of
+// them and SearchItemsBatchBytes of text, each item with all its rows, and always one item. It takes the
+// oldest first or, where more waits than one batch holds, the shortest. Where none waits it takes text files, the oldest first and at most ask.Files, each with every
 // queue row that names it, so it is written once. ask.FilesFirst turns that order round. A batch never
 // takes both: a file's text is up to 1 MiB (filetext.TextLimit), whose item takes a second or so to
 // write, and a person's comment does not wait for it in one statement.

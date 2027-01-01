@@ -39,6 +39,10 @@ import (
 // its statements however few rows it takes, and a pass that drained on while any batch took a row
 // would not end under a steady stream of writes.
 //
+// It runs one such loop for each writer of the process (store.NewSearchItemsWriters), with a list and
+// waits of its own, and wake reaches all of them. Every loop but the first rests while no batch of the
+// process holds the worker's lease, so a process that another one refuses asks on one connection.
+//
 // It takes no lease of the lease pool. Each batch tries for a lease of its own transaction, and a
 // pass that finds another process's batch holding it ends without waiting. No notification says that
 // the other batch ended, or that its process stopped and left its rows, so the refused worker passes
@@ -50,7 +54,7 @@ import (
 // the worker of a release before the lease during a roll.
 //
 // An item that a limit of the server ends alone (store.SearchItemEndedAloneError) goes on a list of
-// this process, and the pass goes on with the rows of other items. The list has one wait, and until it
+// this loop, which no writer of the process takes an item of, and the pass goes on with the rows of other items. The list has one wait, and until it
 // ends no batch takes a row of a listed item, one that a new write queued included. The wait starts
 // again where the limit ends an item after the last one was over, whether the item was on the list or
 // joins it. Each is twice as long as the one before, from searchkit.SearchItemsWorkerRetry up to
@@ -83,8 +87,6 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-cha
 	duty.RunWoken(ctx, searchItemsWriterLoop(first, duty.MergeWakes(ctx, wakesOfEveryWriter(ctx, first, wake), first.Woken()), clock.Real()))
 }
 
-// wakesOfEveryWriter hands on wake to the first writer, and tells the writers that follow it: one of them
-// writes the rows that came while the first is at work.
 func wakesOfEveryWriter(ctx context.Context, first *store.SearchItemsWriter, wake <-chan struct{}) <-chan struct{} {
 	if first.Woken() == nil || wake == nil {
 		return wake

@@ -51,10 +51,8 @@ type Store struct {
 }
 
 type storeSettings struct {
-	TextVersionsReachMargin time.Duration
-	SearchItemsWorkerIdle   time.Duration
-	// SearchItemsWriters is how many writers of search items the process's worker runs
-	// (NewSearchItemsWriters): one where it is zero, and SearchItemsWritersMost at most.
+	TextVersionsReachMargin    time.Duration
+	SearchItemsWorkerIdle      time.Duration
 	SearchItemsWriters         int
 	FileSearch                 FileSearch
 	searchIndexStepTimeout     time.Duration

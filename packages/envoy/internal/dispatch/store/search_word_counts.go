@@ -60,7 +60,8 @@ func (s *Store) SearchWordCountsOwed(ctx context.Context) (listed bool, relists 
 // cursor, and answers how many rows holding a word it counted. Each batch is one short
 // transaction under the search items lock (fillSearchWordCountsBatch), sized by the time the batch
 // before it held the lock (NextTimedBatch, up to SearchWordCountsFillBatch), since a
-// worker batch waits behind the walk's batch that holds it. A walk stopped mid-way leaves each
+// worker batch waits behind the walk's batch that holds it. Where several writers share that lock, a
+// batch asks for it for a moment, and again after a rest, until they leave a gap. A walk stopped mid-way leaves each
 // cursor at its last committed batch, and the next walk resumes from the smallest of them, at one
 // row again.
 //
@@ -279,7 +280,7 @@ const (
 // themselves for a project whose counts a statement would take below zero (the migration's
 // search_word_counts_add). Under the search items lock, so no writer's trigger counts a row of the
 // project between the zeroing and the listing; from the commit no trigger counts one until the
-// walk's cursor has passed it.
+// walk's cursor has passed it. It waits for that lock as the walk does (FillSearchWordCounts).
 func (s *Store) RecountSearchWordCounts(ctx context.Context, project string) error {
 	_, err := untilSearchItemsAlone(ctx, func() (struct{}, error) { return struct{}{}, s.recountSearchWordCounts(ctx, project) })
 	return err

@@ -24,8 +24,6 @@ type searchItemsBatchEnd struct {
 	err   error
 }
 
-// heldSearchItemsWriter is a writer of a process of its own whose batch the test holds before it sends a
-// statement that holds the text before.
 type heldSearchItemsWriter struct {
 	before  string
 	once    sync.Once

@@ -460,7 +460,9 @@ func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 // FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
 // differs from the current fingerprint (every long one when the record says force), and deletes
 // those of every item at or below the threshold, in keyset batches that share the worker's lock
-// and commit the cursor with their writes. It calls pause before each batch; an error from pause
+// and commit the cursor with their writes. Where several writers share that lock
+// (NewSearchItemsWriters), a batch locks its items as they do and stops before the first one that a
+// writer holds. It calls pause before each batch; an error from pause
 // ends the pass. A pass already finished costs one read of the record and writes no line.
 func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
 	done, err := s.BM25CountsFillDone(ctx)

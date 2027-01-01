@@ -60,7 +60,7 @@ func (s *Store) onlySearchItemsWriter() *SearchItemsWriter {
 func (s *Store) searchItemsShared() bool { return s.SearchItemsWriters > 1 }
 
 // NewSearchItemsWriters makes the writers of search items of this process, as many as
-// s.SearchItemsWriters says.
+// s.SearchItemsWriters says: one where it is zero, and SearchItemsWritersMost at most.
 func (s *Store) NewSearchItemsWriters() []*SearchItemsWriter {
 	if !s.searchItemsShared() {
 		return []*SearchItemsWriter{s.onlySearchItemsWriter()}
@@ -344,9 +344,6 @@ func lockSearchItemsUpToAHeldOne(ctx context.Context, tx pgx.Tx, kinds, ids []st
 	return free, nil
 }
 
-// searchItemsAloneWait is how long the word counts' walk and a recount wait for the search items lock
-// alone where several writers share it, since a writer's next batch waits behind them meanwhile, and
-// searchItemsAloneRest is how long they leave the writers before they ask again.
 const (
 	searchItemsAloneWait = 200 * time.Millisecond
 	searchItemsAloneRest = time.Second
@@ -396,9 +393,6 @@ var lockSearchWordCountsOfItems = func() string {
 const storedProjectsOfSearchItems = `
 	  select s.project_key from search_items s join unnest($1::text[], $2::text[]) as k (kind, id) on s.kind = k.kind and s.id = k.id`
 
-// The triggers of search_items count words at the end of the statement that changes it, so a lock that
-// the statement's own select takes stands between its rows and its counts. The rows of several writers
-// are written at the same time, and the counts of one project one writer after the other, to its commit.
 var upsertSearchItemsBesideQuery = `
 	with written as (` + upsertSearchItemsQuery + `
 	  returning project_key),

@@ -354,10 +354,35 @@ commit;
 Without the lock, a rename that commits while the update waits for its row can leave the old title's fold there.
 The lock holds back every write of `issues`, event appends included, for the update's time, and while the lock itself waits behind an open write; a fill of 164,710 issues took about a second.
 
+**Several writers of search items.**
+`DISPATCH_SEARCH_ITEMS_WRITERS` sets how many batches the search items worker writes at the same time (`store.NewSearchItemsWriters`), and the default is one.
+All of them run in the one process that holds the lease `search-items-worker`, each on a connection of the shared pool.
+
+A single writer takes the search items lock alone.
+Several writers share it, and then each batch takes these locks in this order and holds them to its commit:
+
+1. the search items lock, shared;
+2. the lock of each item that it takes from the queue (`search-item`), before it reads the item's text.
+   It tries for that lock and never waits: an item that another batch holds stays in the queue for a later batch;
+3. the lock of the word counts of each project that it writes (`search-word-counts`), in the order of the keys.
+   The statement that writes the items takes it after its rows and before the triggers count, so batches write rows and index entries at the same time, and the counts of one project one after the other.
+
+Without the third lock two batches can insert the count of one new word, which ends one of them with a duplicate key, or wait for each other's rows of the counts.
+A batch that read a project as counted could also add its words after another batch had listed the project for a new count, and those words would be counted twice.
+
+The fill of the word lists shares the search items lock too, locks its items in the same way, and stops before the first item that a writer holds.
+What needs the table for itself takes the search items lock alone: the worker of a release before this one, a search that empties the queue itself, the walk of the word counts and a recount by hand.
+Where several writers run, the walk and the recount ask for 200 ms and then let the writers go on for a second, so under a full load they can wait long for their turn.
+
+A batch ends at 500 queue rows or at 400,000 bytes of text, and takes at least one item.
+It reads the lengths of the first 1,000 waiting rows, and no text, to choose.
+Where more text waits than one batch holds, batches take turns: one of the shortest texts, then one that begins with the item that waits longest.
+So a comment waits for no long document that came before it, and a long document waits for one batch of short texts at most each time.
+
 **Joins of the bm25 indexes' segments.**
 A write that finds an index's list of new entries full writes them out as a segment (a spill), and pg_textsearch then joins several segments into one.
 By its default, which these indexes keep, the write that spills makes that join itself.
-The write holds the search items lock meanwhile, so nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
+The write holds the search items lock meanwhile, so with one writer of search items nothing else is written to `search_items` until the join ends, and the role's default `statement_timeout` ends a long join unfinished.
 
 The job `search index compaction` (`search.RunSearchIndexCompaction`), in the processes whose roles include `worker`, makes joins in transactions of their own (`store.CompactSearchIndex`).
 A write that spills while a step of the job runs or waits on that index passes over its own join.
