@@ -390,7 +390,7 @@ async function turn(through: PassThrough, asked: Asked): Promise<unknown> {
 async function serve() {
   const entrances = entrancesOf(required("AGENT_STAGING_DOORS"));
   const through = new PassThrough(entrances, async () => {
-    const found = (await podsWith("legion.dev/issue")).filter((pod) => pod.ip !== "");
+    const found = (await podsWith("")).filter((pod) => pod.ip !== "");
     found.sort((a, b) => Number(a.live) - Number(b.live));
     return new Map(found.map((pod) => [pod.ip, pod.issue]));
   });
@@ -1094,9 +1094,10 @@ async function selfTest() {
   same("not refused", await send(dispatchPort, "/yes", "word word"), "200 POST /yes word word");
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
+  same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
   same("what was met", through.met("T-1"), [
-    { door: "dispatch", action: "refuse", requests: 1, most: 0, same: 1 },
-    { door: "dispatch", action: "count", requests: 3, most: 2, same: 2 },
+    { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
+    { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
   ]);
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
@@ -1185,8 +1186,8 @@ async function selfTest() {
   const unread = await slow.on(order("dispatch refuse")).catch(() => "refused");
   same("a fault without the pods", [unread, slow.faults.length], ["refused", 0]);
 
-  const connect = async () => {
-    const socket = net.connect(daemonPort, "127.0.0.1");
+  const connect = async (localAddress = "127.0.0.1") => {
+    const socket = net.connect({ port: daemonPort, host: "127.0.0.1", localAddress });
     const answered = Promise.withResolvers<void>();
     const ended = Promise.withResolvers<string>();
     let heard = "";
@@ -1204,9 +1205,12 @@ async function selfTest() {
     return { socket, end: ended.promise };
   };
   const first = await connect();
+  const neighbour = await connect("127.0.0.2");
   await fault("daemon refuse");
   same("an open connection is cut", await first.end, "hello");
   same("the cut is counted", through.met("T-1")[0].requests, 1);
+  same("another pod's connection", neighbour.socket.destroyed, false);
+  neighbour.socket.destroy();
   same("a new one is refused", await (await connect()).end, "");
   through.off("T-1");
   const last = await connect();
