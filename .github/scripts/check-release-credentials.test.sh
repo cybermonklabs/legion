@@ -1184,16 +1184,34 @@ for row in "remote some-org/workflows/.github/workflows/image.yaml@$SHA" "on-wor
   run_check "$root"
   image_refused "image-calls-$case" "job 'CALLER / other' may call only a local workflow that this check reads through the call, not $uses" '^    uses:'
 done
-for row in "local ./$IMAGE" "remote example/project/$IMAGE@main"; do
-  read -r case uses <<<"$row"
-  image_fixture "image-outside-caller-$case"
+outside_caller() {
+  image_fixture "image-outside-caller-$1"
   printf 'name: Manual image\non:\n  workflow_dispatch:\npermissions: write-all\njobs:\n  image:\n    uses: %s\n' \
-    "$uses" >"$root/.github/workflows/manual-image.yaml"
+    "$2" >"$root/.github/workflows/manual-image.yaml"
   run_check "$root"
+}
+outside_caller local "./$IMAGE"
+check "image-outside-caller-local: exits 1" "$(is "$status" 1)"
+check "image-outside-caller-local: names the calling file and job at its uses line" \
+  "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' must not call $IMAGE: only the release workflows this check reads, and the workflows they call, may call it, as ./$IMAGE, so it runs under their guards$")"
+image_spelling="must call a workflow of this repository as ./$IMAGE, with no '.', '..' or empty segment and no @ref, or one of another repository as <owner>/<repo>/.github/workflows/<file>@<ref>, not "
+for row in "dot ./.github/workflows/./release-envoy-image.yaml" "double ./.github/workflows//release-envoy-image.yaml" \
+  "bare $IMAGE" "ref ./$IMAGE@main" "dollar \$/$IMAGE" "same-repository CyberMonkLabs/Legion/$IMAGE@main"; do
+  read -r case uses <<<"$row"
+  outside_caller "$case" "$uses"
   check "image-outside-caller-$case: exits 1" "$(is "$status" 1)"
-  check "image-outside-caller-$case: names the calling file and job at its uses line" \
-    "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' must not call $IMAGE: only the release workflows this check reads, and the workflows they call, may call it, as ./$IMAGE, so it runs under their guards$")"
+  check "image-outside-caller-$case: names the calling file, the job and the spelling to use, at its uses line" \
+    "$(contains "$out" "^::error::.github/workflows/manual-image.yaml:7: job 'image' $image_spelling$uses$")"
 done
+outside_caller foreign "example/project/$IMAGE@main"
+check "a call into another repository whose file has the same name: exits 0" "$(is "$status" 0)"
+image_fixture image-release-dollar
+mutate "$root/$RELEASE" $'\n  image_source:\n' \
+  $'\n  second_image:\n    uses: $/.github/workflows/release-envoy-image.yaml\n    permissions: *read_only\n    with:\n      commit: ${{ needs.image_source.outputs.commit }}\n  image_source:\n'
+run_check "$root"
+check "image-release-dollar: exits 1" "$(is "$status" 1)"
+check "image-release-dollar: names the release job and the spelling to use, at its uses line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    uses: \$/'): job 'second_image' ${image_spelling}\$/$IMAGE$")"
 image_fixture image-call-declarations
 mutate "$root/$IMAGE" "$image_on" "$image_on"$'    secrets:\n      EXTRA:\n        required: false\n'
 run_check "$root"

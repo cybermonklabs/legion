@@ -92,8 +92,14 @@
 #    workflow_call alone; neither it nor any of its jobs holds a concurrency slot, and no job of
 #    it sets an environment; a job of it calls only a workflow this check reads through the call
 #    (no remote workflow and no file on WORKFLOWS, which this check reads on its own); and no
-#    workflow calls it but the workflows above and those they call, each as
-#    `./.github/workflows/<file>`.
+#    workflow calls it but the workflows above and those they call.
+#    A job's `uses:` in any file of .github/workflows names a workflow in one of two spellings:
+#    this repository's as `./.github/workflows/<file>.yaml` (or `.yml`), with no `.`, `..` or
+#    empty segment and no `@ref`, which GitHub runs at the caller's commit; or another
+#    repository's as `<owner>/<repo>/.github/workflows/<file>@<ref>`. Any other spelling (`$/`, a
+#    dot segment, a doubled slash, `.github/...` with no `./`, this repository named by its owner
+#    and name) is refused, not resolved, so the check finds each called file and each caller of
+#    it by the one path; a call into another repository is never taken for a file of this one.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -980,17 +986,38 @@ unreadable: set[Path] = set()
 broken: set[Path] = set()
 # GitHub runs the top-level workflow and at most nine levels of called ones.
 CALL_LEVELS = 10
-LOCAL_WORKFLOW = re.compile(r"\./(\.github/workflows/[^/]+\.ya?ml)")
+LOCAL_CALL = re.compile(r"\./(\.github/workflows/[^/@]+\.ya?ml)")
+REMOTE_CALL = re.compile(r"([A-Za-z0-9-]+/(?!\.\.?/)[A-Za-z0-9_.-]+)/\.github/workflows/[^/@]+\.ya?ml@[^\s@]+")
+REPOSITORY = "cybermonklabs/legion"
 
 
 def called_workflow(uses) -> Path | None:
     """The local workflow a job's `uses:` calls when rule 10 reads it through the call: a file of
     .github/workflows that is not on WORKFLOWS, whose files are checked on their own."""
-    match = LOCAL_WORKFLOW.fullmatch(uses) if isinstance(uses, str) else None
+    match = LOCAL_CALL.fullmatch(uses) if isinstance(uses, str) else None
     if match is None:
         return None
     target = Path(match.group(1))
     return None if target in WORKFLOWS else target
+
+
+def spelled_as_read(uses) -> bool:
+    """Whether a job's `uses:` is in a spelling rule 10 reads: this repository's workflow as
+    ./.github/workflows/<file>, or another repository's as <owner>/<repo>/.github/workflows/<file>@<ref>,
+    owner and repository compared lower-cased, as GitHub compares them."""
+    if not isinstance(uses, str):
+        return False
+    if LOCAL_CALL.fullmatch(uses):
+        return True
+    remote = REMOTE_CALL.fullmatch(uses)
+    return remote is not None and remote.group(1).lower() != REPOSITORY
+
+
+def spelling_of(uses) -> str:
+    """The spelling a refused `uses:` names for a workflow of this repository: its last segment,
+    without a ref, when that is a YAML file name."""
+    name = str(uses).rsplit("/", 1)[-1].split("@", 1)[0]
+    return f"./.github/workflows/{name if re.fullmatch(r'.+\.ya?ml', name) else '<file>.yaml'}"
 
 
 def load_called(target: Path) -> tuple[Mapping, Mapping] | None:
@@ -1579,15 +1606,21 @@ def check_production() -> None:
             if uses.lower().endswith(f"/{BACKFILL}"):
                 if path != RELEASE or name != "plan_and_reserve" or uses != f"./{BACKFILL}":
                     problem(path, job.lines.get("uses", 1), f"job '{name}' must call the planning workflow only from release.yaml's local plan_and_reserve")
-            for target in called:
-                if uses.lower().endswith(f"/{target}".lower()) and (
-                        job.get("uses") != f"./{target}" or (path not in WORKFLOWS and path not in called)):
-                    problem(
-                        path, job.lines.get("uses", 1),
-                        f"job '{name}' must not call {target}: only the release workflows this check "
-                        f"reads, and the workflows they call, may call it, as ./{target}, so it runs "
-                        f"under their guards",
-                    )
+            if "uses" in job and not spelled_as_read(job["uses"]):
+                problem(
+                    path, job.lines.get("uses", 1),
+                    f"job '{name}' must call a workflow of this repository as {spelling_of(job['uses'])}, "
+                    f"with no '.', '..' or empty segment and no @ref, or one of another repository as "
+                    f"<owner>/<repo>/.github/workflows/<file>@<ref>, not {job['uses']}",
+                )
+            local = called_workflow(job.get("uses"))
+            if local in called and path not in WORKFLOWS and path not in called:
+                problem(
+                    path, job.lines.get("uses", 1),
+                    f"job '{name}' must not call {local}: only the release workflows this check "
+                    f"reads, and the workflows they call, may call it, as ./{local}, so it runs "
+                    f"under their guards",
+                )
             if in_group(job, "release-production") and (path, name) not in PRODUCTION_RESERVERS:
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
             if in_group(job, "release-publish-") and (path, name) not in QUEUE_HOLDERS:
