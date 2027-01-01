@@ -1361,7 +1361,7 @@ func TestAResultKeptBesideARunNeverDecidesAfterTheListenerLosesTheRun(t *testing
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			settler := *apiMoveDelivery.NewCheckStatesSettlerForTest2(apiMoveDelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
+			settler := *apidelivery.NewCheckStatesSettlerForTest2(apidelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
 			named := func() (string, string) {
 				t.Helper()
 				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
@@ -1388,7 +1388,7 @@ func TestAResultKeptBesideARunNeverDecidesAfterTheListenerLosesTheRun(t *testing
 				t.Errorf("the result is stored with outcome=%d run=%d (err=%v), want the job's failed run 23", marked, run, err)
 			}
 			if row.settle {
-				if _, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+				if _, err := apidelivery.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}
 			}
