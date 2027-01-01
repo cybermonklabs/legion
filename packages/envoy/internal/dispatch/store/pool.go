@@ -999,7 +999,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex), nor the count of the lengths of the
+// search-index-compaction in the same way (CompactSearchIndex), nor the search index write-out
+// (search.RunSearchIndexWriteOut) with the lease search-index-write-out, nor the count of the lengths of the
 // search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
 // of the search words of document versions (search.RunVersionWords), each of whose transactions holds
 // a lease of one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion

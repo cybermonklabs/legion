@@ -166,6 +166,7 @@ go_library(
         "socket_caller.go",
         "socket_end.go",
         "state_content.go",
+        "still_working.go",
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
