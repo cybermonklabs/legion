@@ -122,3 +122,23 @@ test("a conversation older than an hour draws no Continue row, and typed words t
     recent.restore();
   }
 });
+
+test("the bar reads the conversation list again each time it opens, so a conversation from this hour shows at once", async () => {
+  const listed: GoingConversationRead[] = [];
+  const bar = openBar({ appDefaults: true, conversations: listed });
+  try {
+    await bar.user.click(box());
+    await flush();
+    expect(document.getElementById(CONTINUE_ROW), "no conversation yet").toBeNull();
+    listed.push(conversationFrom(5));
+    bar.reopen();
+    await bar.user.click(box());
+    await flush();
+    expect(
+      document.getElementById(CONTINUE_ROW),
+      "the conversation made since the bar last opened"
+    ).not.toBeNull();
+  } finally {
+    bar.restore();
+  }
+});

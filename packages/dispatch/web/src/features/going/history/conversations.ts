@@ -22,6 +22,7 @@ export function conversationsQuery(offset: number) {
     queryFn: ({ signal }) =>
       api.get("/api/v2/going-conversations", {}, { limit: HISTORY_PAGE, offset }, { signal }),
     refetchInterval: HISTORY_REREAD_MS,
+    staleTime: 0,
   });
 }
 
