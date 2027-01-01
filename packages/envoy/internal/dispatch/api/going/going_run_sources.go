@@ -482,6 +482,19 @@ func (l *goingSourceList) all() goingSources {
 	return all
 }
 
+func (l *goingSourceList) projects() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keys := slices.Concat(l.recorded.projects(), l.saved.projects(), l.unsaved.projects())
+	for key := range l.offered {
+		if key != "" {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
 func (l *goingSourceList) take() (json.RawMessage, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

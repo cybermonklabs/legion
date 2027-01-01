@@ -147,6 +147,7 @@ go_test(
         "going_found_test.go",
         "going_line_answers_test.go",
         "going_plan_refusal_test.go",
+        "going_source_projects_test.go",
     ],
     embed = [":going"],
     embedsrcs = ["going_agent_call.go"],

@@ -133,7 +133,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	noted := notedSources(request, asked, answer, refusal)
 	noted.Named = append(noted.Named, mapped...)
 	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil {
-		noted.Named = append(noted.Named, lease.sources.all().projects()...)
+		noted.Named = append(noted.Named, lease.sources.projects()...)
 	}
 	if err := goingrun.NoteSources(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, caller.Actor, seen, noted); err != nil {
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
