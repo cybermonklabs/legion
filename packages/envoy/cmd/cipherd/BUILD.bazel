@@ -1419,7 +1419,7 @@ go_test_part(
 # keep
 exports_files(
     ["testdata/judge-dispatch-check-answers.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )
 
 _ENVOY_ADMIN = "//packages/envoy/cmd/envoy-admin"
