@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -485,11 +486,13 @@ const (
 	overduePass Word = "the pass that ends overdue short answers"
 )
 
+var overAnswers = regexp.MustCompile(`\b(?:` + runsTable + `|going_request_facts)\b`)
+
 func overRuns(sent []Sent, often int) []Sent {
 	times, last := map[string]int{}, map[string]Sent{}
 	var texts []string
 	for _, one := range sent {
-		if !strings.Contains(one.text, runsTable) || !planned.MatchString(one.text) {
+		if !overAnswers.MatchString(one.text) || !planned.MatchString(one.text) {
 			continue
 		}
 		if times[one.text]++; times[one.text] == often {

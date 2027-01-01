@@ -76,6 +76,13 @@ func Fail(step Word, err error) error {
 var catalogName = regexp.MustCompile(`\A[A-Za-z_][A-Za-z0-9_$.]{0,62}\z`)
 
 func said(err error) string {
+	if joined, is := err.(interface{ Unwrap() []error }); is {
+		var all []string
+		for _, one := range joined.Unwrap() {
+			all = append(all, said(one))
+		}
+		return strings.Join(all, ", and ")
+	}
 	var own failure
 	if errors.As(err, &own) {
 		return own.said
@@ -111,12 +118,8 @@ func said(err error) string {
 	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
 		err = inner
 	}
-	if joined, is := err.(interface{ Unwrap() []error }); is {
-		var all []string
-		for _, one := range joined.Unwrap() {
-			all = append(all, said(one))
-		}
-		return strings.Join(all, ", and ")
+	if _, is := err.(interface{ Unwrap() []error }); is {
+		return said(err)
 	}
 	return fmt.Sprintf("an error of kind %T", err)
 }

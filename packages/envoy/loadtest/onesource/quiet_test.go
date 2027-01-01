@@ -79,6 +79,7 @@ func TestAnErrorThatIsNoDatabaseErrorPrintsItsKindAlone(t *testing.T) {
 		{fmt.Errorf("%s: %w", planted, exit), "step: a program ended with exit 7"},
 		{fmt.Errorf("%s: %w", planted, onesource.Status(503)), "step: HTTP 503"},
 		{onesource.Fail("inner", onesource.Status(404)), "step: inner: HTTP 404"},
+		{errors.Join(exit, onesource.Refuse("it ended")), "step: a program ended with exit 7, and it ended"},
 		{errors.Join(errors.New(planted), fmt.Errorf("%s: %w", planted, &exec.Error{Name: planted, Err: exec.ErrNotFound})), "step: an error of kind *errors.errorString, and an error of kind *errors.errorString"},
 		{fmt.Errorf("%s: %w", planted, io.ErrUnexpectedEOF), "step: the connection failed"},
 		{onesource.Refuse("the comparison after the multiply is not 0"), "step: the comparison after the multiply is not 0"},

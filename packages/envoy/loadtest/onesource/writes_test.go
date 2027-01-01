@@ -234,8 +234,8 @@ func TestANewerShortAnswerIsAskedForWhileTheAnswerGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	conn := connected(t)
-	mustExec(t, conn, `alter table public.going_requests rename to gone_1; create table public.going_requests (id uuid primary key, code text not null)`)
-	for _, statement := range []string{`select code from going_requests r where r.id = $1`, `select code from going_requests r where r.id = $1::text::uuid`} {
+	mustExec(t, conn, `alter table public.going_requests rename to gone_1; create table public.going_requests (id uuid primary key, code text not null); drop view if exists public.going_request_facts; create view public.going_request_facts as select id::text as id, code from public.going_requests`)
+	for _, statement := range []string{`select code from going_requests r where r.id = $1`, `select code from going_requests r where r.id = $1::text::uuid`, `select code from going_request_facts r where r.id = $1::uuid::text`} {
 		tap, err := onesource.OpenTap(ctx, conn.Config().Copy())
 		if err != nil {
 			t.Fatal(err)
