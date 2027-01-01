@@ -6,12 +6,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -216,6 +219,7 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	rt, booted := fake.NewRuntime(), make(chan *taskwayRuns, 1)
 	o := fakeRuntime(agentProgramRuntime{Runtime: rt}, &built{})
 	o.workflowTokens, o.keeperTicks = &workflowTokenRecorder{}, make(chan time.Time)
+	o.environ = tmuxBootEnviron(cfg.StateDir, claudeCodeInstalled(t)...)
 	o.bootAgentRuns = func(runs *taskwayRuns) { booted <- runs }
 	d := startDaemon(t, cfg, o)
 	runs := testwait.Receive(t, "the daemon's agent runs", booted)
@@ -237,4 +241,23 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	if locator := d.state().ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
 		t.Errorf("the state names the controller %+v, want the session that its launcher named", locator)
 	}
+}
+
+func claudeCodeInstalled(t *testing.T) []string {
+	t.Helper()
+	bin, plugin := t.TempDir(), t.TempDir()
+	for _, file := range capabilities.ClaudePluginFiles() {
+		path := filepath.Join(plugin, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	environ := []string{claudePluginDirEnv + "=" + plugin}
+	for _, tool := range []string{"claude", "bun", "claude-agent-acp", "activate-role"} {
+		environ = append(environ, toolEnv(tool)+"="+executable(t, bin, tool))
+	}
+	return environ
 }
