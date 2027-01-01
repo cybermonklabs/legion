@@ -22,6 +22,16 @@ type roomSettleDue struct{}
 
 func (*roomSettleDue) arm(clock.Clock, time.Duration) {}
 
+type blockIndexSeams struct{}
+
+func (*blockIndexSeams) afterWrite(_ string, result batchResult, err error) (batchResult, error) {
+	return result, err
+}
+
+func (*blockIndexSeams) afterBatch(_ string, result batchResult) (batchResult, error) {
+	return result, nil
+}
+
 type issueSeams struct{}
 
 func (*issueSeams) beforeWake(string) {}

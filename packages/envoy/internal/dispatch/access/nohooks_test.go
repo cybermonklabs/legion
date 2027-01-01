@@ -13,14 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return TieSessionIn(ctx, tx, session, login)
+func TieSession(ctx context.Context, pool *store.Pool, session, login string, proof SessionProof) (newest bool, err error) {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		newest, err = TieSessionIn(ctx, tx, session, login, proof)
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
+		return false, fmt.Errorf("tie a session to its person: %w", err)
 	}
-	return nil
+	return newest, nil
 }
 
 func MemberKind(ctx context.Context, q store.Queryer, login string) (model.MemberKind, error) {
