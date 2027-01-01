@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
 import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
