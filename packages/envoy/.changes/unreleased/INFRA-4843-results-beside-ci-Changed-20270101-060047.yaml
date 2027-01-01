@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  An agent's result of a check that names a CI job (`ci_check`) is taken at any current or former
+  pull request head of the check's issue, whatever Dispatch's CI record of that commit holds:
+  `POST /api/v1/issues/{key}/results` and `POST /api/v2/issues/{key}/results` no longer refuse it
+  with `409 CHECK_PROVED_BY_CI` while the job's run is pending, while the record is missing,
+  unsettled or unreadable, or where the record holds a run of that name from another app, runs of
+  two workflows, or a run that does not show the job absent. Such a result is kept and decides
+  nothing until the settled record shows that the job did not run at that commit. Beside a counted
+  run of the job, the route stores that run with the result in the same transaction, so the run
+  keeps deciding the check even where the listener later loses it. `409 CHECK_PROVED_BY_CI` stays
+  for a commit that no current or former pull request head of the issue holds, and for a commit
+  that is a head in two repositories where the check names no `ci_repo`. The capability check of a
+  result reads no CI record.
+time: 2027-01-01T06:00:47Z
+custom:
+  Issue: INFRA-4843

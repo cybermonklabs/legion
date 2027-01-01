@@ -36,7 +36,7 @@ export function dispatch_result() {
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI while the job's run at that commit is pending, or while its CI record of that commit is missing, unsettled or unreadable: the record cannot yet show whether a run decides the check. Record the result again when the record is settled. " +
+      "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI only where no current or former pull request head of the issue is at that commit, or where the commit is a head in two repositories and the check names no ci_repo. " +
       "Read the run with `dispatch results --issue <check-owner-key>`. " +
       "For CHECK_CONTENDED, retry the same command. Dispatch recorded nothing. " +
       "\n\nTo name the request that the attempt answered, pass --request-id step/<id> or delivery/<id>. " +

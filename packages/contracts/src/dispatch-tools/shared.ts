@@ -912,10 +912,12 @@ const PLAN_TASK_WRITE_RULES =
 
 const CHECK_PROVED_BY_CI =
   "For a check with `ci_check`, Dispatch records your result at the repository and commit you tested, a current or " +
-  "former pull request head of the issue, once its CI record of that commit is settled, whether or not the named job ran there. " +
-  "Where the job had no runs or only skipped runs there, your result decides the check at that commit. Dispatch treats the " +
-  "whole-suite job named `ci` as absent for an individual check. For any other job, a counted run decides the check there " +
-  "and Dispatch keeps your result beside it, even if Dispatch finds the run after you record your result";
+  "former pull request head of the issue, whatever its CI record of that commit holds. " +
+  "Your result decides the check at that commit only where the settled record shows that the named job had no runs or " +
+  "only skipped runs there. Dispatch treats the whole-suite job named `ci` as absent for an individual check. For any " +
+  "other job, a counted run decides the check there and Dispatch keeps your result with it, even if Dispatch finds the " +
+  "run after you record your result. While the job's run is pending, or while the record is missing, unsettled or " +
+  "unreadable, your result is kept and decides nothing";
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z

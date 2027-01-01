@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -29,11 +28,13 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	if err != nil {
 		return resolution, err
 	}
-	if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
+	run, err := s.CountedCIRun(ctx, check, tested)
+	if err != nil {
 		return resolution, err
 	}
 	resolution.commitRepo = &tested.Repo
-	resolution.ciAbsent = true
+	resolution.ciJobCheck = true
+	resolution.ciRun = run
 	return resolution, nil
 }
 
@@ -67,81 +68,57 @@ func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check Reso
 	return *tested, nil
 }
 
-func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
+// CountedCIRun reads the counted run of the check's CI job at the tested commit, which the results
+// route stores beside the agent's result it takes there. It refuses nothing: a record that is
+// missing, unsettled or unreadable, a pending run, or a run that is not the job's counted run gives
+// no run, and the reads of the check then decide whether the result counts.
+func (s *Server) CountedCIRun(ctx context.Context, check ResolvedCheck, tested checkkit.CheckStateSubject) (checkkit.CiSupersedingRun, error) {
 	event, err := s.Deps.EventCIServing(ctx, s.Deps.Store.Pool)
 	if err != nil {
-		return err
+		return checkkit.CiSupersedingRun{}, err
 	}
 	if event {
 		recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, tested.Head)
-		return s.RequireEventCIAbsence(ctx, s.Deps.Store.Pool, check, tested, recorded, err)
+		return s.eventCountedCIRun(ctx, s.Deps.Store.Pool, check, tested, recorded, err)
 	}
 	bucket := checkkit.ReadHeadCIRecords(ctx, s.Deps.CIRecords, checkkit.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
-	return s.RequireListenerCIAbsence(ctx, s.Deps.Store.Pool, check, tested, bucket)
+	return s.listenerCountedCIRun(ctx, s.Deps.Store.Pool, check, tested, bucket)
 }
 
-func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, recorded cievents.Head, readErr error) error {
-	name, sha := check.Attributes.CICheck, tested.Head
-	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	if readErr != nil {
-		s.Log().Warn("dispatch: read the CI record for an absent-job result",
-			append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", core.RouteName(ctx), "repo", tested.Repo, "sha", sha}, apirefusal.LogFields(readErr)...)...)
-		return refused(fmt.Sprintf("Dispatch could not read its CI record of %s at %s", tested.Repo, sha))
-	}
-	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
-	if err != nil {
-		return err
-	}
-	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: sha, Number: tested.PullRequests[0].Number}
-	answers, _ := checkkit.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
-	selected := answers[name]
-	ignored := cichecks.IsWholeSuiteJob(name)
-	if !ignored && checkkit.EventBridgeMarker(selected).Id != 0 {
-		// A counted run of the job: Dispatch keeps the agent's result beside it, and the run keeps
-		// its authority over the check here until the cut.
-		return nil
-	}
-	if !checkkit.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-		return refused(checkkit.EventAbsenceDetail(selected))
-	}
-	return nil
-}
-
-func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, bucket checkkit.HeadCIRecords) error {
+func (s *Server) eventCountedCIRun(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, recorded cievents.Head, readErr error) (checkkit.CiSupersedingRun, error) {
 	name := check.Attributes.CICheck
-	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	if bucket.ReadErr != nil {
-		s.Log().Warn("dispatch: read the listener's CI record for an absent-job result",
-			append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", core.RouteName(ctx), "repo", tested.Repo, "sha", tested.Head}, apirefusal.LogFields(bucket.ReadErr)...)...)
-		return refused(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s", tested.Repo, tested.Head))
+	if readErr != nil {
+		s.Log().Warn("dispatch: read the CI record beside an agent's result",
+			append([]any{"operation", core.RouteName(ctx), "repo", tested.Repo, "sha", tested.Head}, apirefusal.LogFields(readErr)...)...)
+		return checkkit.CiSupersedingRun{}, nil
 	}
 	if cichecks.IsWholeSuiteJob(name) {
-		if bucket.Problem != "" {
-			return refused(bucket.Problem)
-		}
-		return nil
+		return checkkit.CiSupersedingRun{}, nil
 	}
 	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
 	if err != nil {
-		return err
+		return checkkit.CiSupersedingRun{}, err
 	}
 	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
-	selected, _, problem := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
-	if checkkit.EventBridgeMarker(selected).Id != 0 {
-		// A counted run of the job, as on the event path: Dispatch keeps the agent's result beside
-		// it, and the run keeps its authority over the check here until the cut (spec R11a).
-		return nil
-	}
-	if problem != "" {
-		return refused(problem)
-	}
-	if !selected.AbsenceEligible {
-		return refused(checkkit.EventAbsenceDetail(selected))
-	}
-	return nil
+	answers, _ := checkkit.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
+	return checkkit.EventBridgeMarker(answers[name]), nil
 }
 
-func (s *Server) RequireStoredCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
-	recorded, err := cievents.Read(ctx, q, tested.Repo, tested.Head)
-	return (&Server{Server: s.Server}).RequireEventCIAbsence(ctx, q, check, tested, recorded, err)
+func (s *Server) listenerCountedCIRun(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, bucket checkkit.HeadCIRecords) (checkkit.CiSupersedingRun, error) {
+	name := check.Attributes.CICheck
+	if bucket.ReadErr != nil {
+		s.Log().Warn("dispatch: read the listener's CI record beside an agent's result",
+			append([]any{"operation", core.RouteName(ctx), "repo", tested.Repo, "sha", tested.Head}, apirefusal.LogFields(bucket.ReadErr)...)...)
+		return checkkit.CiSupersedingRun{}, nil
+	}
+	if cichecks.IsWholeSuiteJob(name) {
+		return checkkit.CiSupersedingRun{}, nil
+	}
+	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
+	if err != nil {
+		return checkkit.CiSupersedingRun{}, err
+	}
+	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
+	selected, _, _ := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
+	return checkkit.EventBridgeMarker(selected), nil
 }

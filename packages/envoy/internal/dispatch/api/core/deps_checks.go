@@ -14,8 +14,8 @@ type ChecksDeps struct {
 	// sets it to see or fail the reads.
 	CIEvidence cievents.HeadsReader
 	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
-	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// CIRecords reads the listener's CI bucket for the reads of checks that name a CI job, the check
+	// states settler, the results routes and the merge bot gate before cutover or after rollback.
 	// It is nil where the process has no NATS, and none of these readers writes it.
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool

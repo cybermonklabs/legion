@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -221,21 +224,15 @@ func matrixCIResult(commit string) map[string]any {
 	return map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-scoped@v1", "verdict": "fail", "commit": commit}
 }
 
-func requireCIResultJudgedAsItsCall(t *testing.T, rig capabilityMatrixRig, input map[string]any, want apitest.MatrixWant, status int, staged bool, beforeCall func()) {
+func requireCIResultJudgedAsItsCall(t *testing.T, rig capabilityMatrixRig, input map[string]any, want apitest.MatrixWant, status int, beforeCall func()) {
 	t.Helper()
 	issue := matrixRecord(matrixCIChecks)
 	targets := map[string]string{"issue": issue}
 	response, statements := rig.TracedSend(t, rig.class, apitest.CapabilityRequest(rig.class, "dispatch_result", targets, input))
 	apitest.RequireTaken(t, "check the CI result capability", response, http.StatusOK)
-	if staged {
-		readMode := false
-		for _, statement := range statements {
-			if strings.Contains(apitest.NormalizedStatement(statement.Sql), "from ci_lane_serving") {
-				readMode = true
-			}
-		}
-		if !readMode {
-			t.Error("the staged capability read no stored CI serving mode")
+	for _, statement := range statements {
+		if normalized := apitest.NormalizedStatement(statement.Sql); strings.Contains(normalized, "ci_lane_serving") || strings.Contains(normalized, "ci_check_runs") {
+			t.Errorf("the CI result capability read CI, which decides nothing about the call: %s", normalized)
 		}
 	}
 	answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
@@ -263,20 +260,30 @@ func requireCIResultJudgedAsItsCall(t *testing.T, rig capabilityMatrixRig, input
 	apitest.RequireStepAsCall(t, "the CI result capability", step, call, want)
 }
 
-func requireCIAbsencesStored(t *testing.T, twin *testserver.BrokerTokenRig, commit string, want int) {
+func requireCIJobResultsStored(t *testing.T, twin *testserver.BrokerTokenRig, commit string, want int) {
 	t.Helper()
-	var total, absent int
+	var total, job int
 	err := twin.Database.Pool.QueryRow(t.Context(), `select count(*),
 		count(*) filter (where ci_absent and commit_repo = $3)
 		from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
-		matrixRecord(matrixCIChecks), commit, matrixCIRepo).Scan(&total, &absent)
-	if err != nil || total != want || absent != want {
-		t.Fatalf("stored %d results, %d with verified absence in %s at %s (%v), want %d of each",
-			total, absent, matrixCIRepo, commit, err, want)
+		matrixRecord(matrixCIChecks), commit, matrixCIRepo).Scan(&total, &job)
+	if err != nil || total != want || job != want {
+		t.Fatalf("stored %d results, %d as results of a CI job's check in %s at %s (%v), want %d of each",
+			total, job, matrixCIRepo, commit, err, want)
 	}
 }
 
-func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
+func ciRunsStored(t *testing.T, twin *testserver.BrokerTokenRig, block, commit string, outcome int16, run int64) int64 {
+	t.Helper()
+	return apitest.CountRows(t, twin.Database, `select count(*) from check_results
+		where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_superseded = $4 and ci_superseding_run_id = $5`,
+		matrixRecord(matrixCIChecks), block, commit, outcome, run)
+}
+
+// An agent's result for a check that names a CI job is taken at a pull request head of its issue
+// whatever Dispatch's CI record of that head holds, and the capability answers as the call without
+// reading CI. Beside a counted run of the job the result is stored with that run.
+func TestCapabilityResultCITakesAnAgentResultWhateverTheCIRecordHolds(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()
 	issue := matrixRecord(matrixCIChecks)
@@ -314,20 +321,27 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 					cieventstest.ServeForTest(t, twin.Database.Pool)
 				}
 			}
-			t.Run("missing-evidence", func(t *testing.T) {
-				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantDenied("CHECK_PROVED_BY_CI"), http.StatusConflict, reader.staged, nil)
-				requireCIAbsencesStored(t, rig.Check, apitest.NewHeadCommit, 0)
-				requireCIAbsencesStored(t, rig.Call, apitest.NewHeadCommit, 0)
+			t.Run("no-ci-record", func(t *testing.T) {
+				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantAllowed(), http.StatusCreated, nil)
+				requireCIJobResultsStored(t, rig.Check, apitest.NewHeadCommit, 0)
+				requireCIJobResultsStored(t, rig.Call, apitest.NewHeadCommit, 1)
+				if marked := apitest.CountRows(t, rig.Call.Database, `select count(*) from check_results
+					where issue_key = $1 and check_block_id = 'scoped' and (ci_superseded <> 0 or ci_superseding_run_id <> 0)`, issue); marked != 0 {
+					t.Errorf("a result taken with no CI record is stored with %d runs, want none", marked)
+				}
 			})
 			for index, twin := range twins {
 				apitest.WriteHeadOf(t, twin.Database, matrixCIRepo, 713, issue, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 				records[index].W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.HeadCommit, Name: apitest.CiCheckRun, ID: 31, SuiteID: 301,
 					Conclusion: "failure", StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
 			}
-			t.Run("counted-evidence", func(t *testing.T) {
-				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.WantDenied("CHECK_PROVED_BY_CI"), http.StatusConflict, reader.staged, nil)
-				requireCIAbsencesStored(t, rig.Check, apitest.HeadCommit, 0)
-				requireCIAbsencesStored(t, rig.Call, apitest.HeadCommit, 0)
+			t.Run("beside-a-counted-run", func(t *testing.T) {
+				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.WantAllowed(), http.StatusCreated, nil)
+				requireCIJobResultsStored(t, rig.Check, apitest.HeadCommit, 0)
+				requireCIJobResultsStored(t, rig.Call, apitest.HeadCommit, 1)
+				if stored := ciRunsStored(t, rig.Call, "scoped", apitest.HeadCommit, int16(checkkit.CiSupersededFailureForTest), 31); stored != 1 {
+					t.Errorf("the result taken beside the job's failed run 31 is stored with it %d times, want once", stored)
+				}
 			})
 			for _, ci := range records {
 				ci.W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.NewHeadCommit, Name: "lint", ID: 32, SuiteID: 302,
@@ -336,35 +350,30 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 			t.Run("later-negative-control-rule", func(t *testing.T) {
 				input := matrixCIResult(apitest.NewHeadCommit)
 				input["verdict"] = "pass"
-				requireCIResultJudgedAsItsCall(t, rig, input, apitest.WantRuleAtCall("NEGATIVE_CONTROL_REQUIRED"), http.StatusBadRequest, reader.staged, nil)
-				requireCIAbsencesStored(t, rig.Check, apitest.NewHeadCommit, 0)
-				requireCIAbsencesStored(t, rig.Call, apitest.NewHeadCommit, 0)
+				requireCIResultJudgedAsItsCall(t, rig, input, apitest.WantRuleAtCall("NEGATIVE_CONTROL_REQUIRED"), http.StatusBadRequest, nil)
+				requireCIJobResultsStored(t, rig.Check, apitest.NewHeadCommit, 0)
+				requireCIJobResultsStored(t, rig.Call, apitest.NewHeadCommit, 1)
 			})
 			t.Run("settled-absence", func(t *testing.T) {
-				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantAllowed(), http.StatusCreated, reader.staged, nil)
-				requireCIAbsencesStored(t, rig.Check, apitest.NewHeadCommit, 0)
-				requireCIAbsencesStored(t, rig.Call, apitest.NewHeadCommit, 1)
+				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantAllowed(), http.StatusCreated, nil)
+				requireCIJobResultsStored(t, rig.Check, apitest.NewHeadCommit, 0)
+				requireCIJobResultsStored(t, rig.Call, apitest.NewHeadCommit, 2)
 			})
 			apitest.RequireTaken(t, "record the check twin's prior absent-job result",
 				rig.Check.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", matrixCIResult(apitest.NewHeadCommit))), http.StatusCreated)
-			for _, twin := range twins {
-				requireCIAbsencesStored(t, twin, apitest.NewHeadCommit, 1)
+			for index, twin := range twins {
+				requireCIJobResultsStored(t, twin, apitest.NewHeadCommit, index+1)
 				apitest.SeedExec(t, twin.Database, "the prior fallback's stored CI supersession", `update check_results
 					set ci_superseded = 2, ci_superseding_run_id = 99
 					where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent and commit_repo = $3`,
 					issue, apitest.NewHeadCommit, matrixCIRepo)
 			}
-			t.Run("stored-supersession", func(t *testing.T) {
-				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantDenied("CHECK_PROVED_BY_CI"), http.StatusConflict, reader.staged, nil)
-				for _, twin := range twins {
-					requireCIAbsencesStored(t, twin, apitest.NewHeadCommit, 1)
-					var superseded int16
-					var run int64
-					err := twin.Database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id
-						from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
-						issue, apitest.NewHeadCommit).Scan(&superseded, &run)
-					if err != nil || superseded != 2 || run != 99 {
-						t.Errorf("the stored supersession is %d by run %d (%v), want 2 by run 99", superseded, run, err)
+			t.Run("beside-a-stored-run", func(t *testing.T) {
+				requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantAllowed(), http.StatusCreated, nil)
+				for index, twin := range twins {
+					requireCIJobResultsStored(t, twin, apitest.NewHeadCommit, 1+2*index)
+					if kept := ciRunsStored(t, twin, "scoped", apitest.NewHeadCommit, 2, 99); kept != int64(1+index) {
+						t.Errorf("twin %d keeps the stored run 99 on %d results, want %d", index, kept, 1+index)
 					}
 				}
 			})
@@ -372,20 +381,24 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 	}
 }
 
-func TestCapabilityResultCIAbsenceOfEachEvent(t *testing.T) {
+// Whatever the event record's selection of the named job holds, the agent's result is taken. It is
+// stored with the job's counted run where the selection has one, and the reads count it only where
+// the record is whole and shows the job absent in a way that proves it did not run.
+func TestCapabilityResultCITakesAnAgentResultBesideEachEventSelection(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()
 	issue := matrixRecord(matrixCIChecks)
 	for _, rule := range []struct {
 		name, job, conclusion, block, mapRepo string
 		renamed, incomplete, superseded       bool
-		status                                int
+		run                                   int64
+		counted, unread                       bool
 	}{
-		{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", renamed: true, status: http.StatusCreated},
-		{name: "renamed-counted-job", job: "renamed", conclusion: "failure", renamed: true, status: http.StatusConflict},
-		{name: "another-repositorys-app-map", job: apitest.CiCheckRun, conclusion: "skipped", mapRepo: "acme/matrix-other", status: http.StatusConflict},
-		{name: "incomplete-absence-record", job: apitest.CiCheckRun, conclusion: "skipped", incomplete: true, status: http.StatusConflict},
-		{name: "whole-suite-counted-and-superseded", job: "ci", conclusion: "failure", block: "whole", superseded: true, status: http.StatusCreated},
+		{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", renamed: true, counted: true},
+		{name: "renamed-counted-job", job: "renamed", conclusion: "failure", renamed: true, run: 42},
+		{name: "another-repositorys-app-map", job: apitest.CiCheckRun, conclusion: "skipped", mapRepo: "acme/matrix-other", unread: true},
+		{name: "incomplete-absence-record", job: apitest.CiCheckRun, conclusion: "skipped", incomplete: true, unread: true},
+		{name: "whole-suite-counted-and-superseded", job: "ci", conclusion: "failure", block: "whole", superseded: true},
 	} {
 		t.Run("event-selection/"+rule.name, func(t *testing.T) {
 			t.Parallel()
@@ -424,33 +437,52 @@ func TestCapabilityResultCIAbsenceOfEachEvent(t *testing.T) {
 						where issue_key = $1 and check_block_id = $2 and commit_sha = $3`, issue, block, apitest.NewHeadCommit)
 				}
 			}
-			want := apitest.WantDenied("CHECK_PROVED_BY_CI")
-			stored := int64(0)
-			if rule.status == http.StatusCreated {
-				want = apitest.WantAllowed()
-				stored = 1
-			}
-			requireCIResultJudgedAsItsCall(t, rig, input, want, rule.status, false, nil)
+			requireCIResultJudgedAsItsCall(t, rig, input, apitest.WantAllowed(), http.StatusCreated, nil)
 			prior := int64(0)
 			if rule.superseded {
 				prior = 1
 			}
 			for index, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-				expected := prior
-				if index == 1 {
-					expected += stored
-				}
 				if got := apitest.CountRows(t, twin.Database, `select count(*) from check_results
 					where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_absent and commit_repo = $4`,
-					issue, block, apitest.NewHeadCommit, matrixCIRepo); got != expected {
-					t.Errorf("the result twin %d stored %d absent-job results, want %d", index, got, expected)
+					issue, block, apitest.NewHeadCommit, matrixCIRepo); got != prior+int64(index) {
+					t.Errorf("the result twin %d stored %d results of the CI job's check, want %d", index, got, prior+int64(index))
 				}
+			}
+			if rule.run != 0 {
+				if stored := ciRunsStored(t, rig.Call, block, apitest.NewHeadCommit, int16(checkkit.CiSupersededFailureForTest), rule.run); stored != 1 {
+					t.Errorf("the result taken beside the job's failed run %d is stored with it %d times, want once", rule.run, stored)
+				}
+			} else if marked := apitest.CountRows(t, rig.Call.Database, `select count(*) from check_results
+				where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_superseding_run_id <> 99
+				and (ci_superseded <> 0 or ci_superseding_run_id <> 0)`, issue, block, apitest.NewHeadCommit); marked != 0 {
+				t.Errorf("the result taken with no counted run of the job is stored with %d runs, want none", marked)
+			}
+			if !rule.counted && !rule.unread {
+				return
+			}
+			body, _, err := api.ServerReadIssueChecksForTest(rig.Call.Served, t.Context(), issue, apitest.NewHeadCommit, false, nil, nil)
+			if err != nil {
+				t.Fatalf("read the checks at the tested head: %v", err)
+			}
+			i := slices.IndexFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == block })
+			if i < 0 {
+				t.Fatalf("the read at the tested head holds no check %s: %+v", block, body.Checks)
+			}
+			check := body.Checks[i]
+			if rule.counted && check.PassStands.Answer != model.PassStandsNo {
+				t.Errorf("beside the job's proved absence the agent's fail does not count: CI=%+v standing=%+v", check.CI, check.PassStands)
+			}
+			if rule.unread && (check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer == model.PassStandsNo) {
+				t.Errorf("a record that proves no absence counts the agent's fail: CI=%+v standing=%+v", check.CI, check.PassStands)
 			}
 		})
 	}
 }
 
-func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
+// Through a custom CI reader, the listener's record or no listener bucket at all, the capability
+// reads no CI and the call takes the agent's result; only the call reads CI, for a counted run.
+func TestCapabilityResultCITakesAnAgentResultThroughAnotherReader(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()
 	issue := matrixRecord(matrixCIChecks)
@@ -467,7 +499,7 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 			readers = append(readers, reads)
 			api.ServerDepsForTest(twin.Served).CIEvidence = reads
 		}
-		requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), http.StatusCreated, false, func() {
+		requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.WantAllowed(), http.StatusCreated, func() {
 			for _, reads := range readers {
 				if got := reads.Reads.Load(); got != 0 {
 					t.Fatalf("the capability invoked the custom CI reader %d times, want none", got)
@@ -478,8 +510,8 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 			t.Fatalf("custom CI reads: check=%d call=%d, want none for the capability and a configured read for the write",
 				readers[0].Reads.Load(), readers[1].Reads.Load())
 		}
-		requireCIAbsencesStored(t, rig.Check, apitest.NewHeadCommit, 0)
-		requireCIAbsencesStored(t, rig.Call, apitest.NewHeadCommit, 1)
+		requireCIJobResultsStored(t, rig.Check, apitest.NewHeadCommit, 0)
+		requireCIJobResultsStored(t, rig.Call, apitest.NewHeadCommit, 1)
 	})
 	t.Run("listener-record", func(t *testing.T) {
 		t.Parallel()
@@ -507,7 +539,7 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 				t.Fatalf("select listener CI serving: %v", err)
 			}
 		}
-		requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), http.StatusCreated, true, func() {
+		requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.WantAllowed(), http.StatusCreated, func() {
 			if got := reads.Load(); got != 0 {
 				t.Fatalf("the capability invoked the listener %d times, want none", got)
 			}
@@ -515,18 +547,19 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 		if reads.Load() == 0 {
 			t.Fatal("the real write invoked no configured listener")
 		}
-		requireCIAbsencesStored(t, rig.Check, apitest.HeadCommit, 0)
-		requireCIAbsencesStored(t, rig.Call, apitest.HeadCommit, 1)
+		requireCIJobResultsStored(t, rig.Check, apitest.HeadCommit, 0)
+		requireCIJobResultsStored(t, rig.Call, apitest.HeadCommit, 1)
 		t.Run("unsettled-record", func(t *testing.T) {
 			unsettled := state
 			unsettled.SettledHash = ""
 			listener.Set(unsettled, true, nil)
 			before := reads.Load()
-			requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), http.StatusConflict, true, func() {
+			requireCIResultJudgedAsItsCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.WantAllowed(), http.StatusCreated, func() {
 				if got := reads.Load(); got != before {
 					t.Fatalf("the capability invoked the listener %d times, want none", got-before)
 				}
 			})
+			requireCIJobResultsStored(t, rig.Call, apitest.HeadCommit, 2)
 		})
 	})
 	t.Run("without-listener-bucket", func(t *testing.T) {
@@ -549,16 +582,17 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 		row := capabilityMatrixCase{
 			tool: "dispatch_result", state: "a-pinned-ci-check-with-no-listener-bucket", route: "POST /api/v2/issues/{key}/results", traced: true,
 			targets: map[string]string{"issue": issue}, policy: matrixCIResult(apitest.NewHeadCommit),
-			want: matrixRecordsWant(apitest.MatrixWant{Verdict: "denied", Code: "CHECK_PROVED_BY_CI",
-				Message: "Dispatch runs with no CI bucket, so it holds no verified listener record"}),
+			want: matrixRecordsWant(apitest.WantAllowed()),
 		}
-		requireCIResultJudgedAsItsCall(t, rig, row.policy, matrixWantOf(row, rig.class), http.StatusConflict, true, nil)
-		requireCIAbsencesStored(t, rig.Check, apitest.NewHeadCommit, 0)
-		requireCIAbsencesStored(t, rig.Call, apitest.NewHeadCommit, 0)
+		requireCIResultJudgedAsItsCall(t, rig, row.policy, matrixWantOf(row, rig.class), http.StatusCreated, nil)
+		requireCIJobResultsStored(t, rig.Check, apitest.NewHeadCommit, 0)
+		requireCIJobResultsStored(t, rig.Call, apitest.NewHeadCommit, 1)
 	})
 }
 
-func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
+// A CI record that Dispatch cannot read refuses no agent's result. The capability reads no CI and
+// allows the call, and the call, whose read of the CI record fails, takes the result with no run.
+func TestCapabilityResultCIReadFailureRefusesNothing(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["records"], "browser")
@@ -583,51 +617,35 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 	trace := &apitest.RequestTrace{}
 	request := rig.class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, apitest.CapabilityRequest(rig.class, "dispatch_result", targets, policy))
 	response := rig.Check.Serve(request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace)))
-	apitest.RequireTaken(t, "check a result whose CI record read fails", response, http.StatusOK)
+	apitest.RequireTaken(t, "check a result whose CI record is locked", response, http.StatusOK)
 	answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
-	step := apitest.OneStep(t, "the failed CI record read", answer)
-	if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
+	step := apitest.OneStep(t, "the result beside a locked CI record", answer)
+	if answer.Decision != "allowed" || len(answer.Gaps) != 0 || step.Verdict != "allowed" ||
 		step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/results" ||
-		step.Path != "/api/v2/issues/"+issue+"/results" || step.Code != "CHECK_PROVED_BY_CI" ||
-		step.Reason != "" || step.Input != "" || strings.Contains(step.Message, "lock timeout") {
-		t.Errorf("the failed CI record read answered %+v, want denied CHECK_PROVED_BY_CI without the lock timeout", answer)
+		step.Path != "/api/v2/issues/"+issue+"/results" || step.Code != "" || step.Reason != "" || step.Input != "" {
+		t.Errorf("the capability beside a locked CI record answered %+v, want allowed", answer)
 	}
 	statements := trace.Read()
 	begun := apitest.CheckBegins(statements)
 	if begun < 0 {
-		t.Fatalf("the failed CI record check began no transaction: %+v", statements)
+		t.Fatalf("the capability began no transaction: %+v", statements)
 	}
 	if begin := statements[begun]; apitest.NormalizedStatement(begin.Sql) != "begin isolation level repeatable read read only" ||
 		begin.Before != 'I' || begin.After != 'T' {
-		t.Errorf("the failed CI record check began %+v, want a healthy read-only repeatable-read transaction", begin)
+		t.Errorf("the capability began %+v, want a healthy read-only repeatable-read transaction", begin)
 	}
-	failed := -1
-	for i, statement := range statements {
-		if strings.Contains(apitest.NormalizedStatement(statement.Sql), "from ci_check_runs") {
-			if statement.Before != 'T' || statement.After != 'E' {
-				t.Errorf("the blocked CI record read ran %+v, want transaction status T -> E", statement)
-			}
-			failed = i
-			break
+	for _, statement := range statements {
+		if strings.Contains(apitest.NormalizedStatement(statement.Sql), "ci_check_runs") || statement.After == 'E' {
+			t.Errorf("the capability ran %+v, want no read of the CI record and no failed statement", statement)
 		}
-	}
-	if failed < 0 {
-		t.Fatalf("the capability made no CI record read: %+v", statements)
-	}
-	if after := statements[failed+1:]; len(after) != 1 || apitest.NormalizedStatement(after[0].Sql) != "rollback" ||
-		after[0].Before != 'E' || after[0].After != 'I' {
-		t.Errorf("after its failed CI record read the capability ran %+v, want only rollback from E -> I", after)
 	}
 
 	call := rig.Check.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", policy))
-	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusConflict)
-	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, call)
-	if refusal.Code != "CHECK_PROVED_BY_CI" || strings.Contains(refusal.Error, "lock timeout") || step.Message != refusal.Error {
-		t.Errorf("the real result call answered %s, want the capability's CHECK_PROVED_BY_CI refusal %q", call.Body, step.Message)
-	}
+	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusCreated)
 	if stored := apitest.CountRows(t, rig.Check.Database, `select count(*) from check_results
-		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`, issue, apitest.NewHeadCommit); stored != 0 {
-		t.Errorf("the failed CI record read stored %d results, want none", stored)
+		where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2 and ci_absent and ci_superseded = 0
+		and ci_superseding_run_id = 0`, issue, apitest.NewHeadCommit); stored != 1 {
+		t.Errorf("the call whose CI record read failed stored %d results with no run, want one", stored)
 	}
 }
 
@@ -1008,7 +1026,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-scoped@v1",
 			"verdict": "fail", "commit": apitest.NewHeadCommit},
-		want: matrixRecordsWant(apitest.WantDenied("CHECK_PROVED_BY_CI"))},
+		want: matrixRecordsWant(apitest.WantAllowed())},
 	{tool: "dispatch_result", state: "a-pinned-check-ci-does-not-prove",
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",

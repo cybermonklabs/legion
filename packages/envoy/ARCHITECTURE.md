@@ -1648,8 +1648,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
-  Dispatch takes an agent result at the repository and commit the agent tested once its CI record of that commit is settled, whether or not the job ran there (spec R11a).
-  It refuses one while the job's run there is pending, or while that record is missing, unsettled or unreadable, because the record cannot yet show whether a run decides the check.
+  Dispatch takes an agent result at the repository and commit the agent tested, a current or former pull request head of the check's issue, whatever its CI record of that commit holds.
+  The result counts only where the settled record shows that the job did not run there; beside a counted run, the results route stores that run with the result in the same transaction, so the run keeps deciding the check even after the listener loses it.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
   A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
   Expiry of the listener record does not restore a superseded result.
@@ -1682,7 +1682,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
-  A plan, step or role-holder change can change whether an absent-job result counts.
+  A plan, step or role-holder change can change whether an agent's result for a check with a CI job counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.

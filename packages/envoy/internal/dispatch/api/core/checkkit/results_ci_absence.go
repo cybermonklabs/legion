@@ -68,7 +68,7 @@ func EventAbsenceDetail(answer cichecks.Answer) string {
 	return "Dispatch has no complete CI event record that proves the job is absent."
 }
 
-func EventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
+func EventBridgeMarker(answer cichecks.Answer) CiSupersedingRun {
 	var id int64
 	if answer.Case == "" && cievidence.Conclusion(answer.Conclusion).Ended() && !cievidence.Conclusion(answer.Conclusion).RanNothing() {
 		for _, run := range answer.Runs {
@@ -76,15 +76,15 @@ func EventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 		}
 	}
 	if id == 0 {
-		return ciSupersedingRun{}
+		return CiSupersedingRun{}
 	}
 	switch delivery.ProofOfCheckRun(answer.Conclusion).Verdict {
 	case model.CIStateFail:
-		return ciSupersedingRun{Id: id, outcome: ciSupersededFailure}
+		return CiSupersedingRun{Id: id, outcome: ciSupersededFailure}
 	case model.CIStatePass:
-		return ciSupersedingRun{Id: id, outcome: ciSupersededPass}
+		return CiSupersedingRun{Id: id, outcome: ciSupersededPass}
 	default:
-		return ciSupersedingRun{Id: id, outcome: ciSupersededOther}
+		return CiSupersedingRun{Id: id, outcome: ciSupersededOther}
 	}
 }
 
