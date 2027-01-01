@@ -19,32 +19,36 @@ import (
 
 // TestARoleMessageArrivesOnce runs Dispatch's outbox and relay against the built auth service, role
 // service and listener on a real stream. Each row reads what a session was shown and what the stream
-// holds: Dispatch's own records cannot show a message that arrived twice. The rows run with each event's
-// recipients recorded by its write, and with them left to the outbox.
+// holds: Dispatch's own records cannot show a message that arrived twice. Each event's write records its
+// recipients.
 func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(onceKillCopyEnv); encoded != "" {
 		sendUntilKilled(t, encoded)
 		return
 	}
+	startOncePrograms(t).requireEachMessageOnce(t)
+}
+
+// TestALookedUpRoleMessageArrivesOnce runs the rows of TestARoleMessageArrivesOnce with each event's
+// recipients left to the outbox. It is a test of its own so that each of the two has a whole target's time.
+func TestALookedUpRoleMessageArrivesOnce(t *testing.T) {
+	t.Parallel()
 	p := startOncePrograms(t)
-	for _, recipients := range []struct {
-		name     string
-		byLookup bool
-	}{{"recorded", false}, {"looked-up", true}} {
-		p.recipientsByLookup = recipients.byLookup
-		t.Run(recipients.name, func(t *testing.T) {
-			t.Run("answer-lost", p.answerLost)
-			t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
-			t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
-			t.Run("older-build", p.olderBuild)
-			t.Run("two-ways", p.twoWays)
-			t.Run("kept-again", p.keptAgain)
-			t.Run("retry", p.retry)
-			t.Run("turn", p.turn)
-			t.Run("too-large", p.tooLarge)
-		})
-	}
+	p.recipientsByLookup = true
+	p.requireEachMessageOnce(t)
+}
+
+func (p *oncePrograms) requireEachMessageOnce(t *testing.T) {
+	t.Run("answer-lost", p.answerLost)
+	t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
+	t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
+	t.Run("older-build", p.olderBuild)
+	t.Run("two-ways", p.twoWays)
+	t.Run("kept-again", p.keptAgain)
+	t.Run("retry", p.retry)
+	t.Run("turn", p.turn)
+	t.Run("too-large", p.tooLarge)
 }
 
 func commentIDIn(t *testing.T, item contracts.Envelope) string {
