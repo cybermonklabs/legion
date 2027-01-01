@@ -386,7 +386,7 @@ func oneOf(err error, of []error) bool {
 	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
 }
 
-func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
+func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn, *nats.Msg) (*nats.Msg, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
 	limit := r.js.Options().DefaultTimeout
 	if deadline, ok := ctx.Deadline(); ok && r.dial != nil {
 		limit = min(limit, time.Until(deadline)/2)
@@ -401,7 +401,7 @@ func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T
 	definiteCtx, cancel := r.ownWait(ctx)
 	defer cancel()
 	reply, definiteErr := bus.DefiniteOn(definiteCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: data})
+		return again(ctx, conn, &nats.Msg{Subject: subject, Data: data})
 	})
 	switch {
 	case errors.Is(definiteErr, bus.ErrNoDefiniteAnswer):
@@ -421,7 +421,7 @@ func askFor[T any](ctx context.Context, r *Reader, subject string, data []byte, 
 			return none, err
 		}
 		return parse(reply)
-	}, subject, data, parse)
+	}, bus.AskDefinitely, subject, data, parse)
 }
 
 func (r *Reader) probe(ctx context.Context) error {
@@ -495,7 +495,7 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 	create := func(ctx context.Context) (jetstream.Consumer, error) {
 		return made(r.js.CreateConsumer(ctx, r.stream, config))
 	}
-	handle, err := ask(ctx, r, create, r.api("CONSUMER.CREATE."+r.stream+"."+name), body, func(reply *nats.Msg) (jetstream.Consumer, error) {
+	handle, err := ask(ctx, r, create, bus.CreateDefinitely, r.api("CONSUMER.CREATE."+r.stream+"."+name), body, func(reply *nats.Msg) (jetstream.Consumer, error) {
 		info, err := consumerMade(reply)
 		if err != nil {
 			return nil, err
@@ -505,7 +505,7 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 	if err == nil && handle == nil {
 		handle, err = ask(ctx, r, func(ctx context.Context) (jetstream.Consumer, error) {
 			return made(r.js.Consumer(ctx, r.stream, name))
-		}, r.api("CONSUMER.INFO."+r.stream+"."+name), nil, func(reply *nats.Msg) (jetstream.Consumer, error) {
+		}, bus.AskDefinitely, r.api("CONSUMER.INFO."+r.stream+"."+name), nil, func(reply *nats.Msg) (jetstream.Consumer, error) {
 			info, err := consumerMade(reply)
 			if err != nil {
 				return nil, err

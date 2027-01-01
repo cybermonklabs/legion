@@ -60,6 +60,7 @@ _REPEATS = [
     "TestLiveACloseEndsARequestOfNextThatTheReadersConnectionLeavesUnanswered",
     "TestLiveACloseOnAConnectionOfOldStyleRequestsGetsItsDeletesAnswer",
     "TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer",
+    "TestLiveACreateGoesNoSecondTimeToAServerThatReadsNoAction",
     "TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName",
     "TestLiveAProbeEndsWithTheReadersClose",
     "TestLiveAProbeTakesNoMessage",
