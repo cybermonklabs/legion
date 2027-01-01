@@ -1,0 +1,14 @@
+# nats-native-verifier-mapping-unread: a crossing under another name than the reviewed one passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-mapping-that-nobody-reviewed
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -51,7 +51,7 @@
+ 	written := reviewed.Native().Crossings
+ 	known := func(crossing reviewed.NativeCrossing) bool {
+ 		return slices.ContainsFunc(written, func(w reviewed.NativeCrossing) bool {
+-			return w.From == crossing.From && w.To == crossing.To && w.Subject == crossing.Subject && w.Local == crossing.Local && (w.Answers == "") == (crossing.Answers == "")
++			return w.From == crossing.From && w.To == crossing.To && w.Subject == crossing.Subject && (w.Answers == "") == (crossing.Answers == "")
+ 		})
+ 	}
+ 	for _, a := range j.l.Accounts {

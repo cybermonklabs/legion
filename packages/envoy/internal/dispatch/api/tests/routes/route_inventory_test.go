@@ -19,6 +19,15 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	return routes
 }
 
+// TestEveryEventStreamIsAskedForItsCaller holds each composed route that declares an event stream,
+// by its kind or by its content type, to a row of TestAnEventStreamEndsOnceItsCallersSignInDoes
+// (everyEventStreamIsAsked). A stream with no row there could go on after its caller's sign-in ends
+// with no test failing.
+func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
+	t.Parallel()
+	EveryEventStreamIsAsked(t, composed(t))
+}
+
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at
 // a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen).
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
@@ -26,8 +35,8 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
 }
 
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every composed route of kind answers
-// with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of
+// each API version with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t))

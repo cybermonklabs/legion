@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -18,12 +19,35 @@ func (s *Server) ResolveIssueRef(ctx context.Context, ref string) (string, error
 	return resolveIssueRefOn(ctx, s.Deps.Store.Pool, ref)
 }
 
+// ResolveSeenIssueRef is ResolveIssueRef among the issues the context's viewer sees.
+func (s *Server) ResolveSeenIssueRef(ctx context.Context, ref string) (string, error) {
+	keys, err := s.IssueRefKeys(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	return oneIssueRefKey(ref, keys)
+}
+
 func resolveIssueRefOn(ctx context.Context, q Queryer, ref string) (string, error) {
 	keys, err := IssueRefKeysOn(ctx, q, ref)
 	if err != nil {
 		return "", err
 	}
-	return oneIssueRefKey(ref, keys)
+	return importedIssueKey(ctx, ref, keys)
+}
+
+const hiddenLinkHolder = "an issue of another project"
+
+func importedIssueKey(ctx context.Context, ref string, holders []string) (string, error) {
+	if len(holders) < 2 {
+		return oneIssueRefKey(ref, holders)
+	}
+	seen := IssueKeySeen(ctx)
+	named := slices.DeleteFunc(slices.Clone(holders), func(key string) bool { return !seen(key) })
+	if len(named) < len(holders) {
+		named = append(named, hiddenLinkHolder)
+	}
+	return "", ambiguousIssueRef(ref, named)
 }
 
 // oneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
@@ -34,17 +58,26 @@ func oneIssueRefKey(ref string, keys []string) (string, error) {
 	case 1:
 		return keys[0], nil
 	default:
-		return "", Errorf(
-			apicode.AmbiguousIssueRef,
-			"external issue reference %q is linked to multiple Dispatch issues: %s",
-			strings.TrimSpace(ref),
-			strings.Join(keys, ", "),
-		)
+		return "", ambiguousIssueRef(ref, keys)
 	}
 }
 
+func ambiguousIssueRef(ref string, named []string) error {
+	return Errorf(
+		apicode.AmbiguousIssueRef,
+		"external issue reference %q is linked to multiple Dispatch issues: %s",
+		strings.TrimSpace(ref),
+		strings.Join(named, ", "),
+	)
+}
+
 func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error) {
-	return IssueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
+	keys, err := IssueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
+	if err != nil {
+		return nil, err
+	}
+	seen := IssueKeySeen(ctx)
+	return slices.DeleteFunc(keys, func(key string) bool { return !seen(key) }), nil
 }
 
 func validateIssueRef(ref string) error {
@@ -120,4 +153,8 @@ func externalURLs(repo, number string) []string {
 		externalURL(repo, number),
 		"https://github.com/" + repo + "/pull/" + number,
 	}
+}
+
+type IssueRefResolved struct {
+	Key string `json:"key"`
 }

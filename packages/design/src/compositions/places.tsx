@@ -72,10 +72,16 @@ function ButtonAction({ action }: { readonly action: ButtonActionValue }) {
   );
 }
 
-function MenuAction({ action }: { readonly action: MenuActionValue }) {
+export function MenuAction({
+  action,
+  onOpenChange,
+}: {
+  readonly action: MenuActionValue;
+  readonly onOpenChange?: (open: boolean) => void;
+}) {
   const occurrences = new Map<string, number>();
   return (
-    <Menu>
+    <Menu {...(onOpenChange === undefined ? {} : { onOpenChange })}>
       <MenuTrigger render={<IconButton icon="more" label={action.label} />} />
       <MenuPopup align="end" aria-label={action.label}>
         {action.items.map((item) => {

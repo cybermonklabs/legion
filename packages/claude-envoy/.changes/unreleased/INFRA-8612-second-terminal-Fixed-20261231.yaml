@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where two terminals have one Claude Code session open, the second one now shows the session's
+  messages after a `/clear` or a `/resume` in the first one. Until now they waited until the first
+  terminal was closed and the second one was started again.
+time: 2026-12-31T18:00:00Z
+custom:
+  Issue: INFRA-8612

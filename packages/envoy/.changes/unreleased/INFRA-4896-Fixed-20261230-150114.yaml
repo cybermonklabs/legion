@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A search in chosen projects keeps to its time limit: the keyword read after the lookup of the projects' share of the items now has the time that the lookup left, not the time from before it. The stored record of a search whose keyword read ran out of time no longer holds, in `embed_us`, the time of a query embedding that had failed: the search did not wait for it.
+time: 2026-12-30T15:01:14Z
+custom:
+    Issue: INFRA-4896

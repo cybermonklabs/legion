@@ -10,7 +10,7 @@ import { AuthGate, DASHBOARD_ROUTES } from "../app";
 import { readComment } from "../features/issue-page/outline-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { ROUTES } from "../route-data";
-import { preloadableLazy, ROUTE_LOADERS } from "../route-table";
+import { preloadableLazy, ROUTE_LOADERS } from "../route-loaders";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -140,7 +140,6 @@ function drawnAgainStubs(
       total: 0,
     }),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
-    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 0 }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),

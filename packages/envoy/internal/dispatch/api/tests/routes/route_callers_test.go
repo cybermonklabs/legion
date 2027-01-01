@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -356,6 +357,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}})
 	const (
 		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
+		followedDocument      = "00000000-0000-0000-0000-000000000001"
 		controllerClear       = `{"session":null}`
 		controllerPublication = `{"session":"s-new","revision":2}`
 		listedRosterReader    = "roster-reader"
@@ -472,7 +474,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}},
 		{"PUT /api/v2/projects/{key}/legion/fence", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
-			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, body: `{"epoch":1}`, decode: true, admitted: true},
+			{why: "the project's daemon raising to an epoch below 1", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, body: `{"epoch":0}`, decode: true, refusal: apicode.FenceInput},
 			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
 			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME"}, body: daemonBody, refusal: apicode.FenceWriter},
@@ -488,6 +491,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a person at a browser", caller: person, refusal: apicode.ResultsScopeRequired},
 			{why: "a CI job's results token", caller: results, admitted: true},
 		}},
+		{"POST /api/v2/projects/{key}/spec-check-results", []callerCase{
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ResultsScopeRequired},
+			{why: "a person at a browser", caller: person, refusal: apicode.ResultsScopeRequired},
+			{why: "a CI job's results token", caller: results, admitted: true},
+		}},
 		{"PUT /api/v1/asks/{id}/followers/{session_id}", []callerCase{
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", refusal: apicode.FollowerForbidden},
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
@@ -496,15 +504,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, body: "{}", admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
-		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", []callerCase{
-			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, admitted: true},
-			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "a broker token proving another session, whose body names the path's", caller: session("s-2"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "the shared token naming no session", caller: shared, path: map[string]string{"session_id": "s-1"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, admitted: true},
-			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
+		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", []callerCase{
+			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, decode: true, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, decode: true, admitted: true},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, decode: true, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "a broker token proving another session, whose body names the path's", caller: session("s-2"), dpop: true, path: map[string]string{"session_id": "s-1"}, decode: true, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, decode: true, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming no session", caller: shared, path: map[string]string{"session_id": "s-1"}, decode: true, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, decode: true, admitted: true},
+			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, decode: true, admitted: true},
 		}},
 		{"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report", []callerCase{
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", decode: true, refusal: apicode.SessionScope},
@@ -639,7 +647,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 		}},
-		{"PUT /api/v1/projects/{key}/proven-sessions", []callerCase{
+		{"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}", []callerCase{
 			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
@@ -697,9 +705,19 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		AccessAccounts:         []core.ServiceSubject{{Subject: listedAccessAccount}},
 		SessionMoveConsumers:   []core.ServiceSubject{{Subject: listedSessionMoveConsumer}},
 		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}, Admins: []string{"alice@example.com"}}})
+	documents := storetest.Open(t)
+	apitest.SeedExec(t, documents, "the document whose subscribers a session removes", `
+		with project as (insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice') returning key)
+		insert into artifacts (id, project_key, slug, name, kind, created_by)
+		select '`+followedDocument+`', key, 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}' from project`)
+	holder := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: documents}})
 	var gated []gatedRoute
 	for _, rule := range rules {
-		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
+		served := readers
+		if rule.route == "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}" {
+			served = holder
+		}
+		gated = append(gated, gatedRoute{served, rule.route, rule.cases})
 	}
 	gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.Open(t)}}), "PUT /api/v2/projects/{key}/controller", []callerCase{
 		{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
@@ -788,14 +806,13 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						request.SetPathValue(name, value)
 					}
 					if c.hidden {
-						request, _ = api.MarkPathIDHiddenForTest(request)
+						request, _ = access.MarkPathIDHiddenForTest(request)
 					}
 					if c.viewer != nil {
 						request = request.WithContext(core.WithHeldViewerForTest(request.Context(), *c.viewer))
 					}
 					if route.Caller.Kind == core.CallerSubscriptionRemoverForTest && core.PatternNames(route.Pattern, "id") {
-						request.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
-						request = request.WithContext(context.WithValue(request.Context(), core.SeenDocumentKeyForTest{}, model.Artifact{ID: request.PathValue("id")}))
+						request.SetPathValue("id", followedDocument)
 					}
 					return request
 				}

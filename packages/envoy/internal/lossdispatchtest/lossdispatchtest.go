@@ -71,10 +71,10 @@ type TB interface {
 
 // On is the writes alone, on the database of a Dispatch that runs elsewhere and sends its own notes.
 func On(pool *pgxpool.Pool) *Dispatch {
-	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker()}
+	return &Dispatch{database: &store.Store{Pool: store.NewPool(pool)}, events: events.NewBroker(), stopSending: func() {}}
 }
 
-// New starts Dispatch without a sender. The importing package's TestMain sets storetest up.
+// New starts Dispatch without a sender, in a package that runs its tests through storetest.
 func New(t testing.TB) *Dispatch {
 	t.Helper()
 	d := &Dispatch{
@@ -115,15 +115,16 @@ func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers api.IdentityD
 
 // ServeTokensOf starts a second copy of Dispatch on the same database and answers its URL. The copy takes
 // the access tokens of the broker at baseURL, which it asks with the account token in tokenFile. It counts
-// by now how long an answer of the broker holds.
+// by now how long an answer of the broker holds, and waits for the broker and for its own database until t
+// gives up, so that a slow machine reads as neither of them out of order.
 func (d *Dispatch) ServeTokensOf(t testing.TB, baseURL, tokenFile string, now func() time.Time) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: baseURL, Account: ciphertoken.NewAccountToken(cipher.TokenFileSetting, tokenFile),
-		Origins: []string{server.URL}, Replay: dpopreplay.NewDPoPProofs(d.database.Pool),
-		Address: auth.ForwardedAddress, Now: now,
+		Origins: []string{server.URL}, Replay: dpopreplay.NewArmedDPoPProofs(d.database.Pool, testwait.BoundArm(t)),
+		Address: auth.ForwardedAddress, WaitArm: brokerArm(t), Now: now,
 	})
 	if err != nil {
 		t.Fatalf("build the verifier of the broker's tokens: %v", err)
@@ -131,6 +132,19 @@ func (d *Dispatch) ServeTokensOf(t testing.TB, baseURL, tokenFile string, now fu
 	d.mount(t, mux, api.IdentityDepsInput{BrokerTokens: verifier})
 	testcleanup.Add(t, server.Close)
 	return server.URL
+}
+
+func brokerArm(t testing.TB) ciphertoken.WaitArm {
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		end, bounded := testwait.GiveUpAt(t)
+		if !bounded {
+			return context.WithCancel(ctx)
+		}
+		if own := testwait.Now().Add(bound); own.After(end) {
+			end = own
+		}
+		return context.WithDeadline(ctx, end)
+	}
 }
 
 // ServeHTTP is the way into the routes: it drops each request while they are stopped, and keeps back an

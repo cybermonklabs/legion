@@ -13,26 +13,46 @@ type closedIssueFields uint8
 const (
 	closedStatus closedIssueFields = 1 << iota
 	closedSidecar
+	closedLabelRemoval
 	closedOther
 )
 
-func fieldsOnClosedIssue(call IssueWriteCall, before model.Issue, componentsProvided, updatesOther bool) closedIssueFields {
+func fieldsOnClosedIssue(call IssueWriteCall, before model.Issue, read issueWriteRead) closedIssueFields {
 	input := call.Fields
 	var fields closedIssueFields
 	if input.Status != nil {
 		fields |= closedStatus
 	}
-	if input.Rank != nil || componentsProvided || input.ExternalLinks != nil || call.Gates != nil {
+	if input.Rank != nil || read.componentsProvided || input.ExternalLinks != nil || call.Gates != nil {
 		fields |= closedSidecar
 	}
-	if updatesOther || input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || input.Route != nil ||
-		input.Advances != nil || input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks) {
+	if read.priorityProvided || read.assigneeProvided || read.parentNamed || read.waits.Provided ||
+		read.changesBlockers || read.repoProvided || read.dueDateProvided ||
+		input.Title != nil || input.LabelsAdd != nil || input.Route != nil || input.Advances != nil ||
+		input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks) {
 		fields |= closedOther
+	}
+	if input.Labels != nil {
+		if before.Status == "done" && !input.CheckAdmission && input.AdvancesRevision == nil &&
+			call.Comment == nil && removesOnlyLabels(before.Labels, read.labels) {
+			fields |= closedLabelRemoval
+		} else {
+			fields |= closedOther
+		}
 	}
 	return fields
 }
 
+func removesOnlyLabels(current, replacement []string) bool {
+	return len(replacement) < len(current) && !slices.ContainsFunc(replacement, func(label string) bool {
+		return !slices.Contains(current, label)
+	})
+}
+
 func (fields closedIssueFields) permits(reopening bool) bool {
+	if fields&closedLabelRemoval != 0 {
+		return fields == closedLabelRemoval
+	}
 	return fields != 0 && fields&closedOther == 0 && (fields&closedStatus == 0 || reopening)
 }
 

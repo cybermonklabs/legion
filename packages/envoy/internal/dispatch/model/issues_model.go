@@ -57,7 +57,7 @@ type IssueProgress struct {
 // above it. Every read answers entries rather than bare ids, because the two cannot be told
 // apart by an id alone and only an own relation is a write's to retract. A write carries the
 // other shape, a bare list of priority ids, which states the issue's own relations and nothing
-// else (internal/dispatch/api/issue_advances.go).
+// else (internal/dispatch/api/core/issue_advances.go).
 type IssueAdvance struct {
 	ID        string `json:"id"`
 	Inherited bool   `json:"inherited"`
@@ -74,7 +74,8 @@ const (
 	// RouteNoHolder (dispatch://INFRA-392).
 	RouteHolderUnresponsive = "holder_unresponsive"
 	// RouteNoHolder is a role nobody holds (unclaimed, or its holder gone), or a session the
-	// registry holds no live or unresponsive record of.
+	// registry holds no live or unresponsive record of. A read also answers it to a reader who may
+	// not see the session that the route reaches.
 	RouteNoHolder = "no_holder"
 	// RouteUnknown is a route read while the listener gave no list to judge it by; it is never
 	// read as live, nor as no_holder.
@@ -82,9 +83,10 @@ const (
 )
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// cannot judge: the listener gave it no list. A reader who may not see that session gets it too,
+// while the claim cannot be taken. It is this read's own answer and never a state the registry
+// reports - those are the registry's own three, which a reader names through the listener client
+// (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -99,6 +101,9 @@ const ClaimHolderUnknown = "unknown"
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
 // holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+//
+// To a reader who may not see the session that holds the claim, HolderState is gone and TakeableAt the
+// time of the read where the claim can be taken, and else HolderState is unknown. LastSeen is null.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`

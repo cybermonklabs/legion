@@ -62,6 +62,12 @@ An issued token carries these claims, among others:
   Dispatch carries it on the credential it builds, and refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`.
   Every other token carries none.
 
+- `legion_owner` — `legion-<project token>` on the token of a session whose name a project's Legion daemon holds, where the project token is the project's key in lower case with every other character than a letter or a digit dropped.
+  The broker writes it when it mints the token, from the exchange entry of whoever holds the name, which must fix the session `legion-daemon:<its own project>`: the account that registered the pod's session, the machine that registered the pane's, or the daemon that asks for a registered session's token.
+  The project comes from that entry and never from the request, so a session that any other account or machine registered carries none.
+  It is a claim of its own beside an actor's `owner`, because a broker release that knows only `owner` refuses that claim without a binding generation.
+  Introspection answers it inside `authority` alone.
+
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
   A token traded from a person's own Google identity token, a person's sign-in on a machine, carries the launcher credential that sign-in holds, keyed by the person, the machine's account and the box key (`google.PersonSubject`): an ordinary trade mints, moves or extends that credential and names it (`personCredential`), and a read trade names the one the sign-in already holds and mints, moves and extends none (`signInCredential`).
@@ -178,7 +184,7 @@ Before it mints, the broker asks Dispatch, with its own projected ServiceAccount
 A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them.
 Their own sign-in that names none is refused only where it asks for a read token or a placeholder.
 Any other such trade of theirs keeps the launcher credential, and its token has already ended, which the answer says with `"projects_required": true`.
-The sign-in of a person that names projects asks no member kind, since the broker checked its Workspace domain itself.
+The sign-in of a person that names projects asks for a member kind only where its request asks for the word `member` (`envoy_member=true`), since the broker checked its Workspace domain itself.
 An operator's entry is held to Dispatch the same way: a `named` token is refused when the entry's person may not see the entry's project.
 Dispatch's answers are kept 30 seconds, and the questions are asked before the exchange's database transaction begins.
 A broker with neither setting asks Dispatch nothing: it mints every token that names no project as before, mints an entry's token as before, and refuses a `person` trade that names a project.
@@ -194,6 +200,11 @@ A session name belongs to one principal: a service account, workflow, result ent
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
 Another principal naming that session is refused, except for the transfers and the admission below and the ordinary trade, under the holder's enrolled key, of a machine whose token names no person and no project (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+Such a machine is held to the Dispatch hold of the person whose name it is: the holder or, where a machine holds the name, the person that machine acts for (`enrolledKeyHolder`, the same file).
+That is the person whom the holding machine's entry names, or, for a name it took in a pane's trade, the person of the pane's registration (`holdingPerson`, `packages/envoy/internal/cipher/oauth/pane_sessions.go`).
+While Dispatch holds that person, the trade gets no token for as long as the name's binding stands, and each token that the machine got before answers `held` at introspection.
+Where that is nobody, the broker asks Dispatch nothing.
+The name's binding stands until 90 days after the last token under the name has expired; then the next claim takes the name, also while the person is held.
 
 An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.
@@ -250,15 +261,17 @@ A tmux Claude Code pane presents the bearer `dispatch_token_file` names, and a t
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
 Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
-The one exception is a private project that the token does not name.
+The one exception is a private project that the token does not name, or that the person it acts for does not see.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
+A Legion daemon's own token, which holds `legion-status`, writes in the private project it names whether or not its entry's person sees that project.
+It is refused there while that person does not see the project if the write goes by the id of an ask, a comment, a message, a result or a document, or creates an issue other than its project's outage issue.
 On a route classed as a project's write, Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named`, `public` or `deploys`: a job's token and a deploy entry's token write under their session, for their service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
 Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes; the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how the other routes refuse it, and how a token that carries a cut reads.
 The read class is each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too.
 The Envoy listener answers every read-only token `401`, because a verifier accepts one only where its service asks for it (`ciphertoken.Options.ServesReadOnly`), and the listener does not ask.
-Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently only `POST /api/v1/projects/{key}/results`.
+Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently `POST /api/v1/projects/{key}/results` and `POST /api/v2/projects/{key}/spec-check-results`.
 Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
 Dispatch serves a deploy entry's token on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami`, `GET /api/v2/me` and caller-introspection routes.
@@ -274,3 +287,75 @@ Other mounted routes, `GET /ws/live` and `GET /ws/doc/{room}` refuse it with `40
 The route-admission refusal lists the deploy and caller-introspection routes the server mounts, with the same message on `/api/v1`, `/api/v2` and both sockets.
 The Envoy listener answers a deploy entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesDeploys`), and so does a Dispatch of a build that predates it.
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.
+
+## A token's authority
+
+The answer of a trade and the answer of an introspection both carry `authority`, one JSON object that says what the token may do.
+A session cannot introspect its own token, and it needs the object to send to a role: the subject of a role send ends in the context id, a digest of the session's id and of every member of this object but `approve_only`, and the broker's NATS auth service grants that one subject to that session, unless its program is too old for the session's stored path.
+Both sides read the same values (`oauthwire.Authority`), which come from the claims that the token was minted with, so a later change of a setting or of a registration moves neither until the next trade.
+
+```json
+{"scope":"named","read_only":false,"approve_only":false,"projects":["EXAMPLE"],"owner":"legion-example","binding_generation":0,"on_behalf_of":"person:ada@example.com"}
+```
+
+- `scope` — the token's `project_scope` without a narrowing: `named` for `read-named` and for a delegated token, `person` for `read-person` and for `consented`, `none` for `read-none`.
+  It is not the `scope` at the top of the answer, which is OAuth's.
+
+- `read_only` — whether the token holds the OAuth scope `read`.
+
+- `approve_only` — whether it holds `approve` without `person`.
+
+- `projects` — the token's projects, each once, in the order of their bytes, and `[]` for none.
+
+- `owner` — `legion_owner` where the token carries it, the binding's owner for an actor, and `theorem-session` for a person's pod.
+  It is left out for every other token, and never empty.
+
+- `binding_generation` — the generation of an actor's binding, and 0 for every other token.
+
+- `on_behalf_of` — who stands behind the session, and nothing about its rights: `person:<person>`, `service:<service>` for a token that names no person, or `consented:<person>:<sign-in>` for a token of a Dispatch sign-in that the person approved (`oauthwire.OnBehalfOf`).
+  It is always there, 1 to 512 bytes of visible ASCII (0x21 to 0x7e), and a reader compares it and reads nothing out of it.
+  It is personal data: nothing writes this member into a log line, a metric or an error text, or sends it to another session.
+  A trade never fails because of it: a token whose person or service does not fit is answered with no `authority`, and the broker logs one line that names the member and not its text.
+  Such a session connects and can send to no role.
+
+- `member` — whether the person sees every public project: `full` or `limited`.
+  It is there only where the token request asked for it with `envoy_member=true`, which the clients send exactly where their program names its mail paths (`envoy_paths`).
+  Any other value of that field, or the field twice, is refused `invalid_request`.
+  Without the word a reader counts the session as `limited`.
+
+  - `full` is a person whom Dispatch calls a full member, and one without an entry at Dispatch whose address is on one of the Workspace's domains.
+    A token that names no person, such as a program's, has `full` too, except where a person stands behind the name of its session, or nobody can tell whether one does (below).
+
+  - `limited` is a restricted member, and a person without an entry at Dispatch whose address is on another domain.
+
+  - A broker without `BROKER_PROJECT_ACCESS_URL` asks nobody, so the person's address decides alone: `full` on one of the Workspace's domains (`BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS`), and `limited` on another domain.
+    Such a broker does not know whom Dispatch calls a restricted member.
+
+  - A machine that writes with the key that a person, or a person's machine, enrolled for the session has the word of that person, though its token does not name them.
+
+  - A request that asks gets no word in three cases: for an actor's token, for a person on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with an enrolled key where the session's name belongs to a machine that no exchange entry lists and no pane registration names its person.
+    The broker then logs the session's name and the reason.
+
+  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
+  A trade that does not ask for the word is not refused for this.
+
+  The word is no proof.
+  At each sign-in at the hub the auth service compares a `full` with Dispatch's answer about the person, and refuses the session `member_limited` once the person is limited; its client then trades for a new token, which says `limited`.
+  A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
+  While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
+  So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
+
+  An auth service without `BROKER_PROJECT_ACCESS_URL` compares a `full` with the person's address in the same way.
+  So `cipherd` and `envoy-broker` need the same `BROKER_PROJECT_ACCESS_URL` and the same domains, since one writes the word and the other compares it.
+  Where the one that compares does not name the person's domain, it refuses each sign-in with a `full`, and the next token says `full` again: as `path_try_again` where it names no domain, and as `member_limited` where it names others.
+  Where the one that writes the word does not name it, a colleague's session counts as limited.
+
+  The sign-in compares nothing for a token that names no person.
+  So a machine that writes with a person's enrolled key acts on the word of its trade until its token ends.
+  It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
+
+The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
+Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.
+Both clients keep the object with the token that came with it, so a renewed token brings its own, and only a caller that uses it sees that refusal: `Token.Authority` of the Go client (`packages/envoy/internal/cipherclient`) returns an error, and `authority` of the TypeScript client's token (`packages/cipher-client`) is `null`.
+A placeholder's answer carries none, nor does a machine login's own token, which no exchange decided.
+A broker of an earlier release answers none, and its sessions can send to no role until it is upgraded.

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,12 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -111,7 +114,7 @@ func (c cvSeed) message(author, body string, at time.Time, inReplyTo string) str
 func (c cvSeed) privateComment(body string, at time.Time, replyTo string) string {
 	c.t.Helper()
 	id := testserver.SeedAuthorOnlyComment(c.t, c.database, c.issue, model.Actor{Kind: "user", ID: "alice"}, body)
-	apitest.SeedExec(c.t, c.database, "place the private comment", `update comments set created_at = $2, reply_to = nullif($3, '')::uuid where id = $1::uuid`,
+	facts.ExecItems(c.t, c.database.Pool, `update comments set created_at = $2, reply_to = nullif($3, '')::uuid where id = $1::uuid`,
 		id, at, replyTo)
 	return id
 }
@@ -123,7 +126,7 @@ func (c cvSeed) ask(question string, at time.Time, labels ...string) model.Ask {
 		options = append(options, map[string]string{"label": label})
 	}
 	ask := apitest.CreatePartAsk(c.t, c.handler, c.issue, question, options...)
-	apitest.SeedExec(c.t, c.database, "date the ask", `update asks set created_at = $2 where id = $1::uuid`, ask.ID, at)
+	facts.ExecItems(c.t, c.database.Pool, `update asks set created_at = $2 where id = $1::uuid`, ask.ID, at)
 	return ask
 }
 
@@ -462,6 +465,13 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		answered.At.IsZero() || len(answered.TextTree) == 0 {
 		t.Fatalf("ask1's answer = %+v, want alice's choice of Object storage with its words and text_tree", answered)
 	}
+	if len(answered.SelectedTrees) != 1 || len(answered.SelectedTrees[0]) == 0 {
+		t.Errorf("ask1's answer has selected_trees %s, want the tree of its one label", answered.SelectedTrees)
+	}
+	constraint := byName["k1"]
+	if got, want := slices.Sorted(maps.Keys(constraint.AttributeTrees)), []string{"reference", "standard"}; !slices.Equal(got, want) {
+		t.Errorf("k1 has attribute_trees for %v, want %v: the prose of its attributes %v", got, want, constraint.Attributes)
+	}
 	if byName["ask2"].Answer != nil {
 		t.Errorf("the open ask carries an answer %+v", byName["ask2"].Answer)
 	}
@@ -521,8 +531,9 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		t.Fatalf("after a write r1 reads revision %q and text %q, want a new revision and the new text", moved.Revision, moved.Text)
 	}
 	for _, node := range again.Nodes {
-		if len(node.TextTree) != 0 || (node.Answer != nil && len(node.Answer.TextTree) != 0) {
-			t.Fatalf("%s/%s carries a text_tree without Dispatch-Trees: 1", node.Kind, node.ID)
+		if len(node.TextTree) != 0 || node.AttributeTrees != nil ||
+			(node.Answer != nil && (len(node.Answer.TextTree) != 0 || node.Answer.SelectedTrees != nil)) {
+			t.Fatalf("%s/%s carries a tree without Dispatch-Trees: 1", node.Kind, node.ID)
 		}
 	}
 
@@ -616,12 +627,12 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stale api.TreeCursorForTest
+	var stale issues.TreeCursorForTest
 	if err := json.Unmarshal(raw, &stale); err != nil || stale.Node == nil {
 		t.Fatalf("decode the first page's cursor %s: %v", raw, err)
 	}
 	stale.Node.ID = uuid.NewString()
-	refused := c.request(*api.TreeCursorEncodeForTest(stale), asReader("alice", false))
+	refused := c.request(*issues.TreeCursorEncodeForTest(stale, nil), asReader("alice", false))
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a node the issue does not hold: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}
@@ -1084,14 +1095,14 @@ func TestConversationRefusesACursorOnAPostTheReaderMayNotSeeAsOnOneThatIsNot(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		var cursor api.TreeCursorForTest
+		var cursor issues.TreeCursorForTest
 		if err := json.Unmarshal(raw, &cursor); err != nil || cursor.Node == nil {
 			t.Fatalf("decode %s's cursor %s: %v", login, raw, err)
 		}
 		node := *cursor.Node
 		node.Kind, node.ID = graphstore.KindComment, id
 		cursor.Node = &node
-		return c.request(*api.TreeCursorEncodeForTest(cursor), asReader(login, false))
+		return c.request(*issues.TreeCursorEncodeForTest(cursor, nil), asReader(login, false))
 	}
 	if own := after("alice", private, true); own.Code != http.StatusOK {
 		t.Fatalf("alice, who wrote the note, pages on after it: status=%d body=%s, want 200", own.Code, own.Body.String())
@@ -1702,6 +1713,129 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 		for name, id := range map[string]string{"the requirement that names none": bare, "the check": check, "the source ask": source.ID} {
 			if node, ok := nodes[id]; !ok || node.InformedBy != nil {
 				t.Errorf("%s reads %s (present %t) as informed by %v, want no informed_by", row.login, name, ok, node.InformedBy)
+			}
+		}
+	}
+}
+
+func (c cvSeed) attempt(comment, target string, attempt int, state, reason string) {
+	c.t.Helper()
+	apitest.SeedExec(c.t, c.database, "a delivery attempt of a comment", `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error)
+		values ($1::uuid, $2, $3, 'steer', substr($2, length('session:') + 1), $4, nullif($5, ''))`, comment, target, attempt, state, reason)
+	if state != model.DeliveryStateFailed {
+		return
+	}
+	apitest.SeedExec(c.t, c.database, "the times of the failed attempt", `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state,
+			created_at, first_tried_at, settled_at)
+		values ($1, $2::uuid, $3, $4, $3, 'mention', 'steer', gen_random_uuid()::text, 'failed',
+			now() - interval '3 minutes', now() - interval '2 minutes', now() - interval '110 seconds')`,
+		model.IntentPostComment, comment, target, attempt)
+}
+
+func (c cvSeed) rawNodes(login string) map[string]map[string]any {
+	c.t.Helper()
+	response := c.request("", asReader(login, false))
+	if response.Code != http.StatusOK {
+		c.t.Fatalf("GET %s as %s: status=%d body=%s", c.target(""), login, response.Code, response.Body.String())
+	}
+	page := apitest.DecodeBody[struct {
+		Nodes  []map[string]any `json:"nodes"`
+		Cursor *string          `json:"cursor"`
+	}](c.t, response)
+	if page.Cursor != nil {
+		c.t.Fatalf("the conversation of %s needs a second page", c.issue)
+	}
+	nodes := make(map[string]map[string]any, len(page.Nodes))
+	for _, node := range page.Nodes {
+		nodes[node["id"].(string)] = node
+	}
+	return nodes
+}
+
+func (c cvSeed) commentDeliveries(login, comment string) []any {
+	c.t.Helper()
+	target := "/api/v2/comments/" + comment
+	response := apitest.DispatchRequest(c.t, c.handler, http.MethodGet, target, nil, login)
+	if response.Code != http.StatusOK {
+		c.t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+	}
+	read := apitest.DecodeBody[struct {
+		Deliveries []any `json:"deliveries"`
+	}](c.t, response)
+	return read.Deliveries
+}
+
+func TestConversationCarriesTheNewestFailedAttemptOfEachMentionOfAComment(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVFAIL", "Failed mentions")
+	const marlin, kestrel = "session:marlin-session", "session:kestrel-session"
+	const refused = "refused by the test's gate"
+	ids := map[string]string{}
+	root := func(name, body string, minute int) {
+		ids[name] = c.comment(cvPerson, body, cvAt(minute), "")
+		c.place(graphstore.KindComment, ids[name], graphstore.KindIssue, c.issue)
+	}
+	root("failed", "Is the rollout green? [@Marlin](dispatch://agent/marlin-session)", 1)
+	c.attempt(ids["failed"], marlin, 1, model.DeliveryStateFailed, refused)
+	root("retried", "Is the canary green? [@Marlin](dispatch://agent/marlin-session)", 2)
+	c.attempt(ids["retried"], marlin, 1, model.DeliveryStateFailed, refused)
+	c.attempt(ids["retried"], marlin, 2, model.DeliveryStateSent, "")
+	root("pending", "Is the backfill done? [@Marlin](dispatch://agent/marlin-session)", 3)
+	c.attempt(ids["pending"], marlin, 1, model.DeliveryStatePending, "")
+	root("twice", "Is the export done? [@Marlin](dispatch://agent/marlin-session)", 4)
+	c.attempt(ids["twice"], marlin, 1, model.DeliveryStateFailed, refused)
+	c.attempt(ids["twice"], marlin, 2, model.DeliveryStateFailed, "refused again by the test's gate")
+	root("two", "Are both green? [@Marlin](dispatch://agent/marlin-session) [@Kestrel](dispatch://agent/kestrel-session)", 5)
+	c.attempt(ids["two"], marlin, 1, model.DeliveryStateSent, "")
+	c.attempt(ids["two"], kestrel, 1, model.DeliveryStateFailed, refused)
+	root("plain", "The rollout waits for the canary.", 6)
+	ids["reply"] = c.comment(cvPerson, "Ask again. [@Marlin](dispatch://agent/marlin-session)", cvAt(7), ids["plain"])
+	c.attempt(ids["reply"], marlin, 1, model.DeliveryStateFailed, refused)
+	root("deleted", "A post its author took back. [@Marlin](dispatch://agent/marlin-session)", 8)
+	c.attempt(ids["deleted"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["under-deleted"] = c.comment(cvPerson, "A reply that keeps the deleted post listed.", cvAt(9), ids["deleted"])
+	c.deletePost("comments", ids["deleted"], cvPerson)
+
+	wanted := map[string][]string{"failed": {marlin + "#1"}, "twice": {marlin + "#2"}, "two": {kestrel + "#1"}, "reply": {marlin + "#1"}}
+	for _, login := range []string{"alice", "bob"} {
+		nodes := c.rawNodes(login)
+		for name, id := range ids {
+			node, listed := nodes[id]
+			if !listed {
+				t.Fatalf("%s reads no node of %s", login, name)
+			}
+			got, carried := node["failed_deliveries"].([]any)
+			want, ok := wanted[name]
+			if !ok {
+				if _, present := node["failed_deliveries"]; present {
+					t.Errorf("%s reads %s with failed_deliveries %v, want none", login, name, node["failed_deliveries"])
+				}
+				continue
+			}
+			if !carried {
+				t.Errorf("%s reads %s with no failed_deliveries, want %v", login, name, want)
+				continue
+			}
+			attempts := make([]string, len(got))
+			for index, each := range got {
+				delivery := each.(map[string]any)
+				attempts[index] = fmt.Sprintf("%s#%v", delivery["target"], delivery["attempt"])
+			}
+			if !slices.Equal(attempts, want) {
+				t.Errorf("%s reads %s with failed attempts %v, want %v", login, name, attempts, want)
+			}
+			read := map[string]any{}
+			for _, each := range c.commentDeliveries(login, id) {
+				delivery := each.(map[string]any)
+				read[fmt.Sprintf("%s#%v", delivery["target"], delivery["attempt"])] = delivery
+			}
+			for index, attempt := range attempts {
+				if !reflect.DeepEqual(got[index], read[attempt]) {
+					t.Errorf("%s reads %s's attempt %s in the tree as %v, and in the comment's read as %v", login, name, attempt, got[index], read[attempt])
+				}
+				if delivery := got[index].(map[string]any); delivery["first_tried_at"] == nil || delivery["stopped_at"] == nil {
+					t.Errorf("%s reads %s's attempt %s without its times: %v", login, name, attempt, delivery)
+				}
 			}
 		}
 	}

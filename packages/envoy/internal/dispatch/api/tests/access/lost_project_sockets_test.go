@@ -64,7 +64,7 @@ func roomText(peer *docstest.Peer) string {
 
 func holdOpenSocketsToALoss(t *testing.T, loss projectLoss) {
 	t.Helper()
-	const check = 5 * time.Second
+	const check = api.RoomReadIntervalForTest / 3
 	const losing, keeping = "a-token-that-loses-its-project", "a-token-that-keeps-its-project"
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()

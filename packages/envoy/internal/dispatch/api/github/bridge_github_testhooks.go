@@ -8,3 +8,5 @@ package github
 type GitHubAccountStatusForTest = gitHubAccountStatus
 
 const GithubAccountUnlinkedForTest = githubAccountUnlinked
+
+var ServerRecheckSnippetAuthorityForTest = (*Server).recheckSnippetAuthority

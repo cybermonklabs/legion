@@ -14,6 +14,7 @@ type postsTestOptions struct {
 	NoAgentPublisher bool
 	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
+	RolesAtService   bool
 }
 
 func postsTestInput(options postsTestOptions) api.PostsDepsInput {
@@ -24,5 +25,5 @@ func postsTestInput(options postsTestOptions) api.PostsDepsInput {
 	case agentPublisher == nil:
 		agentPublisher = api.NewAgentPublishRecorder()
 	}
-	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender}
+	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RolesAtService: options.RolesAtService}
 }

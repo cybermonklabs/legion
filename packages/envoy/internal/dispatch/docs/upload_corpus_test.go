@@ -400,9 +400,17 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string, quotes []str
 	}
 	upload := uploadAnchors{live: live, target: head, stands: stands, aligned: aligned,
 		liveQuotes: pmdoc.NewQuoteFinder(live), uploaded: pmdoc.NewQuoteFinder(head)}
-	headPlaces, _, _, err := upload.decide(rows, marks)
+	chosen, err := upload.choose(rows)
+	if err != nil {
+		t.Fatalf("%s: HEAD choice of places refused (%s)", name, pmdoc.RefusalClass(err))
+	}
+	placed, _, _, err := upload.decide(rows, chosen)
 	if err != nil {
 		t.Fatalf("%s: HEAD anchor step refused (%s)", name, pmdoc.RefusalClass(err))
+	}
+	headPlaces := make(map[pmdoc.MarkRef]pmdoc.Range, len(placed))
+	for ref, places := range placed {
+		headPlaces[ref] = places[0]
 	}
 	if misplace != nil {
 		misplace(marks, headPlaces)

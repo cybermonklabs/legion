@@ -37,6 +37,7 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 		{name: "no cluster in the answer", cluster: nil},
 		{name: "a member answering while the stream has no leader, listing itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Replicas: peers("n1", "n2", "n3")}, copies: 3},
 		{name: "the preferred member of a scale-up, naming the real leader among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n1", "n3")}, copies: 3},
+		{name: "a member that follows, naming the real leader and its term among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n1", "n3")}, copies: 3},
 		{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 3},
 		{name: "the leader, naming itself and every other peer", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n2", "n3")}, copies: 3, leader: true},
 		{name: "the member that holds a stream's only copy, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 1, leader: true},
@@ -149,7 +150,7 @@ func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *test
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		epoch, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
+		epoch, _, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
 		answered <- answer{epoch, err}
 	}()
 	got, returned := testwait.Within(answered, 5*time.Second)
@@ -174,11 +175,11 @@ func TestAQuestionThatEndsWithItsSecondIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	var later atomic.Int64
 	now := func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
-	kv := KeyValue{owner: &Client{clock: clocktest.WithNow(clock.Real(), now)}}
+	owner := &Client{clock: clocktest.WithNow(clock.Real(), now)}
 	unavailable := &jetstream.APIError{Code: 503, ErrorCode: clusterNotAvailable, Description: "JetStream system temporarily unavailable"}
 	asks := new(LeaderAsks)
 	asked := 0
-	got, err := askLeader(asks.Share(testwait.Context(t)), kv, func(_ string, err error) bool { return !notTheLeaders(err) },
+	got, err := askLeader(asks.Share(testwait.Context(t)), owner, func(_ string, err error) bool { return !notTheLeaders(err) },
 		func(ctx context.Context) (string, error) {
 			if asked++; asked == 1 {
 				return "first", unavailable

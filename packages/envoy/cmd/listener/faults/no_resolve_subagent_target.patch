@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -135,7 +135,7 @@
+ 	unknown := func() (string, any, error) {
+ 		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{Error: contracts.NoLiveSession + " " + request.SessionID})
+ 	}
+-	if err := taskSubagentRefusal(request.Envelope.SourceSession, request.SessionID, false); err != nil {
++	if err := taskSubagentRefusal(request.Envelope.SourceSession, "", false); err != nil {
+ 		return "", nil, d.refusedSend(err)
+ 	}
+ 	switch {
