@@ -135,6 +135,9 @@ type Deps struct {
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
 	// one way to the other. It is the API server's own (core.Deps.RoleSender).
 	RoleSender rolesend.Sender
+	// PrivateCopyRefusal asks Envoy whether session may have an event of the private project, and answers
+	// why not, or "". Nil asks for no copy.
+	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
 	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
@@ -463,7 +466,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		for subject := range pending[index].refused {
 			delivered.add(subject)
 		}
-		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered, copyForm: deps.SessionCopyForm}
+		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered, copyForm: deps.SessionCopyForm,
+			asksSessions: pending[index].private && deps.PrivateCopyRefusal != nil}
 		if pending[index].due {
 			result.sendable++
 		}
