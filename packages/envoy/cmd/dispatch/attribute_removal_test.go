@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -796,15 +795,7 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	run := cliOutcome{stdout: stdout.String(), stderr: stderr.String()}
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		run.code = exit.ExitCode()
-	case err != nil:
-		t.Fatalf("run dispatch %s: %v", strings.Join(args, " "), err)
-	}
-	return run
+	return cliOutcome{code: exitCode(t, cmd, err, stdout.String()+stderr.String()), stdout: stdout.String(), stderr: stderr.String()}
 }
 
 func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
