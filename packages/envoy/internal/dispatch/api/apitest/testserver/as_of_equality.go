@@ -413,6 +413,10 @@ var AsOfEqualityRows = []AsOfRow{
 	}), Window: apitest.AnswersCursorWindow},
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+	{Route: "GET /api/v2/agents/{session_id}/answers", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/agents/" + apitest.AsOfListenerSession + "/answers?" + url.Values{"from": {w.since}}.Encode()
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "&limit=1&offset=1"}}
+	}},
 	{Route: "GET /api/v2/artifacts/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		return []apitest.AsOfRead{
 			{Target: "/api/v2/artifacts/" + w.notes},
@@ -432,6 +436,27 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
 		}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/issues/{key}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		include := "include=blocks,comment_count,open_asks,children,progress,approval_gate"
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/issues/" + w.Parent},
+			{Target: "/api/v2/issues/" + w.Parent + "?" + include},
+			{Target: "/api/v2/issues/" + w.child + "?exclude=artifacts"},
+			{Target: "/api/v2/issues/" + w.other + "?exclude=artifacts&" + include},
+		}
+	}},
+	{Route: "GET /api/v2/issues", Reads: func(*AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/issues?project=" + apitest.AsOfProject},
+			{Target: "/api/v2/issues?advances=" + apitest.AsOfKeptPriority},
+			{Target: "/api/v2/issues?" + url.Values{"ref": {apitest.AsOfExternalRef}}.Encode()},
+			{Target: "/api/v2/issues?sort=rank&open=true&limit=1&offset=1"},
+		}
+	}},
+	{Route: "GET /api/v2/projects/{key}/issues", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/projects/" + apitest.AsOfProject + "/issues"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?status=triage&priority=none"}, {Target: list + "?parent=" + w.Parent}}
+	}},
 	{Route: "GET /api/v2/me/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v2/me/inbox" }), Window: apitest.MeInboxWindow},
 }
 

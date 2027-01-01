@@ -61,10 +61,6 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		withoutBroker string
 	}{
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, ""},
-		{http.MethodGet, "/api/v1/machine-logins", nil, ""},
-		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, ""},
-		{http.MethodGet, "/api/v1/signins", nil, ""},
-		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, ""},
 		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "null"},
 		{http.MethodGet, "/api/v2/credential-requests", nil, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
@@ -409,33 +405,19 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 func TestTheSignInListsPassApproveThrough(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewFakeBrokerRig(t)
-	const body = `{"signins":[{"signin_id":"confirmed","approve":true},{"signin_id":"ordinary","approve":false}]}`
-	broker.BodyByRoute["GET /v1/person-signins"] = body
+	broker.BodyByRoute["GET /v1/person-signins"] = `{"signins":[{"signin_id":"confirmed","approve":true},{"signin_id":"ordinary","approve":false}]}`
 	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
-	for path, list := range map[string]string{"/api/v1/signins": "signins", "/api/v2/me/signins": "items"} {
-		t.Run(path, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-			type signIn struct {
-				ID      string `json:"signin_id"`
-				Approve *bool  `json:"approve"`
-			}
-			answer := apitest.DecodeBody[struct {
-				SignIns []signIn `json:"signins"`
-				Items   []signIn `json:"items"`
-			}](t, response)
-			got := answer.Items
-			if list == "signins" {
-				got = answer.SignIns
-			}
-			if response.Code != http.StatusOK || len(got) != 2 ||
-				got[0].ID != "confirmed" || got[0].Approve == nil || !*got[0].Approve ||
-				got[1].ID != "ordinary" || got[1].Approve == nil || *got[1].Approve {
-				t.Fatalf("%s = %d %s, want both sign-ins with their respective approve values", path, response.Code, response.Body.String())
-			}
-			if list == "signins" && response.Body.String() != body {
-				t.Fatalf("v1 sign-ins = %s, want the broker body verbatim", response.Body.String())
-			}
-		})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "alice")
+	got := apitest.DecodeBody[struct {
+		Items []struct {
+			ID      string `json:"signin_id"`
+			Approve *bool  `json:"approve"`
+		} `json:"items"`
+	}](t, response).Items
+	if response.Code != http.StatusOK || len(got) != 2 ||
+		got[0].ID != "confirmed" || got[0].Approve == nil || !*got[0].Approve ||
+		got[1].ID != "ordinary" || got[1].Approve == nil || *got[1].Approve {
+		t.Fatalf("the sign-ins = %d %s, want both with their respective approve values", response.Code, response.Body.String())
 	}
 }
 
@@ -463,7 +445,7 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserBody, decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserScopes, decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", nil, decision("approve"), `{"approver":"alice"}`},
-		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", browserBody, loginRevoke, `{"approver":"alice"}`},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", browserBody, loginRevoke, `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("denied", browserBody), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
@@ -547,18 +529,13 @@ func TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone(t *testing.T) 
 	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
 		broker.StatusByRoute[revoke] = status
-		for _, route := range []struct{ method, path string }{
-			{http.MethodPost, "/api/v1/machine-logins/cred1/revoke"},
-			{http.MethodDelete, "/api/v2/machine-logins/cred1"},
-		} {
-			before := len(elsewhere.RelaysSince(0))
-			response := apitest.DispatchRequest(t, handler, route.method, route.path, nil, "alice")
-			if response.Code < http.StatusMultipleChoices {
-				t.Errorf("%s %s answers %d %s after the broker's address sent a %d, want no success", route.method, route.path, response.Code, response.Body, status)
-			}
-			for _, relay := range elsewhere.RelaysSince(before) {
-				t.Errorf("%s %s: a %d took %s with Authorization %q to another address", route.method, route.path, status, relay.Route, relay.Headers.Get("Authorization"))
-			}
+		before := len(elsewhere.RelaysSince(0))
+		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/machine-logins/cred1", nil, "alice")
+		if response.Code < http.StatusMultipleChoices {
+			t.Errorf("the delete answers %d %s after the broker's address sent a %d, want no success", response.Code, response.Body, status)
+		}
+		for _, relay := range elsewhere.RelaysSince(before) {
+			t.Errorf("a %d took %s with Authorization %q to another address", status, relay.Route, relay.Headers.Get("Authorization"))
 		}
 	}
 }
@@ -654,7 +631,7 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Run("the list asks for the caller's own sign-ins", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "Alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "Alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 		}
@@ -665,7 +642,7 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Run("the revoke names the caller whatever the browser sends", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin1/revoke",
+		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin1",
 			map[string]any{"person": "bob"}, "Alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
@@ -714,7 +691,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	testcleanup.Add(t, broker.Close)
 	handler := testserver.NewCredentialTestHandler(t, broker.URL)
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("alice's list: status = %d: %s", listed.Code, listed.Body.String())
 	}
@@ -722,7 +699,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		t.Fatalf("alice's list = %s, want hers alone", body)
 	}
 
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin-bob/revoke", nil, "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin-bob", nil, "alice")
 	if refused.Code != http.StatusNotFound {
 		t.Fatalf("alice revoking bob's sign-in: status = %d, want 404: %s", refused.Code, refused.Body.String())
 	}
@@ -730,7 +707,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		t.Fatalf("bob's sign-in was revoked by alice")
 	}
 
-	own := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin-alice/revoke", nil, "alice")
+	own := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin-alice", nil, "alice")
 	if own.Code != http.StatusOK {
 		t.Fatalf("alice revoking her own sign-in: status = %d: %s", own.Code, own.Body.String())
 	}

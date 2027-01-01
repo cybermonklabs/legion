@@ -344,13 +344,6 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"credential_id": "caller-credential", "state": "approved"})
 		return callerSend{target: "/api/v1/credential-requests/" + record + "/approve", body: map[string]any{"code": "ABCD-1234"}}
 	})
-	revoke := func(path string) callerWrite {
-		return func(*testing.T, *testserver.RouteTour) callerSend {
-			return callerSend{target: path + uuid.NewString() + "/revoke"}
-		}
-	}
-	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
-	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
 
 	daemon := map[string]any{"state_url": "http://legion-tour.example:13370"}
 	settings := map[string]any{
@@ -439,6 +432,13 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false})
+	add("POST /api/v2/issues/{key}/check-in/reminders", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		issueKey, id := testserver.TourDueCheckInOf(t, tour, apitest.TourSession)
+		return callerSend{target: "/api/v2/issues/" + issueKey + "/check-in/reminders", body: map[string]any{"check_in_id": id}}
+	})
+	hook("POST /api/v1/check-ins/_test/clock", func(_ *testing.T, _ *testserver.RouteTour, pattern string) callerSend {
+		return callerSend{target: pattern, body: map[string]any{"offset_seconds": 0}}
+	})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -244,7 +246,7 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+	routing.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
 // updateAgentTokenScopesInput is the body of PATCH /api/v2/me/agent-tokens/{id}.
@@ -331,7 +333,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, token)
+	routing.WriteJSON(w, http.StatusOK, token)
 }
 
 // tokenWords is the set the personal token APIs accept, including the read-only marker.
@@ -461,7 +463,7 @@ func credentialListsProjects(r *http.Request) bool {
 	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
-func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
+func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id, by string, reach agentTokenReach) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err

@@ -78,6 +78,7 @@ func TestARepositoryPathThatEndsInASpaceNamesTheRepositoryWithoutIt(t *testing.T
 	blob := "?blob=" + url.QueryEscape(apitest.SnippetCommit+"/main.go") + "&from=10&to=12"
 	for _, read := range []struct{ target, body string }{
 		{"/api/v2/repositories/acme/widgets%20/snippet" + blob, threeLinesOfMain},
+		{"/api/v2/snippets" + blob + "&repo=acme/widgets%20", threeLinesOfMain},
 		{"/api/v2/repositories/acme/widgets%20/app-installation", `{"installed":true}` + "\n"},
 		{"/api/v1/github/app-installation/acme/widgets%20", `{"installed":true}` + "\n"},
 	} {

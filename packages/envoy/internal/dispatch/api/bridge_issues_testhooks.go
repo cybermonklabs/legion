@@ -22,6 +22,12 @@ import (
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type CheckInViewForTest = checkInView
+
+type CheckInReminderViewForTest = checkInReminderView
+
+type SessionCheckInViewForTest = sessionCheckInView
+
 type IssueStreamFieldsForTest struct {
 	Reader *apiissues.IssueBlock
 	S      *server
@@ -78,6 +84,10 @@ var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q 
 }
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
+
+func ServerPublishPendingRankOrdersForTest(v *server, ctx context.Context) {
+	apiissues.ServerPublishPendingRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)
+}
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)

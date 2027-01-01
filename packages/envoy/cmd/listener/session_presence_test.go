@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -41,9 +42,9 @@ const (
 
 	presenceSubjects = "$KV." + native.PresenceBucket + "."
 
-	presenceUnwrittenLine = "listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it"
+	presenceUnwrittenLine = "listener does not know that a session's presence record is written; if this lasts, check that the bucket exists and that this user may write it"
 	presenceWritesLine    = "listener writes presence records again"
-	presenceUnstoppedLine = "listener could not delete a stopped process's presence record; the process reads as live until the record ages"
+	presenceUnstoppedLine = "listener does not know that a stopped process's presence record is deleted; while the record stands, the process reads as live until the record ages"
 )
 
 type presenceHookClock struct {
@@ -441,7 +442,7 @@ func presenceRowOutage(t *testing.T) {
 		}
 	}
 	unread := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects, newEdgeWithheldCounter(metrics.New()), logging.New("test"))
-	unread.client = &http.Client{Transport: edgeBrokerTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
+	unread.client = &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
 	rig.deps.repositories = unread
 	for _, c := range cases {
 		conflicts := entries.conflicts.Load()

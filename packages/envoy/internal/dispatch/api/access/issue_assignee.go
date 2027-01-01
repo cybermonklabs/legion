@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"slices"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 	scopes := WhoamiScopes(actor.Credential)
 	origins := s.Deps.WhoamiOrigins
 	if human {
-		core.WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
+		routing.WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
 		return
 	}
 	var owner *string
@@ -70,7 +71,7 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, whoamiAgent{
+	routing.WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",
 		Owner:          owner,

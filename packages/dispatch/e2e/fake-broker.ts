@@ -6,11 +6,8 @@ import type {
   CredentialPendingRow,
   DecisionResponse,
   LauncherCredentialResp,
-  LauncherCredentialsResponse,
   PersonSignInResp,
-  PersonSignInsResponse,
   RecordResponse,
-  StateResponse,
 } from "../web/src/api/types";
 import {
   type ExchangeState,
@@ -201,7 +198,7 @@ async function decide(recordID: string, approve: boolean, request: Request): Pro
     },
     state: approve ? "approved" : "denied",
   };
-  const answer: DecisionResponse | StateResponse = approve
+  const answer: DecisionResponse | { state: "denied" } = approve
     ? { credential_id: credentialID, state: "approved" }
     : { state: "denied" };
   return Response.json(answer);
@@ -345,7 +342,7 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/v1/launcher-credentials") {
       const approver = url.searchParams.get("approver");
-      const body: LauncherCredentialsResponse = {
+      const body: { credentials: LauncherCredentialResp[] } = {
         credentials: state.launcherCredentials
           .filter(
             (row) =>
@@ -376,8 +373,7 @@ const server = Bun.serve({
         ...state,
         revokedLauncherCredentials: [...state.revokedLauncherCredentials, credentialID],
       };
-      const revoked: StateResponse = { state: "revoked" };
-      return Response.json(revoked);
+      return Response.json({ state: "revoked" });
     }
     if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
       const issuer = url.origin;
@@ -467,7 +463,7 @@ const server = Bun.serve({
       if ((person ?? "") === "") {
         return brokerError(400, "PERSON_REQUIRED", "person is required");
       }
-      const body: PersonSignInsResponse = {
+      const body: { signins: PersonSignInResp[] } = {
         signins: liveSignIns()
           .filter((row) => row.person === person)
           .map(({ person: _, ...row }) => row),

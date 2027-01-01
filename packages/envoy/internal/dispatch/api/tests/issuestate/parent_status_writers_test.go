@@ -72,6 +72,12 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			child := seed(t, label+" child", "todo", parent)
 			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
 		}},
+		{"v2-marked-status-write", func(t *testing.T, label string) breakingWrite {
+			parent, child := closePair(t, label)
+			return breakingWrite{http.MethodPost, apitest.MarkedStatusWritePath(parent), map[string]any{
+				"status": "done", "write_id": uuid.NewString(), "expected_sequence": apitest.IssueLastSeq(t, rig.Database, parent),
+			}, child}
+		}},
 	}
 	for _, version := range []string{"v1", "v2"} {
 		issues := "/api/" + version + "/issues"
@@ -89,12 +95,6 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 				parent := seed(t, label+" done parent", "done", "")
 				child := seed(t, label+" child", "todo", "")
 				return breakingWrite{http.MethodPatch, issues + "/" + child, map[string]any{"parent": parent, "status": "backlog"}, parent}
-			}},
-			writerCase{version + "-marked-status-write", func(t *testing.T, label string) breakingWrite {
-				parent, child := closePair(t, label)
-				return breakingWrite{http.MethodPost, issues + "/" + parent + "/status-writes", map[string]any{
-					"status": "done", "write_id": uuid.NewString(), "expected_sequence": apitest.IssueLastSeq(t, rig.Database, parent),
-				}, child}
 			}},
 		)
 		for _, importing := range []bool{false, true} {
