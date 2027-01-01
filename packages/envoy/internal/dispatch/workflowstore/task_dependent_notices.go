@@ -34,6 +34,17 @@ type taskNoticeRevision struct {
 	commit string
 }
 
+type taskNoticeCIFailure struct {
+	source     string
+	repository string
+	head       string
+	check      string
+}
+
+func ciFailureNoticeKey(f TaskCIFailure) taskNoticeCIFailure {
+	return taskNoticeCIFailure{f.Source, f.Repository, f.Head, f.Check}
+}
+
 type taskNoticeChange struct {
 	input   *TaskAttempt
 	commit  string
@@ -47,7 +58,7 @@ type TaskNoticeBasis struct {
 	attempts map[string]taskNoticeAttempt
 	attested map[taskNoticeRevision]bool
 	failing  map[string]bool
-	ciFixes  map[string]bool
+	ci       map[taskNoticeCIFailure]bool
 	defects  map[TaskDefect]bool
 }
 
@@ -56,7 +67,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		attempts: make(map[string]taskNoticeAttempt, len(w.Attempts)),
 		attested: make(map[taskNoticeRevision]bool),
 		failing:  make(map[string]bool),
-		ciFixes:  make(map[string]bool, len(w.CIFailures)),
+		ci:       make(map[taskNoticeCIFailure]bool, len(w.CIFailures)),
 		defects:  make(map[TaskDefect]bool, len(w.Defects)),
 	}
 	for _, defect := range w.Defects {
@@ -73,9 +84,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		}
 	}
 	for _, failure := range w.CIFailures {
-		if failure.Fix != "" {
-			basis.ciFixes[failure.Fix] = true
-		}
+		basis.ci[ciFailureNoticeKey(failure)] = true
 	}
 	for _, change := range w.taskAttestations(basis.failing) {
 		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
@@ -167,13 +176,11 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 			changes = append(changes, taskNoticeChange{input: input, commit: input.Report.Commit, receipt: a.Report.ID, change: "failed"})
 		}
 	}
-	notifiedFixes := maps.Clone(before.ciFixes)
 	for _, failure := range w.CIFailures {
 		input := w.Attempt(failure.Source)
-		if failure.Fix == "" || notifiedFixes[failure.Fix] || input == nil || input.Report == nil || input.Delivered {
+		if before.ci[ciFailureNoticeKey(failure)] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
 			continue
 		}
-		notifiedFixes[failure.Fix] = true
 		failed[input.ID] = true
 		// The notice names the fix as active only while it is current: a release can release a fix
 		// in the same write that started it (SettleHeldCI), and the next take then runs it.

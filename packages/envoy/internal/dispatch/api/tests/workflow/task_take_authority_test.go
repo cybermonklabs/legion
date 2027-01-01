@@ -553,10 +553,9 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 				"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead,
 				"readiness_revision": source.LaunchRevision(t, grant.Attempt),
 			}), http.StatusOK)
-			produced := source.ReportFor(t, grant.Attempt, binding, worker,
+			source.ReportFor(t, grant.Attempt, binding, worker,
 				report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 			source.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-			source.TaskWorkflowRig.TakeReturnedAs(t, taker.Daemon, "join", "session-architect", produced, nil, "build")
 			workflow := source.Workflow(t)
 			slot := apitest.TaskSlotIn(t, workflow, "join")
 			fix := apitest.TaskAttemptIn(t, workflow, slot.Attempt)
@@ -649,12 +648,11 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testin
 	work := take("work", "implementer")
 	worker := taker.Worker(t, "session-outside-failed-review-producer")
 	binding := confirm(work, worker)
-	produced := source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	review := take("review", "reviewer")
 	reviewer := taker.Worker(t, "session-outside-failed-review-reviewer")
-	failed := source.ReportFor(t, review, confirm(review, reviewer), reviewer,
+	source.ReportFor(t, review, confirm(review, reviewer), reviewer,
 		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	source.TaskWorkflowRig.TakeReturnedAs(t, taker.Daemon, "work", "session-architect", produced, []string{failed.ID})
 	workflow := source.Workflow(t)
 	slot := apitest.TaskSlotIn(t, workflow, "work")
 	next := apitest.TaskAttemptIn(t, workflow, slot.Attempt)
@@ -988,7 +986,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	response := source.Submit(t, grant.Attempt, binding, worker, facts)
 	if revoke {
 		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Error != core.ErrReportStaleForTest.Message {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Error != core.ErrReportStaleForTest.Message {
 			t.Fatalf("released outside worker received %+v, want the stale team refusal", refusal)
 		}
 		after := source.Snapshot(t)

@@ -23,9 +23,6 @@
     "request_id": {
       "type": "string"
     },
-    "retry": {
-      "$ref": "#/components/schemas/TaskRetry"
-    },
     "team_issue": {
       "type": "string"
     },

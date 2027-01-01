@@ -31,7 +31,7 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 		t.Helper()
 		return f.ReportFor(t, id, f.ConfirmRevision(t, id, implementer, sha), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
 	}
-	produced := reportWork(firstInput, strings.Repeat("a", 40))
+	reportWork(firstInput, strings.Repeat("a", 40))
 	attempt := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
@@ -86,9 +86,8 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 
 	check := f.Take(t, "review-work", f.Team)
 	inputReviewer := f.Worker(t, "session-input-reviewer")
-	failed := f.ReportFor(t, check, f.Confirm(t, check, f.Team, inputReviewer), inputReviewer,
+	f.ReportFor(t, check, f.Confirm(t, check, f.Team, inputReviewer), inputReviewer,
 		report.Facts{Summary: "Change the input", Verdict: "fail", Commit: strings.Repeat("a", 40), Body: "{}"})
-	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{failed.ID})
 	nextInput := apitest.TaskSlotIn(t, f.Workflow(t), "work").Attempt
 	if nextInput == "" || nextInput == firstInput {
 		t.Fatalf("failed review did not replace the input attempt %s: %s", firstInput, nextInput)
@@ -112,11 +111,11 @@ func TestTaskStoppedPassLosesStandingWhenItsInputChanges(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, work, join, reviewWork, apitest.ReviewOfJoin("review-join"))
 	original := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-implementer")
-	reportWork := func(id, sha string) report.Receipt {
+	reportWork := func(id, sha string) {
 		t.Helper()
-		return f.ReportFor(t, id, f.Confirm(t, id, f.Team, implementer), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
+		f.ReportFor(t, id, f.Confirm(t, id, f.Team, implementer), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
 	}
-	produced := reportWork(original, strings.Repeat("a", 40))
+	reportWork(original, strings.Repeat("a", 40))
 	joined := f.Take(t, "join", f.Team)
 	f.ReportJoin(t, joined, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	testserver.CloseReportedTask(t, f, "join", joined)
@@ -125,10 +124,9 @@ func TestTaskStoppedPassLosesStandingWhenItsInputChanges(t *testing.T) {
 	}
 	check := f.Take(t, "review-work", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
-	failed := f.ReportFor(t, check, f.Confirm(t, check, f.Team, reviewer), reviewer, report.Facts{
+	f.ReportFor(t, check, f.Confirm(t, check, f.Team, reviewer), reviewer, report.Facts{
 		Summary: "Change the input", Verdict: "fail", Commit: strings.Repeat("a", 40), Body: "{}",
 	})
-	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{failed.ID})
 	changed := apitest.TaskSlotIn(t, f.Workflow(t), "work").Attempt
 	if changed == "" || changed == original {
 		t.Fatalf("the real failed review did not replace the input: %s", changed)

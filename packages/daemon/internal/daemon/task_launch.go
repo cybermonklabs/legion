@@ -66,9 +66,6 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	if saved.ReturnBasis != "" {
-		return nil
-	}
 	if !legacyProductionTask(slot.Key) && (pending || slot.Ready) {
 		if pending && slot.Ready && saved.ReadinessRevision < slot.ReadinessRevision {
 			refused, err := w.sendTaskTake(ctx, client, saved)
@@ -94,7 +91,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 				return err
 			}
 		}
-		if saved.Attempt != "" || saved.ReturnBasis != "" {
+		if saved.Attempt != "" {
 			return nil
 		}
 		_, err := w.sendTaskTake(ctx, client, saved)
@@ -767,6 +764,18 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
+	name := taskSlotName(agent)
+	if !outside {
+		return claim.Agent(name)
+	}
+	if podSlot != "" {
+		return podSlot
+	}
+	sum := sha256.Sum256([]byte(source + "/" + task + "/" + name))
+	return claim.Agent(fmt.Sprintf("task-%x", sum[:12]))
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {
 	sup := w.outbox.supervisor
 	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
@@ -783,7 +792,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		podPlacement, podSlot = outsideTaskPodSlot(sup.deps.Runtime, role)
 	}
 	agent := taskAgentKey(snapshot, attempt)
-	name := taskSlotName(agent)
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
@@ -798,12 +806,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		issue, tree = outside, team.Tree
-		if podPlacement == nil {
-			sum := sha256.Sum256([]byte(snapshot.Issue + "/" + slot.Key + "/" + name))
-			name = fmt.Sprintf("task-%x", sum[:12])
-		} else {
-			name = string(podSlot)
-		}
 	} else {
 		placed, err := w.bootStore.IssueTree(ctx, issue)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -831,7 +833,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if stopped, err := w.stopTaskIssueElsewhere(ctx, snapshot, issue, tree); err != nil || stopped {
 		return err
 	}
-	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
+	if podPlacement == nil {
+		podSlot = ""
+	}
+	worker, err := claim.AgentToken(w.projectID, issue, taskWorkerName(agent, snapshot.Issue, slot.Key, outsideTask, podSlot))
 	if err != nil {
 		return err
 	}
@@ -1374,7 +1379,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 					return err
 				}
-				return w.deferBehindPreviousTree(launch, snapshot.Revision, m.StartTaskProcess(ctx, "", false, start, nil))
+				err := m.StartTaskProcess(ctx, "", false, start, nil)
+				if w.waitsForFailedPod(snapshot, err) {
+					return nil
+				}
+				return w.deferBehindPreviousTree(launch, snapshot.Revision, err)
 			}
 			if noDelivery {
 				m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
@@ -1836,10 +1845,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
-	if errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errPodTriesStopped) {
-		if w.taskIssues != nil {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-		}
+	if w.waitsForFailedPod(snapshot, err) {
 		return nil
 	}
 	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {
@@ -2322,52 +2328,86 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 			return b, nil
 		}
 	}
-	revision, err := attestedTaskRevision(snapshot, attempt, b.Repository)
+	revision, err := attestedTaskRevision(snapshot, attempt)
 	b.Revision = revision
 	return b, err
 }
 
-func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, repository string) (string, error) {
+func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt) (string, error) {
+	var targets []*dispatch.WorkflowAttempt
+	var lastReported string
+	commits := map[string]bool{}
+	for _, input := range check.Inputs {
+		if !input.Attests {
+			continue
+		}
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found || source.Report == nil {
+			continue
+		}
+		lastReported = source.Report.Commit
+		if source.Delivered || source.Report.Commit == "" {
+			continue
+		}
+		targets = append(targets, &source)
+		commits[source.Report.Commit] = true
+	}
+	if len(targets) == 0 {
+		return lastReported, nil
+	}
+	if len(commits) == 1 {
+		return targets[0].Report.Commit, nil
+	}
+
+	attempts := make(map[string]*dispatch.WorkflowAttempt, len(snapshot.Attempts))
+	for i := range snapshot.Attempts {
+		source := &snapshot.Attempts[i]
+		attempts[source.ID] = source
+	}
+	attested := make(map[string]string, len(targets))
+	for _, target := range targets {
+		attested[target.ID] = target.Report.Commit
+	}
+	for _, target := range targets {
+		seen, covered := map[string]bool{}, map[string]bool{}
+		var visit func(string)
+		visit = func(id string) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			if head := attested[id]; head != "" {
+				covered[head] = true
+			}
+			if source := attempts[id]; source != nil {
+				for _, input := range source.Inputs {
+					visit(input.Attempt)
+				}
+			}
+		}
+		visit(target.ID)
+		if len(covered) == len(commits) {
+			return target.Report.Commit, nil
+		}
+	}
+
 	defaultRepository := ""
 	if snapshot.Repository != nil {
 		defaultRepository = *snapshot.Repository
 	}
-	lookup := func(id string) (report.InputRevision, bool) {
-		source, found := taskAttemptOf(snapshot, id)
-		if !found {
-			return report.InputRevision{}, false
-		}
-		input := report.InputRevision{Inputs: source.Inputs, Delivered: source.Delivered}
-		if source.Report == nil {
-			input.Repository = report.ReportingInputRepository(nil, source.Definition.Repository, defaultRepository, nil)
-			return input, false
-		}
-		input.Head = source.Report.Commit
-		placement := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: source.ID, Launch: source.Report.Launch})
-		input.Repository = report.ReportingInputRepository(placement, source.Definition.Repository, defaultRepository, source.Report.PullRequest)
-		return input, true
-	}
-	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {
-		return revision, nil
-	}
-
 	repositories := map[string]bool{}
-	if repository != "" {
-		repositories[strings.ToLower(repository)] = true
-	}
-	var names []string
-	for _, edge := range check.Inputs {
-		if !edge.Attests {
-			continue
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, cmp.Or(target.Task, target.Definition.ID))
+		repository := cmp.Or(target.Definition.Repository, defaultRepository)
+		if p := taskBindingPlace(snapshot, claim.TaskLaunch{Attempt: target.ID, Launch: target.Report.Launch}); p != nil {
+			repository = cmp.Or(p.Repository, repository)
 		}
-		input, _ := lookup(edge.Attempt)
-		if input.Delivered || input.Head == "" {
-			continue
+		if p := target.Report.PullRequest; p != nil {
+			repository = cmp.Or(p.Repository, repository)
 		}
-		target, _ := taskAttemptOf(snapshot, edge.Attempt)
-		names = append(names, cmp.Or(target.Task, target.Definition.ID, target.TaskKey, target.ID))
-		if input.Repository != "" {
-			repositories[strings.ToLower(input.Repository)] = true
+		if repository != "" {
+			repositories[strings.ToLower(repository)] = true
 		}
 	}
 	slices.Sort(names)

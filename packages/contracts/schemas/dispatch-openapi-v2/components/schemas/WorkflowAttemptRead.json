@@ -31,9 +31,6 @@
     "delivered": {
       "type": "boolean"
     },
-    "failure_round": {
-      "type": "string"
-    },
     "findings": {
       "items": {
         "type": "string"
@@ -98,9 +95,6 @@
     },
     "role_type": {
       "type": "string"
-    },
-    "round_state": {
-      "$ref": "#/components/schemas/TaskRoundState"
     },
     "started_at": {
       "format": "date-time",

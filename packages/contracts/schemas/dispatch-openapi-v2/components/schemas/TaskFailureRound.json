@@ -33,9 +33,6 @@
         "type": "string"
       },
       "type": "array"
-    },
-    "superseded": {
-      "type": "boolean"
     }
   },
   "required": [

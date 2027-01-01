@@ -18,6 +18,8 @@ export class MarkJudge {
   #isOpen = false;
   readonly #ends = new Map<number, number>();
   #gap?: { readonly gap: SessionMailPageGap; readonly sleeps: boolean };
+  #owesKnewList = false;
+  #knewList?: boolean;
 
   constructor(host: ListHost, debts: Debts, fault: Fault) {
     this.#host = host;
@@ -33,12 +35,20 @@ export class MarkJudge {
     this.#isPast = false;
     this.#isMarkDue = false;
     this.#recoveries += 1;
-    this.#isOpen = this.#host.disk.listWasAsked;
+    const { listWasAsked, savedList } = this.#host.disk;
+    this.#isOpen = listWasAsked;
+    this.#owesKnewList = savedList === undefined && !listWasAsked;
+    this.#knewList = undefined;
     this.#ends.clear();
   }
 
   begins(): void {
     this.#gap = undefined;
+  }
+
+  hearsOfList(isKnown: boolean): void {
+    if (this.#owesKnewList && (isKnown || !this.#debts.isOfNew)) this.#knewList = isKnown;
+    this.#owesKnewList = false;
   }
 
   hasNoList(isNewRecovery: boolean): void {
@@ -123,6 +133,11 @@ export class MarkJudge {
   }
 
   hearsMarks(fresh: readonly NewsEntry[], saves: readonly NewsEntry[], isGone: boolean): void {
+    const words = fresh.filter(({ news }) => news.knewList !== undefined);
+    if (words.length > 1 || words[0]?.news.knewList !== this.#knewList)
+      this.#fault('rule 7: "knewList" is not what the first answer to the list says');
+    this.#knewList = undefined;
+    for (const { id } of words) this.#holding.set(id, "knewList");
     for (const { id, news } of fresh) {
       if (news.listWasAsked) {
         this.#holding.set(id, "the mark");
