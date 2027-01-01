@@ -32,9 +32,15 @@ const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
 
+const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
+
 const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
+const SearchIndexStepGaveWayLineForTest = searchIndexStepGaveWayLine
+
 const SearchIndexStepLineForTest = searchIndexStepLine
+
+const SearchIndexStepLookLineForTest = searchIndexStepLookLine
 
 const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
