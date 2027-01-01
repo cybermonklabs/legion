@@ -530,7 +530,7 @@ func TestALandingIgnoresAConflictAfterTheWindowInputChanges(t *testing.T) {
 	w.requireMerges(t, "without a new check against the current judgment")
 	w.b.Builder = builder
 	w.readiness.Evaluation.InputFingerprint = "new-judgment"
-	w.recordGroup(t)
+	w.stagingRig.nextGroup(t)
 	w.step(t)
 	w.requireMerges(t, "after the worker checks the current judgment", "merge #1 head-1")
 }
@@ -784,12 +784,11 @@ func TestALandingWaitsLongerAfterEachMergeCallThatGitHubDoesNotAnswer(t *testing
 		if err != nil || len(rows) != i+1 || len(w.g.merges()) != i+1 {
 			t.Fatalf("setup: %d rows and %d calls after %d faults: %v\n%s", len(rows), len(w.g.merges()), i+1, err, w.logs.String())
 		}
-		w.now = rows[i].IntendedAt.Add(wait - time.Second)
-		w.step(t)
+		w.stepAfter(t, wait-time.Second)
 		if got := len(w.g.merges()); got != i+1 {
 			t.Fatalf("the bot called again less than %s after fault %d:\n%s", wait, i+1, w.logs.String())
 		}
-		w.now = rows[i].IntendedAt.Add(wait)
+		w.now = w.now.Add(time.Second)
 	}
 	w.landSteps(t, w.g, 3)
 	if !landed(t, w.stagingRig) || len(w.g.applied) != 2 || len(departures(t, w.stagingRig, w.staging)) != 0 {

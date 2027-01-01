@@ -137,8 +137,6 @@ type landingClock struct {
 	warned       time.Time
 	pausedAt     time.Time
 	paused       *landWait
-	sentDirect   int64
-	sentAt       time.Time
 	unknownSince map[int]time.Time
 	answers      gitHubAnswers
 	shown        LandingHold
@@ -506,14 +504,8 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, conflictWai
 		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), nil)
 	}
 	now, top := l.b.now(), unit[len(unit)-1]
-	if calls, sent := unansweredCalls(merges, unit); calls > 0 {
-		elapsed := l.dbNow.Sub(sent.IntendedAt)
-		if l.clock.sentDirect == sent.ID {
-			elapsed = now.Sub(l.clock.sentAt)
-		}
-		if elapsed < MergeCallWait<<min(calls-1, 3) {
-			return mergeNotAnswered(top, calls, nil)
-		}
+	if calls, sent := unansweredCalls(merges, unit); calls > 0 && l.dbNow.Sub(sent) < MergeCallWait<<min(calls-1, 3) {
+		return mergeNotAnswered(top, calls, nil)
 	}
 	if refusals > 0 && l.dbNow.Sub(last.RefusedAt) < MergeCallWait {
 		return mergeRefused(top, last)
@@ -548,12 +540,11 @@ func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {
 	return refusals, last
 }
 
-func unansweredCalls(merges []MergeAction, unit []Member) (int, MergeAction) {
-	var sent MergeAction
-	calls := 0
+func unansweredCalls(merges []MergeAction, unit []Member) (int, time.Time) {
+	calls, sent := 0, time.Time{}
 	for _, a := range merges {
 		if a.of(unit) && a.directPending() && a.Action == MergeFailurePosted && a.Refused == "" {
-			calls, sent = calls+1, a
+			calls, sent = calls+1, a.IntendedAt
 		}
 	}
 	return calls, sent
