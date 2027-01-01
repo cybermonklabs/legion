@@ -317,3 +317,68 @@ func TestAStepThatAStopCancelledIsNotBroughtBackOnceTheRootLeftIt(t *testing.T) 
 		t.Fatalf("the architect was typed the step that its root left %d times and the step of now %d times, want the step of now once", old, now)
 	}
 }
+
+// TestARetryGivesNoStepToARootThatDispatchStopped: a person stops the architect while the start of its next step waits,
+// and Dispatch stops its root, before the retry or after it. The retry lifts the stop of the claim alone, so no agent
+// runs for the root and no step is given out.
+func TestARetryGivesNoStepToARootThatDispatchStopped(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]intake.Fact{
+		"a person's move to the backlog": intake.DispatchIssue{Key: pathRoot, ResolvedRepo: "acme/widgets", Seq: 50, Type: "issue.updated",
+			Status: "backlog", StatusChanged: true, Title: pathRoot, Rank: "A0", HandedOver: true, PersonActor: "smoke"},
+		"the removal of its label":  intake.StopReached{Issue: pathRoot, By: pathRoot, Cause: record.StopLabelRemoved, BySeq: 50, Seq: 50},
+		"the stop of another issue": intake.StopReached{Issue: pathRoot, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 50, Seq: 50},
+	} {
+		for _, order := range []string{"before the retry", "after the retry"} {
+			t.Run(name+" "+order, func(t *testing.T) {
+				t.Parallel()
+				r := newWaitingStepRig(t)
+				launches := &workflowRuntime{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: "LEGION", log: quietLogger()}
+				r.sup.deps.Store = gateLaunch(r.sup.deps.Store, nil, launches.checkArchitectProcessStart)
+				r.boots()
+				r.hello(r.machine)
+				r.aPersonStops()
+				r.theStopEndsTheStart()
+				dispatchStops := func() {
+					t.Helper()
+					applyFact(t, r.pool, "dispatch", "the-stop-of-the-root", stop, r.engine, r.admission)
+					r.runs(record.OutboxKindSupervise)
+					testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+				}
+				retries := func() {
+					t.Helper()
+					r.sup.deps.Clock.(*hourClock).pass(2 * time.Hour)
+					if err := r.machine.Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
+						t.Logf("OBSERVED: the retry is refused: %v", err)
+					}
+					testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+				}
+				if order == "after the retry" {
+					retries()
+					if waits := r.waitingSteps(); waits != 1 {
+						t.Fatalf("UNKNOWN: %d starts of step 3 wait after the retry, want one for the stop of the root to end", waits)
+					}
+				}
+				dispatchStops()
+				retries()
+				r.works()
+
+				held := r.machine.Claim()
+				if held.StopHolds() {
+					t.Fatal("UNKNOWN: the stop of the claim still holds, so nothing here shows what its lift does")
+				}
+				if held.Locator != nil || held.State != supervise.StateQueued {
+					t.Errorf("the architect of a root that Dispatch stopped is %s with session %v, want no agent", held.State, held.Locator)
+				}
+				for _, task := range r.typed {
+					if strings.Contains(task, nextStepAsk) {
+						t.Errorf("the architect of a root that Dispatch stopped was typed %.200q, want no step", task)
+					}
+				}
+				if waits := r.waitingSteps(); waits != 0 {
+					t.Errorf("%d starts of step 3 wait for a root that Dispatch stopped, want none", waits)
+				}
+			})
+		}
+	}
+}
