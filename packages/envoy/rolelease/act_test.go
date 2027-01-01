@@ -53,7 +53,7 @@ func TestWhoHoldsTheRole(t *testing.T) {
 				t.Errorf("%+v", read)
 			}
 		case "wait":
-			if read.Result != native.LeaseResultUnavailable {
+			if read.Result != native.LeaseResultUnavailable || read.HolderEpoch != epoch {
 				t.Errorf("%+v", read)
 			}
 		case "free":
@@ -129,6 +129,37 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 			wantHolder, wantEpoch = "s1", oldEpoch
 		}
 		if read.Result != row.want || holder != wantHolder || read.HolderEpoch != wantEpoch {
+			t.Errorf("%s: %+v with holder %+v", row.what, read, read.Holder)
+		}
+	}
+}
+
+// TestAnUnknownStateLeavesTheEpochToWhoSeesTheHolder reads a role that is held while nobody can say whether its
+// holder is live.
+func TestAnUnknownStateLeavesTheEpochToWhoSeesTheHolder(t *testing.T) {
+	works := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE") })
+	throughEdge := session("s2", "ACME")
+	throughEdge.Ceiling = seeing("ACME")
+	for _, row := range []struct {
+		what   string
+		lease  rolelease.Lease
+		by     rolelease.Caller
+		public rolelease.Public
+		want   native.LeaseResult
+		epoch  uint64
+	}{
+		{"a session that sees the holder", heldBy(), session("s2", "ACME"), private, native.LeaseResultUnavailable, oldEpoch},
+		{"such a session, through a listener", heldBy(), throughEdge, private, native.LeaseResultUnavailable, oldEpoch},
+		{"the holder itself, which no longer sees the project", heldBy(), session("s1", "CORE"), private, native.LeaseResultUnavailable, oldEpoch},
+		{"a listener that names nobody", heldBy(), rolelease.Caller{Kind: rolelease.CallerListener, SeesAll: true}, everyoneSees, native.LeaseResultUnavailable, oldEpoch},
+		{"a session that does not see the holder", works, session("s2", "ACME"), private, native.LeaseResultNoLease, 0},
+		{"a session, while nobody can say whether it sees the holder", works, session("s2", "ACME"), nobodyKnows, native.LeaseResultUnavailable, 0},
+		{"a session, while nobody can say whether it sees the project", heldBy(), session("s2", "CORE"), nobodyKnows, native.LeaseResultUnavailable, 0},
+		{"a daemon", heldBy(), rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}, private, native.LeaseResultUnavailable, 0},
+		{"Dispatch", heldBy(), rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}, private, native.LeaseResultUnavailable, 0},
+	} {
+		read := rolelease.ReadHolder(facts(row.lease, noPresenceAnswer), row.by, row.public)
+		if read.Result != row.want || read.HolderEpoch != row.epoch || read.Holder != nil {
 			t.Errorf("%s: %+v with holder %+v", row.what, read, read.Holder)
 		}
 	}

@@ -83,7 +83,8 @@ func (h RoleLeaseHolder) equal(o RoleLeaseHolder) bool {
 
 // RoleLeaseRead is a lease read's answer. A LeaseResultLease read sets HolderEpoch, and Holder for
 // a held lease: a release leaves the lease with no holder and with its epoch as it is, and the next
-// holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs, and a
+// holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs. It sets HolderEpoch too
+// where the role has a holder that the calling session sees and only that holder's state is unknown. A
 // LeaseResultNoLease or LeaseResultNotAllowed read sets none of them.
 type RoleLeaseRead struct {
 	Result       LeaseResult
@@ -136,6 +137,10 @@ func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
 	case LeaseResultUnavailable:
 		dst = append(dst, `,"retry_after_ms":`...)
 		dst = strconv.AppendUint(dst, r.RetryAfterMs, 10)
+		if r.HolderEpoch != 0 {
+			dst = append(dst, `,"holder_epoch":`...)
+			dst = strconv.AppendUint(dst, r.HolderEpoch, 10)
+		}
 	}
 	return append(dst, '}')
 }
@@ -179,8 +184,11 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 	case LeaseResultNoLease, LeaseResultNotAllowed:
 		r.keys([]string{"protocol", "result"})
 	case LeaseResultUnavailable:
-		r.keys([]string{"protocol", "result", "retry_after_ms"})
+		r.keys([]string{"protocol", "result", "retry_after_ms"}, "holder_epoch")
 		read.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+		if r.has("holder_epoch") {
+			read.HolderEpoch = r.integerWithin("holder_epoch", 1, JSONSequenceMax)
+		}
 	}
 	if r.failed() == nil && !bytes.Equal(appendRoleLeaseRead(make([]byte, 0, len(data)), read), data) {
 		r.fail(notWrittenText)

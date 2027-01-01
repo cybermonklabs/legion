@@ -46,6 +46,10 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 // until the agents at work have claimed again after a loss of the leases, a role without one is unavailable.
 //
 // A listener that names nobody is answered as a session that sees the public projects alone.
+//
+// If nothing but the state of a holder that the session sees is unknown, unavailable carries the lease's epoch: Claim
+// grants a hard claim over that epoch whatever the presence says, so the session need not wait with one. A daemon
+// and Dispatch hear no epoch, because a released daemon refuses the field.
 func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	later := native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: retryAfterMs}
 	switch by.Kind {
@@ -78,6 +82,9 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	switch sight := by.seesSession(*h.Holder, public); {
 	case sight == No:
 		return none
+	case sight == Yes && h.State == "" && by.Kind == CallerSession:
+		later.HolderEpoch = h.Epoch
+		return later
 	case sight == Unknown, h.State == "":
 		return later
 	}
