@@ -61,12 +61,12 @@ func (c *core) writePlace() bool {
 		return false
 	}
 	p, m := c.placed, c.placedMessage
-	if c.looked != nil && !c.signed {
+	if c.looked != nil && !c.signed && c.stand == nil {
 		p, m = *c.looked, c.lookedMessage
 	}
-	moved := !c.written || p.LogSeq != c.placed.LogSeq || p.MailboxSeq != c.placed.MailboxSeq || p.NamedSeq != c.placed.NamedSeq || p.LookSeq != c.placed.LookSeq
+	moved := !c.written || !samePositions(p, c.placed)
 	atEnd := c.read == p.LogSeq && c.stopCause == ""
-	stands := c.stopCause != "" && p.LogSeq == c.placed.LogSeq && time.Since(c.stoodSince) >= c.cfg.PlaceEvery
+	stands := c.stopCause != "" && p.LogSeq == c.placed.LogSeq && (c.stand != nil || time.Since(c.stoodSince) >= c.cfg.PlaceEvery)
 	if p.LogSeq == c.placed.LogSeq {
 		p.Stopped = c.placed.Stopped
 	}
