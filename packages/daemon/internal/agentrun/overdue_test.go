@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
@@ -302,109 +304,159 @@ func TestAProgramThatIgnoresTheCancelIsEndedAndTheNextRunGoesOnOnce(t *testing.T
 	})
 }
 
-// Each way in which the turn after a cancelled one can end. Only a completed turn tells that the agent read the
-// words in its prompt, so each other end leaves them for the next prompt, whatever that one is for.
-func TestEachPromptNamesTheCancelledCallUntilATurnWithItCompletes(t *testing.T) {
+const (
+	words    = wasCancelled + ", because one call in it did not end: the tool call `make deploy` (Bash)"
+	workOn   = "Go on with your work where it stopped."
+	wasCut   = "A turn of yours was interrupted"
+	question = "A question."
+)
+
+// wantReads checks what the conversation shows, in its order: what the model gets with each request. A text that
+// begins with words stands for the message about the cancelled call, which must begin with them, and no other text has
+// them.
+func wantReads(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("there are %d texts, want %d: %q", len(got), len(want), got)
+	}
+	for i, text := range got {
+		rest, named := strings.CutPrefix(want[i], words)
+		if strings.HasPrefix(text, words) != named || strings.Contains(text, "make deploy") != named || !strings.Contains(text, rest) {
+			t.Errorf("text %d is %q, want %q, and the message about the cancelled call in front of it: %v", i+1, text, rest, named)
+		}
+		if named && (!strings.Contains(text, "within 1h0m0s") || !strings.Contains(text, "- `the other page`")) {
+			t.Errorf("text %d is %q, want the limit and the other open call", i+1, text)
+		}
+	}
+}
+
+// Each way in which the turn after a cancelled one can end. The agent reads the message about the call once, before all
+// that comes later. When the program never took its prompt, the next prompt of the launcher has it, or it goes into the
+// turn that something else starts.
+func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	t.Parallel()
 	type play = func(*agentruntest.Turn) agentruntest.Outcome
-	const (
-		named          = "with the words: "
-		goOn           = "Go on with your work where it stopped."
-		wasInterrupted = "A turn of yours was interrupted"
-	)
-	holds := (*agentruntest.Turn).Hold
-	completes := func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
-	fails := func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() }
-	tooLong := func(*agentruntest.Turn) agentruntest.Outcome {
+	shows := func(then play) play {
+		return func(turn *agentruntest.Turn) agentruntest.Outcome { turn.Show(); return then(turn) }
+	}
+	hangs := (*agentruntest.Turn).Hold
+	holds := shows(hangs)
+	completes := shows(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
+	fails := shows(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+	tooLong := shows(func(*agentruntest.Turn) agentruntest.Outcome {
 		outcome := agentruntest.Overloaded()
 		outcome.Terminal = "prompt_too_long"
 		return outcome
-	}
+	})
 	dies := func(r *rig) { r.dies(); pass(time.Minute) }
+	stops := func(r *rig) { wantStop(r.t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped) }
 	for name, tc := range map[string]struct {
 		plays     []play // the turns after the cancelled one; each turn after these completes
 		tries     int
+		refuses   int  // how many prompts with the message the program refuses before it takes them
+		silent    bool // the program does not say which prompt it took, as with Codex
 		then      func(r *rig)
-		want      []string // the prompts after the cancelled turn
+		prompts   []string // after the cancelled turn
+		reads     []string // what the conversation shows after the cancelled turn, where that differs
 		cancelled int      // how many of the turns after it are cancelled too
 	}{
-		"it completed": {want: []string{named + goOn, "And on."}},
+		"it completed": {prompts: []string{words + workOn, "And on."}},
 		"the launcher died in it, twice": {
 			plays: []play{holds, holds}, then: func(r *rig) { dies(r); dies(r) },
-			want: []string{named + goOn, named + wasInterrupted, named + wasInterrupted, "And on."},
+			prompts: []string{words + workOn, wasCut, wasCut, "And on."},
+		},
+		"the launcher died before the program read it": {
+			plays: []play{hangs}, then: dies, prompts: []string{words + workOn, words + wasCut, "And on."},
+			reads: []string{words + wasCut, "And on."},
 		},
 		"the program died in it": {
 			plays: []play{holds}, then: func(r *rig) { r.crash(); r.launch() },
-			want: []string{named + goOn, named + wasInterrupted, "And on."},
+			prompts: []string{words + workOn, wasCut, "And on."},
 		},
-		"it failed": {plays: []play{fails, fails}, tries: 3, want: []string{named + goOn, named + newTry, named + newTry, "And on."}},
+		"it failed": {plays: []play{fails, fails}, tries: 3, prompts: []string{words + workOn, newTry, newTry, "And on."}},
+		"it failed before the program read it": {
+			refuses: 2, tries: 3, prompts: []string{words + workOn, words + workOn, words + workOn, "And on."},
+			reads: []string{words + workOn, "And on."},
+		},
 		"it failed, and the launcher died before the new try": {
-			plays: []play{fails}, tries: 3, then: dies, want: []string{named + goOn, named + newTry, "And on."},
+			plays: []play{fails}, tries: 3, then: dies, prompts: []string{words + workOn, newTry, "And on."},
 		},
-		"it failed for good": {plays: []play{fails}, want: []string{named + goOn, named + "And on."}},
-		"the model refused it": {plays: []play{func(*agentruntest.Turn) agentruntest.Outcome {
+		"it failed before the program read it, and the launcher died before the new try": {
+			refuses: 1, tries: 3, then: dies, prompts: []string{words + workOn, words + newTry, "And on."},
+			reads: []string{words + newTry, "And on."},
+		},
+		"it failed for good": {plays: []play{fails}, prompts: []string{words + workOn, "And on."}},
+		"it failed for good before the program read it": {
+			refuses: 1, prompts: []string{words + workOn, "And on."}, reads: []string{"And on.", words},
+		},
+		"the model refused it": {plays: []play{shows(func(*agentruntest.Turn) agentruntest.Outcome {
 			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
-		}}, tries: 3, want: []string{named + goOn, named + "And on."}},
+		})}, tries: 3, prompts: []string{words + workOn, "And on."}},
 		"the conversation got too long, and was compacted": {
-			plays: []play{tooLong, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			plays: []play{tooLong, shows(func(turn *agentruntest.Turn) agentruntest.Outcome {
 				turn.Compaction("completed")
 				return agentruntest.Outcome{}
-			}},
+			})},
 			tries: 3, then: func(r *rig) { r.wantCompaction(r.compact(), true, "") },
-			want: []string{named + goOn, "/compact", named + "And on."},
+			prompts: []string{words + workOn, "/compact", "And on."}, reads: []string{words + workOn, "/compact", "And on.", words},
 		},
-		"a person stopped it": {
-			plays: []play{holds}, then: func(r *rig) { wantStop(r.t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped) },
-			want: []string{named + goOn, "And on."},
+		"a person stopped it": {plays: []play{holds}, then: stops, prompts: []string{words + workOn, "And on."}},
+		"a person stopped it before the program read it": {
+			plays: []play{func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold().WithoutRow() }}, silent: true, then: stops,
+			prompts: []string{words + workOn, "And on."}, reads: []string{"And on.", words},
 		},
 		"a message came before the new try": {
-			plays: []play{fails}, tries: 3, then: func(r *rig) { r.turn("m2", "A question.").next() },
-			want: []string{named + goOn, named + "A question.", "And on."},
+			plays: []play{fails}, tries: 3, then: func(r *rig) { r.turn("m2", question).next() },
+			prompts: []string{words + workOn, question, "And on."},
 		},
 		"a message came before the new try, and failed too": {
-			plays: []play{fails, fails}, tries: 3, then: func(r *rig) { r.turn("m2", "A question.").next() },
-			want: []string{named + goOn, named + "A question.", named + newTry, "And on."},
+			plays: []play{fails, fails}, tries: 3, then: func(r *rig) { r.turn("m2", question).next() },
+			prompts: []string{words + workOn, question, newTry, "And on."},
 		},
 		"a command came after it failed for good": {
 			plays: []play{fails, completes}, then: func(r *rig) { r.turn("m2", "/status") },
-			want: []string{named + goOn, "/status", named + "And on."},
+			prompts: []string{words + workOn, "/status", "And on."},
 		},
 		"it was cancelled too": {
-			plays: []play{func(turn *agentruntest.Turn) agentruntest.Outcome {
+			plays: []play{shows(func(turn *agentruntest.Turn) agentruntest.Outcome {
 				turn.Use("WebFetch", "a page", nil)
 				return turn.Hold()
-			}},
-			then: func(r *rig) { pass(time.Hour) },
-			want: []string{named + goOn, named + "the tool call `a page` (WebFetch)", "And on."}, cancelled: 1,
-		},
-		"the next agent has another conversation": {
-			plays: []play{holds}, then: func(r *rig) {
-				if err := r.end(); err != nil {
-					r.t.Fatal(err)
-				}
-				r.opened = ""
-				r.launch()
-			},
-			want: []string{named + goOn, "And on."},
+			})},
+			then:    func(r *rig) { pass(time.Hour) },
+			prompts: []string{words + workOn, wasCancelled + ", because one call in it did not end: the tool call `a page` (WebFetch)", "And on."}, cancelled: 1,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				var turns atomic.Int32
+				var turns, refused atomic.Int32
 				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
 					after := int(turns.Add(1)) - 2
-					if after < 0 {
+					switch {
+					case after < 0:
+						turn.Show()
 						turn.Use("Bash", "make deploy", nil)
 						turn.Use("WebFetch", "the other page", nil)
 						return turn.Hold()
-					}
-					if after < len(tc.plays) {
+					case after < len(tc.plays):
 						return tc.plays[after](turn)
 					}
+					turn.Show()
+					time.Sleep(10 * time.Second)
 					return agentruntest.Outcome{}
 				})
+				r.agent.Steering = true
+				r.agent.Refuse = func(prompt string) *acp.RequestError {
+					if strings.Contains(prompt, wasCancelled) && int(refused.Add(1)) <= tc.refuses {
+						return agentruntest.Overloaded().Error
+					}
+					return nil
+				}
+				if tc.silent {
+					r.wrap = func(program agentrun.Program) agentrun.Program {
+						return jobs{program, &script{silent: true}, new([]agentrun.Job)}
+					}
+				}
 				r.settings.NewTries = tc.tries
 				r.launch()
 				r.turn("m1", "Do it.").next()
@@ -417,22 +469,11 @@ func TestEachPromptNamesTheCancelledCallUntilATurnWithItCompletes(t *testing.T) 
 				pass(time.Minute)
 				r.turn("m4", "And then.")
 				pass(time.Hour)
-				prompts, want := r.prompts(), append([]string{"Do it."}, append(tc.want, "And then.")...)
-				if len(prompts) != len(want) {
-					t.Fatalf("the program got %d prompts, want %d: %q", len(prompts), len(want), prompts)
+				if tc.reads == nil {
+					tc.reads = tc.prompts
 				}
-				for i, prompt := range prompts {
-					text, words := strings.CutPrefix(want[i], named)
-					if !strings.Contains(prompt, text) {
-						t.Errorf("prompt %d is %q, want it to hold %q", i+1, prompt, text)
-					}
-					for _, word := range []string{"the tool call `make deploy` (Bash)", "within 1h0m0s", "- `the other page`", "If you have read this before"} {
-						if strings.Contains(prompt, word) != words {
-							t.Errorf("prompt %d is %q, want the words on the cancelled call in it: %v", i+1, prompt, words)
-							break
-						}
-					}
-				}
+				wantReads(t, r.prompts(), append(append([]string{"Do it."}, tc.prompts...), "And then.")...)
+				wantReads(t, r.agent.Shown(r.opened), append(append([]string{"Do it."}, tc.reads...), "And then.")...)
 				for i, end := range r.daemon.ends() {
 					if (end.Overdue != nil) != (i <= tc.cancelled) {
 						t.Errorf("end %d names the call %+v, want one in the end of each cancelled turn alone", i+1, end.Overdue)
@@ -443,41 +484,151 @@ func TestEachPromptNamesTheCancelledCallUntilATurnWithItCompletes(t *testing.T) 
 	}
 }
 
-// The turn of the program ends what the launcher owes, so no new turn starts by itself, and no prompt said the words yet.
-func TestTheNextPromptNamesTheCancelledCallWhenATurnOfTheProgramCameFirst(t *testing.T) {
+// diesAtTheCancel runs the turn of "Do it." until its call is overdue. The program ignores the cancel, so it is ended,
+// and no new turn began yet.
+func diesAtTheCancel(t *testing.T) *rig {
+	t.Helper()
+	r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		if turn.Text() == "Do it." {
+			turn.Use("Bash", "make deploy", nil)
+			turn.Use("WebFetch", "the other page", nil)
+			turn.Hold()
+			time.Sleep(time.Minute)
+		}
+		time.Sleep(10 * time.Second)
+		return agentruntest.Outcome{}
+	})
+	r.agent.Steering = true
+	r.launch()
+	r.turn("m1", "Do it.").next()
+	pass(time.Hour + time.Second)
+	if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+		t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+	}
+	return r
+}
+
+// A turn of the program comes before the new turn. What ends it well or badly does not hold the new turn back, but for a
+// stop, a refusal and a full context, after which no turn starts by itself.
+func TestTheAgentReadsWhichCallWasCancelledWhenATurnOfTheProgramCameFirst(t *testing.T) {
+	t.Parallel()
+	starts, waits := []string{"Do it.", words + again, question}, []string{"Do it.", question, words}
+	tooLong := agentruntest.Overloaded()
+	tooLong.Terminal = "prompt_too_long"
+	for name, tc := range map[string]struct {
+		ends  agentruntest.Outcome
+		saves bool
+		stop  bool
+		reads []string
+	}{
+		"it completed":             {reads: starts},
+		"it saved a report":        {saves: true, reads: starts},
+		"it failed":                {ends: agentruntest.Overloaded(), reads: starts},
+		"the model refused it":     {ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, reads: waits},
+		"the context was too long": {ends: tooLong, reads: waits},
+		"a person stopped it":      {stop: true, reads: waits},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := diesAtTheCancel(t)
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return worksAtOnce{program, func() {
+						r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+							if tc.saves {
+								r.save(report())
+							}
+							if tc.stop {
+								return turn.Hold()
+							}
+							return tc.ends
+						})
+					}}
+				}
+				r.launch()
+				pass(time.Second)
+				if tc.stop {
+					wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				}
+				pass(30 * time.Minute)
+				r.turn("m2", question).next()
+				pass(30 * time.Minute)
+				wantReads(t, r.agent.Shown(r.opened), tc.reads...)
+				if got, want := len(r.prompts()), len(slices.DeleteFunc(slices.Clone(tc.reads), func(text string) bool { return text == words })); got != want {
+					t.Errorf("the program got %d prompts, want %d: %q", got, want, r.prompts())
+				}
+			})
+		})
+	}
+}
+
+func TestOneNewTurnNamesTwoCancelledCalls(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if turn.Text() == "Do it." {
-				turn.Use("Bash", "make deploy", nil)
-				turn.Hold()
-				time.Sleep(time.Minute)
-			}
-			return agentruntest.Outcome{}
-		})
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		pass(time.Hour + time.Second)
-		if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
-			t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
-		}
+		r := diesAtTheCancel(t)
 		r.wrap = func(program agentrun.Program) agentrun.Program {
 			return worksAtOnce{program, func() {
-				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
-					return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
+				r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Use("WebFetch", "a page", nil)
+					return turn.Hold()
 				})
 			}}
 		}
 		r.launch()
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.")
-		r.turn("m2", "A question.").next()
-		pass(time.Minute)
-		wantPrompts(t, r, "Do it.", "A question.")
-		if prompt := r.prompts()[1]; !strings.HasPrefix(prompt, wasCancelled) || !strings.Contains(prompt, "the tool call `make deploy` (Bash)") {
-			t.Fatalf("the prompt is %q, want the words on the cancelled call in front", prompt)
+		pass(3 * time.Hour)
+		wantReads(t, r.agent.Shown(r.opened), "Do it.", words+again, "the tool call `a page` (WebFetch)")
+		wantPrompts(t, r, "Do it.", wasCancelled)
+	})
+}
+
+func TestACancelledCallIsSaidInItsOwnConversation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := diesAtTheCancel(t)
+		first := r.opened
+		r.opened = ""
+		play := r.agent.Play
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == question {
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
 		}
+		r.launch()
+		r.turn("m2", question).next()
+		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+		r.turn("m3", "And on.").next()
+		pass(time.Hour)
+		if r.opened == first {
+			t.Fatal("the second agent has the conversation of the first one")
+		}
+		wantReads(t, r.agent.Shown(r.opened), question, "And on.")
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.agent.Play, r.opened = play, first
+		r.launch()
+		pass(time.Hour)
+		wantReads(t, r.agent.Shown(first), "Do it.", words+again)
+	})
+}
+
+// What waits for a turn comes after the message about the cancelled call, and a client sees that the launcher wrote that one.
+func TestTheNewTurnAfterACancelComesFirstAndIsTheLaunchers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.settings.Limits = agentrun.CallLimits{Tool: time.Hour}
+		r.agent.Play = does(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) })
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		turn := r.running()
+		r.jobEnds("job:call_1", result)
+		pass(time.Hour + time.Minute)
+		wantPrompts(t, r, "Do it.", wasCancelled, result)
+		wantWriter(t, r, "cancelled-call/"+turn, legionacp.ActorLegion)
 	})
 }
 
@@ -597,29 +748,66 @@ func TestACommandThatRunsBesideTheTurnHoldsNothingUp(t *testing.T) {
 	})
 }
 
-func TestAJobThatTheCancelEndedIsSaidInTheNewTurn(t *testing.T) {
+// Codex ends the subagents of a cancelled turn, and the program can tell of it only when the new turn runs already.
+func TestAJobThatTheCancelEndedIsSaidBeforeTheNextPrompt(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := limited(t, nil)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if turn.Text() != "Do it." {
-				return agentruntest.Outcome{}
-			}
-			turn.Use("Bash", "make", nil)
-			outcome := turn.Hold()
-			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"job": map[string]any{"id": "job:1", "name": "subagent `a child`", "quiet": true}}})
-			return outcome
-		}
-		r.wrap = func(program agentrun.Program) agentrun.Program {
-			return jobs{Program: program, script: &script{}, running: &[]agentrun.Job{}}
-		}
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		pass(time.Hour + time.Minute)
-		wantPrompts(t, r, "Do it.", wasCancelled)
-		if prompt := r.prompts()[1]; !strings.Contains(prompt, agentrun.StoppedNote+"subagent `a child`") {
-			t.Fatalf("the prompt is %q, want it to name the job that the cancel ended", prompt)
-		}
-	})
+	const one = agentrun.StoppedNote + "subagent One"
+	for name, tc := range map[string]struct {
+		inTheTurn, inTheNext, after bool
+		fails                       bool
+		want                        []string
+	}{
+		"told before the turn ended":              {inTheTurn: true, want: []string{one, "And on."}},
+		"told in the new turn":                    {inTheNext: true, want: []string{wasCancelled, one}},
+		"told after the new turn":                 {after: true, want: []string{wasCancelled, one}},
+		"told after the new turn failed for good": {after: true, fails: true, want: []string{wasCancelled, one}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.settings.Limits, r.settings.NewTries = agentrun.CallLimits{Tool: time.Hour}, 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch {
+					case turn.Text() == "Do it.":
+						turn.Use("Bash", "make", nil)
+						r.jobsRun("One")
+						outcome := turn.Hold()
+						if tc.inTheTurn {
+							r.stopEnds("One")
+						}
+						return outcome
+					case strings.Contains(turn.Text(), wasCancelled):
+						if tc.inTheNext {
+							r.stopEnds("One")
+						}
+						if r.jobsRun("Two"); !tc.fails {
+							r.stopEnds("Two") // The model itself ends this one.
+						}
+						time.Sleep(10 * time.Second)
+						if tc.fails {
+							return agentruntest.Overloaded()
+						}
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Hour + time.Minute)
+				if tc.after {
+					r.stopEnds("One")
+				}
+				pass(time.Minute)
+				r.turn("m2", "And on.").next()
+				pass(time.Minute)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.want...)...)
+				for i, prompt := range r.prompts() {
+					if strings.HasPrefix(prompt, one) != (i > 0 && tc.want[i-1] == one) || strings.Contains(prompt, "subagent Two") {
+						t.Errorf("prompt %d is %q, want the job that the cancel ended in front of one prompt, and no other job", i+1, prompt)
+					}
+				}
+			})
+		})
+	}
 }

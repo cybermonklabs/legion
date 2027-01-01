@@ -234,6 +234,7 @@ type runner struct {
 	commands     map[string]bool
 	messages     map[string]*message
 	running      []journal.Held
+	cancelled    []journal.Held
 	cut          []journal.Held
 	dead         bool
 	gotAt        map[string]time.Time
@@ -354,7 +355,7 @@ func (r *runner) recover(ctx context.Context) error {
 	}
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
-		r.owed, r.anew = debt.End.Turn, true
+		r.owed, r.calls = debt.End.Turn, owedCalls(debt.Calls)
 	} else {
 		r.calls = nil
 	}
@@ -365,10 +366,13 @@ func (r *runner) recover(ctx context.Context) error {
 	return r.failure(r.journal.NewRun(r.settings.Run))
 }
 
-func (r *runner) owes() bool {
+func (r *runner) interrupted() bool {
 	debt, owed := r.journal.Owed()
 	return owed && debt.End.Turn == r.owed
 }
+
+// owes says whether goOn starts a turn before any other one: for an interrupted turn, for a cancelled call, or for both.
+func (r *runner) owes() bool { return r.interrupted() || r.cancelledWaits() }
 
 func (r *runner) failure(err error) error {
 	if !errors.Is(err, journal.ErrNotSynced) {
@@ -427,10 +431,11 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.session, r.conversation = session, opened.ID
+	r.session, r.conversation, r.anew = session, opened.ID, true
+	r.addCancelled()
 	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
-	if !r.owes() {
+	if !r.interrupted() {
 		r.calls = nil
 	}
 	for i := range r.calls {
@@ -446,10 +451,10 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
-		return r.begin(journal.KindWork, "", goOnPrompt(r.anew && r.hasTask()))
+	if r.interrupted() {
+		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 	}
-	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin(journal.KindWork, "", goOnPrompt(r.anew && r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }

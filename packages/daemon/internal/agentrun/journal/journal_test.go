@@ -1554,23 +1554,48 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 	}
 }
 
-func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
+var overdue = Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour}
+
+func (r *rig) cancels() (message string) {
+	r.t.Helper()
+	r.at = r.at.Add(time.Minute)
+	turn := r.begin("")
+	r.must(r.Cancel(turn, overdue))
+	r.end(turn, launcherwire.EndReasonInterrupted)
+	waiting := r.Cancelled()
+	if len(waiting) == 0 {
+		r.t.Fatal("no message about the cancelled call waits")
+	}
+	return waiting[len(waiting)-1].Message
+}
+
+func (r *rig) wantWaiting(when string, want ...string) {
+	r.t.Helper()
+	var got []string
+	for _, waiting := range r.Cancelled() {
+		got = append(got, waiting.Message)
+	}
+	if !slices.Equal(got, want) {
+		r.t.Errorf("%s: the messages %q about cancelled calls wait, want %q", when, got, want)
+	}
+}
+
+func TestATurnCancelledForAnOverdueCallLeavesAMessageAndNoDebt(t *testing.T) {
 	t.Parallel()
 	const (
 		completed   = launcherwire.EndReasonCompleted
 		interrupted = launcherwire.EndReasonInterrupted
 	)
-	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour}
 	for name, tc := range map[string]struct {
-		kind Kind
-		stop bool
-		end  launcherwire.EndReason
-		keys []string
-		owed bool
+		kind  Kind
+		stop  bool
+		end   launcherwire.EndReason
+		keys  []string
+		waits bool
 	}{
-		"the program cancelled it":                {kind: KindWork, end: interrupted, owed: true},
-		"a turn of the program was cancelled":     {kind: KindProgram, end: interrupted, owed: true},
-		"the turn saved a report before the call": {kind: KindWork, end: interrupted, keys: []string{"report-1"}, owed: true},
+		"the program cancelled it":                {kind: KindWork, end: interrupted, waits: true},
+		"a turn of the program was cancelled":     {kind: KindProgram, end: interrupted, waits: true},
+		"the turn saved a report before the call": {kind: KindWork, end: interrupted, keys: []string{"report-1"}, waits: true},
 		"the turn completed all the same":         {kind: KindWork, end: completed},
 		"a person stopped the turn as well":       {kind: KindWork, stop: true, end: interrupted},
 		"a compaction was cancelled":              {kind: KindCompact, end: interrupted},
@@ -1578,141 +1603,215 @@ func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
+			if tc.waits {
+				earlier := r.begin("")
+				r.must(r.Stop(earlier))
+				r.end(earlier, interrupted)
+			}
 			turn, err := r.BeginTurn(tc.kind, "", "", 0, false)
 			r.must(err)
-			r.must(r.Cancel(turn.ID, call))
-			later := call
+			open := []Call{{ID: "toolu_1", Title: "sleep infinity"}, {ID: "toolu_2", Title: "make"}}
+			r.must(r.Cancel(turn.ID, overdue, open...))
+			later := overdue
 			later.ID = "toolu_2"
 			r.must(r.Cancel(turn.ID, later))
 			r.reopen()
-			if open, _ := r.OpenTurn(); open.Overdue == nil || *open.Overdue != call {
+			if open, _ := r.OpenTurn(); open.Overdue == nil || *open.Overdue != overdue {
 				t.Fatalf("the open turn has the overdue call %+v, want the first one", open.Overdue)
 			}
 			if tc.stop {
 				r.must(r.Stop(turn.ID))
 			}
-			r.end(turn.ID, tc.end, tc.keys...)
+			end := r.end(turn.ID, tc.end, tc.keys...)
 			r.reopen()
-			debt, owed := r.Owed()
-			if owed != tc.owed || owed && (debt.End.Turn != turn.ID || debt.End.Overdue == nil || *debt.End.Overdue != call) {
-				t.Errorf("Owed = %+v, %v with the call %+v, want owed %v", debt, owed, debt.End.Overdue, tc.owed)
+			if debt, owed := r.Owed(); owed {
+				t.Errorf("Owed = %+v, want nothing: the message takes up the work", debt)
 			}
 			if r.Halted() != tc.stop {
 				t.Errorf("Halted = %v, want %v", r.Halted(), tc.stop)
 			}
-			if owed {
-				debt.End.Overdue.Name = "changed through the answer"
-				if again, _ := r.Owed(); *again.End.Overdue != call {
-					t.Error("the caller changed the journal through the answer of Owed")
-				}
-			}
-		})
-	}
-}
-
-func TestACancelledCallIsKeptUntilTheAgentWasToldOrATurnIsStopped(t *testing.T) {
-	t.Parallel()
-	const (
-		completed   = launcherwire.EndReasonCompleted
-		failed      = launcherwire.EndReasonFailed
-		stopped     = launcherwire.EndReasonStopped
-		interrupted = launcherwire.EndReasonInterrupted
-	)
-	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour}
-	for name, tc := range map[string]struct {
-		kind Kind
-		end  Ending
-		keys []string
-		told bool
-		gone bool
-	}{
-		"a turn that told of it completed":            {kind: KindWork, end: Ending{Reason: completed}, told: true, gone: true},
-		"a turn that did not tell of it completed":    {kind: KindWork, end: Ending{Reason: completed}},
-		"the next turn was interrupted":               {kind: KindWork, end: Ending{Reason: interrupted}},
-		"the next turn saved a report and was cut":    {kind: KindWork, end: Ending{Reason: interrupted}, keys: []string{"report-1"}},
-		"the next turn failed":                        {kind: KindWork, end: Ending{Reason: failed, NextTry: start.Add(time.Minute)}},
-		"the next turn failed for good":               {kind: KindWork, end: Ending{Reason: failed}},
-		"the model refused the next turn":             {kind: KindWork, end: Ending{Reason: failed, Error: TurnError{Code: CodeModelRefused}}},
-		"the conversation got too long":               {kind: KindWork, end: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}}},
-		"a person stopped the next turn":              {kind: KindWork, end: Ending{Reason: stopped}, gone: true},
-		"the program completed a turn":                {kind: KindProgram, end: Ending{Reason: completed}},
-		"a turn of the program was interrupted":       {kind: KindProgram, end: Ending{Reason: interrupted}},
-		"the model refused a turn of the program":     {kind: KindProgram, end: Ending{Reason: failed, Error: TurnError{Code: CodeModelRefused}}},
-		"a turn of the program saved a report":        {kind: KindProgram, end: Ending{Reason: completed}, keys: []string{"report-1"}},
-		"a person stopped a turn of the program":      {kind: KindProgram, end: Ending{Reason: stopped}, gone: true},
-		"the conversation was compacted":              {kind: KindCompact, end: Ending{Reason: completed}},
-		"the compaction found it too long to compact": {kind: KindCompact, end: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t)
-			turn := r.begin("")
-			r.must(r.Cancel(turn, call, Call{ID: "toolu_1", Title: "sleep infinity"}, Call{ID: "toolu_2", Title: "make"}))
-			r.end(turn, interrupted)
-			next, err := r.BeginTurn(tc.kind, "", "", 0, false)
-			r.must(err)
-			r.reopen()
-			if tc.told {
-				r.must(r.Told())
-			}
-			end, err := r.EndTurn(next.ID, tc.end, tc.keys)
-			r.must(err)
-			if end.Overdue != nil {
-				t.Errorf("the next end names the call %+v, want the cancelled turn's end alone to name it", end.Overdue)
-			}
-			r.reopen()
-			cancelled := r.Cancelled()
-			if tc.gone {
-				if len(cancelled) != 0 {
-					t.Errorf("Cancelled = %+v, want nothing", cancelled)
+			waiting := r.Cancelled()
+			if !tc.waits {
+				if len(waiting) != 0 || end.Overdue != nil {
+					t.Errorf("Cancelled = %+v, and the end names the call %+v, want nothing", waiting, end.Overdue)
 				}
 				return
 			}
-			if len(cancelled) != 1 || cancelled[0].End.Turn != turn || *cancelled[0].End.Overdue != call || len(cancelled[0].Calls) != 2 {
-				t.Fatalf("Cancelled = %+v, want the turn %s with its call %+v and both open calls", cancelled, turn, call)
+			if len(waiting) != 1 || waiting[0].Overdue != overdue || !slices.Equal(waiting[0].Calls, open) || *end.Overdue != overdue {
+				t.Fatalf("Cancelled = %+v, want one message with the call %+v and both open calls", waiting, overdue)
 			}
-			cancelled[0].End.Overdue.Name = "changed through the answer"
-			if again := r.Cancelled(); *again[0].End.Overdue != call {
+			r.wantMessage("after the cancel", waiting[0].Message, Message{State: MessageOwed})
+			waiting[0].Calls[0].Title = "changed through the answer"
+			if again := r.Cancelled(); !slices.Equal(again[0].Calls, open) {
 				t.Error("the caller changed the journal through the answer of Cancelled")
 			}
 		})
 	}
 }
 
-func TestEachCancelledTurnIsKeptAndTheLastFiveOfMany(t *testing.T) {
+// A message about a cancelled call waits until the conversation shows it, whatever happens to the turns, and is unread
+// until the model answered. Only the good end of its own turn does both.
+func TestAMessageAboutACancelledCallWaitsUntilTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
-	r := newRig(t)
-	var turns []string
-	for i := range 7 {
-		turns = append(turns, r.begin(""))
-		r.must(r.Cancel(turns[i], Overdue{ID: ModelCall, Name: ModelCall, Since: start, Limit: time.Hour}))
-		r.end(turns[i], launcherwire.EndReasonInterrupted)
-		var kept []string
-		for _, debt := range r.Cancelled() {
-			kept = append(kept, debt.End.Turn)
-		}
-		if want := turns[max(0, i-4):]; !slices.Equal(kept, want) {
-			t.Fatalf("after %d cancelled turns the journal keeps %q, want %q", i+1, kept, want)
+	ends := map[string]Ending{
+		"completed":       {Reason: launcherwire.EndReasonCompleted},
+		"was interrupted": {Reason: launcherwire.EndReasonInterrupted},
+		"failed":          {Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Minute)},
+		"failed for good": {Reason: launcherwire.EndReasonFailed},
+		"was refused":     {Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}},
+		"got too long":    {Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeContextOverflow}},
+		"was stopped":     {Reason: launcherwire.EndReasonStopped},
+	}
+	for when, tc := range map[string]struct {
+		kind             Kind
+		own, into, shown bool
+		waits, unread    bool
+		due              bool
+	}{
+		"another turn":                           {kind: KindWork, waits: true},
+		"a turn of the program":                  {kind: KindProgram, waits: true},
+		"a compaction":                           {kind: KindCompact, waits: true},
+		"its own turn":                           {kind: KindWork, own: true, waits: true},
+		"its own turn, which shows it":           {kind: KindWork, own: true, shown: true, unread: true},
+		"a turn that it went into":               {kind: KindWork, into: true, waits: true},
+		"a turn that it went into, and is shown": {kind: KindWork, into: true, shown: true, unread: true, due: true},
+	} {
+		for how, ending := range ends {
+			t.Run(when+" "+how, func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				message, subject := r.cancels(), ""
+				if tc.own {
+					subject = message
+				}
+				turn, err := r.BeginTurn(tc.kind, subject, "legion", 2, false)
+				r.must(err)
+				if tc.into {
+					_, err := r.Into(turn.ID, message, "legion", 1)
+					r.must(err)
+				}
+				if tc.shown {
+					r.must(r.Shown(turn.ID, message))
+				}
+				if ending.Reason == launcherwire.EndReasonStopped {
+					r.must(r.Stop(turn.ID))
+				}
+				_, err = r.EndTurn(turn.ID, ending, []string{"report-1"})
+				if err != nil && !errors.Is(err, ErrNoNewTry) {
+					t.Fatal(err)
+				}
+				r.reopen()
+				said := tc.own && ending.Reason == launcherwire.EndReasonCompleted
+				var waiting, unread []string
+				if tc.waits && !said {
+					waiting = []string{message}
+				}
+				if tc.unread && !said {
+					unread = []string{message}
+				}
+				r.wantWaiting("after the end", waiting...)
+				r.wantUnread("after the end", tc.due && !r.Halted(), unread...)
+				if said && r.Message(message).State != MessageStarted {
+					t.Errorf("the message is %q after its own turn completed, want started", r.Message(message).State)
+				}
+				if tc.unread {
+					r.must(r.Seen(message))
+					r.wantUnread("after the model answered", false)
+					r.compacts(launcherwire.EndReasonCompleted)
+					r.wantWaiting("after the model answered, and a compaction")
+				}
+			})
 		}
 	}
 }
 
-func TestACancelledCallBelongsToItsConversation(t *testing.T) {
+func TestAMessageAboutACancelledCallThatDidNotGetInWaitsOn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	message := r.cancels()
 	turn := r.begin("")
-	r.must(r.Cancel(turn, Overdue{ID: ModelCall, Name: ModelCall, Since: start, Limit: time.Hour}))
-	r.end(turn, launcherwire.EndReasonInterrupted)
+	_, err := r.Into(turn, message, "legion", 1)
+	r.must(err)
+	r.wantUnfound("after it went in", message)
+	r.must(r.NotIn(message))
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.wantWaiting("after it did not get in", message)
+	if sent := r.Message(message).Sent; len(sent) != 0 {
+		t.Errorf("it went in as %q, want nothing", sent)
+	}
+}
+
+// The summary of a compaction need not have a message that the model never answered.
+func TestACompactionBringsBackWhatTheModelDidNotRead(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	shown := func() string {
+		message := r.cancels()
+		turn := r.begin(message)
+		r.must(r.Shown(turn, message))
+		r.end(turn, launcherwire.EndReasonFailed)
+		return message
+	}
+	read, unread := shown(), shown()
+	r.must(r.Seen(read))
+	r.compacts(launcherwire.EndReasonFailed)
+	r.wantWaiting("after a compaction that failed")
+	compaction := r.compact()
+	r.end(compaction, launcherwire.EndReasonCompleted)
+	r.reopen()
+	r.wantWaiting("after a compaction", unread+"/"+compaction)
+	r.wantUnread("after a compaction", false)
+	if again := r.Cancelled(); again[0].Overdue != overdue {
+		t.Errorf("it names the call %+v, want %+v", again[0].Overdue, overdue)
+	}
+}
+
+func TestEachMessageAboutACancelledCallIsKeptTheOldestFirst(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	var messages []string
+	for range 7 {
+		messages = append(messages, r.cancels())
+		r.wantWaiting("after another one", messages...)
+	}
+	r.at = r.at.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-2"))
+	r.wantWaiting("in a new run after the life of another message", messages...)
+}
+
+func TestAMessageAboutACancelledCallBelongsToItsConversation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
 	first, _ := r.Conversation()
+	unread, inside, waiting := r.cancels(), r.cancels(), r.cancels()
+	own := r.begin(unread)
+	r.must(r.Shown(own, unread))
+	_, err := r.Into(own, inside, "legion", 1)
+	r.must(err)
+	r.end(own, launcherwire.EndReasonFailed)
+	messages := []string{inside, waiting}
+	r.wantWaiting("in the first conversation", messages...)
+
 	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
-	if cancelled := r.Cancelled(); len(cancelled) != 0 {
-		t.Fatalf("Cancelled = %+v in another conversation", cancelled)
+	r.wantWaiting("in another conversation")
+	r.wantUnread("in another conversation", false)
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonFailed, launcherwire.EndReasonStopped} {
+		turn := r.begin("")
+		if reason == launcherwire.EndReasonStopped {
+			r.must(r.Stop(turn))
+		}
+		r.end(turn, reason)
 	}
-	r.must(r.Told())
+	for range 6 {
+		r.cancels()
+	}
+	r.compacts(launcherwire.EndReasonCompleted)
+
 	r.must(r.SetConversation(first))
-	if cancelled := r.Cancelled(); len(cancelled) != 1 {
-		t.Fatalf("Cancelled = %+v back in the first conversation, want the cancelled turn", cancelled)
-	}
+	r.reopen()
+	r.wantWaiting("back in the first conversation", messages...)
+	r.wantUnread("back in the first conversation", false, unread)
+	r.wantUnfound("back in the first conversation", inside)
 }
 
 func TestTheOpenCallsOfACancelOutliveTheLauncher(t *testing.T) {
@@ -1726,8 +1825,8 @@ func TestTheOpenCallsOfACancelOutliveTheLauncher(t *testing.T) {
 	// The next launcher has read no call of this turn.
 	r.end(turn.ID, launcherwire.EndReasonInterrupted)
 	r.reopen()
-	if debt, owed := r.Owed(); !owed || !slices.Equal(debt.Calls, open) {
-		t.Fatalf("Owed = %+v, %v, want the calls %+v that were open at the cancel", debt, owed, open)
+	if waiting := r.Cancelled(); len(waiting) != 1 || !slices.Equal(waiting[0].Calls, open) {
+		t.Fatalf("Cancelled = %+v, want the calls %+v that were open at the cancel", waiting, open)
 	}
 }
 

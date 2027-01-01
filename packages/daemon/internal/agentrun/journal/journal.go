@@ -210,10 +210,17 @@ type Debt struct {
 	Calls []Call `json:"calls,omitempty"`
 }
 
+// Cancelled is a message of the launcher's own, which tells the agent of a turn that was cancelled for an overdue
+// call. Message is its ID. Calls are all tool calls without an answer at the cancel, cut as in a Debt.
+type Cancelled struct {
+	Message string  `json:"message"`
+	Overdue Overdue `json:"overdue"`
+	Calls   []Call  `json:"calls,omitempty"`
+}
+
 const (
-	keptCalls     = 20
-	keptTitle     = 200
-	keptCancelled = 5
+	keptCalls = 20
+	keptTitle = 200
 )
 
 func cut(calls []Call) []Call {
@@ -418,13 +425,14 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded.
+// conversation that it started in. Another conversation drops what Hold recorded. A message about a cancelled
+// call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
 			s.Held, s.Halted = nil, false
 			for id, m := range s.Messages {
-				m.Inside = false
+				m.Inside = m.Inside && m.Cancelled != nil
 				s.Messages[id] = m
 			}
 		}
@@ -573,7 +581,8 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // keeps the actor or the number from before. The good end of the turn proves the message of a client, as Shown
 // does.
 // A KindPointing turn is from then on the one that an unread message gets, and none of them gets another such turn,
-// unless the program or the launcher dies in this one. A message that had its own already keeps that one.
+// unless the program or the launcher dies in this one. A message that had its own already keeps that one. For a
+// message about a cancelled call, its own turn is that turn too.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client bool) (Turn, error) {
@@ -595,14 +604,18 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		s.Open = &begun
 		for id, m := range s.Messages {
 			m.Stopped = false
-			if points && m.unread() && m.Pointed == "" {
+			if points && s.unread(m) && m.Pointed == "" {
 				m.Pointed = begun.ID
 			}
 			s.Messages[id] = m
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			if m.Cancelled != nil {
+				next.Cancelled, next.Inside, next.Pointed = m.Cancelled, true, begun.ID
+			}
+			s.Messages[message] = next
 		}
 		return nil
 	})
@@ -657,7 +670,7 @@ func (j *Journal) Into(turn, job, actor string, blocks int) (string, error) {
 			return ErrNotOpen
 		}
 		m.Actor = cmp.Or(actor, m.Actor)
-		m.Turn, m.Sent, m.Conversation, m.Blocks, m.Inside, m.At = turn, append(m.Sent, sent), s.Open.Conversation, blocks, true, now
+		m.Turn, m.Sent, m.Conversation, m.Blocks, m.Inside, m.Pointed, m.At = turn, append(m.Sent, sent), s.Open.Conversation, blocks, true, "", now
 		s.Messages[job] = m
 		return nil
 	})
@@ -670,7 +683,7 @@ func (j *Journal) NotIn(job string) error {
 		m := s.Messages[job]
 		switch {
 		case !m.into():
-		case m.Went.IsZero():
+		case m.Went.IsZero() && m.Cancelled == nil:
 			delete(s.Messages, job)
 		default:
 			m.Sent, m.Inside = m.Sent[:len(m.Sent)-1], false
@@ -701,7 +714,7 @@ func (j *Journal) Unread() (messages []string, due bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for id, m := range j.state.Messages {
-		if m.unread() {
+		if j.state.unread(m) {
 			messages, due = append(messages, id), due || m.Pointed == ""
 		}
 	}
@@ -709,8 +722,9 @@ func (j *Journal) Unread() (messages []string, due bool) {
 }
 
 // Halted says whether a turn ended with a person's stop, a full context or a refusal of the model, and since then no turn
-// of a prompt ended in another way. A compaction and a turn that the program started itself change nothing: Claude Code
-// can write a note about a dead job in one, and ask the model nothing. No turn for an unread message starts by itself then.
+// of a prompt ended in another way, and no turn was cancelled for an overdue call. A compaction and a turn that the
+// program started itself change nothing else: Claude Code can write a note about a dead job in one, and ask the model
+// nothing. No turn for an unread message, or for one about a cancelled call, starts by itself then.
 func (j *Journal) Halted() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -721,11 +735,31 @@ func (j *Journal) Halted() bool {
 func (j *Journal) Seen(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if m, known := s.Messages[message]; known {
-			m.Inside = false
+			m.Inside, m.Cancelled = false, nil
 			s.Messages[message] = m
 		}
 		return nil
 	})
+}
+
+// Cancelled gives each message about a cancelled call that waits in the present conversation, the oldest first.
+// EndTurn writes it, in one save with the end of the cancelled turn. It waits until the conversation shows it or its own
+// turn completes, and again when the conversation is compacted before the model answered a request that had it.
+func (j *Journal) Cancelled() []Cancelled {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var waiting []entry
+	for _, m := range j.state.Messages {
+		if m.Cancelled != nil && m.Proof == "" && m.Conversation == j.state.Conversation.ID {
+			waiting = append(waiting, m)
+		}
+	}
+	slices.SortFunc(waiting, func(a, b entry) int { return a.Since.Compare(b.Since) })
+	var cancelled []Cancelled
+	for _, m := range waiting {
+		cancelled = append(cancelled, Cancelled{Message: m.Cancelled.Message, Overdue: m.Cancelled.Overdue, Calls: slices.Clone(m.Cancelled.Calls)})
+	}
+	return cancelled
 }
 
 // Shown records that the conversation shows the message that turn was started for. Together with the
@@ -856,9 +890,8 @@ func (o *Overdue) copied() *Overdue {
 // completes or fails, when any turn is stopped or ends with CodeContextOverflow or CodeModelRefused, and
 // with an end that has the key of a report or a wait. A turn that the program started itself settles
 // nothing otherwise: the debt outlasts its end, and when it fails too, only the time of the new try
-// changes. An interrupted turn that was cancelled for an overdue call is owed also when its end has such
-// a key: the agent does not know yet that the call was cancelled. What the agent must hear of it stands in
-// Cancelled, which no end changes but that of a stopped turn.
+// changes. An interrupted turn that was cancelled for an overdue call is not owed: the message that Cancelled
+// then gives takes up its work.
 //
 // None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
 // settles a debt only with the key of a report or a wait, or with one of those two codes. It clears the
@@ -916,12 +949,6 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			calls = open.Calls
 		}
 		s.Ends = append(s.Ends, end)
-		if ending.Reason == launcherwire.EndReasonStopped {
-			s.Cancelled = nil
-		}
-		if end.Overdue != nil {
-			s.Cancelled = append(s.Cancelled[max(0, len(s.Cancelled)-keptCancelled+1):], Debt{End: end, Calls: cut(calls)})
-		}
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
 			s.drop(false)
@@ -934,10 +961,13 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 				s.Messages[open.Message] = m
 			}
 		}
-		if open.Kind == KindWork || ending.halts() {
+		if open.Kind == KindWork || ending.halts() || end.Overdue != nil {
 			s.Halted = ending.halts()
 		}
 		s.ended(*open, ending.Reason, now)
+		if end.Overdue != nil {
+			s.tell(open.Conversation, Cancelled{Message: "cancelled-call/" + turn, Overdue: *end.Overdue, Calls: cut(calls)}, now)
+		}
 		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
@@ -961,30 +991,6 @@ func (j *Journal) Owed() (Debt, bool) {
 
 func (d Debt) copied() Debt {
 	return Debt{End: copied([]End{d.End})[0], Calls: slices.Clone(d.Calls)}
-}
-
-// Cancelled gives the turns of the present conversation that were cancelled for an overdue call, the last 5 of
-// them and the oldest first, until Told or the end of a stopped turn. They do not hang on what is owed: each
-// prompt says them, whichever turn it starts, because an end other than a completed one does not tell whether the
-// agent read its prompt.
-func (j *Journal) Cancelled() []Debt {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	var cancelled []Debt
-	for _, debt := range j.state.Cancelled {
-		if debt.End.Conversation == j.state.Conversation.ID {
-			cancelled = append(cancelled, debt.copied())
-		}
-	}
-	return cancelled
-}
-
-// Told records that a turn completed whose prompt said all that Cancelled gives.
-func (j *Journal) Told() error {
-	return j.change(func(s *state, _ time.Time) error {
-		s.Cancelled = slices.DeleteFunc(s.Cancelled, func(debt Debt) bool { return debt.End.Conversation == s.Conversation.ID })
-		return nil
-	})
 }
 
 // Given says whether an end already got the key of this report or wait, also after the journal has

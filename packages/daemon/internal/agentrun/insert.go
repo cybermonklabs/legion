@@ -17,19 +17,20 @@ import (
 )
 
 type item struct {
-	id     string
-	jobs   []journal.Held
-	blocks []acp.ContentBlock
-	untold func() []acp.ContentBlock
-	quiet  bool
-	told   bool
-	asked  string
-	sought bool
-	soon   bool
-	absent int
-	tried  *turn
-	idle   int
-	passed *turn
+	id        string
+	jobs      []journal.Held
+	blocks    []acp.ContentBlock
+	untold    func() []acp.ContentBlock
+	quiet     bool
+	cancelled bool
+	told      bool
+	asked     string
+	sought    bool
+	soon      bool
+	absent    int
+	tried     *turn
+	idle      int
+	passed    *turn
 }
 
 func quietItem(job journal.Held) *item {
@@ -97,7 +98,7 @@ func (r *runner) hold(jobs ...journal.Held) {
 }
 
 func (r *runner) add(job Job) {
-	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.stoppedFromOutside() ||
+	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.stoppedFromOutside(job.ID) ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
 		return
 	}
@@ -163,34 +164,56 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-func (r *runner) stoppedFromOutside() bool {
+// stoppedFromOutside says whether a stop or a cancel ended this job. The new turn after a cancel begins at once, and a
+// program can tell the end of a job that ran until the cancel only during that turn, or after it.
+func (r *runner) stoppedFromOutside(job string) bool {
+	if slices.ContainsFunc(r.cancelled, func(held journal.Held) bool { return held.ID == job }) {
+		return true
+	}
 	if r.turn != nil {
 		return r.turn.stopped || r.turn.overdue != nil
-	}
-	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
-		return true
 	}
 	last, _ := r.journal.LastEnd()
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-// before gives what goes in front of the prompt of a turn: what the agent must hear, whichever turn comes next.
+// addCancelled adds each message about a cancelled call that waits in the journal.
+func (r *runner) addCancelled() {
+	for _, waiting := range r.journal.Cancelled() {
+		if !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == waiting.Message }) {
+			r.items = append(r.items, &item{id: waiting.Message, blocks: cancelledMessage(waiting), cancelled: true})
+		}
+	}
+}
+
+// unsaid says whether the item is a message about a cancelled call that the next prompt of the launcher has to say. One
+// that the program took is in the conversation, or comes into it.
+func (r *runner) unsaid(it *item) bool {
+	t := r.unshown[it.id]
+	return it.cancelled && !it.sought && r.journal.Message(it.id).State != journal.MessageStarted && (t == nil || len(t.took) == 0)
+}
+
+// cancelledWaits says whether a message about a cancelled call starts a turn now. Each one does so once, and again only
+// when no turn fails. After a stop, a refusal or a full context it waits for a turn that something else starts.
+func (r *runner) cancelledWaits() bool {
+	_, failing := r.journal.Retry()
+	return !r.journal.Halted() && slices.ContainsFunc(r.items, func(it *item) bool {
+		return r.unsaid(it) && (!failing || len(r.journal.Message(it.id).Sent) == 0)
+	})
+}
+
 func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
 	}
 	var quiet []*item
 	var lines []string
-	if cancelled := r.journal.Cancelled(); len(cancelled) > 0 {
-		t.tells, lines = true, []string{cancelledNote(cancelled)}
-		r.hub.Message(acphub.Message{ID: t.id + ":cancelled", Actor: legionacp.ActorLegion, Blocks: []acp.ContentBlock{acp.TextBlock(lines[0])}})
-	}
 	for _, it := range r.items {
 		if it.quiet && !it.sought {
 			quiet, lines = append(quiet, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(lines) == 0 {
+	if len(quiet) == 0 {
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
@@ -237,7 +260,7 @@ func (r *runner) nextItem() func() {
 				it.asked = last.Turn
 				return func() { r.startFor(it) }
 			}
-		case it.sought, t != nil && t.message == it.id:
+		case it.sought, t != nil && t.message == it.id, t == nil && it.cancelled:
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:

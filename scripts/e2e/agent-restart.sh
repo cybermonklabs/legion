@@ -95,6 +95,8 @@ hung_judge='
     (if .others != [] then "somebody other than the architect was told: \(.others[0])" else empty end),
     (if .after != .before then "the agent did not go on with the same task in the same conversation" else empty end),
     if $limit != null then
+      (if .call.answered != null and .call.answered <= (.call.cancelled // .call.answered)
+        then "the call was answered after \(.call.answered - .call.began) seconds, so it did not hang" else empty end),
       (if .call.cancelled == null then "the call was not cancelled"
         elif .call.cancelled < .call.began + $limit or .call.cancelled > .call.began + $limit + 60
         then "the call was cancelled after \(.call.cancelled - .call.began) seconds, want \($limit) to \($limit + 60)" else empty end),
@@ -131,6 +133,9 @@ self_test_hung() {
     ($runs / " " | .[] | says(""; .; .)),
     ($runs / " " | .[:4][] | says("the call was not cancelled"; .; .call.cancelled = null)),
     ($runs / " " | .[4:][] | says("a call that only took long was cancelled"; .; .call.cancelled = 1125)),
+    ($runs / " " | .[:4][] | says("the call was answered after 1 seconds, so it did not hang"; .; .call.answered = 1001)),
+    says("the call was answered after 1 seconds, so it did not hang"; "tool-call-hangs"; .call |= (.answered = 1001 | .cancelled = null)),
+    says(""; "tool-call-hangs"; .call.answered = .call.cancelled + 1),
     says("after 119 seconds"; "tool-call-hangs"; .call.cancelled = 1119),
     says("after 181 seconds"; "tool-call-hangs"; .call.cancelled = 1181),
     says("after 125 seconds"; "subagent-hangs"; .call.cancelled = 1125),

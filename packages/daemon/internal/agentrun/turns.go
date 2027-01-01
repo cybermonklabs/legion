@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -39,7 +40,6 @@ type turn struct {
 	stopped      bool
 	overdue      *journal.Overdue
 	replied      bool
-	tells        bool
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -53,9 +53,14 @@ type turn struct {
 	done         chan struct{}
 }
 
+// begin starts a turn. A prompt of the launcher's own, which is for no message, is the one for the oldest message about a
+// cancelled call that waits, and says that one first.
 func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBlock) error {
 	if r.closing {
 		return errClosing
+	}
+	if i := slices.IndexFunc(r.items, r.unsaid); i >= 0 && message == "" && kind != journal.KindCompact {
+		message, blocks = r.items[i].id, slices.Concat(r.items[i].blocks, blocks)
 	}
 	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {

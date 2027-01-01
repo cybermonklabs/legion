@@ -94,17 +94,8 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 
-// cancelledNote goes before each prompt until a turn with it completes. So it cannot say which turn was the
-// cancelled one, and the agent can have read it before.
-func cancelledNote(cancelled []journal.Debt) string {
-	text := ""
-	for _, debt := range cancelled {
-		text += cancelledWords(*debt.End.Overdue, debt.Calls) + "\n\n"
-	}
-	return text + "If you have read this before, check what you did since then, before you do it again."
-}
-
-func cancelledWords(overdue journal.Overdue, calls []journal.Call) string {
+func cancelledMessage(cancelled journal.Cancelled) []acp.ContentBlock {
+	overdue := cancelled.Overdue
 	since := overdue.Since.UTC().Format(time.RFC3339)
 	what := fmt.Sprintf("a call of the model, which began at %s, did not end within %s.", since, overdue.Limit)
 	if overdue.ID != journal.ModelCall {
@@ -115,14 +106,14 @@ func cancelledWords(overdue journal.Overdue, calls []journal.Call) string {
 	if overdue.ID != journal.ModelCall {
 		text += "\n\nThe call can have had its effect or not, so check what it did. When you need it again, run it so that it ends: give it a time limit, or let it run in the background."
 	}
-	calls = slices.DeleteFunc(slices.Clone(calls), func(known journal.Call) bool { return known.ID == overdue.ID })
+	calls := slices.DeleteFunc(slices.Clone(cancelled.Calls), func(known journal.Call) bool { return known.ID == overdue.ID })
 	if len(calls) > 0 {
 		text += "\n\nThese other tool calls had no answer either, so check what they did too:\n"
 		for _, known := range calls {
 			text += "\n- `" + strings.ReplaceAll(known.Title, "\n", " ") + "`"
 		}
 	}
-	return text
+	return []acp.ContentBlock{acp.TextBlock(text)}
 }
 
 func goOnPrompt(taskAgain bool) []acp.ContentBlock {

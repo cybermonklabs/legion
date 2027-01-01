@@ -126,7 +126,7 @@ func (r *runner) resulted() {
 	if t == r.prompted() {
 		r.calls = nil
 	}
-	if r.session != nil || !r.owes() {
+	if r.session != nil || !r.interrupted() {
 		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed })
 	}
 	r.countEarly(t)
@@ -322,11 +322,6 @@ func (r *runner) saveEnd(t *turn) error {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
-	if t.tells && ending.Reason == launcherwire.EndReasonCompleted {
-		if err := r.failure(r.journal.Told()); err != nil {
-			return err
-		}
-	}
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
@@ -344,9 +339,16 @@ func (r *runner) saveEnd(t *turn) error {
 	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
-		if end.Overdue != nil && !r.closing {
-			r.owed, r.anew, r.calls = t.id, false, nil
-		}
+	}
+	if t.kind == journal.KindWork {
+		r.anew = false
+	}
+	if end.Overdue != nil {
+		r.cancelled = r.running
+		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed || !r.interrupted() })
+	}
+	if r.session != nil {
+		r.addCancelled()
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
