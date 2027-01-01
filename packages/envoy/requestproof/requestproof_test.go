@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	oauthjose "authelia.com/provider/oauth2/token/jose"
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/ciphertest"
@@ -122,7 +123,7 @@ func TestAProofIsReadAsTheBrokersOAuthLibraryReadsIt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			read, err := requestproof.Read(tc.proof, "POST", target)
-			measure, measureErr := rfc9449.ParseProof(tc.proof, []jose.SignatureAlgorithm{jose.ES256})
+			measure, measureErr := rfc9449.ParseProof(tc.proof, []oauthjose.SignatureAlgorithm{oauthjose.ES256})
 			if (err == nil) != (measureErr == nil) {
 				t.Fatalf("the proof was answered %v, and the library answers %v", err, measureErr)
 			}

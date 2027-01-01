@@ -10,11 +10,14 @@ go_library(
 
 go_test(
     name = "requestproof_test",
+    size = "small",
+    timeout = "short",
     srcs = ["requestproof_test.go"],
     deps = [
         ":requestproof",
         "//packages/envoy/ciphertest",
         "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_authelia_provider_oauth2//token/jose",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )
