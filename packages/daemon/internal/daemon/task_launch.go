@@ -521,6 +521,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
+		if c.State == supervise.StateFailed && found && !outsideTask {
+			resumed, err := m.ResumeImportedFailedTaskClaim(ctx, c.Generation, func(ctx context.Context) (bool, error) {
+				return w.bootStore.ImportedLaunchOfAFailedClaim(ctx, launch)
+			})
+			if err != nil {
+				return err
+			}
+			if resumed {
+				c = m.View().Claim
+			}
+		}
 		if supervise.IsGone(c.State) && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
 			return w.noticeTaskLaunchFailure(ctx, c, launch)
 		}
