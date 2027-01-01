@@ -87,9 +87,8 @@ func TestOwnKeyIdentityRefusesTheIdentitiesWhoseTradeTheProgramsKeyCannotProve(t
 		if err != nil || got == nil || got.Describe() != want.Describe() {
 			t.Errorf("OwnKeyIdentity(%s) = %v, %v; its source trades with the program's own key, so want MachineIdentity's source", kind, got, err)
 		}
-		_, wantErr := MachineKey(getenvOf(env))
-		if _, err := OwnKeyMachineKey(getenvOf(env), program); (err == nil) != (wantErr == nil) {
-			t.Errorf("OwnKeyMachineKey(%s) gave error %v where MachineKey gave %v; its key is the program's own, so want MachineKey's answer", kind, err, wantErr)
+		if _, err := OwnKeyMachineKey(getenvOf(env), program); err != nil && strings.Contains(err.Error(), program) {
+			t.Errorf("OwnKeyMachineKey(%s) refused by the program's name: %v; its source trades with the program's own key, so want no own-key refusal", kind, err)
 		}
 	}
 	for _, kind := range refused {

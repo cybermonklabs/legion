@@ -512,8 +512,8 @@ func TestATradeWhoseBrokerRefusesTheConnectionKeepsTheDialForCallers(t *testing.
 	if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &dial) || dial.Op != "dial" || dial.Addr == nil || dial.Addr.String() != closed {
 		t.Errorf("Token = %v (dial %+v), want a dial to %s refused (ECONNREFUSED) that errors.As reaches", err, dial, closed)
 	}
-	if err != nil && (!strings.Contains(err.Error(), closed) || !strings.Contains(err.Error(), redact.ClassRefused)) {
-		t.Errorf("Token = %q, want it to name %s and the refused connection's class", err, closed)
+	if err != nil && (!strings.Contains(err.Error(), closed) || dial != nil && strings.Contains(err.Error(), dial.Error())) {
+		t.Errorf("Token = %q, want it to name %s and to hold none of the dial's own text", err, closed)
 	}
 }
 
