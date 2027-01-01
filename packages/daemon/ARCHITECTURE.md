@@ -43,7 +43,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
-  The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
+  Only the ID of a message proves that the conversation shows it.
   The launcher sends a saved report to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so a report also arrives while no daemon is up, or when no agent starts any more.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
@@ -106,7 +106,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
   The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
-  A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
   When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
   After a stopped or failed turn it can also go into a turn that runs.
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
@@ -119,25 +118,31 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Only a message that the launcher found in the conversation after that turn began gets one of its own.
   After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
+  When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
-  When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
-  So its one turn says both: that something is unread, and that the result may be lost.
+  When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
+  Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
+  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for its own note on a job that a stop ended, once a turn that had the note ended well.
 
-- A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
+- No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
-  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
-  A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
-  When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
-  When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+
+- The launcher gives each try of a message an ID of its own in the `_meta` of the request (`dev.theorem.legion/messageId`), and the journal has that ID before the program gets the message.
+  The program saves the message under that ID, so the launcher looks for the IDs of all tries and never compares words (`proof.go`): the same words from two people stay two messages.
+  Claude Code can write several waiting messages into one row, and that row then has the ID of each one, in their order.
+  No released adapter keeps the ID, so the build of the image changes the adapter (`docker/change-acp-adapter.sh`), and the changed adapter says so in its answer to `initialize`.
+  No program promises to keep it, so `scripts/e2e/agent-view.sh --case message-ids` must pass for each new version of a program or an adapter.
+  The launcher does not start an agent whose adapter does not say so: without the ID, a new launcher could not tell whether the program has a message, and could give it a second time.
+
+- When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
-  Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
-  So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
+  Where that file does not tell, the clients see no writer, and never a guessed one.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -563,6 +568,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon gives no task to a plugin that asks before the wake time.
   The wait survives restarting the same session or replacing its pod.
   News that reaches the session, new work, the wake time, a later declaration or a fresh session can end the wait.
+  The daemon tells Dispatch how a wait on a task launch ended: `deadline` from its wake time on, also where the worker reports the daemon's own message of that time as news before the daemon ends the wait, `interrupted` for news before that time, because nobody compares the news with what the worker waits for, and no reason at an operator's retry.
   Ending the attempt, including through completion, a stop or a new generation, also ends its wait.
   The daemon records the unfinished `blocked_by` dependencies at declaration.
   When none of those dependencies still blocks this generation, the daemon ends the wait and wakes the worker through the same path as the deadline.
@@ -787,10 +793,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
-  A failed read fails each bundle as before, and no list is served past its five minutes.
+  A failed read fails each bundle as before, and no list is served past its five minutes, except to a relaunch of the project's controller in a launch chain, below.
   Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
   A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
-  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
+  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes; a controller a launch chain relaunched gets them when its credentials are built again.
   An App on `token_command` keeps for the same five minutes the owners its command last released when asked for every installation, timed from the start of that run (`recordOwners` in `internal/appauth/tokencommand.go`), so the refresh runs that listing about once in five minutes for each App, and without `app_operations_url` the boot's key proof takes the owners its logins read released.
   It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list, also where a listing that no caller waited for has just finished;
   an owner the broker answers it has no installation on leaves the kept list at once, as a suspended one does with a key.
@@ -798,6 +804,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each lease still runs the command for its own owner, so a failed run and a narrowing refusal reach the bundles as before;
   a new installation or an uninstall reaches them within about six minutes, an uninstall sooner where a lease of that owner runs first.
   Such an App's tokens read `GET /apps/<slug>` once for each role, slug and App id while the daemon runs (`checkAppID`), not once for each token; each token still reads its own `viewer` login.
+
+- The keeper bounds the GitHub reads of its controller's launches in a launch chain, which a spawn request or a relaunch starts and the controller's running ends (`LaunchReads` in `internal/appauth/launch_reads.go`).
+  A relaunch takes the owners from the last installation list the daemon holds, of any age, and lists again only where it holds none or the list lacks the owner the launch asks for, so a relaunch after a failure that is not GitHub's lists nothing.
+  A launch credential GitHub does not answer (an outage, a rate limit, no answer in time) is sent again at most five times, then parked, and a parked credential sends nothing; the machine's retries and the keeper's relaunches keep their own timers.
+  It lets through the first try after a new spawn request, the first after GitHub answers the App for another caller, and 24 hourly tries; after those, one try after a spawn request, a relaunch or such an answer, at most one an hour.
+  So a GitHub fault's end can reach the controller up to an hour late, the price of not listing at every relaunch of a long fault.
+  A definite answer, and a failure that is not GitHub's, such as a token command's or a wait on a person's approval, is not counted and ends the park; a credential refresh reads as out of a chain, and a restarted daemon holds nothing parked.
+
+- An outbox hand-over retry takes the answers an earlier attempt of its row read for the same repository: each role App's installation, the kept name and default branch, and the webhook App check, each where that attempt answered it (`handoverRead` in `internal/daemon/outbox.go`).
+  A Dispatch failure or a refused transaction starts such a retry, not a change on GitHub, so it reads GitHub only for what the earlier attempt left unanswered.
+  A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
@@ -964,6 +981,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
+
+A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads the two fault files; a release build ignores both variables.
+`LEGION_STAGE_FAULTS_FILE` names a JSON file (`internal/stagefault`) whose faults withhold the text of a task's first prompt, lose a send of a task on its way to the session, or pin the plugin pair that a launch installs.
+`OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged.
+The reader's oldest unacknowledged message then ages.
+A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
+The daemon records only the newest wake of each reader that it chose to acknowledge, and the acknowledgement of a wake at or below it may already be sent or on its way.
+JetStream applies an acknowledgement to the message's stream sequence, whichever delivery sends it, so if that acknowledgement arrives it settles the wake, and JetStream then ignores the hold's reports in progress.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
