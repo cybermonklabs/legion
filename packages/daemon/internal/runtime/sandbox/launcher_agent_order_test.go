@@ -84,24 +84,34 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 
 func TestEnvoysProgramRunsBesideTheAgentAndItsPluginReceivesNothing(t *testing.T) {
 	t.Parallel()
-	for _, envoy := range []bool{true, false} {
-		t.Run(map[bool]string{true: "a deployment with Envoy", false: "a deployment without Envoy"}[envoy], func(t *testing.T) {
+	controller := controllerSpec(t)
+	controller.Backend, controller.AgentProgram, controller.Model = runtime.BackendClaude, shimwire.AgentProgramClaudeCode, "the-model"
+	for _, row := range []struct {
+		name  string
+		envoy bool
+		spec  runtime.SpawnSpec
+		role  string
+	}{
+		{"a deployment with Envoy", true, agentOrderSpec(t), string(agentOrderSpec(t).Claim)},
+		{"a deployment without Envoy", false, agentOrderSpec(t), ""},
+		{"the controller, which has no issue", true, controller, "legion-legion-controller"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			opts := goldenOptions()
-			if !envoy {
+			if !row.envoy {
 				opts.EnvoyURL, opts.NATSURLs = "", nil
 			}
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec := agentOrderSpec(t)
-			slot, _ := spec.Claim.Slot()
-			start := launcherCommand(launchOf(t, r, spec), r)
+			slot, _ := row.spec.Claim.Slot()
+			start := launcherCommand(launchOf(t, r, row.spec), r)
 			var beside [][]string
 			inbound, socket := "", ""
-			if envoy {
-				beside, inbound = [][]string{{envoyProgram, "-role", string(spec.Claim)}}, "off"
+			if row.envoy {
+				beside, inbound = [][]string{{envoyProgram, "-role", row.role}}, "off"
 				socket = roleStateHome(slot) + "/agent/beside/envoy.sock"
 			}
 			if got := start.Agent.Beside; !slices.EqualFunc(got, beside, slices.Equal) {

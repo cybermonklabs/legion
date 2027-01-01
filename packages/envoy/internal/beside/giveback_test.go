@@ -44,6 +44,7 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 	}{
 		{"the agent's own role", "lead", "", false, false},
 		{"Legion's role", legionsRole, legionsRole, false, false},
+		{"the controller's role, which names no issue", "legion-acme-controller", "legion-acme-controller", false, false},
 		{"Legion's role, which Envoy freed", legionsRole, legionsRole, true, false},
 		{"the agent's own role, and a new conversation", "lead", "", false, true},
 		{"Legion's role, and a new conversation", legionsRole, legionsRole, false, true},
