@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -52,10 +51,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects",
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": cfg.Project, "name": "Blocked issues"}, nil)
-	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]any{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]any{"default_repository": "acme/widgets"}, nil)
 
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -501,18 +500,15 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	verifyClose(blocked)
 	state, body = settled(t, d, "start the held child once its blocker closed", func(s api.State) bool {
-		return plannerStarted(child, s) && len(childStatusNotices(t, pool, child)) != 0
+		return plannerStarted(child, s)
 	})
 	t.Logf("the released child started once its blocker closed:\n%s", body)
 	if waits, ok := blockedOn(state, child); ok {
 		t.Fatalf("%s started its planner and the state still lists it blocked by %v\nstate %s", child, waits, body)
 	}
-	notices := childStatusNotices(t, pool, child)
-	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", child, notices)
-	wantNotice := fmt.Sprintf("%s was admitted under %s: it reached the front of the waiting line and took an admission slot", child, free) + childAdmittedOwnership
-	if !slices.Equal(notices, []string{wantNotice}) {
+	if notices := childStatusNotices(t, pool, child); len(notices) != 0 {
 		t.Fatalf("Legion started the held child %s once %s closed and queued its tree's architect the child-status notices %q; "+
-			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
+			"want none: the start asks nothing of it\nstate %s", child, blocked, notices, body)
 	}
 
 	state, body = settled(t, d, "start the held child "+stalled+" once its blocker closed", func(s api.State) bool {
@@ -670,19 +666,15 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("Dispatch answered the removal of %s's links with blocked_by %v", unlinked, unlinking.BlockedBy)
 	}
 	state, body = settled(t, d, "start the held child "+unlinked+" once its links were taken off", func(s api.State) bool {
-		return plannerStarted(unlinked, s) && len(childStatusNotices(t, pool, unlinked)) != 0
+		return plannerStarted(unlinked, s)
 	})
 	t.Logf("the held child %s started once a person took its links off, %s still unfinished:\n%s", unlinked, elsewhere, body)
 	if waits, ok := blockedOn(state, unlinked); ok {
 		t.Fatalf("%s started and the state still lists it blocked by %v\nstate %s", unlinked, waits, body)
 	}
-	notices = childStatusNotices(t, pool, unlinked)
-	t.Logf("the child-status notices the daemon queued on %s for its tree's architect: %q", unlinked, notices)
-	wantNotice = fmt.Sprintf("%s was admitted under %s: it reached the front of the waiting line and took an admission slot", unlinked, free) + childAdmittedOwnership
-	if !slices.Equal(notices, []string{wantNotice}) {
+	if notices := childStatusNotices(t, pool, unlinked); len(notices) != 0 {
 		t.Fatalf("Legion started the held child %s once a person took its links off and queued its tree's architect the child-status "+
-			"notices %q; want the one reading %q: a start nobody hears of is the silence the hold's report exists to remove\nstate %s",
-			unlinked, notices, wantNotice, body)
+			"notices %q; want none: the start asks nothing of it\nstate %s", unlinked, notices, body)
 	}
 
 	for _, key := range []string{returned, awaiting} {
@@ -931,10 +923,6 @@ func blockedOn(state api.State, issue string) ([]string, bool) {
 	}
 	return nil, false
 }
-
-const childAdmittedOwnership = ". Its own architect is queued and owns its decomposition, children and acceptance while holding " +
-	"the role. You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, and its other " +
-	"notices while its architect does not hold the role"
 
 func childStatusNotices(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()

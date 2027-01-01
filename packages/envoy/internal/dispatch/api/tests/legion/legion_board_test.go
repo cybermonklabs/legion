@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -659,7 +660,7 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	board := testserver.LegionBoardOf(t, handler, "INFRA")
 	header := board.Header
 	if header.ReadOK || header.ReadError == nil || !strings.HasPrefix(*header.ReadError, "record: ") ||
-		!store.TextNamesSQLState(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
+		!sqlstatetest.InText(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
 		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, core.DerefForTest(header.ReadError))
 	}
 	for column, want := range map[string][]string{

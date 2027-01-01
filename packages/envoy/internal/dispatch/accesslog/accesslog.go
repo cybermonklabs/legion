@@ -705,6 +705,16 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// Arrived answers when the request of ctx reached its route, before anything read its caller or its
+// body, on the clock the route is logged on. It is false for a request no route logs.
+func Arrived(ctx context.Context) (time.Time, bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return time.Time{}, false
+	}
+	return rec.start, true
+}
+
 // NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
 // Both IDs are assigned by the servers. No message content is recorded.
 func NoteDirectSend(ctx context.Context, id, envelopeID string) {
@@ -1817,6 +1827,8 @@ const (
 	fieldEditServersWaitMS = "edit_servers_wait_ms"
 	fieldEditDocumentOpen  = "edit_document_open"
 	fieldEditHistoryBytes  = "edit_history_bytes"
+	fieldEditOperations    = "edit_operations"
+	fieldEditDocumentBytes = "edit_document_bytes"
 
 	fieldRequestID = "request_id"
 
