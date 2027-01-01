@@ -14,21 +14,26 @@ const rootRestartLimit = 2
 // A root architect that the workflow starts again after a failure no failure budget counts, here a system prompt
 // too large to launch at every launch, carries its launch failures into each such start and adds one. Once the
 // starts spent the launch budget, the next such failure ends the claim as a launch refused past the limit does, so
-// a failure that stays cannot start the architect again forever. A retry with no outbox row, which a person or the
-// controller asks now, and the start of a child architect count nothing.
+// a failure that stays cannot start the architect again forever. The workflow's start of a child's architect that
+// owns its acceptance after a failure there counts the same way. A retry with no outbox row, which a person or the
+// controller asks now, and any other start of a child architect, such as the start of its child's next phase, count
+// nothing.
 func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t *testing.T) {
 	t.Parallel()
 	child := rootClaim()
 	child.Token, child.Issue = "legion-legion-legion-209-architect", "LEGION-209"
 	for _, tc := range []struct {
-		name   string
-		claim  Claim
-		row    func(start int) int64
-		counts bool
+		name         string
+		claim        Claim
+		row          func(start int) int64
+		afterFailure bool
+		counts       bool
 	}{
 		{name: "the workflow's starts of a root architect", claim: rootClaim(), row: func(start int) int64 { return int64(start) }, counts: true},
+		{name: "the workflow's starts of a child architect that owns its acceptance", claim: child, row: func(start int) int64 { return int64(start) },
+			afterFailure: true, counts: true},
 		{name: "control: retries of a root architect with no outbox row", claim: rootClaim(), row: func(int) int64 { return 0 }},
-		{name: "control: the workflow's starts of a child architect", claim: child, row: func(start int) int64 { return int64(start) }},
+		{name: "control: the workflow's other starts of a child architect", claim: child, row: func(start int) int64 { return int64(start) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -46,7 +51,7 @@ func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t 
 			h.wantState(StateFailed)
 			h.wantBudgets(Budgets{})
 			for start := 1; start <= rootRestartLimit; start++ {
-				_ = h.handle(RequestRetry{Claim: tc.claim.Token, Row: tc.row(start)})
+				_ = h.handle(RequestRetry{Claim: tc.claim.Token, Row: tc.row(start), AfterFailure: tc.afterFailure})
 				h.wantState(StateFailed)
 				h.wantCalls("Spawn", start+1)
 				got := h.claim()
