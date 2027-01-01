@@ -229,6 +229,8 @@ var SubjectStateForTest = SubjectState
 
 var VerificationDocumentOfReadQueryForTest = verificationDocumentOfReadQuery
 
+var VerifiedCIRecordForTest = verifiedCIRecord
+
 func PreparedCloseChecksForTest(ctx context.Context, q core.Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
 	return ProjectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)
 }

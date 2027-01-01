@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -273,7 +274,7 @@ func (s *Server) ReadProjectedCloseChecks(
 	ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize core.CloseAuthority, projection *checkkit.IssueStateVerification,
 ) (*checkkit.CloseCheckRead, error) {
 	ctx = checkkit.WithCloseOf(checkkit.WithCloseRequest(ctx), key)
-	read, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (*checkkit.CloseCheckRead, error) {
+	read, schema, err := docs.JudgeUnderSchema(ctx, func(schema pmdoc.Schema) (*checkkit.CloseCheckRead, error) {
 		checkkit.CloseRequestOf(ctx).ReadUnder(schema)
 		return s.readCloseChecksUnderSchema(ctx, key, edit, authorize, projection)
 	})

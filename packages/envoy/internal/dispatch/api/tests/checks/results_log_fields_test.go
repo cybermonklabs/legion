@@ -80,7 +80,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			plantFailedRead("commit_pull_reads", "answered and not_before > $1 and sha = any($2)")},
 		{"whether pull request deliveries arrive", failedReadBeforeMerge,
 			"dispatch: read whether GitHub's pull request deliveries arrive",
-			plantFailedRead("applied_deliveries", "applied_at > now() - $2::interval")},
+			plantFailedRead("applied_deliveries", "applied_at > now() - $3::interval")},
 		{"the record that a commit's pull requests are stored", failedReadBeforeMerge,
 			"dispatch: record for every process that a result commit's pull requests are stored",
 			plantFailedInsert("commit_pull_reads")},
