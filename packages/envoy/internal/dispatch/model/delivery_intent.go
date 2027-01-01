@@ -100,11 +100,19 @@ func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time
 	if intent.WaitingForRole(class) {
 		return false
 	}
-	if class == contracts.ControllerDeliveryDeliberate && !intent.forController() {
+	if intent.OutsideControllerWait(class) {
 		return intent.FirstTriedAt != nil && intent.FirstTriedAt.Before(intent.DayEnd())
 	}
 	return !intent.nativeDeliberate(class, attemptCreatedAt) ||
 		(intent.hasRecordedFailure() && (intent.FirstTriedAt == nil || intent.FirstTriedAt.Before(intent.DayEnd())))
+}
+
+// OutsideControllerWait reports a deliberate delivery that no controller wait covers: one to a role
+// other than a project's controller role, or to a session that the write did not bind
+// (ControllerBound). It ends as the release before this one ends it: at its bound, with its last
+// recorded failure where it has one.
+func (intent DeliveryIntent) OutsideControllerWait(class string) bool {
+	return class == contracts.ControllerDeliveryDeliberate && !intent.forController()
 }
 
 // MayWaitForRole reports whether a deliberate delivery to a project's controller role can wait

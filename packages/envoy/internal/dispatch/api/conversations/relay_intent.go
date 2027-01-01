@@ -958,7 +958,8 @@ func (s *Server) settlePastBoundIntent(
 	intent.FirstTriedAt = state.firstTried
 	priorFailure := intent.LastRetryFailure()
 	waitsForRole := !state.connectedOnly && intent.WaitingForRole(intent.ControllerDelivery)
-	endWithPriorFailure := state.connectedOnly || intent.RetryAgeApplies(intent.ControllerDelivery, created)
+	endWithPriorFailure := state.connectedOnly || intent.OutsideControllerWait(intent.ControllerDelivery) ||
+		intent.RetryAgeApplies(intent.ControllerDelivery, created)
 	if priorFailure != "" && (endWithPriorFailure || waitsForRole) {
 		if message, ok := attempt.(*MessageRelay); ok && message.title == "" {
 			message.title = message.resolve(ctx).title

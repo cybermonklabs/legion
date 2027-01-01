@@ -62,10 +62,9 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // lookup pinned. Every comment is on an issue with no route, no claimant and no session credit,
 // so no mention's resolution decides the comment's other routes (mentions_decide_routes).
 //
-// The role_not_kept rows read the recorded expiry after the deliberate send's 72-hour duplicate
-// window. Before expiry the same attempt remains pending for the role's next holder.
-//
 // Rows of that table this build cannot produce, and so this test does not hold:
+//   - a role_not_kept answer inside the role holder wait: the attempt stays pending for the
+//     role's next holder, which is no settled outcome to read (the row past the wait is held);
 //   - a transport failure that is a connection refused or reset, and an account token Dispatch
 //     could not present: the first's text names the stand-in's address and the operating
 //     system's words, which differ between runs, and every test server writes a live token file
@@ -157,12 +156,11 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	comment("a mention answered 400 by the listener", "session:s-other")
 
 	{
-		const name = "a role mention answered 404 role_not_kept that reached its duplicate window"
+		const name = "a role mention answered 404 role_not_kept past the role holder wait"
 		release := listener.HoldLookups(t, listenerLookupPath("role:mention-unkept"))
 		id, _ := rig.Mention(t, name, "role:mention-unkept")
 		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.database, "comment_deliveries", "comment_id", id)
 		release()
-		rig.roleWindowPosts = append(rig.roleWindowPosts, id)
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
 	}
 	{
@@ -208,14 +206,13 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	message("a direct message answered 400 by the listener", "s-other", nil)
 
 	{
-		const name = "a role message answered 404 role_not_kept that reached its duplicate window"
+		const name = "a role message answered 404 role_not_kept past the role holder wait"
 		release := listener.HoldLookups(t, listenerLookupPath("role:message-unkept"))
 		answered := rig.issueMessageInBackground(t, name, "role:message-unkept")
 		id := rig.messageWithFirstAttempt(t, name, false)
 		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.database, "message_deliveries", "message_id", id)
 		release()
 		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
-		rig.roleWindowPosts = append(rig.roleWindowPosts, id)
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
 	}
 	{
@@ -418,17 +415,15 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		}
 		if _, err := rig.database.Pool.Exec(context.Background(), `
 			update delivery_intents
-			set created_at = created_at - age.step,
-			    first_tried_at = first_tried_at - age.step,
+			set created_at = created_at - interval '25 hours',
+			    first_tried_at = first_tried_at - interval '25 hours',
 			    next_attempt_at = now()
-			from (select post as id, case when post = any($2::uuid[]) then interval '73 hours' else interval '25 hours' end as step
-			      from unnest($1::uuid[]) as posts(post)) age
-			where delivery_intents.post_id = age.id
+			where post_id = any($1::uuid[])
 			  and state = 'pending'
 			  and attempt_count >= 1
 			  and next_attempt_at is not null
 			  and created_at > now() - interval '24 hours'
-		`, allPosts, rig.roleWindowPosts); err != nil {
+		`, allPosts); err != nil {
 			t.Fatalf("advance backed-off delivery intents: %v", err)
 		}
 		outboxClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
@@ -472,7 +467,7 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a mention answered 403 for its delivery mode":                                                           {model.IntentFailed},
 		"a mention of a session that does not advertise its delivery mode":                                       {model.IntentFailed},
 		"a mention answered 400 by the listener":                                                                 {model.IntentFailed},
-		"a role mention answered 404 role_not_kept that reached its duplicate window":                            {model.IntentFailed},
+		"a role mention answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
 		"a mention whose comment was deleted before its send":                                                    {model.IntentFailed},
 		"a mention's older attempt whose mention a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message answered 200 connected":                                                                {model.IntentSent},
@@ -491,7 +486,7 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a direct message to a session that does not advertise its delivery mode":                                {model.IntentFailed},
 		"a direct message asking for a running session answered 409 the session is stopped":                      {model.IntentFailed},
 		"a direct message answered 400 by the listener":                                                          {model.IntentFailed},
-		"a role message answered 404 role_not_kept that reached its duplicate window":                            {model.IntentFailed},
+		"a role message answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
 		"an issue message deleted before its send":                                                               {model.IntentFailed},
 		"a message's older attempt sent after a Retry's attempt of the same mode landed":                         {model.IntentSent, model.IntentSent},
 		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},
@@ -708,15 +703,14 @@ func normalizeReadAsBefore(encoded []byte) []byte {
 }
 
 type readAsBeforeRig struct {
-	handler         http.Handler
-	database        *store.Store
-	served          *api.ServerForTest
-	listener        *readAsBeforeListener
-	clock           *clocktest.Fake
-	issue           string
-	comments        []string
-	messages        []string
-	roleWindowPosts []string
+	handler  http.Handler
+	database *store.Store
+	served   *api.ServerForTest
+	listener *readAsBeforeListener
+	clock    *clocktest.Fake
+	issue    string
+	comments []string
+	messages []string
 }
 
 func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeListener, fake *clocktest.Fake) *readAsBeforeRig {
