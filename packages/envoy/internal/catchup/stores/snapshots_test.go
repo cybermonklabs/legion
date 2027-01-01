@@ -565,14 +565,13 @@ func TestAnIndexIsAskedForBesideTheQuestionsOfAnotherKind(t *testing.T) {
 		ofAChange = "$KV." + native.TransfersBucket + ".ses_a"
 	)
 	member := playStream(t)
-	asked := make(chan string, 64)
+	ofSignIn := make(chan struct{}, 64)
 	answers := dial(t, member)
 	_, err := answers.Subscribe("$JS.API.STREAM.INFO."+moves, func(msg *nats.Msg) {
 		if !strings.Contains(string(msg.Data), ofAChange) {
-			asked <- ofSignIns
+			ofSignIn <- struct{}{}
 			return
 		}
-		asked <- ofAChange
 		_ = msg.Respond(bustest.NamedInfo(msg.Subject, snapshotInfo(moves, "moves-a", 9)))
 	})
 	require.NoError(t, err)
@@ -595,7 +594,8 @@ func TestAnIndexIsAskedForBesideTheQuestionsOfAnotherKind(t *testing.T) {
 		held := len(places.kinds[SignIn])
 		return held, held == signIns
 	})
-	require.Equal(t, ofSignIns, testwait.Receive(t, "the first question of the sign-ins", asked))
+	testwait.Receive(t, "the first question of the sign-ins", ofSignIn)
+	began := time.Now()
 	require.NoError(t, index(testnats.Context(t), newCall(t, conn, places, Change), ofAChange))
-	require.Equal(t, ofAChange, testwait.Receive(t, "the next question", asked), "a change waited until the sign-ins had asked")
+	require.Less(t, time.Since(began), infoWait/2, "a change waited for the question of a sign-in")
 }
