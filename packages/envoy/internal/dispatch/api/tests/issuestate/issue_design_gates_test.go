@@ -46,7 +46,7 @@ func requireNoDesignGates(t *testing.T, superseded *displaymodel.SupersededAppro
 
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
-	limit := &testserver.AdviceLimitProbe{Read: "from artifact_reviews"}
+	limit := &testserver.AdviceLimitProbe{Read: "from design_gates g"}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, Tracer: limit})
 	apitest.CreateAdviceProject(t, handler, "DGATE")
 	apitest.PublishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
@@ -489,11 +489,15 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 				read.Approval, approved+1)
 		}
 
+		if err := lockTx.Rollback(context.Background()); err != nil {
+			t.Fatalf("unlock design_gates: %v", err)
+		}
+		apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 		api.ServerDepsForTest(served).AdviceBound = 0
 		limited := httptest.NewRecorder()
 		handler.ServeHTTP(limited, apitest.DesignGateEditRequest(t, issue.PrimaryArtifactID, "A sentence the limit let through."))
-		if superseded := testserver.AdviceFromResponse(t, limited.Code, limited.Body.String()).SupersededApproval; superseded != nil {
-			requireNoDesignGates(t, superseded, "a write whose gate read ran into its limit")
+		if limited.Code != http.StatusOK {
+			t.Fatalf("edit under the server's own limit: status=%d body=%s", limited.Code, limited.Body.String())
 		}
 		limit.RequireLimitedRead(t)
 	})

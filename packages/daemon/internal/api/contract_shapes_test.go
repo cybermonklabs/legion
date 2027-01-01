@@ -102,6 +102,7 @@ func (f declaredField) String() string { return f.typ + "." + f.name }
 
 const shapeSettingsFile = `project: SHAPES
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
+native_nats_urls: ["wss://nats-native.example.com:443"]
 state_dir: /var/lib/legion
 omp_invocation: /opt/legion/bin/omp
 omp_launch_prefix: [/usr/bin/env, OMP_FIXTURE=1]
