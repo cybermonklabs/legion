@@ -13,7 +13,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/azurefoundry",
-        "//packages/envoy/internal/dispatch/embed",
     ],
 )
 

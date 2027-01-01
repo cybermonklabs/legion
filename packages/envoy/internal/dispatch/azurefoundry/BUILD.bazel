@@ -18,6 +18,8 @@ go_library(
 
 go_test(
     name = "azurefoundry_test",
+    size = "small",
+    timeout = "short",
     srcs = ["poster_test.go"],
     embed = [":azurefoundry"],
     deps = [

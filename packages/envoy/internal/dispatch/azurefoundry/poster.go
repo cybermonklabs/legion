@@ -99,21 +99,23 @@ func (p *Poster) Request(ctx context.Context, payload any) (*http.Request, error
 
 // Do sends request and decodes its answer into answer. It refuses a status outside 2xx, an answer
 // past AnswerLimit, and an answer that is not one JSON value followed by white space alone. It reads
-// up to 64 KiB more before it closes the body, so the connection can serve the next call when no
-// more than that was left. A transport failure names no URL the call was given (redact.CauseAt). It
-// returns the header of any answer.
+// up to 64 KiB past the answer, or of a refusal's body, before it closes the body, so the connection
+// can serve the next call when no more than that was left. A transport failure names no URL the call
+// was given (redact.CauseAt). It returns the header of any answer.
 func (p *Poster) Do(request *http.Request, answer any) (http.Header, error) {
 	response, err := p.http.Do(request)
 	if err != nil {
 		return nil, p.failed(KindTransport, redact.CauseAt(err, p.cfg.Endpoint, p.url))
 	}
+	rest := int64(drainLimit)
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, drainLimit))
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, rest))
 		_ = response.Body.Close()
 	}()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		var refusal struct{ Error struct{ Code string } }
-		body, _ := io.ReadAll(io.LimitReader(response.Body, drainLimit))
+		body, _ := io.ReadAll(io.LimitReader(response.Body, rest))
+		rest -= int64(len(body))
 		_ = json.Unmarshal(body, &refusal)
 		failed := &Error{Kind: KindHTTP, Status: response.StatusCode, Code: refusal.Error.Code}
 		failed.err = fmt.Errorf("%s: HTTP %d", p.cfg.Name, failed.Status)

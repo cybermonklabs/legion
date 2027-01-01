@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
 const azureRerankRoute = "/models/v1/rerank"
@@ -47,7 +46,7 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	}
 	return &AzureClient{
 		poster:     poster,
-		identity:   embed.PlaceAzure + ":" + poster.Host() + poster.Path() + "/" + cfg.Deployment,
+		identity:   "azure:" + poster.Host() + poster.Path() + "/" + cfg.Deployment,
 		deployment: cfg.Deployment,
 	}, nil
 }

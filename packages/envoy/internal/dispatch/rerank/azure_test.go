@@ -143,8 +143,8 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 				return
 			}
 			var failed *azurefoundry.Error
-			if order != nil || !errors.As(err, &failed) || failed.Kind != azurefoundry.KindAnswer || !strings.Contains(err.Error(), tc.err) {
-				t.Fatalf("Rerank = %v, %#v; want no order and an error of kind %s naming %q", order, err, azurefoundry.KindAnswer, tc.err)
+			if order != nil || !errors.As(err, &failed) || failed.Kind != "bad_answer" || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("Rerank = %v, %#v; want no order and an error of kind bad_answer naming %q", order, err, tc.err)
 			}
 			for _, leak := range []string{testToken, "secret-query", secret} {
 				if strings.Contains(err.Error(), leak) {

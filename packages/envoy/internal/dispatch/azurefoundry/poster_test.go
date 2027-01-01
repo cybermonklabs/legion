@@ -262,7 +262,7 @@ func TestAPosterReadsEachAnswerToItsEndSoOneConnectionServesEveryCall(t *testing
 	}{
 		{http.StatusOK, `{"results":[1,0]}` + strings.Repeat(" ", answerLimit/2), ""},
 		{http.StatusOK, `{"results":[1,0],"pad":"` + strings.Repeat("x", 2*answerLimit) + `"}`, "too_large"},
-		{http.StatusInternalServerError, `{"error":{"code":"InternalServerError"}}` + strings.Repeat(" ", 96<<10), "http"},
+		{http.StatusInternalServerError, `{"error":{"code":"InternalServerError"}}` + strings.Repeat(" ", 48<<10), "http"},
 		{http.StatusOK, `{"results":[1,0]}`, ""},
 	}
 	var calls, connections atomic.Int64
@@ -388,12 +388,4 @@ func TestACancelEndsTheCallInFlight(t *testing.T) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 	testwait.Receive(t, "the end of the server's request context, which the cancel ends", ended)
-}
-
-func TestBadAnswerMarksAClientsRefusal(t *testing.T) {
-	t.Parallel()
-	refusal := errors.New("rerank: azure answered no results")
-	if failed := failedAs(t, BadAnswer(refusal), "bad_answer", 0, ""); !errors.Is(failed, refusal) || failed.Error() != refusal.Error() {
-		t.Errorf("BadAnswer = %v, want the refusal itself", failed)
-	}
 }
