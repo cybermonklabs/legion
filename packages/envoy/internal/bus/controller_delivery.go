@@ -97,6 +97,28 @@ const ControllerProjectionInstallOperationPrefix = "install-projection-"
 // ControllerProjectionOperatorPrefix by its process ID.
 const ControllerProjectionVerifyOperationPrefix = "verify-projection-"
 
+// ControllerProjectionHeldWorkersOperation asks, under ControllerProjectionOperatorPrefix, every worker
+// that runs with the outbox hold setting on for its process ID. Each such worker answers, so the asker
+// collects the answers for a while; it is no queue group.
+const ControllerProjectionHeldWorkersOperation = "held-workers"
+
+// ControllerProjectionOperatorSubjects lists every subject the cutover operator sends for the held
+// worker workerID: the held-workers request, and the install, verify and release requests to workerID.
+func ControllerProjectionOperatorSubjects(workerID string) []string {
+	return []string{
+		ControllerProjectionOperatorPrefix + ControllerProjectionHeldWorkersOperation,
+		ControllerProjectionOperatorPrefix + ControllerProjectionInstallOperationPrefix + workerID,
+		ControllerProjectionOperatorPrefix + ControllerProjectionVerifyOperationPrefix + workerID,
+		ControllerProjectionOperatorPrefix + WorkerOutboxReleaseOperationPrefix + workerID,
+	}
+}
+
+// ControllerProjectionHeldWorker is one held worker's answer to ControllerProjectionHeldWorkersOperation.
+type ControllerProjectionHeldWorker struct {
+	WorkerID string `json:"worker_id"`
+	Released bool   `json:"released"`
+}
+
 // ErrOutboxReleaseMoved answers a release sent on the old subject under ControllerDeliveryServicePrefix.
 var ErrOutboxReleaseMoved = errors.New("release-outbox moved to " + ControllerProjectionOperatorPrefix + "; only the cutover operator may release")
 
@@ -109,11 +131,15 @@ type ControllerProjectionInstallReceipt struct {
 }
 
 // ControllerProjectionVerification compares the digest of a fresh census of the role bucket with the
-// digest of the stored controller memberships, and counts the pending claim changes.
+// digest of the stored controller memberships, and counts the pending claim changes. WorkerID names
+// the process that answered. Witness is the release request that carries the current state of the
+// holder of the first controller role, by role, in the census; it is nil when no role has a holder.
 type ControllerProjectionVerification struct {
-	CensusDigest        string `json:"census_digest"`
-	MembershipDigest    string `json:"membership_digest"`
-	PendingClaimChanges int    `json:"pending_claim_changes"`
+	WorkerID            string                      `json:"worker_id"`
+	CensusDigest        string                      `json:"census_digest"`
+	MembershipDigest    string                      `json:"membership_digest"`
+	PendingClaimChanges int                         `json:"pending_claim_changes"`
+	Witness             *WorkerOutboxReleaseRequest `json:"witness,omitempty"`
 }
 
 // ErrAutomaticDeliveryIneligible reports that a session currently holds a controller role.

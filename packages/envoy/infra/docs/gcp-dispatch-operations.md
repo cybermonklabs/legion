@@ -82,10 +82,10 @@ An absent metric sample or an unreadable queue means the backlog is unknown.
    Use the authenticated NATS state request with `{"session_id":"<session>"}` to read a settled nonzero epoch for a known recipient.
    Admit the compatible listener with the delivery gate on, then confirm the same state through `GET /v1/registry/<session>/controller-delivery`.
    Compare the HTTP decimal epoch string to the NATS epoch without rounding, and keep the original NATS state for the release request.
-   Read each held worker's `process` identifier from its `dispatch: worker outbox held` log.
-   As the `ControllerCutoverOperator` identity, request `envoy.dispatch.controller-projection.release-outbox-<process>` with `{"session_id":"<session>","expected":<state>}` and a reply subject under `envoy.dispatch.controller-projection-reply.`.
+   The cutover operator Job runs `envoy-dispatch cutover-operator release --expect-workers <N>` as the `ControllerCutoverOperator` identity, with `NATS_URLS`, `ENVOY_ALLOW_REMOTE_NATS=1` and `NATS_SERVICE_TOKEN_FILE`, where `<N>` is the held worker Deployment's replica count.
+   It asks `envoy.dispatch.controller-projection.held-workers` for the held workers' `process` identifiers and needs exactly `<N>`, verifies each one, and sends each `envoy.dispatch.controller-projection.release-outbox-<process>` with the state of the first controller role's holder.
+   It exits 0 only when every held worker answered a release that names its own process; 1 on a refusal or a failed verify; 2 when a held worker is missing or extra, an answer is missing or names another process, or NATS fails.
    A request on the old `envoy.dispatch.controller-delivery.` subject is refused.
-   Confirm the returned `worker_id` and `state` match the verified process and membership.
    Repeating the same release for that process returns `already_released: true` with the first release's state.
    A restarted worker with the hold setting on starts held again and reads the existing durable membership projection.
    Verify the epoch and release the replacement before counting it as a publisher.
