@@ -308,7 +308,7 @@ func TestASecondMessageOfAHeldConsumerIsAcknowledgedAtOnceAndTheFirstStaysHeld(t
 }
 
 // JetStream takes the acknowledgement of any delivery of a stream message for the message, so the
-// hold acknowledges the first delivery once and no delivery again is acknowledged on its own.
+// hold acknowledges the delivery it took, once, and no delivery again is acknowledged on its own.
 func TestADeliveryAgainOfTheHeldMessageStaysHeldAndOnlyTheHoldAcknowledges(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, faultsFile(t, "hold-wake "+heldConsumer+"\n"))
@@ -399,7 +399,7 @@ func TestADeliveryAgainOfAMessageTheHoldAcknowledgedIsNotHeldAgain(t *testing.T)
 	r.hold(r.delivery(heldConsumer))
 }
 
-func TestAHeldMessageStaysUnacknowledgedAfterClose(t *testing.T) {
+func TestAHeldMessageStaysUnacknowledgedAfterACloseBetweenHeartbeats(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, faultsFile(t, "hold-wake "+heldConsumer+"\n"))
 	held := r.delivery(heldConsumer)
