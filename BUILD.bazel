@@ -1091,7 +1091,7 @@ all_files()
 
 workspace_sources(name = "tree")
 
-# The checkout's file listing for a test that runs without git: release_paths_test.
+# Bazel's listing of the checkout, which release_paths_test holds against git's list.
 tree_paths(
     name = "tree_paths",
     srcs = [":tree"],

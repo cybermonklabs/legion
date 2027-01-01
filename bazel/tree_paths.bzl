@@ -1,6 +1,6 @@
 """tree_paths: the listing of a tree aggregate's files (the root's :tree), one path from the repository's
-root a line, sorted, for a test that asks which files the checkout holds and runs where `git ls-files`
-cannot answer: under Bazel, with its runfiles and no git repository.
+root a line, sorted, for a test that holds git's list of the checkout against Bazel's tree: under Bazel,
+with its runfiles and no git repository.
 
 The listing is written at analysis from the files' paths alone, so the test's key holds the names of the
 files and none of their contents: an edit to a file leaves the listing as it was, and adding, removing or

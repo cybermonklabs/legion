@@ -84,41 +84,60 @@ def missed_by_git_each(files, lists):
 
 @lru_cache(maxsize=None)
 def tracked_paths():
-    """The checkout's files: `git ls-files` in a checkout. Under Bazel, where the test runs in a copy of its
-    runfiles and no git repository, the paths of the //:tree_paths listing that LEGION_TREE_PATHS names: the
-    path of each source file of the //:tree aggregate, the files alone and none of their contents."""
-    listing = runfile("LEGION_TREE_PATHS", None)
-    if listing:
-        text = Path(listing).read_bytes()
-        paths = frozenset(path for path in text.decode().split("\n") if path)
-        print(f"{listing}: {len(paths)} paths, sha256 {hashlib.sha256(text).hexdigest()}", file=sys.stderr)
-        # The listing answers for the files the test reads from its checkout, so it must hold them all: each
+    """The checkout's files: `git ls-files`. Under Bazel, where the test runs in a copy of its runfiles and no
+    git repository, the same list, which the packages repository writes from the checkout's git index
+    (LEGION_TRACKED_FILES). The release lists are git pathspecs and the trigger filters git's changed files,
+    so the tests read git's list and not Bazel's tree, which leaves out tracked files (a package whose
+    all_files is empty, an ignored directory) and lists the files below a tracked symlink to a directory."""
+    tracked = runfile("LEGION_TRACKED_FILES", None)
+    if tracked:
+        text = Path(tracked).read_bytes()
+        paths = frozenset(path for path in text.decode().split("\0") if path)
+        print(f"{tracked}: {len(paths)} paths, sha256 {hashlib.sha256(text).hexdigest()}", file=sys.stderr)
+        if not paths:
+            raise AssertionError(f"no file listed in {tracked}: the packages repository found no git checkout")
+        # The list answers for the files the test reads from its checkout, so it must hold them all: each
         # file under .github and the root package.json and BUILD.bazel.
         read = [path.relative_to(ROOT).as_posix() for path in (ROOT / ".github").rglob("*")
                 if path.is_file() and "__pycache__" not in path.parts]
         read += [name for name in ("package.json", "BUILD.bazel") if (ROOT / name).is_file()]
         if not read or set(read) - paths:
-            raise AssertionError(f"{listing} lacks files the test reads from the checkout: {sorted(set(read) - paths) or 'none read'}")
-        # The listing is Bazel's tree, not git's: hold it against git's list of the checkout, which the
-        # packages repository writes (LEGION_TRACKED_FILES), so that a tracked file the tree leaves out and a
-        # release list or the CLI trigger covers fails here rather than go unseen by every test below.
-        tracked = runfile("LEGION_TRACKED_FILES", None)
-        git_paths = frozenset(path for path in Path(tracked).read_bytes().decode().split("\0") if path) if tracked else frozenset()
-        if not git_paths:
-            raise AssertionError(f"no tracked file listed in {tracked or 'LEGION_TRACKED_FILES, which is unset'}: "
-                                 f"the listing cannot be held against git")
-        absent, extra = sorted(git_paths - paths), sorted(paths - git_paths)
-        print(f"{tracked}: {len(git_paths)} tracked paths; absent from the listing, {len(absent)}: {absent}; "
-              f"listed and not tracked, {len(extra)}: {extra}", file=sys.stderr)
-        unseen = [path for path in absent if release_covered(path)]
-        if unseen:
-            raise AssertionError(f"{listing} lacks tracked paths that a release list or the CLI trigger covers: {unseen}")
+            raise AssertionError(f"{tracked} lacks files the test reads from the checkout: {sorted(set(read) - paths) or 'none read'}")
+        hold_against_tree(paths, tracked)
+    elif "TEST_SRCDIR" in os.environ:
+        raise AssertionError("LEGION_TRACKED_FILES is unset: under Bazel the test has no list of the checkout's files")
     else:
         listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
         paths = frozenset(path for path in listed.split("\0") if path)
     if not paths:
-        raise AssertionError(f"no file listed in {listing or 'git ls-files'}: the test would read an empty checkout")
+        raise AssertionError("no file listed in git ls-files: the test would read an empty checkout")
     return paths
+
+
+def hold_against_tree(paths, tracked):
+    """Hold git's list against Bazel's, the //:tree_paths listing (LEGION_TREE_PATHS), which Bazel builds from
+    the files on disk: a path that a release list or the CLI trigger covers and that one list holds must be in
+    the other. Bazel's glob lists the files below a tracked symlink to a directory and not the symlink, so a
+    tree path below a tracked path stands for that tracked path."""
+    listing = runfile("LEGION_TREE_PATHS", None)
+    if not listing:
+        raise AssertionError("LEGION_TREE_PATHS is unset: git's list cannot be held against Bazel's tree")
+    text = Path(listing).read_bytes()
+    tree = frozenset(path for path in text.decode().split("\n") if path)
+    print(f"{listing}: {len(tree)} paths, sha256 {hashlib.sha256(text).hexdigest()}", file=sys.stderr)
+
+    def linked(path):
+        return next((up for i in range(1, path.count("/") + 1) if (up := path.rsplit("/", i)[0]) in paths), None)
+
+    expanded = {linked(path) for path in tree - paths} - {None}
+    untracked = sorted(path for path in tree - paths if not linked(path))
+    absent = sorted(paths - tree - expanded)
+    print(f"tracked and not in the tree, {len(absent)}: {absent}; in the tree below a tracked path, "
+          f"{len(expanded)}: {sorted(expanded)}; in the tree and not tracked, {len(untracked)}: {untracked}", file=sys.stderr)
+    differ = [path for path in [*absent, *untracked] if release_covered(path)]
+    if differ:
+        raise AssertionError(f"{tracked} and {listing} differ in paths that a release list or the CLI trigger "
+                             f"covers: {differ}")
 
 
 @lru_cache(maxsize=None)
