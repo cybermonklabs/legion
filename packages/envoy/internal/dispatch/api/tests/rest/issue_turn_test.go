@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -539,7 +541,7 @@ func TestTheIssueWritesThatNoRouteWaitsForHoldNoConnection(t *testing.T) {
 		{"the asks in the documents of a closed issue", comment,
 			func(_ *testing.T, process *turnProcess, issue string) (func(context.Context) error, func(*testing.T)) {
 				return func(ctx context.Context) error {
-					return process.served.AskUses().SweepClosed(ctx, asking.ClosedIssue{Key: issue, Hold: core.HoldClosedIssueForTest(issue)}, model.Actor{Kind: "user", ID: "alice"})
+					return conversationkit.Of(process.served.Server).AskUses().SweepClosed(ctx, asking.ClosedIssue{Key: issue, Hold: issuekit.HoldClosedIssueForTest(issue)}, model.Actor{Kind: "user", ID: "alice"})
 				}, func(*testing.T) {}
 			}},
 		{"an undo that finds nothing to change", comment,

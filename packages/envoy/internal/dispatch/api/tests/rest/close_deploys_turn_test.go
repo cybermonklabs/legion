@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -131,10 +132,10 @@ func TestAnUndoInLineForItsRunAndACloseUnderThatRunBothEnd(t *testing.T) {
 
 	undo := undoes.run(t, "the undo, which takes its run before the deploys", func(ctx context.Context) error {
 		sequence := 0
-		return closes(core.WithGoingMutationForTest(ctx, &core.GoingRouteMutation{
+		return closes(going.WithGoingMutationForTest(ctx, &core.GoingRouteMutation{
 			Item: undone, Sequence: &sequence,
 			BeforeIssue: func(ctx context.Context, tx pgx.Tx) error {
-				return errors.Join(core.LockGoingWrites(ctx, tx, run), tx.QueryRow(ctx, `select last_seq from issues where key = $1`, undone).Scan(&sequence))
+				return errors.Join(going.LockGoingWrites(ctx, tx, run), tx.QueryRow(ctx, `select last_seq from issues where key = $1`, undone).Scan(&sequence))
 			},
 			Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error { return nil },
 		}), undoes, undone)
@@ -146,7 +147,7 @@ func TestAnUndoInLineForItsRunAndACloseUnderThatRunBothEnd(t *testing.T) {
 			return err
 		}
 		defer func() { _ = guard.Rollback(context.Background()) }()
-		if err := core.LockGoingWrites(stopped, guard, run); err != nil {
+		if err := going.LockGoingWrites(stopped, guard, run); err != nil {
 			return err
 		}
 		underRun.Store(true)

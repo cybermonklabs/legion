@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -286,7 +286,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		if _, seen := issues[child]; !seen || hidden != reader.hidden || len(issues) != 1+unread {
 			t.Errorf("GET /api/v1/me/state as %s: %v, want SEEN's issue and %d of HIDDEN", reader.name, issues, unread)
 		}
-		var agents core.UserAgentStatesForTest
+		var agents apiinbox.UserAgentStatesForTest
 		read(reader, "/api/v1/me/agents/state", &agents)
 		if !reader.own {
 			if len(agents) != 0 {

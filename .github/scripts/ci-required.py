@@ -101,7 +101,7 @@ DISPATCH_TEST_INPUTS = {
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
-    'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
+    'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'

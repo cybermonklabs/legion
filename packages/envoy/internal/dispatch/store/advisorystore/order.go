@@ -480,7 +480,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (core.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
+// (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
 // dependency, owner and rank locks; an approved call holds it in a separate guard transaction
 // around its canonical write route (api.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction

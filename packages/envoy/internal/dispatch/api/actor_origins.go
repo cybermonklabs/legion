@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -34,7 +35,7 @@ func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) ht
 		next(answer, asked)
 		if answer.held != nil {
 			s.writeWithoutHiddenAgents(answer, r, deliveries, tagsCut)
-			releaseAnswer(answer.held)
+			requestkit.ReleaseAnswer(answer.held)
 		}
 	}
 }
@@ -98,12 +99,12 @@ func (w *originWriter) decide(status int) {
 	w.status = status
 	viewer, read := core.ViewerFrom(w.ctx)
 	switch {
-	case read && access.SeesEveryRow(viewer), !compressibleAnswer(w.Header()):
+	case read && access.SeesEveryRow(viewer), !requestkit.CompressibleAnswer(w.Header()):
 		return
 	case (w.stored || w.passes) && status == http.StatusOK, w.Header().Get("Content-Disposition") != "":
 		return
 	}
-	w.held = holdAnswer()
+	w.held = requestkit.HoldAnswer()
 }
 
 func (w *originWriter) WriteHeader(status int) {

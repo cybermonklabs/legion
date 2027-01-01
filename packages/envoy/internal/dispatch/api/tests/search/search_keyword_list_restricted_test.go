@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -136,7 +137,7 @@ func TestTheSettingOfRestrictedMembersDecidesOnlyTheirSearchWithoutAProject(t *t
 					kinds, one := w.search(t, false, false, reader, query), w.search(t, true, true, reader, query)
 					ones[reader] = one
 					if reader == settingRestrictedReader && search.projects == "&project=OPEN" {
-						if !slices.Equal(kinds.sent, []string{core.SearchEngineReadingForTest}) || !strings.Contains(kinds.body, `"items":[]`) || !one.same(kinds) {
+						if !slices.Equal(kinds.sent, []string{searchkit.SearchEngineReadingForTest}) || !strings.Contains(kinds.body, `"items":[]`) || !one.same(kinds) {
 							t.Errorf("%s: a search of a project they may not read sends %d statements on %s and answers %s, and %d on %s and %s with the one list, want nothing but the reading of its words and no item from both",
 								what, len(kinds.sent), kinds.path, kinds.body, len(one.sent), one.path, one.body)
 						}

@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -304,13 +306,13 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 	t.Parallel()
 	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
-	b := core.NewPlanBackendForTest(core.PlanBackendFieldsForTest{
+	b := going.NewPlanBackendForTest(going.PlanBackendFieldsForTest{
 		Writer: core.IssueWriter{Actor: model.Actor{Kind: "user", ID: "bob"}, Credential: core.PersonCredentialForTest},
-		Holders: map[string]core.PlanHolder{"TAKE-1": *core.NewPlanHolderForTest(core.PlanHolderFieldsForTest{
-			Judged: core.Judgement{Holder: &claim}, Err: errors.New("the listener did not answer"),
+		Holders: map[string]going.PlanHolder{"TAKE-1": *going.NewPlanHolderForTest(issuekit.PlanHolderFieldsForTest{
+			Judged: issuekit.Judgement{Holder: &claim}, Err: errors.New("the listener did not answer"),
 		})},
 	})
-	if err := core.PlanBackendClaimPermittedForTest(b, t.Context(), model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
+	if err := going.PlanBackendClaimPermittedForTest(b, t.Context(), model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
 		t.Errorf("a person-scope release whose holder read failed: %v, want it permitted", err)
 	}
 }
@@ -322,11 +324,11 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		asked         []string
 		changes       func(t *testing.T, visible, private string) []agentwire.PlanChange
 	}{
-		{"a private issue", core.PlanTargetRefusal().Reason, nil,
+		{"a private issue", going.PlanTargetRefusal().Reason, nil,
 			func(t *testing.T, _, private string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, private)}
 			}},
-		{"a key no issue has", core.PlanTargetRefusal().Reason, nil,
+		{"a key no issue has", going.PlanTargetRefusal().Reason, nil,
 			func(t *testing.T, _, _ string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, "TAKE-999")}
 			}},

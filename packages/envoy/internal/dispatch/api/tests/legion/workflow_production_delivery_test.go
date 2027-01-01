@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -198,7 +199,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				return
 			}
 			if tc.renamed {
-				if state := close.CloseState(t, close.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+				if state := close.CloseState(t, close.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 					return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Contains(blocker.Keys, slots[0].Key)
 				}) {
 					t.Fatalf("the production task with no report does not hold the close: %+v", state.Blockers)

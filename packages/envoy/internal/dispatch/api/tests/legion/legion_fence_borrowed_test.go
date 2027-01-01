@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -103,7 +105,7 @@ func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, ope
 	apitest.RequireDelegationStatus(t, operation.Name, response, http.StatusOK)
 	switch operation.Kind {
 	case "markdown", "file":
-		answer := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, response)
+		answer := apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, response)
 		want := "A **text** answer."
 		if operation.Kind == "file" {
 			want = "A  text."
@@ -270,7 +272,7 @@ func borrowedComputationUnchanged(t *testing.T, rig *testserver.DelegationAPIRig
 	if !mounted {
 		t.Fatalf("no route serves %s %s", operation.Method, operation.Path)
 	}
-	if core.KeyedMethodForTest(route) {
+	if usecases.KeyedMethodForTest(route) {
 		if count := delegationKeyCount(t, rig.Database, key); count != 1 {
 			t.Errorf("the admitted computation stored %d request keys for %q, want one", count, key)
 		}

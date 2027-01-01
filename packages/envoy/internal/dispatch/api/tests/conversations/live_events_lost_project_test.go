@@ -169,12 +169,12 @@ func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTes
 
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiMoveAccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	rig.fake.Set(due)
 	testwait.Receive(t, "the end of the readers from before the check", readers)
-	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(api.SocketAccessRefreshIntervalForTest))
+	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(apiMoveAccess.SocketAccessRefreshIntervalForTest))
 }
 
 func (rig *lostProjectRig) write(t *testing.T, what string, change func(tx pgx.Tx, broker *events.Broker, by model.Actor) error) {

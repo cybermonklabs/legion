@@ -6,4 +6,4 @@ type prioritiesTestHooks struct{}
 
 func (*prioritiesTestHooks) PriorityPageIsOff() bool { return false }
 
-func (*prioritiesTestHooks) beforePrioritySide() (drops, fixed bool) { return false, false }
+func (*prioritiesTestHooks) BeforePrioritySide() (drops, fixed bool) { return false, false }

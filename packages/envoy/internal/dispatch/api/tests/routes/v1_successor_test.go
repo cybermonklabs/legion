@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func unfilledLinkOf(route string) string {
@@ -193,7 +193,7 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 		Version:   core.ApiV1ForTest,
 		Successor: core.SuccessorIsForTest(http.MethodGet, "/widgets/{id}/stream"),
 	})
-	handler := api.LinkSuccessorForTest(route,
+	handler := requestkit.LinkSuccessorForTest(route,
 		func(w http.ResponseWriter, _ *http.Request) {
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				t.Fatalf("flush through successor writer: %v", err)

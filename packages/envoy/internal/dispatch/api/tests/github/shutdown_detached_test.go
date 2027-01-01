@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,7 +97,7 @@ func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T)
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		type requestValue struct{}
-		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), core.ResultsCaller)
+		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), checkkit.ResultsCaller)
 		request, leave := context.WithCancel(tagged)
 		defer leave()
 		type fetchValues struct {
@@ -116,9 +117,9 @@ func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T)
 			})
 		}()
 		got := testwait.Receive(t, "the shared snippet fetch to start", seen)
-		if got.value != "the starting request's value" || got.caller != core.ResultsCaller {
+		if got.value != "the starting request's value" || got.caller != checkkit.ResultsCaller {
 			t.Fatalf("the snippet fetch ran with the request value %v and the GitHub caller %q, want %q and its starting request's %q",
-				got.value, got.caller, "the starting request's value", core.ResultsCaller)
+				got.value, got.caller, "the starting request's value", checkkit.ResultsCaller)
 		}
 	})
 }

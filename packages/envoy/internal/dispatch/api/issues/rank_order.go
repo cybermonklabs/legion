@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -88,7 +89,7 @@ func (s *Server) writePendingRankOrder(ctx context.Context, tx pgx.Tx, project s
 	if slices.Equal(previous, order.Keys) {
 		return model.Event{}, nil
 	}
-	event, err := s.RankOrderEvent(ctx, tx, project, model.Actor{Kind: "system", ID: "dispatch"}, order)
+	event, err := issuekit.Of(s.Server).RankOrderEvent(ctx, tx, project, model.Actor{Kind: "system", ID: "dispatch"}, order)
 	if err != nil {
 		return model.Event{}, err
 	}

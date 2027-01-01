@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -103,7 +104,7 @@ func TestRankWritersCoexistWithBothOwnerLockOrders(t *testing.T) {
 						}
 						original := r.H
 						r.H = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-							original.ServeHTTP(w, request.WithContext(core.WithGoingMutationForTest(request.Context(), mutation)))
+							original.ServeHTTP(w, request.WithContext(going.WithGoingMutationForTest(request.Context(), mutation)))
 						})
 						body = map[string]any{"title": "Restored beside the other build"}
 					}

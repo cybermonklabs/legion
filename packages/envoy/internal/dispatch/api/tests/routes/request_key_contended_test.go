@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,7 +25,7 @@ import (
 // answered with the stored refusal.
 func TestAContendedStatusWriteRunsAgainUnderItsKey(t *testing.T) {
 	t.Parallel()
-	reads := &apitest.StatementHook{Request: "the first try", SQL: core.ParentKeyReadForTest}
+	reads := &apitest.StatementHook{Request: "the first try", SQL: issuekit.ParentKeyReadForTest}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 4)
 	first, second, third, child := keys[0], keys[1], keys[2], keys[3]

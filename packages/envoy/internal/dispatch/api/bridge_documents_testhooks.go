@@ -3,55 +3,76 @@
 package api
 
 import (
+	"context"
+	apicontext "context"
+	"mime/multipart"
 	"net/http"
-	"time"
+	apihttp "net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const BodyDrainLimitForTest = bodyDrainLimit
-
-var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
-
-var MarkRequestKeyCommittedForTest = markRequestKeyCommitted
-
 func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.Hooks.BeforeTreeStore }
 
-var ServerCommentEventPayloadForTest = (*server).CommentEventPayload
+var ServerCommentEventPayloadForTest = func(s *server, ctx context.Context, q core.Queryer, ledger *docs.Ledger, comment *model.Comment, artifactName string, thread conversationkit.CommentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
+	return conversationkit.Of(s.Server).CommentEventPayload(ctx, q, ledger, comment, artifactName, thread, changes)
+}
 
 var ServerDocumentSocketStillResolvesForTest = func(apiMoveServer *server, arg0 *http.Request) error {
 	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillResolves(arg0)
 }
 
-var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
+var ServerDrainBeforeAnswerForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return requestkit.Of(s.Server).DrainBeforeAnswer(route, handler)
+}
 
-var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
+var ServerFindArtifactByNameOrSlugForTest = func(s *server, ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
+	return documentkit.Of(s.Server).FindArtifactByNameOrSlug(ctx, q, target, name)
+}
 
 var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
 
-var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact
+var ServerLoadAnchorArtifactForTest = func(s *server, ctx context.Context, q core.Queryer, owner core.Owner, artifactRef string) (model.Artifact, error) {
+	return conversationkit.Of(s.Server).LoadAnchorArtifact(ctx, q, owner, artifactRef)
+}
 
-var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
+var ServerLoadArtifactAtSlugForTest = func(s *server, ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
+	return documentkit.Of(s.Server).LoadArtifactAtSlug(ctx, q, target, slug)
+}
 
-var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
+var ServerMultipartArtifactUploadForTest = func(s *server, r *http.Request) (documentkit.ArtifactUploadInput, multipart.File, bool, error) {
+	return documentkit.Of(s.Server).MultipartArtifactUpload(r)
+}
 
-var ServerReadForForTest = (*server).readFor
+var ServerReadForForTest = func(s *server, w apihttp.ResponseWriter) func() { return requestkit.Of(s.Server).ReadFor(w) }
 
-var ServerReadHeldRequestKeyForTest = (*server).readHeldRequestKey
+var ServerReadHeldRequestKeyForTest = func(s *server, ctx apicontext.Context, login string, key string) (apicore.HeldRequestKey, bool, error) {
+	return usecases.Of(s.Server).ReadHeldRequestKey(ctx, login, key)
+}
 
-var ServerResolveSuggestionProjectForTest = (*server).ResolveSuggestionProject
+var ServerResolveSuggestionProjectForTest = func(s *server, ctx context.Context, source searchkit.SuggestionSource) (string, error) {
+	return searchkit.Of(s.Server).ResolveSuggestionProject(ctx, source)
+}
 
-var ServerStoreBodyDisplayTreesForTest = (*server).StoreBodyDisplayTrees
+var ServerStoreBodyDisplayTreesForTest = func(s *server, ctx context.Context, subject string, bodies ...string) {
+	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, subject, bodies...)
+}
 
 var ServerStoreEventDisplayTreesForTest = (*server).StoreEventDisplayTrees
 
-var ServerVerificationDocumentOfReadForTest = (*server).VerificationDocumentOfRead
-
-var SuggestionOutcomePassForTest = suggestionOutcomePass
-
-func SuggestionScheduleSettleForTest(v *suggestionSchedule) *time.Duration { return &v.settle }
-
-var SweepSuggestionOutcomePagesForTest = sweepSuggestionOutcomePages
+var ServerVerificationDocumentOfReadForTest = func(s *server, ctx context.Context, issueKey string) (model.Artifact, bool, core.RepositoryAnswer, error) {
+	return checkkit.Of(s.Server).VerificationDocumentOfRead(ctx, issueKey)
+}

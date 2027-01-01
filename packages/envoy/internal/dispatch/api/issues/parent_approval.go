@@ -15,6 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -191,7 +194,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 			if target.kind == "requirement" {
 				childDoc, err = parentApprovalSpec(ctx, tx, key)
 			} else {
-				childDoc, _, err = s.VerificationDocument(ctx, tx, key, "")
+				childDoc, _, err = checkkit.Of(s.Server).VerificationDocument(ctx, tx, key, "")
 			}
 			if err != nil {
 				return parentJudgment{}, err
@@ -202,7 +205,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 				}
 				continue
 			}
-			latest, err := core.SettledVersionNumber(ctx, tx, childDoc.ID)
+			latest, err := documentkit.SettledVersionNumber(ctx, tx, childDoc.ID)
 			if err != nil {
 				return parentJudgment{}, err
 			}
@@ -235,7 +238,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 				if target.kind == "requirement" {
 					parentDoc, err = parentApprovalSpec(ctx, tx, parent)
 				} else {
-					parentDoc, _, err = s.VerificationDocument(ctx, tx, parent, "")
+					parentDoc, _, err = checkkit.Of(s.Server).VerificationDocument(ctx, tx, parent, "")
 				}
 				if err != nil {
 					return parentJudgment{}, err
@@ -334,7 +337,7 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProjec
 	}
 	_, issue, agent, proved := legionclaim.CutClaimToken(claim)
 	if !stillParent || !proved || issue != *parent || agent != "architect" ||
-		!core.SeesAnswerProject(ctx, callerProject, project, private) {
+		!issuekit.SeesAnswerProject(ctx, callerProject, project, private) {
 		return "", forbidden
 	}
 	if childProject != project {
