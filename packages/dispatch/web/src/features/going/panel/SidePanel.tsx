@@ -133,6 +133,7 @@ function PanelBody({
   }, []);
   const taking = state.taking;
   const setLevel = changeBar.controls?.setLevel;
+  const setMode = changeBar.controls?.setMode;
   const shownId = changeBar.turns?.id;
   const earlierKey = changeBar.turns?.earlier.join("\n") ?? "";
   const shownPlace = changeBar.place;
@@ -159,6 +160,7 @@ function PanelBody({
     }
     if (login === undefined) return;
     setLevel?.(taking.level);
+    if (taking.mode !== undefined) setMode?.(taking.mode);
     const ask = (key: string) => {
       startChangeRun(
         {
@@ -167,6 +169,7 @@ function PanelBody({
           key,
           level: taking.level,
           line: taking.line,
+          mode: taking.mode,
           words: taking.words,
         },
         login
@@ -193,7 +196,7 @@ function PanelBody({
       );
     };
     ask(newSendKey());
-  }, [login, setLevel, taking]);
+  }, [login, setLevel, setMode, taking]);
 
   const wide = state.width === "wide";
   const covers = usePanelCovers();

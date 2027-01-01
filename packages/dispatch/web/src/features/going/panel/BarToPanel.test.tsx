@@ -68,8 +68,26 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
         },
         level: "standard",
         line: "ask",
+        mode: "ask",
         words: QUESTION,
       },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the approval mode chosen in the bar goes with the words to the panel, as the run may settle into a plan", async () => {
+  const shell = openShell();
+  try {
+    await typeInBar(shell, QUESTION);
+    await shell.user.click(screen.getByRole("button", { name: /Approvals/u }));
+    await shell.user.click(screen.getByRole("radio", { name: /^Auto-review/u }));
+    await shell.user.click(screen.getByRole("combobox", { name: "Search" }));
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      expect.objectContaining({ line: "ask", mode: "auto_review", words: QUESTION }),
     ]);
   } finally {
     shell.restore();

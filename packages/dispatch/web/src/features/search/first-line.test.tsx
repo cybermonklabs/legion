@@ -4,6 +4,7 @@ import { screen } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { ApiError } from "../../api/client";
 import type { SearchResult } from "../../api/types";
+import { panelState, resetPanel } from "../going/panel/panel-store";
 import { type Bar, box, flush, openBar, typeWords } from "../going/plan-card/plan-bar-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
@@ -17,6 +18,7 @@ beforeEach(() => {
 
 afterEach(() => {
   realClock();
+  resetPanel();
 });
 
 const hull: SearchResult = {
@@ -37,6 +39,10 @@ function lead(): HTMLElement | null {
 
 function leadId(): string {
   return lead()?.getAttribute("id") ?? "no row";
+}
+
+function deciding(): boolean {
+  return lead()?.querySelector("[data-line-deciding]") != null;
 }
 
 type Answer = { line: string; decided: boolean };
@@ -78,32 +84,41 @@ test("the hits show while the server names the line", async () => {
   try {
     await typeWords(bar, CHANGE_WORDS);
     await flush();
+    expect(leadId(), "the row on top while the server names the line").toBe("search-option-ask");
     expect(
       screen.queryAllByRole("option").map((row) => row.getAttribute("id")),
       "the rows while the server names the line"
     ).toContain("search-option-issue-DEMO-7");
+    expect(deciding(), "the dot on Ask while the server names the line").toBe(true);
     gate.give();
     await flush();
     expect(leadId()).toBe("search-option-ask");
+    expect(deciding(), "the dot once the server named the line").toBe(false);
   } finally {
     bar.restore();
   }
 });
 
-test("Enter while the answer is on its way runs the row that is drawn, and the late answer changes nothing", async () => {
+test("Enter while the answer is on its way runs the Ask on screen, undecided, and the late answer changes nothing", async () => {
   const bar = openBar({ asks: true, hits: [hull] });
-  const gate = held("ask");
+  const gate = held("do");
   bar.lineAnswer.current = gate.answer;
   try {
     await typeWords(bar, CHANGE_WORDS);
-    expect(leadId()).toBe("search-option-do");
+    expect(leadId()).toBe("search-option-ask");
+    expect(deciding()).toBe(true);
     await bar.user.keyboard("{Enter}");
     await flush();
-    const started = bar.sent.filter((one) => one.path === "/api/v2/going-runs");
-    expect(started).toHaveLength(1);
+    const taken = () => {
+      const taking = panelState().taking;
+      return taking?.kind === "ask" ? { line: taking.line, words: taking.words } : undefined;
+    };
+    expect(taken()).toEqual({ line: "ask", words: CHANGE_WORDS });
+    expect(bar.onClose).toHaveBeenCalledTimes(1);
     gate.give();
     await flush();
-    expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
+    expect(taken()).toEqual({ line: "ask", words: CHANGE_WORDS });
+    expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toEqual([]);
   } finally {
     bar.restore();
   }
@@ -122,8 +137,9 @@ test("an answer for earlier words never names the line of newer words", async ()
     await typeWords(bar, CHANGE_WORDS);
     await flush();
     expect(leadId(), "the row on top while the newer words wait for their line").toBe(
-      "search-option-do"
+      "search-option-ask"
     );
+    expect(deciding(), "the dot while the newer words wait for their line").toBe(true);
     later.give();
     await flush();
     expect(leadId(), "the row on top once the newer words are answered").toBe("search-option-do");
@@ -132,7 +148,7 @@ test("an answer for earlier words never names the line of newer words", async ()
   }
 });
 
-test("a server that answers no line keeps the line the words alone give", async () => {
+test("a server that answers no line leaves Ask on top for any words, as no word list in the page names the line", async () => {
   const bar = openBar({ asks: true, hits: [hull] });
   bar.lineAnswer.current = () =>
     Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" }));
@@ -143,7 +159,27 @@ test("a server that answers no line keeps the line the words alone give", async 
     await bar.user.clear(box());
     await typeWords(bar, CHANGE_WORDS);
     await flush();
-    expect(leadId()).toBe("search-option-do");
+    expect(leadId()).toBe("search-option-ask");
+    expect(deciding()).toBe(false);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer later than 500 ms changes nothing: the line on top stays Ask", async () => {
+  const bar = openBar({ asks: true, hits: [hull] });
+  const gate = held("do");
+  bar.lineAnswer.current = gate.answer;
+  try {
+    await typeWords(bar, CHANGE_WORDS);
+    expect(deciding()).toBe(true);
+    await tick(500, 50);
+    await flush();
+    expect(leadId()).toBe("search-option-ask");
+    expect(deciding(), "the dot once the 500 ms are over").toBe(false);
+    gate.give();
+    await flush();
+    expect(leadId(), "the row on top after the late answer").toBe("search-option-ask");
   } finally {
     bar.restore();
   }
@@ -237,16 +273,16 @@ test("words that find hits keep the first hit for Enter when the server names se
 
 test("an arrow key keeps the row the person picked against the server's answer", async () => {
   const bar = openBar({ asks: true, hits: [hull] });
-  const gate = held("ask");
+  const gate = held("do");
   bar.lineAnswer.current = gate.answer;
   try {
     await typeWords(bar, CHANGE_WORDS);
-    expect(leadId()).toBe("search-option-do");
+    expect(leadId()).toBe("search-option-ask");
     await bar.user.keyboard("{ArrowDown}");
     await bar.user.keyboard("{ArrowUp}");
     gate.give();
     await flush();
-    expect(leadId()).toBe("search-option-do");
+    expect(leadId()).toBe("search-option-ask");
   } finally {
     bar.restore();
   }
