@@ -1996,10 +1996,45 @@ func testSeedCopyJobs(st *campaignState) []string {
 }
 
 func testNoCheckRehearsal(tc *testCampaign, why string) []string {
-	start := slices.DeleteFunc(testDryRunStart(tc.start), func(a string) bool { return a == "-recall-launcher" })
-	return append(dropFlags(start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
-		"-recall-root-issue", "-recall-time", "-depth-constant", "-schedule", "-schedule-full-count", "-neighbour-releases"),
+	return append(dropFlags(dropRecallCheck(testDryRunStart(tc.start)), "-schedule", "-schedule-full-count", "-neighbour-releases"),
 		"-rehearsal", why, "-floors", "none", "-no-recall-check")
+}
+
+func dropRecallCheck(start []string) []string {
+	start = slices.DeleteFunc(slices.Clone(start), func(a string) bool { return a == "-recall-launcher" })
+	return dropFlags(start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
+		"-recall-root-issue", "-recall-time", "-depth-constant", "-recall-dry-run")
+}
+
+func testShapesNamed(t *testing.T, names ...string) []string {
+	t.Helper()
+	table := testShapeTable()
+	table["shapes"] = slices.DeleteFunc(table["shapes"].([]any), func(s any) bool { return !slices.Contains(names, s.(map[string]any)["name"].(string)) })
+	return []string{"-table", writeShapeTable(t, t.TempDir(), withNoLadder(table)), "-first-wave-waits", names[0]}
+}
+
+func withNoLadder(table map[string]any) map[string]any {
+	ladders := map[string]any{}
+	for _, s := range table["shapes"].([]any) {
+		ladders[s.(map[string]any)["case"].(string)] = []any{}
+	}
+	table["ladders"] = ladders
+	delete(table, "ladder_disk_limits")
+	return table
+}
+
+func testSeedAloneStart(t *testing.T, tc *testCampaign) []string {
+	t.Helper()
+	_, start := testSeedStart(t, tc)
+	return append(append(start, testShapesNamed(t, "ep-32-cache")...), "-floors", "none")
+}
+
+func testOnTheDump(tc *testCampaign, start []string) []string {
+	start = dropFlags(start, "-seed-manifest", "-seed-issue")
+	for _, name := range []string{"-dump-bucket", "-dump-prefix", "-dump-snapshot", "-public-projects"} {
+		start = append(start, name, argAfter(tc.start, name))
+	}
+	return start
 }
 
 func testDryRunStart(start []string) []string {
@@ -2063,6 +2098,9 @@ func testDegradedCauses(t *testing.T, dir string, counts map[string]int64) strin
 			name, c = "seed-shared", shapeShared
 		}
 		sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: runDir, Counted: true, Record: shapeRunRecord{Kind: shapeKindFirst}, Planned: []string{shapeRecordFile}}}}}}
+		if half == "shared" {
+			sum.Recalls = []shapeRecall{{Copy: tableCopyPrepared, Outcome: shapeRecallPass}}
+		}
 		if err := writeIndentedJSON(filepath.Join(dir, "dry-run-"+half+".json"), sum); err != nil {
 			t.Fatal(err)
 		}

@@ -308,3 +308,34 @@ func testClaimsAShape(line string) bool {
 	return !strings.HasPrefix(line, "rule: ") && slices.ContainsFunc([]string{"the named shape is", "names prod-32", "names alone-32", "the shape the database's architect takes", "the shape the database owner takes", "no shape is named while"},
 		func(claim string) bool { return strings.Contains(line, claim) })
 }
+
+func TestCampaignStartsTheSeedRunOfShapesAloneWithNoRecallCheck(t *testing.T) {
+	t.Parallel()
+	const said = "recall check: comes with seed-shared"
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(append(dropRecallCheck(testSeedAloneStart(t, tc)), "-no-recall-check", "-no-controls")...); err != nil {
+		t.Fatalf("the seed run of ep-32-cache with no recall check ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	for _, name := range tc.cluster.creates {
+		if tc.cluster.jobs[name].role == campaignRoleRecall {
+			t.Errorf("the seed run with no recall check made the check's Job %s", name)
+		}
+	}
+	for _, cp := range st.Dumps[0].Copies {
+		if cp.Recall == nil || cp.Recall.NotRun != said {
+			t.Errorf("the state says of the copy %s's check %+v, want %q", cp.Key, cp.Recall, said)
+		}
+	}
+	last := st.Reports[len(st.Reports)-1]
+	for _, file := range []string{filepath.Join(last, shapesReportMarkdownFile), filepath.Join(last, shapesReportFile), filepath.Join(tc.state, campaignResultFile)} {
+		b, err := os.ReadFile(file)
+		if err != nil || !strings.Contains(string(b), said) || strings.Contains(string(b), "rehearsal (") || strings.Contains(string(b), "has given no record") {
+			t.Errorf("%s (%v) does not say %q alone of the check, or calls the run a rehearsal:\n%s", filepath.Base(file), err, said, b)
+		}
+	}
+	sum := readShapesSummary(t, last)
+	if len(sum.Shapes) != 1 || sum.Shapes[0].Name != "ep-32-cache" || len(sum.Shapes[0].Runs) != 1 || !sum.Shapes[0].Runs[0].Counted || sum.Shapes[0].Runs[0].Pending != "" {
+		t.Errorf("the last report holds %+v, want ep-32-cache's one run, counted and waiting on no check, as the start of the paid runs reads it", sum.Shapes)
+	}
+}
