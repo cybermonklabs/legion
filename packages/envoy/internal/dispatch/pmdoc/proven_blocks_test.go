@@ -123,7 +123,7 @@ func TestWhichBlocksAnOperationReadsBack(t *testing.T) {
 				operation(t, after)
 			}
 
-			if got := readingWindows(doc.Children, after.Children); !slices.Equal(got, test.want) {
+			if got := readingWindows(changedStretches(doc.Children, after.Children), after.Children); !slices.Equal(got, test.want) {
 				t.Errorf("the operation reads the blocks %v, want %v", got, test.want)
 			}
 			if !readsBlocksOfAnyLengthOf(doc, start).proven.prove(after) {
@@ -152,17 +152,26 @@ func TestAnEditOfHalfADocumentKeepsItsReadingOfTheWhole(t *testing.T) {
 		doc.Children[at] = &edited
 	}
 	paragraphs := strings.Repeat("A paragraph that no operation names.\n\n", 2_000)
+	container := ":::plan_task{#t1}\n" + strings.Repeat("A child that no operation names.\n\n", 399) + "The last child.\n:::\n\n"
 	for _, test := range []struct {
 		name, before string
 		edit         func(*testing.T, *Node)
 		whole        bool
 	}{
-		{"a row added to a table that is most of the document", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
+		{"a row added to a table that is most of the document", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, false},
 		{"a paragraph added beside that table", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) {
 			doc.Children = append(doc.Children[:2:2], parsedDoc(t, "Added.\n").Children[0], doc.Children[2])
+		}, false},
+		{"a child added to a container that is most of the document", "Before.\n\n" + container + "After.\n", func(t *testing.T, doc *Node) {
+			edited := *doc.Children[1]
+			edited.Children = slices.Insert(slices.Clone(edited.Children), 200, parsedDoc(t, "Added.\n").Children[0])
+			doc.Children[1] = &edited
+		}, false},
+		{"another table in the place of that table", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) {
+			doc.Children[1] = parsedDoc(t, table(300)).Children[0]
 		}, true},
 		{"a row added to a small table of a long document", paragraphs + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, len(doc.Children)-1) }, false},
-		{"a row added to the table of a short document", "Before.\n\n" + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
+		{"a row added to the table of a short document", "Before.\n\n" + table(1), func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
