@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -22,22 +21,14 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	t.Parallel()
 	documentService, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An insert's words", "The "+insertedWords+" brown fox jumps")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-	}, insertedWords+" ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), insertedWords+" ")
 	specInsert := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-insert"},
 		"suggestion": map[string]string{"replace_with": insertedWords + " "},
 	}, "alice")
 	notes := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "The "+insertedWords+" brown fox jumps\n")
-	apitest.WriteBrowserMark(t, database, documentService, notes.ID, docs.MarkSpec{
-		Kind:  docs.MarkSuggestion,
-		ID:    "m-notes-insert",
-		Attrs: apitest.BrowserSuggestionAttrs("m-notes-insert", "user:alice", "insert"),
-	}, insertedWords+" ")
+	apitest.WriteCraftedMark(t, database, documentService, notes.ID, apitest.BrowserSuggestion("m-notes-insert", "user:alice", "insert"), insertedWords+" ")
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/comments", map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": notes.Slug, "mark_id": "m-notes-insert"},

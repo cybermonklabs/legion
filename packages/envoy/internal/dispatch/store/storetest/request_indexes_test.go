@@ -118,6 +118,13 @@ func requirePolicyOn(t *testing.T, q store.Queryer, table string) {
 	}
 }
 
+func requireJudgedProcesses(t *testing.T, q store.Queryer) {
+	t.Helper()
+	if server, loses := ServerLosesLeakyIndexConditions(t, q); !loses {
+		t.Skipf("not applicable here: the check at the end of a process judges nothing on PostgreSQL %s, which is older than 18.7", server)
+	}
+}
+
 func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 	t.Parallel()
 	request := Request(t, Open(t))
@@ -1156,7 +1163,9 @@ const (
 
 func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "issues")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, "issues")
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		control string
 		exits   int

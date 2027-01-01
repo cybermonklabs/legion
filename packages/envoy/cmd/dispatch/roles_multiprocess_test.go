@@ -104,7 +104,7 @@ var workerTakeovers = []workerTakeover{
 	{name: search.BM25CountsFillLease, otherTest: "TestAWorkerTakesEachFillOfAKilledWorker/BM25 counts"},
 	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
 	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
-	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
+	{name: outboxPublisherHold, doneSQL: `select exists (select from event_delivery where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
 	{name: search.SearchWordCountsFillLease, fill: "search_word_projects",
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
 			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
@@ -158,11 +158,11 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "version-words:", otherTest: "TestAVersionWhoseBuilderStoppedGetsItsWordsFromAnotherOne"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "seed-event-delivery-state", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -534,6 +534,8 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
+		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
 	{job: jobSearchPagesWarm, unitTests: []string{
 		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
 		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
@@ -632,7 +634,7 @@ var workerAloneWork = []workerAloneRow{
 		exists (select from schema_migrations where version = 20261231110458)
 		and exists (select from pg_index where indexrelid = to_regclass('public.graph_tuples_person_nodes_in')
 			and indisvalid and indisready and indislive)`)},
-	{job: jobBootRepairs, seed: (*workerAloneRig).seedDeliveryState, check: workerAloneSQL(`select seeded from event_delivery_rollout`),
+	{job: jobBootRepairs, seed: (*workerAloneRig).seedPlainRefreshToken, check: (*workerAloneRig).checkTokenRepair,
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{

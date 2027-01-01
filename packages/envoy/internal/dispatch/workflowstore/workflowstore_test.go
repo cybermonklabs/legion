@@ -556,7 +556,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- store.BackendPID(second)
+		backend <- storetest.ConnOf(second).PgConn().PID()
 		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
@@ -1005,6 +1005,23 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 				t.Errorf("write %d appended seq %d, not above the log's last %d", index, tuple.seq, last)
 			}
 		}
+	}
+}
+
+func TestARetriedStepWriteAppendsOnce(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := endOf(startOf(implementer(uuid.NewString()), minute(0)), ResultPassed, minute(1))
+	write.Report = new(uuid.NewString())
+	put(t, pool, write, minute(1))
+	first := wholeLog(t, pool)
+	for _, relation := range []string{RelationPartOf, RelationReports} {
+		if !slices.ContainsFunc(first, func(tuple loggedTuple) bool { return tuple.kind == relation }) {
+			t.Fatalf("the first write appended %+v, want a %s tuple among them", first, relation)
+		}
+	}
+	put(t, pool, write, minute(2))
+	if again := wholeLog(t, pool); !slices.Equal(again, first) {
+		t.Fatalf("the same write again left the log at %d tuples, want the first write's %d, unchanged", len(again), len(first))
 	}
 }
 
