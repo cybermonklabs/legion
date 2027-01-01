@@ -585,8 +585,8 @@ const (
 	// ProofUnasked is a token whose answer can be one that Dispatch kept from before a handover of
 	// the session's name.
 	ProofUnasked SessionProof = iota
-	// ProofHeld is a token whose session's name no other person holds, as the broker answered when
-	// it was asked again for this proof.
+	// ProofHeld is a token for which the broker, asked again for this proof, named no other person
+	// as the holder of the session's name.
 	ProofHeld
 	// ProofHeldByAnother is a token whose session's name another person holds, by the same answer.
 	ProofHeldByAnother

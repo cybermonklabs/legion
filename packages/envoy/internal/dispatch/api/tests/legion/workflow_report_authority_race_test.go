@@ -48,6 +48,7 @@ import (
 //
 // Control: a recheck whose refusal is written as the handler's own names the first step.
 func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		revoke         bool
@@ -62,6 +63,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 		{name: "revoked_review_credential_of_a_deposed_daemon", revoke: true, review: true, raised: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const selectedHead = apitest.TaskWorkflowHead
 			const pinnedHead = apitest.LifecycleNextHead
 			f := testserver.NewTaskWorkflowRig(t)

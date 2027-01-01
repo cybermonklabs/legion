@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
 	"net/http"
+
 	"reflect"
 
 	"sync"
@@ -366,8 +368,8 @@ type sessionRecord struct {
 	use     store.SessionUse
 }
 
-// sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
-// tied it to, so that a session's later requests write nothing. Another process can tie the
+// sessionRecords is the sessions this process tied (recordSessionToken), each with its newest
+// person, so that this person's later requests under it write nothing. Another process can tie the
 // session to another person since (the newest tie decides, access.SessionOfAnotherPerson), so a
 // tie any process announces on events.SessionAccessChannel, and a reconnect of the notice hub,
 // which may have missed one, forget them all (forget). forgotten counts those, so that a tie
@@ -458,7 +460,7 @@ func (records *sessionRecords) Forget() {
 }
 
 func proofStoreFault(ctx context.Context, err error) string {
-	var refused *pgconn.PgError
+	refused := store.ReadSQLState(err).PgError()
 	var unconnected *pgconn.ConnectError
 	switch {
 	case store.ClientLeft(ctx, err):
@@ -467,7 +469,7 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	case refused != nil:
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
