@@ -446,6 +446,14 @@ _RESULTS_READS_PARTS = {
 }
 
 # keep
+_GROUP_CI_PARTS = {
+    "dispatch_merge_bot_group_ci_green_test": "ci-green-without-agent-result",
+    "dispatch_merge_bot_group_ci_ok_green_test": "ci-ok-green-without-agent-result",
+    "dispatch_merge_bot_group_ci_ok_red_test": "ci-ok-red-with-agent-pass",
+    "dispatch_merge_bot_group_ci_red_test": "ci-red-with-agent-pass",
+}
+
+# keep
 _LIVE_TESTS = {
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
@@ -787,7 +795,13 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = [
             "-test.skip",
-            anchored(["TestMergeBotResultsReadsRuntime"]) + "/" + anchored(_RESULTS_READS_PARTS.values()),
+            "|".join([
+                anchored([case]) + "/" + anchored(parts.values())
+                for case, parts in [
+                    ("TestMergeBotResultsReadsRuntime", _RESULTS_READS_PARTS),
+                    ("TestMergeGroupCIAndDispatchResultsAreIndependent", _GROUP_CI_PARTS),
+                ]
+            ]),
         ],
         cases = [
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
@@ -802,6 +816,13 @@ _DISPATCH_TEST_PARTS = [
         subtests = [subtest],
     )
     for name, subtest in _RESULTS_READS_PARTS.items()
+] + [
+    dict(
+        cases = ["TestMergeGroupCIAndDispatchResultsAreIndependent"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = name),
+        subtests = [subtest],
+    )
+    for name, subtest in _GROUP_CI_PARTS.items()
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
