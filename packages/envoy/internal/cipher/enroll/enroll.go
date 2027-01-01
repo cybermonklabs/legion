@@ -597,10 +597,16 @@ func (s *Service) createUnder(ctx context.Context, set *policy.Set, cred Credent
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
-	if err := s.checkMember(ctx, set, cred, in); err != nil {
-		return Enrollment{}, err
+	_, err := projectaccess.Settle(ctx, func(ctx context.Context) (struct{}, error) {
+		if err := s.checkMember(ctx, set, cred, in); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, s.checkProjects(ctx, set, in)
+	})
+	if errors.Is(err, projectaccess.ErrOvertaken) {
+		err = fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
 	}
-	if err := s.checkProjects(ctx, set, in); err != nil {
+	if err != nil {
 		return Enrollment{}, err
 	}
 	in.carry, in.name = s.carryPrincipal(cred, in), s.namePrincipal(cred, in)

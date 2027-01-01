@@ -57,16 +57,16 @@ func signalBeforeMarker(t *testing.T, pool *store.Pool, conn *pgx.Conn, after st
 func requireOneRunsSignal(t *testing.T, pool *store.Pool, conn *pgx.Conn, issue, after string) {
 	t.Helper()
 	signal := nextRunsSignal(t, conn, fmt.Sprintf("after %s, no notification on %s: an open page would never hear of the run", after, runsSignalChannel))
-	requireSignalOf(t, pool, signal, runsSignalChannel, issue, after)
+	requireSignalOf(t, pool, signal, issue, after)
 	if again := signalBeforeMarker(t, pool, conn, after); again != nil {
 		t.Fatalf("after %s, a second notification on %s with payload %q, want one", after, again.Channel, again.Payload)
 	}
 }
 
-func requireSignalOf(t *testing.T, pool *store.Pool, signal *pgconn.Notification, channel, issue, after string) {
+func requireSignalOf(t *testing.T, pool *store.Pool, signal *pgconn.Notification, issue, after string) {
 	t.Helper()
-	if _, err := strconv.ParseInt(signal.Payload, 10, 64); err != nil || signal.Channel != channel {
-		t.Fatalf("after %s, a notification on %s with payload %q, want %s with the number of a tuple", after, signal.Channel, signal.Payload, channel)
+	if _, err := strconv.ParseInt(signal.Payload, 10, 64); err != nil || signal.Channel != runsSignalChannel {
+		t.Fatalf("after %s, a notification on %s with payload %q, want %s with the number of a tuple", after, signal.Channel, signal.Payload, runsSignalChannel)
 	}
 	if issues, err := IssuesOfSignals(t.Context(), pool, []string{signal.Payload}); err != nil || !slices.Equal(issues, []string{issue}) {
 		t.Fatalf("after %s, the number %s stands for %v (%v), want the issue %s", after, signal.Payload, issues, err, issue)
@@ -77,6 +77,28 @@ func requireNoRunsSignal(t *testing.T, pool *store.Pool, conn *pgx.Conn, after s
 	t.Helper()
 	if signal := signalBeforeMarker(t, pool, conn, after); signal != nil {
 		t.Fatalf("after %s, a notification on %s with payload %q, want none", after, signal.Channel, signal.Payload)
+	}
+}
+
+func TestASignalStandsForItsIssueInEitherForm(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	conn := listenForRuns(t, pool)
+	put(t, pool, startOf(implementer(uuid.NewString()), minute(0)), minute(0))
+	signal := nextRunsSignal(t, conn, "hear the run's signal")
+	for _, row := range []struct {
+		what           string
+		payloads, want []string
+	}{
+		{"a number", []string{signal.Payload}, []string{"LEG-1"}},
+		{"the key that an older server sends", []string{"LEG-2"}, []string{"LEG-2"}},
+		{"both", []string{signal.Payload, "LEG-2"}, []string{"LEG-2", "LEG-1"}},
+		{"a number that no tuple has", []string{"9000000000000"}, nil},
+		{"nothing", nil, nil},
+	} {
+		if issues, err := IssuesOfSignals(t.Context(), pool, row.payloads); err != nil || !slices.Equal(issues, row.want) {
+			t.Errorf("%s, %q, stands for %q (%v), want %q", row.what, row.payloads, issues, err, row.want)
+		}
 	}
 }
 

@@ -78,6 +78,10 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
+	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
+	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
+	// broker operator guide for the file schema and provider permissions.
+	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -3307,7 +3311,6 @@ func load(getenv func(string) string, options loadOptions) (Config, error) {
 		CandidateAirlockCAKeyFile:        strings.TrimSpace(getenv("BROKER_CANDIDATE_AIRLOCK_CA_KEY_FILE")),
 		PolicyActivationFile:             strings.TrimSpace(getenv("BROKER_POLICY_ACTIVATION_FILE")),
 		ProcessLockDir:                   strings.TrimSpace(getenv("BROKER_PROCESS_LOCK_DIR")),
-		AccessDigest:                     accessDigest(getenv),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
 		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
 		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
@@ -3805,6 +3808,23 @@ func load(getenv func(string) string, options loadOptions) (Config, error) {
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
 	}
+	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
+		return Config{}, err
+	}
+	accessSetting := getenv
+	if cfg.OrdinaryGrades != nil {
+		encoded, err := json.Marshal(cfg.OrdinaryGrades)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: encode the loaded access settings: %w", ordinaryGradeSetting, err)
+		}
+		accessSetting = func(name string) string {
+			if name == ordinaryGradeSetting {
+				return string(encoded)
+			}
+			return getenv(name)
+		}
+	}
+	cfg.AccessDigest = accessDigest(accessSetting)
 	return cfg, nil
 }
 

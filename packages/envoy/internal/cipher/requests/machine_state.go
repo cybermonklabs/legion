@@ -1177,53 +1177,58 @@ type createDecisionOptions struct {
 // if it finds that request gone after locking.
 func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
-	captured := m.live()
-	var err error
-	if enr.Restricted, err = m.restrictedOperator(ctx, captured, enr); err != nil {
-		return Request{}, err
-	}
-	set, err := m.rereadMissing(ctx, enrollmentID, names, captured)
+	set := m.live()
+	var reread bool
+	var candidateFacts projectFacts
+	facts, err := settled(m.expectCredential(ctx, enr, names, set), func(ctx context.Context) (projectFacts, error) {
+		var err error
+		if enr.Restricted, err = m.restrictedOperator(ctx, set, enr); err != nil {
+			return projectFacts{}, err
+		}
+		captured := set
+		if !reread {
+			set, err = m.rereadMissing(ctx, enrollmentID, names, captured)
+			if err != nil {
+				return projectFacts{}, err
+			}
+			reread = true
+		}
+		if narrowing != nil && set.Configuration().GitHubAppFieldOff {
+			return projectFacts{}, ErrGitHubAppFieldRefused
+		}
+		if m.projects(set) != nil {
+			if err := record.CheckReasonProjects(obj.Reason); err != nil {
+				return projectFacts{}, err
+			}
+		}
+		if !set.SharesInputs(captured) {
+			if enr.Restricted, err = m.restrictedOperator(ctx, set, enr); err != nil {
+				return projectFacts{}, err
+			}
+		}
+		if principal.under == nil || !set.SharesInputs(principal.under) {
+			enr.roster = m.rosterRead(set, enr)
+			principal.Person, principal.under = deref(m.operatorOf(set, enr)), set
+		}
+		principal.Service = m.serviceOf(set, enr)
+		for _, name := range names {
+			if m.Policy.PendingValue(set, name) {
+				return projectFacts{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
+			}
+		}
+		ctx = m.expectCredential(ctx, enr, names, set)
+		facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
+		if err == nil && narrowing != nil {
+			candidateFacts, err = m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		}
+		return facts, err
+	})
 	if err != nil {
 		return Request{}, err
-	}
-	if narrowing != nil && set.Configuration().GitHubAppFieldOff {
-		return Request{}, ErrGitHubAppFieldRefused
-	}
-	if m.projects(set) != nil {
-		if err := record.CheckReasonProjects(obj.Reason); err != nil {
-			return Request{}, err
-		}
-	}
-	if !set.SharesInputs(captured) {
-		// The reread switched this process to another generation, whose configuration says again
-		// whether Dispatch is asked about the session's person.
-		if enr.Restricted, err = m.restrictedOperator(ctx, set, enr); err != nil {
-			return Request{}, err
-		}
-	}
-	if principal.under == nil || !set.SharesInputs(principal.under) {
-		// The session was authenticated under another policy than the one that decides, and whom a
-		// person's pod acts for is the policy's too (enroll.Service.PodOperator).
-		enr.roster = m.rosterRead(set, enr)
-		principal.Person, principal.under = deref(m.operatorOf(set, enr)), set
-	}
-	principal.Service = m.serviceOf(set, enr)
-	for _, name := range names {
-		if m.Policy.PendingValue(set, name) {
-			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
-		}
 	}
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
-	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
-	if err != nil {
-		return Request{}, err
-	}
 	if narrowing != nil {
-		candidateFacts, err := m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
-		if err != nil {
-			return Request{}, err
-		}
 		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
@@ -3199,29 +3204,29 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err != nil {
 		return Decision{}, false, err
 	}
-	var restricted bool
-	var facts projectFacts
-	var deciderRestricted bool
+	var restricted, deciderRestricted bool
 	var deciderUnread error
-	reads, cancel := m.decisionReads(ctx, who)
+	asks := m.expectRow(m.expectCredential(ctx, pre.holder, pre.names, set), set, who.login, nil, pre.sessionProjects, pre.reason)
+	reads, cancel := m.decisionReads(asks, who)
 	defer cancel()
-	if approve || who.isJudge() && who.denial == DeniedByCheck {
-		if restricted, err = m.restrictedOperator(reads, set, pre.holder); err != nil {
-			return Decision{}, false, err
+	facts, err := settled(reads, func(ctx context.Context) (projectFacts, error) {
+		if approve || who.isJudge() && who.denial == DeniedByCheck {
+			var err error
+			if restricted, err = m.restrictedOperator(ctx, set, pre.holder); err != nil {
+				return projectFacts{}, err
+			}
 		}
-	}
-	switch {
-	case approve || !who.isJudge():
-		if facts, err = m.decisionFacts(reads, recordID, who, pre, set); err != nil {
-			return Decision{}, false, err
+		if !approve && who.isJudge() {
+			return m.projectFacts(ctx, pre.holder, pre.names, set)
 		}
-		if !who.isJudge() {
-			deciderRestricted, deciderUnread = m.restrictedPerson(reads, set, record.CanonicalLogin(who.login))
+		facts, err := m.decisionFacts(ctx, recordID, who, pre, set)
+		if err == nil && !who.isJudge() {
+			deciderRestricted, deciderUnread = m.restrictedPerson(ctx, set, record.CanonicalLogin(who.login))
 		}
-	default:
-		if facts, err = m.projectFacts(reads, pre.holder, pre.names, set); err != nil {
-			return Decision{}, false, err
-		}
+		return facts, err
+	})
+	if err != nil {
+		return Decision{}, false, err
 	}
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

@@ -5,7 +5,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { keptLinesEntry } from "./kept-lines";
-import { KEY, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -28,6 +28,7 @@ const STORED = {
   requirement: "requirement",
 } as const satisfies Record<LineKind, StoredNode["kind"]>;
 const KINDS = Object.keys(STORED) as LineKind[];
+const FIRST_ROW = nodeId(0);
 
 const IN_A_TAB = [
   "type",
@@ -120,9 +121,9 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
   const isNode = kind === "check" || kind === "requirement";
-  const parent = treeNode({ id: "r", kind: "requirement", text: "The log keeps its order." });
+  const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
   const rows = new Map<string, { revision: number; text: string; was: string[] }>();
-  if (!isNew) rows.set("n0", { revision: 1, text: STORED_WORDS, was: [] });
+  if (!isNew) rows.set(FIRST_ROW, { revision: 1, text: STORED_WORDS, was: [] });
   const applied = new Map<string, unknown>();
   const flights: Flight[] = [];
   let sends = 0;
@@ -146,7 +147,7 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     const { ops = [] } = request.body as SentBody;
     const text = wordsOf(request.body as SentBody);
     const isCreate = request.method === "POST" && (!isNode || ops[0]?.op === "create");
-    const id = isCreate ? `n${rows.size}` : "n0";
+    const id = isCreate ? nodeId(rows.size) : FIRST_ROW;
     const row = rows.get(isCreate ? id : ([...rows.keys()][0] ?? ""));
     if (!isCreate && isNode && ops.some((op) => op.revision !== String(row?.revision))) {
       const current_revision = String(row?.revision);
@@ -198,11 +199,11 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     after: null,
     key: "line:begun",
     kind,
-    parent: "requirement/r",
+    parent: `requirement/${IDS.r1}`,
     text: "",
     ...(kind === "check" ? { negative: "N0" } : {}),
   };
-  const savedRow = storedRowId({ id: "n0", kind: STORED[kind] });
+  const savedRow = storedRowId({ id: FIRST_ROW, kind: STORED[kind] });
 
   const openTab = () => {
     const page: { current: LinesPage } = {

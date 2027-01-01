@@ -344,9 +344,10 @@ func (m *Machine) hideFromSession(ctx context.Context, set *policy.Set, enrollme
 		return err
 	}
 	person, named := m.credentialProjects(set, m.actingAs(set, caller), caller)
+	ctx = m.expectRow(ctx, set, person, facts.names, facts.sessionProjects, facts.reason)
 	read, cancel := projectaccess.ReadContext(ctx, 0, sessionRuleReserve)
 	defer cancel()
-	may, err := atDecision(read, m.projects(set), func(ctx context.Context, _ bool) (bool, time.Time, error) {
+	may, err := atDecision(read, m.projects(set), func(ctx context.Context) (bool, time.Time, error) {
 		tagged, asked, err := m.secretProjects(ctx, set, facts.names)
 		if err != nil {
 			return false, time.Time{}, err

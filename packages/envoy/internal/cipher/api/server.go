@@ -253,6 +253,8 @@ type Deps struct {
 	// names this process by, the value the airlock's proxy is given too (proxy.Options). The zero
 	// value writes each line with those fields empty.
 	PolicyCompletions answer.PolicyCompletions
+	// OrdinaryGrades is the optional broker-owned ordinary grade service.
+	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -1031,7 +1033,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
+// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own core.DecodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {
