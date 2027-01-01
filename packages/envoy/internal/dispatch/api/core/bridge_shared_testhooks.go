@@ -1086,6 +1086,8 @@ const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
+
 type QueryerForTest = Queryer
 
 type QueuedLiveEventForTest = QueuedLiveEvent
