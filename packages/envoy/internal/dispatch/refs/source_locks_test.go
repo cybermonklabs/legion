@@ -109,7 +109,7 @@ func TestReferenceClearsLockDroppedTargetsWithoutGraphTuples(t *testing.T) {
 				}
 				plan := ItemIndexing{
 					kind: ItemComment, tables: tables, itemID: source, revision: 1, nextBlock: 1,
-					index: ItemIndex{held: []itemBlockLink{{blockID: block, kind: edgeKind, target: Target{Kind: "comment_block", ID: address}}}},
+					index: ItemIndex{held: []itemBlockLink{{blockID: block, kind: graphstore.LinkShaped, target: Target{Kind: "comment_block", ID: address}}}},
 					moved: []Target{{Kind: "comment_block", ID: address}},
 				}
 				switch mode {
@@ -204,7 +204,7 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 		}
 		if pair != "dropped" {
 			item, own, _ := strings.Cut(strings.TrimPrefix(f.target.ID, "comment/"), "#")
-			read.shaped = []Pointer{{Block: block, BlockType: blockType, Kind: TupleShaped, Target: text.Ref{Kind: "block", Item: "comment", ID: item, Block: own}}}
+			read.shaped = []Pointer{{Block: block, BlockType: blockType, Kind: graphstore.LinkShaped, Target: text.Ref{Kind: "block", Item: "comment", ID: item, Block: own}}}
 		}
 		return read
 	}
@@ -260,7 +260,7 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 					_, err := tx.Exec(ctx, `
 						insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 						values ($1::uuid, $2, $3, $4, $5, $6, 1, case when $7 then $8 end, case when $7 then $3 end)
-					`, f.artifact, block, own.ID, f.target.Kind, f.target.ID, TupleShaped, pair == "moved", BlockNodeKind)
+					`, f.artifact, block, own.ID, f.target.Kind, f.target.ID, graphstore.TupleShaped, pair == "moved", BlockNodeKind)
 					return err
 				}); err != nil {
 					t.Fatal(err)

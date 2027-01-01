@@ -354,7 +354,7 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 }
 
 const (
-	firstRowSecurityMigration = 20261225163000
+	graphSourceLockMigration = 20270102000004
 
 	sourceLockRole     = "source-lock-role"
 	sourceLockAuthor   = "ses_source_lock_author"
@@ -389,7 +389,7 @@ func seedSourceLockRows(t *testing.T, database *store.Store) (comment string) {
 }
 
 func TestTheBackfillCompletesOnADatabaseFromBeforeTheSourceLocks(t *testing.T) {
-	database := openBefore(t, firstRowSecurityMigration)
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, graphSourceLockMigration))
 	seedSourceLockRows(t, database)
 	report, err := Backfill(context.Background(), database, io.Discard)
 	if err != nil {

@@ -418,7 +418,7 @@ func TestARunThatOmitsMissingSourceLocksWritesWithoutTheirFunction(t *testing.T)
 			return err
 		}},
 		{"FillScopes", func(ctx context.Context, tx pgx.Tx) error {
-			filled, err := FillScopes(ctx, tx, []Scope{{Kind: comment.Kind, ID: comment.ID, Project: lockOrderProj}})
+			filled, err := FillScopes(ctx, tx, []Scope{{Kind: comment.Type.Kind(), ID: comment.ID, Project: lockOrderProj}})
 			if err == nil && filled != 1 {
 				err = fmt.Errorf("filled the scope of %d nodes, want 1", filled)
 			}
