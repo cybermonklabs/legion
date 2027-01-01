@@ -4,6 +4,7 @@ import {
   type FocusEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,6 +20,7 @@ import type {
   TimelineOutput,
   TimelineTask,
 } from "../../../api/types";
+import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { useReadAgainFocus } from "../../../components/read-again-focus";
 import { SegmentedControl } from "../../../components/SegmentedControl";
@@ -27,6 +29,7 @@ import { statusText } from "../../project/board-model";
 import { ENTRY_CONTROLS } from "../../shell/roving";
 import { pageChrome } from "../page-marks";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import { useDispatchMinute } from "./minute-clock";
 import {
   AgentsRow,
@@ -139,6 +142,23 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const section = useRef<HTMLElement | null>(null);
   const place = useRef<ChartPlace | undefined>(undefined);
   const placing = useRef(false);
+  const heldFocus = useRef(false);
+  const sectionBox = useCallback((element: HTMLElement | null) => {
+    section.current = element;
+    if (element === null) return;
+    heldFocus.current = false;
+    return () => {
+      heldFocus.current = element.contains(document.activeElement);
+      section.current = null;
+    };
+  }, []);
+  const failedBox = useCallback((element: HTMLDivElement | null) => {
+    if (element === null || !heldFocus.current) return;
+    heldFocus.current = false;
+    if (focusLost()) {
+      element.querySelector<HTMLElement>(FAILED_READ_RETRY)?.focus({ preventScroll: true });
+    }
+  }, []);
   const focus = useReadAgainFocus({
     attribute: "data-timeline-task",
     holder: section,
@@ -166,7 +186,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
         aria-label={TIMELINE_WORDS.chart}
         className="min-w-0 text-page-ink outline-none"
         data-timeline=""
-        ref={section}
+        ref={sectionBox}
         style={read.data === undefined && held !== undefined ? { minHeight: held } : undefined}
         tabIndex={-1}
         {...focus}
@@ -191,12 +211,14 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
     );
   }
   return read.isError ? (
-    <FailedReadLine
-      failure={read.errorUpdateCount}
-      message={TIMELINE_WORDS.unreadable}
-      onRetry={() => void read.refetch()}
-      retrying={read.isFetching}
-    />
+    <div className="contents" ref={failedBox}>
+      <FailedReadLine
+        failure={read.errorUpdateCount}
+        message={TIMELINE_WORDS.unreadable}
+        onRetry={() => void read.refetch()}
+        retrying={read.isFetching}
+      />
+    </div>
   ) : (
     <div aria-busy="true" aria-label={TIMELINE_WORDS.tasks} role="tree" tabIndex={-1} />
   );

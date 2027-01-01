@@ -863,6 +863,60 @@ test("a timeline read again that is refused draws no row of the answer before, o
   }
 });
 
+test("a timeline read again that is refused gives the focus it held to the Retry, and takes none it did not hold", async () => {
+  for (const held of [true, false]) {
+    const user = userEvent.setup();
+    const client = freshClient();
+    const view = renderTimeline(READ_AGAIN, {}, client);
+    const fetched = spyOn(api, "getIssueTimeline").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+    );
+    try {
+      await user.click(rowOf(view, "z"));
+      if (!held) act(() => (document.activeElement as HTMLElement).blur());
+      await act(async () => {});
+      act(() => refreshQueries(client, accessSensitiveReads));
+      const retry = await view.findByRole("button", { name: "Retry" });
+      expect(document.activeElement === retry, `the Retry has the focus: ${held}`).toBe(held);
+      expect(document.activeElement === document.body || document.activeElement === retry).toBe(
+        true
+      );
+    } finally {
+      view.unmount();
+      fetched.mockRestore();
+    }
+  }
+});
+
+test("a refused read after the timeline went takes no focus the reader has since given elsewhere", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const view = renderTimeline(READ_AGAIN, {}, client);
+  const refused = Promise.withResolvers<IssueTimeline>();
+  const fetched = spyOn(api, "getIssueTimeline").mockReturnValue(refused.promise);
+  const elsewhere = document.createElement("button");
+  elsewhere.textContent = "Elsewhere";
+  document.body.append(elsewhere);
+  try {
+    await user.click(rowOf(view, "z"));
+    act(() => {
+      void client.resetQueries({ queryKey: issueTimelineQuery(TIMELINE_KEY).queryKey });
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-timeline]")).toBeNull());
+    act(() => elsewhere.focus());
+    await act(async () => {
+      refused.reject(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }));
+      await refused.promise.catch(() => undefined);
+    });
+    await view.findByRole("button", { name: "Retry" });
+    expect(document.activeElement).toBe(elsewhere);
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+    elsewhere.remove();
+  }
+});
+
 test("the now line, a running run, its hours and what is still expected move when a minute passes", async () => {
   await onFakeClock(async () => {
     setSystemTime(TIMELINE_NOW);
