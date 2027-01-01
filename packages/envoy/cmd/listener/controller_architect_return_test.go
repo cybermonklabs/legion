@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -704,9 +705,15 @@ func TestArchitectHandoverSkipsTheCopyAcceptedAboveAnAckGap(t *testing.T) {
 		markArchitectFixturePublished(t, database, fact, item.Topic)
 		return fact, ack.Sequence
 	}
+	marker := contracts.Envelope{Topic: contracts.LegacyAgentSubject(previous), Source: "agent", EventID: "before-gap", DedupeKey: "before-gap", Payload: "A deliberately addressed message"}
+	_, err := client.PublishStoredAckKeptFor(ctx, marker.Topic, marker, marker.EventID, bus.Keep{})
+	require.NoError(t, err)
+	rig.relays.setOwned(true)
+	answered := receiver.noneBefore(t, marker)
+	receiver.reply(answered, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, previous, answered.seq)
 	unreadEvent, unread := publish("Still waiting for the architect")
 	acceptedEvent, accepted := publish("Already accepted by the architect")
-	rig.relays.setOwned(true)
 	frames := receiver.receive(t, 2)
 	require.Equal(t, unread, frames[0].seq)
 	require.Equal(t, accepted, frames[1].seq)
@@ -806,6 +813,11 @@ func newArchitectReturnRelayFixture(t *testing.T) (*dispatchstore.Store, *dispat
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = time.Hour
 	rig.relays.delivery.consumers.SetAckWait(time.Hour)
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+	rig.relays.entries.mu.Lock()
+	rig.relays.entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
+	rig.relays.entries.mu.Unlock()
 	return database, gate, rig, proxy
 }
 
