@@ -174,7 +174,7 @@ func (r *rig) places(at uint64) {
 	}
 }
 
-func (r *rig) compares() <-chan string {
+func (r *rig) compares() {
 	r.t.Helper()
 	info, err := r.js.StreamInfo(native.MailboxStream, nats.Context(r.ctx))
 	if err != nil {
@@ -184,11 +184,10 @@ func (r *rig) compares() <-chan string {
 	if answer, err := r.rows.WriteLoss(r.ctx, native.FanoutLossStoreMailboxes, loss, 0); err != nil || answer.Outcome != state.Stored {
 		r.t.Fatalf("the mailboxes' loss value: %+v %v", answer, err)
 	}
-	ran := make(chan string, 1)
 	settings := duties.Settings{
 		Clock: clock.Real(), Logger: slog.New(slog.NewTextHandler(r.t.Output(), nil)), Places: stores.NewPlaces(), Holder: id.New(),
 		Hold:  func() (stores.Conns, func()) { return r.conns, func() {} },
-		Holds: func(string, bool) {}, Ran: func(name string) { ran <- name }, Open: func(int) {}, Unread: func(string, error) {},
+		Holds: func(string, bool) {}, Ran: func(string) {}, Open: func(int) {}, Unread: func(string, error) {},
 	}
 	keeper := lists.NewKeeper(lists.Settings{Clock: clock.Real(), Found: func(lists.Case, string) {}, Done: func(lists.Did) {}})
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -201,7 +200,6 @@ func (r *rig) compares() <-chan string {
 		cancel()
 		testwait.ReceiveInCleanup(r.t, "the comparison to end", done)
 	})
-	return ran
 }
 
 func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *testing.T) {
@@ -218,7 +216,8 @@ func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *tes
 	r.replacedAfterTheBackup(oldest, next)
 	r.replacedAfterTheBackup(next, newest)
 	place := r.list(newest)
-	ran := r.compares()
+	r.row(newest)
+	r.compares()
 	reaches := func(when string) {
 		t.Helper()
 		if got := r.copiedAfterATakeover(oldest, place); !slices.Equal(got, []string{newest}) {
@@ -227,7 +226,17 @@ func TestLiveMailOfANameThatTheBackupLacksReachesTheSessionThatReplacedIt(t *tes
 	}
 	reaches("before the comparison")
 	r.places(place)
-	testwait.Receive(t, "the comparison of the lists", ran)
+	testwait.Until(t, "the finished comparison of the lists", func() (string, bool) {
+		at, duty, err := r.store.ReadDuty(r.ctx, stores.DutyLists)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, err := stores.DecodeCompared(duty.DoneFor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%+v", duty), done != nil && done.RecordsID == at.StoreID && len(duty.Open) == 0
+	})
 	_, held, err := r.store.ReadReplaced(r.ctx, newest)
 	if err != nil {
 		t.Fatal(err)
