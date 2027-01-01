@@ -451,7 +451,7 @@ step_admission() {
       [[ "$bare" != "replaceQueryData<IssueDecisions>(queryClient, [${quoted_word}, issueKey], (view) =>" ]] ||
         printf 'the query key of the Decisions view' ;;
     packages/dispatch/web/src/__tests__/event-feed.test.ts)
-      if [[ "$text" == *"decisions: { key: [${quoted_word}, "* || "$text" == *"spares: [${quoted_word}],"* ]]; then
+      if [[ "$text" == *"decisions: { key: [${quoted_word}, "* || "$text" == *"spares: [${quoted_word}],"* || "$bare" == "[[${quoted_word}, "* ]]; then
         printf 'test material: the query key of the Decisions view'
       elif [[ "$bare" == "role: ${quoted_word}," ]]; then
         printf 'test material: the role a document.retired event reports of the decisions document it retired'
