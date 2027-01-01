@@ -438,15 +438,19 @@ func TestTheGateDoesNotCountTheJobsThatAPersonsStopEnded(t *testing.T) {
 
 // TestTheGateCountsTheBackgroundTasksOfClaudeCode gives the lists of Claude Code's background tasks, which the adapter
 // passes on also while no turn runs: while the last one names a task that is not ambient, a job runs, also while the
-// gate is closed. Such a list starts no turn.
+// gate is closed. Such a list starts no turn. Claude Code tells of the end of a task before the list without it, and
+// its turn for that end comes after the list, so the end holds the gate until Claude Code's next state.
 func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
 		gate := r.daemon.orders()
-		list := func(tasks ...map[string]any) {
-			r.agent.Raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...), "uuid": "u"})
+		raw := func(message map[string]any) {
+			r.agent.Raw(message)
 			synctest.Wait()
+		}
+		list := func(tasks ...map[string]any) {
+			raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...), "uuid": "u"})
 		}
 		command := map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "sleep 45"}
 		watcher := map[string]any{"task_id": "m1", "task_type": "monitor_mcp", "description": "watch", "ambient": true}
@@ -461,6 +465,14 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		list()
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
+		list(command)
+		raw(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "output_file": "/tmp/o", "summary": "done", "uuid": "u"})
+		list()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, JobsRunning: true})
+		raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle", "uuid": "u"})
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+		openAdmission(t, r)
 		wantPrompts(t, r)
 	})
 }

@@ -74,6 +74,9 @@ type Claude struct {
 	children map[acp.SessionId]bool
 	// jobs counts the background tasks that Claude Code's last list of them named, without the ambient ones.
 	jobs int
+	// owed says that Claude Code told of the end of a task (task_notification), and has not yet changed its
+	// state since: it owes the turn in which the model reads that end.
+	owed bool
 
 	reading sync.Mutex
 	kept    conversation
@@ -121,12 +124,19 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 func (c *Claude) Background() []agentrun.Job { return nil }
 
 // Busy says that a background task of Claude Code runs, as its last list of them since this start of the program
-// says (background_tasks_changed). An ambient task, such as a watcher that Claude Code started by itself, does
-// not count: Claude Code says that such a task is no activity.
+// says (background_tasks_changed), or that a task ended and Claude Code has not yet taken up its end. An ambient
+// task, such as a watcher that Claude Code started by itself, does not count: Claude Code says that such a task
+// is no activity.
+//
+// The end of a task leaves the list before Claude Code's turn for it starts, so the list alone would say for a
+// moment that nothing is to do. Claude Code tells of the end first (task_notification) and then starts its turn
+// for it (session_state_changed running), or, while it still runs, takes the end into that run, which is over at
+// its next idle. So the end counts until Claude Code's next state. An end that Claude Code tells with a reason
+// (a task that a new start found unfinished) gets no turn, so it does not count.
 func (c *Claude) Busy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.jobs > 0
+	return c.jobs > 0 || c.owed
 }
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
@@ -150,9 +160,10 @@ func (c *Claude) Command() agentrun.Command {
 
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
-	// Claude Code sends no list of its background tasks when it starts, so the one of the program before is gone.
+	// Claude Code sends no list of its background tasks when it starts, so the one of the program before is gone,
+	// and so is a turn that it owed.
 	c.mu.Lock()
-	c.jobs = 0
+	c.jobs, c.owed = 0, false
 	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
@@ -218,6 +229,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "task_notification"},
 				{"type": "system", "subtype": "api_retry"},
 			},
 		},

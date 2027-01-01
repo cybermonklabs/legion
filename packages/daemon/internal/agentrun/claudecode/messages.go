@@ -122,6 +122,8 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 // them apart in the same way. A list of the background tasks names all that run, so it takes the
 // place of the one before. Each task in it counts unless it says that it is ambient; a list with
 // no array of tasks changes nothing, so that a broken one can only hold the actor, never free it.
+// The end of a task that is not ambient, and that Claude Code tells with no reason, is owed a turn
+// until Claude Code's next state, running or idle (see Busy).
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -146,6 +148,9 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if message.State == "running" {
 			c.turn = turn{}
 		}
+		if message.State == "running" || message.State == "idle" {
+			c.owed = false
+		}
 		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
@@ -166,6 +171,16 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			if json.Unmarshal(entry, &task) != nil || task.Ambient != true {
 				c.jobs++
 			}
+		}
+	case message.Type == "system" && message.Subtype == "task_notification":
+		var ended struct {
+			Reason  any `json:"reason"`
+			Ambient any `json:"ambient"`
+		}
+		err := json.Unmarshal(raw.Message, &ended)
+		reason, _ := ended.Reason.(string)
+		if err != nil || ended.Ambient != true && reason == "" {
+			c.owed = true
 		}
 	case message.Type == "result":
 		var ended result

@@ -23,15 +23,15 @@ import (
 // TestBackgroundJobsOnClaudeCode shows what turn admission says of Claude Code's background jobs, with the Claude Code
 // of .claude-code-pin behind the adapter of the image and a real model. A command and a subagent that the model sent
 // to the background count as jobs that run once the turn that started them is over, until they end, and the gate does
-// not say that the agent has nothing to do at any row of the record between such an end and the first row at which it
-// says that Claude Code's own turn for it is open. Then it kills the program while a command runs in the background,
-// and writes what became of the command and what the gate says.
+// not say that the agent has nothing to do at any row of the record between such an end and Claude Code's next idle,
+// when it has taken the end up. Then it kills the program while a command runs in the background: the command must
+// not outlive it, since the rig's host ends all that a dead program left, as the launcher does.
 //
 // It writes each message of Claude Code about its tasks and turns, with what the gate said just before it, and each
 // change of what the gate says, as it reads it every 20 milliseconds: a moment shorter than that between two messages
-// can go unseen. For that record alone the adapter also passes on task_started, task_updated and task_notification,
-// which the launcher does not read. A case fails with "the model sent no task" when the model did other things than
-// it was asked; such a run says nothing about the launcher.
+// can go unseen. For that record alone the adapter also passes on task_started and task_updated, which the launcher
+// does not read. A case fails with "the model sent no task" when the model did other things than it was asked; such
+// a run says nothing about the launcher.
 func TestBackgroundJobsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
 	wantPinned(t, "LEGION_TEST_CLAUDE", ".claude-code-pin")
@@ -83,20 +83,25 @@ func (r *liveRun) holdsTheGate(t *testing.T, said *timeline, kind, ask string) {
 	}
 	eventually(t, 5*time.Minute, "the background task "+task+" did not end", func() bool { return said.ended(task) >= 0 })
 	end := said.ended(task)
-	eventually(t, 3*time.Minute, "Claude Code started no turn of its own after the end of "+task, func() bool { return said.turnAfter(end) >= 0 })
-	eventually(t, time.Minute, "Claude Code started a turn of its own after the end of "+task+", and the gate never said that a turn was open",
-		func() bool { return said.opened(end) >= 0 })
+	// Claude Code goes idle once it has taken up the end: in a turn of its own (a command that ends while it is
+	// idle), or in the run that goes on (a subagent, as Claude Code does not go idle while one runs).
+	eventually(t, 3*time.Minute, "Claude Code did not go idle after the end of "+task, func() bool { return said.idleAfter(end) >= 0 })
 	r.quiet(t)
+	idle := said.idleAfter(end)
 	if got := gate.AdmissionStatus(); got != (agentrun.Admission{}) {
 		t.Errorf("the task %s and Claude Code's turn for its end are over, and the gate says %s, want nothing", task, says(got))
 	}
-	for _, gap := range said.gaps(end, said.opened(end)) {
+	if open := said.opened(end); open < 0 || open > idle {
+		t.Logf("the gate did not say that a turn was open between the end of %s and Claude Code's idle", task)
+	}
+	for _, gap := range said.gaps(end, idle) {
 		t.Errorf("gap (a) after the end of %s: %s", task, gap)
 	}
 }
 
-// diesWithAJob kills the program while a command of it runs in the background, and writes whether the command outlives
-// it and what the gate says after the new start.
+// diesWithAJob kills the program while a command of it runs in the background. The command must not outlive the
+// program: the launcher ends every process that a dead program left before the next start (agentProcess.End), and
+// the rig's host does as it does. It also writes what the gate says after the new start.
 func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	command := []string{"sleep", "131"}
 	from := said.len()
@@ -115,6 +120,9 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 		t.Fatalf("the background task %s runs, and the gate says %s", task, says(got))
 	}
 	before := processesOf(command)
+	if len(before) == 0 {
+		t.Fatalf("no process of this user runs %q while the task %s runs, so this case cannot see whether it outlives the program", command, task)
+	}
 	died := said.len()
 	r.dies(t)
 	after := processesOf(command)
@@ -122,8 +130,8 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	got := r.daemon.orders().AdmissionStatus()
 	t.Logf("FINDING (c): before the death of the program, %d processes of this user ran %q (%v); after its new start %d did (%v), and the gate says %s",
 		len(before), command, before, len(after), after, says(got))
-	if len(after) > 0 && !got.JobsRunning {
-		t.Logf("FINDING (c): the command outlives the death of Claude Code, and the new Claude Code does not count it")
+	if len(after) > 0 {
+		t.Errorf("the command %q of the task %s outlived the death of Claude Code (%v): the launcher ends all that a dead program left before the next start, and the rig's host must too", command, task, after)
 	}
 	t.Logf("(c) the messages after the death:\n%s", said.since(died))
 }
@@ -202,7 +210,7 @@ type sdkTask struct {
 }
 
 // recordOnly are the kinds of Claude Code's messages that the adapter passes on for the record alone.
-const recordOnly = `{"type":"system","subtype":"task_started"},{"type":"system","subtype":"task_updated"},{"type":"system","subtype":"task_notification"}`
+const recordOnly = `{"type":"system","subtype":"task_started"},{"type":"system","subtype":"task_updated"}`
 
 // rewrite adds recordOnly to the kinds of messages that the runner asks the adapter for. The runner writes its
 // requests with encoding/json, which puts no space in them; asked says whether a request had the list.
@@ -388,15 +396,15 @@ func (l *timeline) endedLocked(task string) int {
 	return -1
 }
 
-// turnAfter gives the first row after the row i at which Claude Code began to work, or -1.
-func (l *timeline) turnAfter(i int) int {
+// idleAfter gives the first row after the row i at which Claude Code said that it is idle, or -1.
+func (l *timeline) idleAfter(i int) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if i < 0 {
 		return -1
 	}
 	for j := i + 1; j < len(l.rows); j++ {
-		if m := l.rows[j].sdk; m != nil && m.Subtype == "session_state_changed" && m.State == "running" {
+		if m := l.rows[j].sdk; m != nil && m.Subtype == "session_state_changed" && m.State == "idle" {
 			return j
 		}
 	}
@@ -418,15 +426,16 @@ func (l *timeline) opened(i int) int {
 	return -1
 }
 
-// gaps gives each row after the row from, and before the row to, at which the gate said that the agent had nothing
-// to do: just before a message, or at a read of watch.
+// gaps gives each row after the row from, up to the row to, at which the gate said that the agent had nothing to
+// do: just before a message, or at a read of watch. The row to is a message, so what the gate said before it is
+// what held until the runner read it.
 func (l *timeline) gaps(from, to int) (gaps []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if from < 0 || to < 0 {
 		return []string{"the rows to look between are not there"}
 	}
-	for i := from + 1; i < to; i++ {
+	for i := from + 1; i <= to; i++ {
 		row := l.rows[i]
 		switch {
 		case !row.known || !nothing(row.before):

@@ -217,7 +217,8 @@ type Dispatch interface {
 // tells the agent itself gives none.
 //
 // Busy says that a background job of the program runs that Background does not give, such as one of a program that
-// tells the agent itself. Turn admission counts it as a job that runs.
+// tells the agent itself, or that such a job ended and the program has not yet taken up its end in a turn of its
+// own. Turn admission counts it as a job that runs.
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
