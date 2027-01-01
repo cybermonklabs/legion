@@ -34,12 +34,18 @@ func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
 }
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
+	w.terminalOf(c, state, false)
+}
+
+// terminalOf applies c's terminal fact live. With custody set, c holds a task launch, and its failure reaches the
+// workflow only to end the open retro c works (failsAnOpenRetro).
+func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimState, custody bool) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
 	if w.heldBack(f) {
 		return
 	}
-	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminalOf(ctx, c, state, custody) })
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
@@ -59,21 +65,23 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)
 	}
-	if w.taskClaimObservation(c, state) && !w.failsAnOpenRetro(c, state) {
+	custody := w.taskClaimObservation(c, state)
+	if custody && !w.failsAnOpenRetro(c, state) {
 		return
 	}
 	if state == supervise.StateWorking || supervise.IsGone(state) {
 		w.releaseStopped.settled(c.Token)
 	}
 	if state == supervise.StateReady || supervise.IsGone(state) {
-		w.terminal(c, state)
+		w.terminalOf(c, state, custody)
 	}
 }
 
 // failsAnOpenRetro reads whether a claim in task custody failed as the agent of a retro that was open at its failure.
 // The daemon leaves the terminal facts of such claims to their task observation, but only the claim's ClaimFailed ends
-// the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow. The claim can be both: the
-// retro after the close runs on the implementer's own claim (retroAgent), which an implementer task launches on too.
+// the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow, marked as in task custody. The
+// claim can be both: the retro after the close runs on the implementer's own claim (retroAgent), which an implementer
+// task launches on too, and an owner's retro runs on the owner's claim, which an owner's step launches on.
 func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.ClaimState) bool {
 	if !supervise.IsGone(state) || !mayEndRetro(c) || w.bootStore == nil || w.life == nil {
 		return false
@@ -86,19 +94,17 @@ func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.Cl
 	return retroOpenAtFailure(open, c)
 }
 
-// mayEndRetro says whether the workflow's handling of c's failure is only its retro's end. The workflow handles an
-// architect's failure apart (the owner's restart and notices), before any retro, so an architect's failure in task
-// custody stays with its task observation.
+// mayEndRetro says whether c names an issue whose open retros it could work.
 func mayEndRetro(c supervise.Claim) bool {
-	return c.Issue != "" && c.Role != claim.RoleArchitect && !c.FailedAt.IsZero()
+	return c.Issue != ""
 }
 
-// retroOpenAtFailure says whether a retro of c's issue that open names c as its agent opened before c failed. A claim
-// with no failure time may be a failed claim that the task reconcile resumes in its kept session (an imported one), so
-// mayEndRetro leaves it to the task observation.
+// retroOpenAtFailure says whether a retro of c's issue that is open names c as its agent, and opened no later than c
+// failed. A claim with no failure time failed before the claims kept one (20261111212544_claim_failure_cause) and ran
+// no launch since, since each launch clears the time and each failure sets it; its retro ends.
 func retroOpenAtFailure(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
 	opened, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
-	return found && mayEndRetro(c) && !opened.After(c.FailedAt)
+	return found && mayEndRetro(c) && (c.FailedAt.IsZero() || !opened.After(c.FailedAt))
 }
 
 const architectStopped supervise.ClaimState = "stopped"
@@ -108,6 +114,10 @@ func stopsChildArchitect(c supervise.Claim) bool {
 }
 
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {
+	return w.applyTerminalOf(ctx, c, state, false)
+}
+
+func (w *workflowRuntime) applyTerminalOf(ctx context.Context, c supervise.Claim, state supervise.ClaimState, custody bool) error {
 	if c.Role == claim.RoleController {
 		return nil
 	}
@@ -120,7 +130,9 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 		}
 		fact = ready
 	case supervise.StateFailed, supervise.StateExhausted:
-		fact = intake.ClaimFailedOf(c, w.limits)
+		failed := intake.ClaimFailedOf(c, w.limits)
+		failed.TaskCustody = custody
+		fact = failed
 	case architectStopped:
 		fact = intake.ChildArchitectStopped{Issue: c.Issue, Claim: intake.NamedClaim(c), Generation: c.Generation}
 	default:

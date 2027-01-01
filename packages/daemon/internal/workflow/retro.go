@@ -490,30 +490,29 @@ func retroNotOpen(issue string, generation uint64, run *record.RunRetro, name st
 	return fmt.Sprintf("the %s of %s run %d ended %s %s; this report changed nothing", name, issue, generation, run.Outcome, run.EndedHow())
 }
 
-func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) (bool, error) {
+func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
 	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil || len(open) == 0 {
-		return false, err
+		return err
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
-		return false, err
+		return err
 	}
 	// A failed claim names its role's own claim "" (intake.NamedClaim), and a retro names its agent in full.
 	worker := fact.Claim
 	if worker == "" {
 		if worker, err = claim.NewToken(project, issue.Key, fact.Role); err != nil {
-			return false, err
+			return err
 		}
 	}
-	endedAny := false
 	for _, retro := range open {
 		if retro.Agent != worker {
 			continue
 		}
 		ended, ok, err := e.stopRetro(ctx, tx, issue, retro, record.RetroEndAgentGone)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !ok {
 			continue
@@ -521,11 +520,10 @@ func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue rec
 		e.warnOnCommit(ctx, "workflow: the "+record.RetroName(issue, retro.Generation)+" ended when its agent's claim failed, with no report",
 			"issue", issue.Key, "run", retro.Generation, "task", retro.Task, "agent", retro.Agent)
 		if err := e.finishRetroAfterClose(ctx, tx, issue, ended); err != nil {
-			return false, err
+			return err
 		}
-		endedAny = true
 	}
-	return endedAny, nil
+	return nil
 }
 
 func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, cause record.RetroEndCause) error {

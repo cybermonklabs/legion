@@ -220,7 +220,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, state)
+		err := w.applyTerminalOf(fact, c, state, custody[c.Token])
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
