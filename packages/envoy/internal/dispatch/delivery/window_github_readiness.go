@@ -152,7 +152,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 			} `json:"contexts"`
 		}
 		if err := json.Unmarshal(raw, &rollup); err != nil {
-			return nil, readinessReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
+			return nil, windowReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
 		}
 		if rollup.Commit.OID != sha {
 			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
@@ -233,7 +233,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
 			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
-			return nil, readinessReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
+			return nil, windowReadFailure{fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)}
 		}
 		raw = data.Repository.Commit.Checks
 	}
@@ -280,12 +280,12 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)
 		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules clock", readinessReadFailure{err}, "github_readiness_rules")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules clock", windowReadFailure{err}, "github_readiness_rules")
 			return out
 		}
 		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
 		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness policy", readinessReadFailure{err}, "github_readiness_policy")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness policy", windowReadFailure{err}, "github_readiness_policy")
 			return out
 		}
 		begin := r.clock.Now()
@@ -293,7 +293,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		rules, err := r.readRules(ctx, repo.windowRepo, ref)
 		rules.branch = ref
 		if err != nil {
-			err = readinessReadFailure{err}
+			err = windowReadFailure{err}
 		} else {
 			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
 		}

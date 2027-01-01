@@ -193,7 +193,7 @@ func readinessReadFailed(cost *windowPassCost) error {
 	for _, pull := range pulls {
 		for _, fact := range slices.Sorted(maps.Keys(cost.unread[pull])) {
 			cause := cost.unread[pull][fact]
-			if !errors.As(cause.err, new(readinessReadFailure)) {
+			if !errors.As(cause.err, new(windowReadFailure)) {
 				continue
 			}
 			return readinessUnreadFailure{pull: pull, fact: fact, cause: cause}

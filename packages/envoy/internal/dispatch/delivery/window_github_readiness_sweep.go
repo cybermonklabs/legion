@@ -340,9 +340,9 @@ type windowReadinessSubject struct {
 	started time.Time
 }
 
-type readinessReadFailure struct{ error }
+type windowReadFailure struct{ error }
 
-func (f readinessReadFailure) Unwrap() error { return f.error }
+func (f windowReadFailure) Unwrap() error { return f.error }
 
 func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
@@ -350,7 +350,7 @@ func readinessCoverageError(uncovered map[int]error) error {
 	}
 	var gaps, failures []error
 	for _, number := range slices.Sorted(maps.Keys(uncovered)) {
-		if failure, failed := uncovered[number].(readinessReadFailure); failed {
+		if failure, failed := uncovered[number].(windowReadFailure); failed {
 			failures = append(failures, failure.error)
 		} else {
 			gaps = append(gaps, uncovered[number])
@@ -392,7 +392,7 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 		if p == nil || p.Number != number || p.Refused != "" {
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
 			if failure := data.Repository.failures["p"+strconv.Itoa(i)]; failure != nil {
-				missing[number] = readinessReadFailure{fmt.Errorf("the batch did not answer #%d: %w", number, failure)}
+				missing[number] = windowReadFailure{fmt.Errorf("the batch did not answer #%d: %w", number, failure)}
 			}
 			continue
 		}
@@ -455,7 +455,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			} else if p.ReviewsUnread {
 				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
 				if reviewsFailed != nil {
-					incomplete[p.Number] = readinessReadFailure{incomplete[p.Number]}
+					incomplete[p.Number] = windowReadFailure{incomplete[p.Number]}
 				}
 			} else {
 				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
