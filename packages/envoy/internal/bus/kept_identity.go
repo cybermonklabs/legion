@@ -211,7 +211,7 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 			header.Set(keptIdentityHeader, value)
 		}
 	}
-	physical := c.storageID("envelope", logical)
+	physical := c.storageID(messageStorageKind, logical)
 	if native.LaneMessageIDAllowed(subject, logical) {
 		physical = physicalMessageID(logical)
 	}
