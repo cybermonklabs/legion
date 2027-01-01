@@ -2421,7 +2421,11 @@ describe("the claim that a hand-back names", () => {
     expect(f.listener.granted.has("alpha")).toBe(false);
   });
 
-  const landsUnanswered = async (f: Numbered, claim: (handle: TaskHandle) => Promise<unknown>) => {
+  const landsUnanswered = async (
+    f: Numbered,
+    claim: (handle: TaskHandle) => Promise<unknown>,
+    sessionID = "ses_a"
+  ) => {
     const { control } = f;
     const grant = control.setRole;
     f.listener.granted.clear();
@@ -2429,9 +2433,9 @@ describe("the claim that a hand-back names", () => {
       await grant(input);
       throw new EnvoyUnansweredError("POST /v1/roles/set timed out");
     };
-    expect(await failureOf(f.as("ses_a", claim))).toBeInstanceOf(EnvoyUnansweredError);
+    expect(await failureOf(f.as(sessionID, claim))).toBeInstanceOf(EnvoyUnansweredError);
     control.setRole = grant;
-    expect(f.listener.granted.get("alpha")).toEqual({ sessionID: "ses_a", epoch: 2 });
+    expect(f.listener.granted.get("alpha")).toEqual({ sessionID, epoch: 2 });
   };
   const UNNUMBERED = { sessionID: "ses_a", holderEpochs: undefined };
 
@@ -2491,6 +2495,18 @@ describe("the claim that a hand-back names", () => {
     expect(f.listener.granted.get("alpha")).toEqual({ sessionID: "ses_b", epoch: 2 });
     await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
     expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: { alpha: 2 } }]);
+    expect(f.listener.granted.has("alpha")).toBe(false);
+  });
+
+  test("is not that of an earlier session of the lineage, where the claim for this one landed without an answer", async () => {
+    const f = numberedListener();
+    await f.as("ses_a", (handle) => handle.claimRole("alpha"));
+    f.state.endUnwantedRole("ses_b", undefined, ["ses_b", "ses_a"]);
+    await landsUnanswered(f, (handle) => handle.reassertRole("alpha", false), "ses_b");
+    const next = await f.as("ses_b", (handle) => handle.reassertRole("alpha", false));
+    expect(next).toEqual({ decided: true });
+    await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
+    expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: undefined }]);
     expect(f.listener.granted.has("alpha")).toBe(false);
   });
 
