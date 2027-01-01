@@ -20,7 +20,9 @@ use incremental::message::{
     Unplaced, Use, Why,
 };
 use incremental::place::Below;
-use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun, watched};
+use incremental::plugin::{
+    Coming, Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun, watched,
+};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -417,16 +419,17 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
-    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
+    fn outputs_come_back(&mut self, coming: &[Coming<'_>]) -> Result<()> {
         if !self.hears_put_backs {
             return Ok(());
         }
         let _span = Span::new(Class::Plugin);
         Python::attach(|py| {
             let host = self.host.bind(py);
-            units
-                .iter()
-                .try_for_each(|unit| host.call_method1("outputs_come_back", (*unit,)).map(drop))
+            coming.iter().try_for_each(|one| {
+                host.call_method1("outputs_come_back", (one.unit,))
+                    .map(drop)
+            })
         })
         .map_err(python)
     }

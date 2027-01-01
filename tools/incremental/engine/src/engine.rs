@@ -16,7 +16,7 @@ use crate::message::{
     Output, Own, Part, PutAnswer, Question, Ran, TakeOver, ToPut, Unforced, Unit, Unplaced, Use, Verdict, Why, Words,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, OutOfDate, OwnName, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
+use crate::plugin::{Coming, Event, OutOfDate, OwnName, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
@@ -5029,7 +5029,7 @@ impl<'a> Engine<'a> {
         // engine's write, and nobody else's: each place is looked at before it hears ([`World::begins_to_write`]).
         let writes: Vec<Write> = puts.iter().map(|put| self.writes_at(&put.at)).collect();
         if !puts.is_empty() && !knows {
-            self.come_back(&[unit])?;
+            self.come_back(&[Coming { unit, outputs: outputs.keys().map(String::as_str).collect() }])?;
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         let mut before: Vec<(PathBuf, String)> = Vec::new();
@@ -5145,8 +5145,8 @@ impl<'a> Engine<'a> {
 
     /// Tells the plug-in that outputs of these units are put back next. It hears of it before the first write, so that what it writes beside
     /// an output is there whatever kills this program after.
-    fn come_back(&mut self, units: &[&str]) -> Result<()> {
-        self.plugin.as_deref_mut().map_or(Ok(()), |plugin| plugin.outputs_come_back(units))
+    fn come_back(&mut self, coming: &[Coming<'_>]) -> Result<()> {
+        self.plugin.as_deref_mut().map_or(Ok(()), |plugin| plugin.outputs_come_back(coming))
     }
 
     /// What becomes of a unit whose outputs could come back side by side with those of the units of this round, if nothing about it speaks
@@ -5207,7 +5207,11 @@ impl<'a> Engine<'a> {
     /// is put as if its unit were alone ([`Engine::put_alone`]), which says why where it can not come at all.
     fn fill<'u>(&mut self, round: &mut SideBySide<'u>, gives: &mut Gives<'u>) -> Result<()> {
         let units = std::mem::take(round).units;
-        let coming: Vec<&str> = units.iter().filter(|one| !one.puts.is_empty()).map(|one| one.unit).collect();
+        let coming: Vec<Coming<'_>> = units
+            .iter()
+            .filter(|one| !one.puts.is_empty())
+            .map(|one| Coming { unit: one.unit, outputs: one.outputs.keys().map(String::as_str).collect() })
+            .collect();
         let (began, moment) = (Instant::now(), SystemTime::now());
         let mut filled = Vec::new();
         if !coming.is_empty() {

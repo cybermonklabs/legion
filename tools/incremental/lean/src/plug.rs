@@ -26,7 +26,7 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
 };
-use incremental::plugin::{Event, Plugin, ReadInRun};
+use incremental::plugin::{Coming, Event, Plugin, ReadInRun};
 use incremental::views;
 use incremental::{Error, On as _, Result};
 use serde_json::json;
@@ -830,9 +830,9 @@ impl Plugin for Lake {
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
-    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
+    fn outputs_come_back(&mut self, coming: &[Coming<'_>]) -> Result<()> {
         let mut heads = locked(&self.shared.heads);
-        for node in units.iter().filter_map(|unit| self.shared.node(unit)) {
+        for node in coming.iter().filter_map(|one| self.shared.node(one.unit)) {
             heads.made_anew(node);
         }
         Ok(())
