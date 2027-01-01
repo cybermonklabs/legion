@@ -16,8 +16,7 @@ import (
 
 var (
 	subjectsOutsideTheTable = map[string][]string{
-		bus.Stream:             bus.StreamCarriedSubjects(),
-		topology.ControlStream: {"notifications.envoy.control.>"},
+		bus.Stream: bus.StreamCarriedSubjects(),
 	}
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )
