@@ -58,9 +58,7 @@ const maxAnswerBytes = 64 << 10
 const maxCached = 4096
 
 const (
-	projectPath         = "/api/v1/projects/"
-	membershipSuffix    = "/membership"
-	personPath          = "/api/v1/access/person"
+	personPath          = "/api/v2/access/person"
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
 
@@ -73,13 +71,15 @@ var (
 	ErrUnknownMemberKind = errors.New("projectaccess: dispatch answered a member kind this broker does not know")
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
-	ErrKeptLimited       = errors.New("projectaccess: dispatch could not be asked, and last answered that the person is a restricted member")
-	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
-	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
-	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
+	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
+	// ErrKeptUnread is no ErrUnchecked: the person can be a restricted member.
+	ErrKeptUnread  = errors.New("projectaccess: the member kind kept for the person cannot be read")
+	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
+	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
+	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
-var outageCodes = []string{"DATABASE_UNAVAILABLE", "OIDC_ISSUER_UNAVAILABLE"}
+var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER_UNAVAILABLE"}
 
 const internalCode = "INTERNAL"
 
@@ -123,6 +123,15 @@ func (e *MemberKindUncheckable) Error() string {
 func (e *MemberKindUncheckable) Unwrap() error { return e.Err }
 
 func (e *MemberKindUncheckable) CallerEnded() bool { return errors.Is(e.Err, context.Canceled) }
+
+// UnreadKindError says in fixed words why a person's member kind could not be read. The text of Err, an
+// error of Client.MemberKind or ClassifyMember, can hold the person's address, so a log line or an answer
+// that must not name the person takes this error in its place.
+type UnreadKindError struct{ Err error }
+
+func (e *UnreadKindError) Error() string { return uncheckableReason(e.Err) }
+
+func (e *UnreadKindError) Unwrap() error { return e.Err }
 
 func uncheckableReason(err error) string {
 	switch {
@@ -234,13 +243,13 @@ type cachedAnswer struct {
 	counts          accesscount.Counts
 }
 
-func (key accessKey) names() []accesscount.Name {
-	names := []accesscount.Name{accesscount.Project(key.project)}
-	if key.person != "" {
-		names = append(names, accesscount.Person(key.person))
-	}
-	return names
+// refuses is whether the answer keeps its person out. That there is no such project gives no token, but
+// it hides no request that names one, so outside a trade it lets people in.
+func (cached cachedAnswer) refuses(basis basis) bool {
+	return !cached.answer.Visible && (basis.decision != nil || !cached.projectNotFound)
 }
+
+func (key accessKey) names() []accesscount.Name { return accesscount.Question(key.project, key.person) }
 
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return NewOn(nil, baseURL, account, httpClient)
@@ -279,10 +288,16 @@ func isAskedNow(ctx context.Context) bool {
 	return marked || fresh(ctx)
 }
 
+// MembershipPath is the path of the broker's read of a project's membership.
+func MembershipPath(project string) string {
+	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
+}
+
 func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
+	ctx = Expect(ctx, key.person, project)
 	basis := c.basisOf(ctx, key.names()...)
-	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && basis.takes(cached.counts, !cached.answer.Visible) {
+	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && basis.takes(cached.counts, cached.refuses(basis)) {
 		if cached.projectNotFound {
 			return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: cached.at}
 		}
@@ -298,14 +313,14 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
 	}
-	status, err := c.get(ctx, projectPath+url.PathEscape(project)+membershipSuffix, query, &wire)
+	status, err := c.get(ctx, MembershipPath(project), query, &wire)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
 	case err != nil:
 		return Answer{}, err
 	case status == http.StatusNotFound:
-		c.keepProject(ctx, key, Answer{}, true, asked)
+		c.keepProject(ctx, key, Answer{}, true, asked, counts)
 		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
@@ -317,7 +332,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
 	}
 	answer.AskedAt = asked
-	c.keepProject(ctx, key, answer, false, asked)
+	c.keepProject(ctx, key, answer, false, asked, counts)
 	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
 	return answer, nil
 }
@@ -326,6 +341,7 @@ func (c *Client) UseClock(now func() time.Time) { c.now = now }
 
 func (c *Client) States(ctx context.Context, projects []string) (map[string]Answer, error) {
 	states := make(map[string]Answer, len(projects))
+	ctx = Expect(ctx, "", projects...)
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
 		if pass == maxRecheckPasses {
@@ -435,10 +451,11 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
+	ctx = Expect(ctx, person, projects...)
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
 		if pass == maxRecheckPasses {
-			return time.Time{}, fmt.Errorf("projectaccess: the answers for %s aged past %s while %d projects were checked", person, CacheTTL, len(projects))
+			return time.Time{}, fmt.Errorf("projectaccess: the answers aged past %s while %d projects were checked", CacheTTL, len(projects))
 		}
 		for _, project := range pending {
 			answer, err := a.Access(ctx, project, person)
@@ -495,7 +512,7 @@ func ListAllowed(ctx context.Context, a Access, person string, projects []string
 	}
 	kind, err := a.MemberKind(AskedNow(ctx), person)
 	switch {
-	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited):
+	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited), errors.Is(err, ErrKeptUnread):
 		return err
 	case err != nil:
 		return fmt.Errorf("%w: %w", ErrUnchecked, err)

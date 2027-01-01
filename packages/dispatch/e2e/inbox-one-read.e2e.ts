@@ -12,7 +12,7 @@ import {
   requestApproval,
 } from "./api";
 import { resizeTo } from "./frames";
-import { readingView } from "./inbox-pane";
+import { inboxPane, readingView } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -27,7 +27,7 @@ import {
 } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
@@ -43,6 +43,7 @@ const SHELL_POLLS = [/^\/api\/v1\/agents\/states(\?|$)/, /^\/api\/v1\/credential
 
 interface Seeded {
   readonly question: string;
+  readonly questionIssue: string;
   readonly questionReply: string;
   readonly decision: string;
   readonly approval: string;
@@ -134,18 +135,41 @@ async function seed(): Promise<Seeded> {
     mention: mention.id,
     otherIssue: other.key,
     question: question.id,
+    questionIssue: hers.key,
     questionReply,
   };
 }
 
-async function railNumber(page: Page): Promise<number | undefined> {
-  const name = (await sidebarInbox(page).textContent()) ?? "";
+async function railNumber(page: Page, includeHidden = false): Promise<number | undefined> {
+  const name = (await sidebarInbox(page, includeHidden).textContent()) ?? "";
   const digits = name.replace(/\D/g, "");
   return digits === "" ? undefined : Number(digits);
 }
 
 function rowOf(page: Page, id: string) {
   return page.locator(`[data-inbox-row="${id}"]`);
+}
+
+function answerBoxes(card: Locator): Promise<Record<string, readonly number[]>> {
+  return card.evaluate((root) => {
+    const controls = root.querySelector("[data-ask-box-controls]");
+    if (controls === null) throw new Error("the card drew no answer controls");
+    const drawn: Record<string, number[]> = {};
+    for (const part of [
+      ...root.querySelectorAll<HTMLElement>('textarea, [role="textbox"]'),
+      ...controls.querySelectorAll<HTMLElement>("button"),
+    ]) {
+      const box = part.getBoundingClientRect();
+      if (part.closest("[data-ask-reaches]") !== null || box.width === 0) continue;
+      const name = part.getAttribute("aria-label") ?? part.textContent?.trim() ?? part.tagName;
+      let key = name;
+      for (let seen = 2; key in drawn; seen++) key = `${name} ${seen}`;
+      drawn[key] = [box.left, box.top, box.width, box.height].map(
+        (side) => Math.round(side * 10) / 10
+      );
+    }
+    return drawn;
+  });
 }
 
 test("a cold load of the Inbox sends the one read alone, and the rail draws its number", async ({
@@ -210,7 +234,7 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
       expect.not.stringMatching(/shape=counts/),
     ]);
     expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
-    expect(await railNumber(page)).toBe(answer.counts.needs_you);
+    expect(await railNumber(page, true)).toBe(answer.counts.needs_you);
   } finally {
     await context.close();
   }
@@ -319,7 +343,35 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
   }
 });
 
-test("opening an ask draws its whole thread from the list's answer and sends no read @phone", async ({
+async function expectOpenedCardCounted(page: Page): Promise<void> {
+  const item = new URL(page.url()).searchParams.get("item") ?? "";
+  const id = item.slice(item.indexOf(":") + 1);
+  const card = inboxPane(page)
+    .locator(`[data-ask-card="${id}"], [data-inbox-thread-card="${id}"]`)
+    .first();
+  await expect(card, `the card of ${item}`).toBeVisible();
+  await page.evaluate(() => {
+    const ran = Promise.withResolvers<void>();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+          port1.close();
+          ran.resolve();
+        };
+        port2.postMessage(null);
+      })
+    );
+    return ran.promise;
+  });
+  const reaches = card.locator("[data-ask-reaches]");
+  if ((await reaches.count()) > 0) {
+    await expect(reaches.first(), `the Reaches of ${item}`).toHaveText(/^Reaches \d+$/);
+  }
+}
+
+// SLOW(>=2s): the shared seed, then the ask opened, its issue's subscribers held, left and opened again.
+test("opening an ask draws its whole thread from the list's answer and reads nothing but its issue's subscribers, once though it opens again, and nothing moves when Reaches comes @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -332,6 +384,18 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
+    const subscribers = `/api/v1/issues/${seeded.questionIssue}/subscribers`;
+    const subscribersHeld = Promise.withResolvers<void>();
+    const subscriberReads: (string | null)[] = [];
+    await page.route(
+      (url) => url.pathname === subscribers,
+      async (route) => {
+        const item = new URL(page.url()).searchParams.get("item");
+        subscriberReads.push(item);
+        if (phone && item === seeded.question) await subscribersHeld.promise;
+        await route.fallback();
+      }
+    );
     const traffic = watchTraffic(page);
     await page.goto("/");
     const row = rowOf(page, seeded.question);
@@ -348,14 +412,93 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
         const before = page.url();
         await page.keyboard.press("j");
         await expect.poll(() => page.url()).not.toBe(before);
+        await expectOpenedCardCounted(page);
       }
       expect(page.url()).toContain(`item=${seeded.question}`);
     }
     const card = page.getByTestId(`ask-${seeded.question}`);
     await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
+    const reaches = card.locator("[data-ask-reaches]");
+    const counted = /^Reaches \d+$/;
+    if (phone) {
+      await expect
+        .poll(() => subscriberReads, {
+          message: "the reads of the subscribers, each by the item open when it went out",
+        })
+        .toEqual([seeded.question]);
+      await expect(reaches, "Reaches while the subscribers are unread").not.toHaveText(/Reaches/);
+      const drawnHeld = await answerBoxes(card);
+      subscribersHeld.resolve();
+      await expect(reaches, "Reaches once the subscribers are read").toHaveText(counted);
+      await page.evaluate(() => {
+        const frames = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+        return frames.promise;
+      });
+      const drawnCounted = await answerBoxes(card);
+      console.log(
+        "answer boxes before and after Reaches",
+        JSON.stringify({ counted: drawnCounted, held: drawnHeld })
+      );
+      expect(Object.keys(drawnCounted), "what the answer's line draws").toEqual(
+        Object.keys(drawnHeld)
+      );
+      expect(
+        Object.keys(drawnHeld).filter((part) =>
+          drawnHeld[part]?.some((at, side) => Math.abs(at - (drawnCounted[part]?.[side] ?? at)) > 1)
+        ),
+        `what moves more than 1 px when Reaches comes: ${JSON.stringify({ drawnCounted, drawnHeld })}`
+      ).toEqual([]);
+    } else {
+      expect(
+        subscriberReads,
+        "the reads of the subscribers, each by the item open when it went out: one, by the answered thread of the same issue that `j` may open first, or by the question"
+      ).toEqual([
+        expect.stringMatching(
+          new RegExp(`^(${replyRowId(seeded.answeredThread)}|${seeded.question})$`)
+        ),
+      ]);
+      await expect(reaches, "Reaches from the subscribers read for that thread").toHaveText(
+        counted
+      );
+    }
     await expectLoadSettled(traffic);
-    expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual([]);
+    const reads = traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)));
+    expect(
+      reads.filter((path) => path !== subscribers),
+      "the opening's reads but its issue's subscribers"
+    ).toEqual([]);
+    expect(
+      reads.filter((path) => path === subscribers).length,
+      "the opening's reads of its issue's subscribers"
+    ).toBeLessThanOrEqual(1);
+
+    traffic.reset();
+    if (phone) {
+      await page.getByRole("button", { name: "Back to the Inbox list" }).click();
+      await expect(row).toBeVisible();
+    } else {
+      await rowOf(page, seeded.decision).locator("time").first().click();
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("item"), { message: "the ask left" })
+        .toBe(seeded.decision);
+    }
+    await expectLoadSettled(traffic);
+    traffic.reset();
+    const age = row.locator("time").first();
+    await (phone ? age.tap() : age.click());
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("item"), { message: "the ask opened again" })
+      .toBe(seeded.question);
+    await expect(card.getByText("Which rollout flag?", { exact: true })).toBeVisible();
+    await expect(reaches, "Reaches on opening the ask again").toHaveText(counted);
+    await expectLoadSettled(traffic);
+    expect(
+      traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path))),
+      "the reads of opening the ask again"
+    ).toEqual([]);
+    expect(subscriberReads, "the reads of the subscribers in all").toHaveLength(1);
   } finally {
     await context.close();
   }
@@ -451,7 +594,9 @@ test("on a folding phone the Inbox opens with the one read unfolded and folded, 
       expect(failed, `${after}: the failed reads`).toEqual([]);
       expect(loads, `${after}: the page's loads since the item opened`).toBe(0);
       expect(
-        traffic.gets.filter((path) => ONE_READ.test(path)),
+        traffic.gets.filter(
+          (path) => ONE_READ.test(path) || REPLACED.some((replaced) => replaced.test(path))
+        ),
         `${after}: the reads of the Inbox since the item opened`
       ).toEqual([]);
       await page.getByRole("button", { name: "Back to the Inbox list" }).click();

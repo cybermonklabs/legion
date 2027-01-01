@@ -51,7 +51,7 @@ import { withoutEllipsis } from "../../components/tooltips";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { liveTextQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -581,7 +581,7 @@ test("inRow draws no label and the words of Details", async () => {
     });
     expect(none.textContent).toBe(CONTROL_LABELS.none);
     expect(none.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
-    expect(classOf(none)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(classOf(parentOf(none))).toEqual(expect.arrayContaining(tokens(pageQuietText)));
     expect(noRepository.queryByRole("combobox")).toBeNull();
     const repository = within(caseOf(view, "repository"));
     expect(
@@ -604,7 +604,7 @@ test("inRow draws no label and the words of Details", async () => {
 });
 
 const DETAILS_CHIP =
-  "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
+  "min-h-5 rounded-md border px-1 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
 
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
   const mainChip =
@@ -795,7 +795,7 @@ function spelledNames(view: RenderResult): Record<string, string | null | undefi
 async function namelessSentences(view: RenderResult): Promise<(string | undefined)[]> {
   const subscribed = within(caseOf(view, "subscribed, nameless"));
   await userEvent.setup().click(subscribed.getByRole("button", { name: "Unsubscribe" }));
-  const dialog = await subscribed.findByRole("dialog", { name: "Unsubscribe" });
+  const dialog = await within(view.baseElement).findByRole("dialog", { name: "Unsubscribe" });
   return [
     dialog.querySelector("p"),
     ...caseOf(view, "routes, nameless").querySelectorAll(".sr-only"),
@@ -1208,13 +1208,14 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     expect(text().textContent).toBe(LONG_REPOSITORY);
     expect(text().getAttribute("title")).toBeNull();
     expect(text().hasAttribute(AUTHOR_TEXT_ATTRIBUTE)).toBe(true);
-    expect(classOf(text())).toEqual(expect.arrayContaining(tokens(pageInkText)));
+    expect(classOf(parentOf(text()))).toEqual(expect.arrayContaining(tokens(pageInkText)));
     expect(text()).toHaveAccessibleDescription(LONG_REPOSITORY);
     const described = text().getAttribute("aria-describedby");
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("combobox")).toBeNull();
-    expect(classOf(text())).toEqual(
-      expect.arrayContaining(["[overflow-wrap:anywhere]", "min-w-0", "max-w-full"])
+    expect(classOf(text())).toContain("min-w-0");
+    expect(classOf(parentOf(scope.getByText(LONG_REPOSITORY, { selector: "button *" })))).toEqual(
+      expect.arrayContaining(["min-w-0", "wrap-anywhere"])
     );
     const row = caseOf(view, "row");
     const holding: string[] = [];
@@ -1228,8 +1229,10 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     await user.click(text());
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe(LONG_REPOSITORY);
-    expect(classOf(parentOf(box()))).toContain("w-full");
-    expect(classOf(parentOf(box()))).not.toContain("w-[200px]");
+    const place = parentOf(scope.getByRole("button", { name: "Clear the repository of CORE-1" }));
+    expect(place.contains(box())).toBe(true);
+    expect(classOf(place)).toContain("w-full");
+    expect(classOf(place)).not.toContain("w-[200px]");
     expect(box().getAttribute("aria-describedby")).toBe(described);
     expect(document.querySelectorAll(`[id="${described}"]`)).toHaveLength(1);
     expect(scope.queryByRole("button", { name: textName })).toBeNull();
@@ -1276,8 +1279,8 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
     const scope = within(inherited.container);
     const text = scope.getByRole("button", { name: "acme/web, Repository of CORE-2" });
     expect(text.textContent).toBe("acme/web");
-    expect(classOf(text)).toEqual(expect.arrayContaining(tokens(pageQuietText)));
-    expect(classOf(text)).not.toContain(pageInkText);
+    expect(classOf(parentOf(text))).toEqual(expect.arrayContaining(tokens(pageQuietText)));
+    expect(classOf(parentOf(text))).not.toContain(pageInkText);
     expect(document.getElementById(text.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
       `acme/web, ${CONTROL_LABELS.repository_inherited}`
     );
@@ -1998,11 +2001,24 @@ async function sendChangeRequest(
   return { approve, requestChanges };
 }
 
-function reviewVersionMoved(): ApiError {
-  return new ApiError(409, {
+const REVIEW_REFUSALS = [
+  {
+    code: "FORBIDDEN",
+    inDialog: "Could not request changes. Try again.",
+    keepsReason: false,
+    status: 403,
+  },
+  {
     code: "REVIEW_VERSION_MOVED",
-    error: "The review would record version 3; read it first.",
-  });
+    inDialog:
+      "Nothing was recorded, because a newer version of spec.md was saved. Close this dialog and read it, then request changes again. Your reason is kept.",
+    keepsReason: true,
+    status: 409,
+  },
+] as const;
+
+function reviewRefused({ code, status }: (typeof REVIEW_REFUSALS)[number]): ApiError {
+  return new ApiError(status, { code, error: "refused" });
 }
 
 test("inside NoTooltips Escape closes the Request changes dialog while its change request is out and leaves the write going", async () => {
@@ -2174,115 +2190,131 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
   }
 });
 
-test("inside NoTooltips a refused change request keeps its dialog, its error and its focus", async () => {
-  const user = userEvent.setup();
-  const reason = "The plan names no owner";
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
-    const refuse: ((error: Error) => void)[] = [];
-    const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
-      const written = Promise.withResolvers<ArtifactReview>();
-      refuse.push(written.reject);
-      return written.promise;
-    });
-    const view = draw(
-      <KeymapProvider>
-        <ReadApprovalChip id={SPEC_ID} />
-      </KeymapProvider>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const { requestChanges } = await sendChangeRequest(user, view, createArtifactReview, reason);
-      const box = scope.getByRole("dialog", { name: "Request changes" });
-      const dialog = within(box);
-      const submit = dialog.getByRole("button", { name: "Submitting…" });
-      for (const sent of [1, 2]) {
-        if (sent === 2) {
-          await user.keyboard("{Enter}");
-          await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+test.each([...REVIEW_REFUSALS])(
+  "inside NoTooltips a refused change request keeps its dialog, its error and its focus ($code)",
+  async (refusal) => {
+    const user = userEvent.setup();
+    const reason = "The plan names no owner";
+    for (const surface of ["inside", "outside"] as const) {
+      const unemulate = emulateChromiumFocusFixup();
+      stubs.getArtifact.mockResolvedValue(awaitingSpec());
+      const refuse: ((error: Error) => void)[] = [];
+      const createArtifactReview = answerArtifactReviews().mockImplementation(() => {
+        const written = Promise.withResolvers<ArtifactReview>();
+        refuse.push(written.reject);
+        return written.promise;
+      });
+      const view = draw(
+        <KeymapProvider>
+          <ReadApprovalChip id={SPEC_ID} />
+        </KeymapProvider>,
+        surface
+      );
+      try {
+        const scope = within(view.container);
+        const { requestChanges } = await sendChangeRequest(
+          user,
+          view,
+          createArtifactReview,
+          reason
+        );
+        const box = scope.getByRole("dialog", { name: "Request changes" });
+        const dialog = within(box);
+        const submit = dialog.getByRole("button", { name: "Submitting…" });
+        for (const sent of [1, 2]) {
+          if (sent === 2) {
+            await user.keyboard("{Enter}");
+            await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+            await settleReads();
+          }
+          expect(dialog.queryByRole("alert")).toBeNull();
+          refuse.at(-1)?.(reviewRefused(refusal));
+          const alert = await dialog.findByRole("alert");
           await settleReads();
+          expect(alert.textContent).toBe(refusal.inDialog);
+          expect(scope.getByRole("dialog", { name: "Request changes" })).toBe(box);
+          expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
+          expect(submit.hasAttribute("disabled")).toBe(false);
+          expect(submit.hasAttribute("aria-disabled")).toBe(false);
+          expect(document.activeElement).toBe(submit);
         }
-        expect(dialog.queryByRole("alert")).toBeNull();
-        refuse.at(-1)?.(reviewVersionMoved());
-        const alert = await dialog.findByRole("alert");
+
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
         await settleReads();
-        expect(alert.textContent).toBe("Could not request changes. Try again.");
-        expect(scope.getByRole("dialog", { name: "Request changes" })).toBe(box);
-        expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
-        expect(submit.hasAttribute("disabled")).toBe(false);
-        expect(submit.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(submit);
+        expect(document.activeElement).toBe(requestChanges);
+        expect(requestChanges.hasAttribute("disabled")).toBe(false);
+        expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
+        expect(createArtifactReview).toHaveBeenCalledTimes(2);
+      } finally {
+        createArtifactReview.mockRestore();
+        undraw(view);
+        unemulate();
       }
-
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-      await settleReads();
-      expect(document.activeElement).toBe(requestChanges);
-      expect(requestChanges.hasAttribute("disabled")).toBe(false);
-      expect(requestChanges.hasAttribute("aria-disabled")).toBe(false);
-      expect(createArtifactReview).toHaveBeenCalledTimes(2);
-    } finally {
-      createArtifactReview.mockRestore();
-      undraw(view);
-      unemulate();
     }
   }
-});
+);
 
-test("inside NoTooltips a change request refused after its dialog closed lets the dialog open again", async () => {
-  const user = userEvent.setup();
-  for (const surface of ["inside", "outside"] as const) {
-    const unemulate = emulateChromiumFocusFixup();
-    stubs.getArtifact.mockResolvedValue(awaitingSpec());
-    const written = Promise.withResolvers<ArtifactReview>();
-    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
-    const view = draw(
-      <KeymapProvider>
-        <ReadApprovalChip id={SPEC_ID} />
-      </KeymapProvider>,
-      surface
-    );
-    try {
-      const scope = within(view.container);
-      const { approve, requestChanges } = await sendChangeRequest(
-        user,
-        view,
-        createArtifactReview,
-        "The plan names no owner"
+test.each([...REVIEW_REFUSALS])(
+  "inside NoTooltips a change request refused after its dialog closed lets the dialog open again ($code)",
+  async (refusal) => {
+    const user = userEvent.setup();
+    const reason = "The plan names no owner";
+    for (const surface of ["inside", "outside"] as const) {
+      const unemulate = emulateChromiumFocusFixup();
+      stubs.getArtifact.mockResolvedValue(awaitingSpec());
+      const written = Promise.withResolvers<ArtifactReview>();
+      const createArtifactReview = answerArtifactReviews().mockImplementation(
+        () => written.promise
       );
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-      await settleReads();
-      written.reject(reviewVersionMoved());
-      await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
-      await settleReads();
-      expect(document.activeElement).toBe(requestChanges);
-      for (const control of [approve, requestChanges]) {
-        expect(control?.hasAttribute("disabled")).toBe(false);
-        expect(control?.hasAttribute("aria-disabled")).toBe(false);
+      const view = draw(
+        <KeymapProvider>
+          <ReadApprovalChip id={SPEC_ID} />
+        </KeymapProvider>,
+        surface
+      );
+      try {
+        const scope = within(view.container);
+        const { approve, requestChanges } = await sendChangeRequest(
+          user,
+          view,
+          createArtifactReview,
+          reason
+        );
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await settleReads();
+        written.reject(reviewRefused(refusal));
+        await waitFor(() => expect(requestChanges.hasAttribute("aria-disabled")).toBe(false));
+        await settleReads();
+        expect(document.activeElement).toBe(requestChanges);
+        for (const control of [approve, requestChanges]) {
+          expect(control?.hasAttribute("disabled")).toBe(false);
+          expect(control?.hasAttribute("aria-disabled")).toBe(false);
+        }
+
+        await user.keyboard("{Enter}");
+        const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
+        await settleReads();
+        expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(
+          refusal.keepsReason ? reason : ""
+        );
+        expect(dialog.queryByRole("alert")?.textContent).toBe(
+          surface === "inside" && !refusal.keepsReason ? refusal.inDialog : undefined
+        );
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        await settleReads();
+        expect(document.activeElement).toBe(requestChanges);
+        expect(createArtifactReview).toHaveBeenCalledTimes(1);
+      } finally {
+        createArtifactReview.mockRestore();
+        undraw(view);
+        unemulate();
       }
-
-      await user.keyboard("{Enter}");
-      const dialog = within(await scope.findByRole("dialog", { name: "Request changes" }));
-      await settleReads();
-      expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue("");
-      expect(dialog.queryByRole("alert")?.textContent).toBe(
-        surface === "inside" ? "Could not request changes. Try again." : undefined
-      );
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-      await settleReads();
-      expect(document.activeElement).toBe(requestChanges);
-      expect(createArtifactReview).toHaveBeenCalledTimes(1);
-    } finally {
-      createArtifactReview.mockRestore();
-      undraw(view);
-      unemulate();
     }
   }
-});
+);
 
 test("inside NoTooltips Request changes opens no dialog while Approve's write is out", async () => {
   const user = userEvent.setup();
@@ -2628,6 +2660,7 @@ const rebuiltReport: ArtifactRebuildReport = {
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -2661,7 +2694,7 @@ test("Rebuild keeps its focus until the rebuilt document is read and hands it on
         try {
           const scope = within(view.container);
           const rebuild = await scope.findByRole("button", {
-            name: "Rebuild from the latest version",
+            name: "Rebuild this document",
           });
           rebuild.focus();
           await user.keyboard("{Enter}");

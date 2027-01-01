@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -23,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
@@ -32,12 +32,11 @@ import (
 const upgradeHoldBound = 15 * time.Minute
 
 type upgradeAction struct {
-	kind     string
-	n        int
-	held     []string
-	gate     func() bool
-	holdTurn bool
-	holdEnd  bool
+	kind        string
+	n           int
+	held        []string
+	holdEnd     bool
+	discardWork bool
 }
 
 type upgradeRequest struct {
@@ -67,7 +66,7 @@ type upgradeModel struct {
 	queue    []upgradeAction
 	issued   map[string]upgradeAction
 	outputs  map[string]string
-	held     chan struct{}
+	held     chan *upgradeAction
 	heldSeq  int
 }
 
@@ -108,9 +107,9 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	m.mu.Lock()
 	m.seq++
 	r.seq = m.seq
+	r.file = filepath.Join(m.dir, fmt.Sprintf("%04d-%s-%s.json", r.seq, r.kind, cmp.Or(r.who, "other")))
 	m.requests = append(m.requests, r)
 	m.mu.Unlock()
-	r.file = filepath.Join(m.dir, fmt.Sprintf("%04d-%s-%s.json", r.seq, r.kind, cmp.Or(r.who, "other")))
 	_ = os.WriteFile(r.file, body, 0o644)
 	model := cmp.Or(r.req.Model, roleProfileModel)
 	switch {
@@ -126,7 +125,7 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case r.who != "implementer":
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("Automatic upgrade proof: the request is recorded."))
 	default:
-		m.answerImplementer(w, r, model)
+		m.answerImplementer(req.Context(), w, r, model)
 	}
 }
 
@@ -140,7 +139,7 @@ func (m *upgradeModel) roleOf(system string) string {
 	return ""
 }
 
-func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
+func (m *upgradeModel) answerImplementer(ctx context.Context, w http.ResponseWriter, r *upgradeRequest, model string) {
 	if !r.opensTurn() {
 		holdEnd := false
 		m.mu.Lock()
@@ -152,12 +151,20 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		}
 		m.mu.Unlock()
 		ends := anthropicText("Automatic upgrade proof: the command ran, and the turn ends here.")
-		if !holdEnd {
+		var held <-chan *upgradeAction
+		if holdEnd {
+			held = m.hold(r.seq)
+		}
+		if held == nil {
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
+		defer m.clearHold(r.seq)
 		stream := anthropicHead(w, model)
-		pingUntil(stream, m.hold(r.seq))
+		if act := pingUntil(ctx, stream, held); act != nil {
+			anthropicTail(stream, "tool_use", m.tool(r, *act))
+			return
+		}
 		anthropicTail(stream, "end_turn", ends)
 		return
 	}
@@ -166,47 +173,45 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("Automatic upgrade proof: no act is due in this turn, and the workspace stays as it is."))
 		return
 	}
+	streamAnthropicBlocks(w, model, "tool_use", m.tool(r, act))
+}
+
+func (m *upgradeModel) tool(r *upgradeRequest, act upgradeAction) anthropicBlock {
 	id := fmt.Sprintf("upgrade_%s_%d", act.kind, r.seq)
 	m.mu.Lock()
 	m.issued[id] = act
 	r.toolUse = id
 	m.mu.Unlock()
-	call := anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)})
-	if !act.holdTurn {
-		streamAnthropicBlocks(w, model, "tool_use", call)
-		return
-	}
-	stream := anthropicHead(w, model)
-	if !pingUntil(stream, m.hold(r.seq)) {
-		anthropicTail(stream, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
-		return
-	}
-	anthropicTail(stream, "tool_use", call)
+	return anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)})
 }
 
 func (m *upgradeModel) next() (upgradeAction, bool) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(m.queue) == 0 {
-		m.mu.Unlock()
 		return upgradeAction{}, false
 	}
 	act := m.queue[0]
-	m.mu.Unlock()
-	if act.gate != nil && !act.gate() {
-		return upgradeAction{}, false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.queue = m.queue[1:]
 	return act, true
 }
 
-func (m *upgradeModel) hold(seq int) <-chan struct{} {
+func (m *upgradeModel) hold(seq int) <-chan *upgradeAction {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	held := make(chan struct{})
-	m.held, m.heldSeq = held, seq
-	return held
+	if m.heldSeq != 0 {
+		return nil
+	}
+	m.held, m.heldSeq = make(chan *upgradeAction, 1), seq
+	return m.held
+}
+
+func (m *upgradeModel) clearHold(seq int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.heldSeq == seq {
+		m.held = nil
+	}
 }
 
 func (m *upgradeModel) enqueue(act upgradeAction) {
@@ -224,25 +229,32 @@ func (m *upgradeModel) holding() int {
 	return m.heldSeq
 }
 
-func (m *upgradeModel) let() {
+func (m *upgradeModel) let(seq int, action *upgradeAction) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.held != nil {
-		close(m.held)
-		m.held, m.heldSeq = nil, 0
+	if m.held == nil || m.heldSeq != seq {
+		return false
+	}
+	select {
+	case m.held <- action:
+		return true
+	default:
+		return false
 	}
 }
 
-func pingUntil(stream *modelfake.Stream, held <-chan struct{}) bool {
+func pingUntil(ctx context.Context, stream *modelfake.Stream, held <-chan *upgradeAction) *upgradeAction {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	bound := time.After(upgradeHoldBound)
 	for {
 		select {
-		case <-held:
-			return true
+		case action := <-held:
+			return action
+		case <-ctx.Done():
+			return nil
 		case <-bound:
-			return false
+			return nil
 		case <-ticker.C:
 			stream.Ping()
 		}
@@ -283,21 +295,20 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	var lines []string
 	lines = append(lines, `cd "${LEGION_WORKSPACE:-$PWD}" || exit 1`)
 	for _, commit := range act.held {
-		lines = append(lines, fmt.Sprintf(`echo "UPGRADE-HELD %s $(jj log --no-graph --limit 1 -r 'present(%s)' -T commit_id 2>&1)"`, commit, commit))
+		if act.discardWork {
+			lines = append(lines, fmt.Sprintf(`jj abandon -r '%s' || exit 1`, commit), `echo UPGRADE-DISCARDED`)
+		}
+		lines = append(lines,
+			fmt.Sprintf(`held=$(jj log --no-graph --limit 1 -r '::@ & present(%s)' -T commit_id) || exit 1`, commit),
+			fmt.Sprintf(`printf 'UPGRADE-ANCESTRY %s %%s\n' "${held:-absent}"`, commit))
 	}
-	branch := claim.IssueBranch(m.issue)
 	switch act.kind {
 	case "commit":
 		lines = append(lines,
-			fmt.Sprintf(`printf '%%s\n' 'Automatic upgrade proof %s: work %d.' > automatic-upgrade-work-%d.txt`, m.marker, act.n, act.n),
-			fmt.Sprintf(`jj commit -m 'Automatic upgrade proof: work %d' 2>&1`, act.n),
-			fmt.Sprintf(`echo "UPGRADE-WORK %d $(jj log --no-graph --limit 1 -r @- -T commit_id 2>&1)"`, act.n))
-	case "push":
-		lines = append(lines,
-			fmt.Sprintf(`jj bookmark track '%s@origin' 2>&1 || jj bookmark track '%s' --remote origin 2>&1 || true`, branch, branch),
-			fmt.Sprintf(`jj bookmark set '%s' -r @- --allow-backwards 2>&1`, branch),
-			fmt.Sprintf(`jj git push --bookmark '%s' 2>&1`, branch),
-			fmt.Sprintf(`echo "UPGRADE-PUSHED $(jj log --no-graph --limit 1 -r 'present("%s"@origin)' -T commit_id 2>&1)"`, branch))
+			fmt.Sprintf(`printf '%%s\n' 'Automatic upgrade proof %s: work %d.' > automatic-upgrade-work-%d.txt || exit 1`, m.marker, act.n, act.n),
+			fmt.Sprintf(`jj commit -m 'Automatic upgrade proof: work %d' || exit 1`, act.n),
+			`committed=$(jj log --no-graph --limit 1 -r @- -T commit_id) || exit 1`,
+			fmt.Sprintf(`printf 'UPGRADE-WORK %d %%s\n' "$committed"`, act.n))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -341,9 +352,8 @@ func (r *upgradeRequest) carries(id string) bool {
 }
 
 var (
-	upgradeWorkLine   = regexp.MustCompile(`UPGRADE-WORK (\d+) ([0-9a-f]{40})`)
-	upgradeHeldLine   = regexp.MustCompile(`UPGRADE-HELD ([0-9a-f]{40}) ?([0-9a-f]{40})?`)
-	upgradePushedLine = regexp.MustCompile(`UPGRADE-PUSHED ([0-9a-f]{40})`)
+	upgradeWorkLine     = regexp.MustCompile(`UPGRADE-WORK (\d+) ([0-9a-f]{40})`)
+	upgradeAncestryLine = regexp.MustCompile(`(?m)^UPGRADE-ANCESTRY ([0-9a-f]{40}) (absent|[0-9a-f]{40})$`)
 )
 
 func workOf(output string, n int) string {
@@ -355,13 +365,13 @@ func workOf(output string, n int) string {
 	return ""
 }
 
-func outputHolds(output, commit string) bool {
-	for _, match := range upgradeHeldLine.FindAllStringSubmatch(output, -1) {
+func upgradeAncestry(output, commit string) string {
+	for _, match := range upgradeAncestryLine.FindAllStringSubmatch(output, -1) {
 		if match[1] == commit {
-			return match[2] == commit
+			return match[2]
 		}
 	}
-	return false
+	return ""
 }
 
 type upgradeOrigin struct {
@@ -449,14 +459,6 @@ func (o *upgradeOrigin) head(name string) string {
 		return ""
 	}
 	return out
-}
-
-func (o *upgradeOrigin) holds(commit string) []string {
-	out, err := o.try("", "--git-dir="+o.bare, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads")
-	if err != nil || out == "" {
-		return nil
-	}
-	return strings.Split(out, "\n")
 }
 
 func (o *upgradeOrigin) setBranch(name, commit string) {

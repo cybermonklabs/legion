@@ -80,7 +80,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
 	return r.evaluate(ctx, loc), nil
@@ -291,7 +291,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.Cause.Kind = runtime.DeathMissingCheckout
 		return ended
 	case exited && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
+		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed to prepare the role before its agent started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case exited:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",

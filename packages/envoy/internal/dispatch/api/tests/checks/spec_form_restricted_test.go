@@ -7,10 +7,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
@@ -26,7 +26,7 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("upload document: %d %s", created.Code, created.Body.String())
 	}
-	id := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	path := "/api/v1/artifacts/" + id + "/spec-form?version=1"
 	check := func(login string, want []string) {
 		t.Helper()
@@ -34,7 +34,7 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("spec form as %s: %d %s", login, read.Code, read.Body.String())
 		}
-		answer := apitest.DecodeBody[api.SpecFormReadForTest](t, read)
+		answer := apitest.DecodeBody[documents.SpecFormReadForTest](t, read)
 		if got := answer.Texts[specform.KindStatement]; got != 4 {
 			t.Fatalf("spec form as %s read %d statements, want 4", login, got)
 		}
@@ -64,7 +64,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		apitest.FormRequirement("unknown", "Dispatch reads NOPROJ-1.")
 	created := f.Send(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts", map[string]string{"name": "references.md", "content": body}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "upload references", created, http.StatusCreated)
-	id := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	for _, tc := range []struct {
 		login string
 		want  []string
@@ -75,7 +75,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		read := f.Send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
 		apitest.NamedPersonStatus(t, "read reference findings", read, http.StatusOK)
 		var got []string
-		for _, finding := range apitest.DecodeBody[api.SpecFormReadForTest](t, read).Findings {
+		for _, finding := range apitest.DecodeBody[documents.SpecFormReadForTest](t, read).Findings {
 			if finding.Rule == "dispatch-link" {
 				got = append(got, finding.Node)
 			}

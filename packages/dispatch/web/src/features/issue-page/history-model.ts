@@ -13,7 +13,7 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
+import { activityDescription, dateKey, dayLabel, shownEvents } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
 import { keptForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
@@ -231,7 +231,7 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
   const entries: Dated[] = [];
   let previousStatus: string | undefined;
   const uploads: { event: DispatchEvent; file: UploadedFile }[] = [];
-  const ordered = [...input.events].sort((left, right) => left.seq - right.seq);
+  const ordered = shownEvents(input.events).sort((left, right) => left.seq - right.seq);
   const recorded = new Map<string, DispatchEvent>();
   for (const event of ordered) {
     if (event.type === "handoff.recorded") {
