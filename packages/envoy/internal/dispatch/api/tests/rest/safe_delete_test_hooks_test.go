@@ -275,7 +275,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		if refused.path == v2 {
 			contract.HoldStatusOrDefault(t, v2Route, answer)
 		}
-		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code; answer.Code != refused.status || code != refused.code {
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; answer.Code != refused.status || code != refused.code {
 			t.Fatalf("%s answered %d %s, want %d %s", refused.what, answer.Code, answer.Body.String(), refused.status, refused.code)
 		}
 	}
