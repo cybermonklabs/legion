@@ -148,7 +148,7 @@ With `since` it also asks if any ask of that project or session, closed or not, 
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 The pick of the documents allows the same hour for another reason.
 A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.
-A document whose transaction had run for more than an hour is found from its row's time on, not from its first version's.
+A document whose transaction had run for more than an hour is found only from an hour before its row's time on, not from its first version's time.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
 A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
