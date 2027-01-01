@@ -55,13 +55,20 @@ func TestElementIdentity(t *testing.T) {
 					}
 
 					foreignTag := "foreign:" + variant
-					for _, fixture := range []struct{ scope, report string }{
+					for _, scoped := range []struct{ scope, report string }{
 						{"suite", wrap("testsuite", bindings, wrap(foreignTag, ` name="hidden"`, bad)+good)},
 						{"case", wrap("testsuite", bindings, wrap("testcase", ` name="bad"`, wrap(foreignTag, ` name="hidden"`, hiddenFailure))+good)},
 					} {
-						cases, err := Parse([]byte(fixture.report))
+						cases, err := Parse([]byte(scoped.report))
+						if scoped.scope == "case" && (name == "failure" || name == "error" || name == "skipped" || name == "disabled") {
+							want := []Case{{Name: "bad", Status: fixture.status}, {Name: "good", Status: "PASSED"}}
+							if err != nil || !slices.Equal(cases, want) {
+								t.Errorf("foreign %s read %+v, %v; want %+v", name, cases, err, want)
+							}
+							continue
+						}
 						if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "urn:foreign") {
-							t.Errorf("foreign %s element read %+v, %v; want an unreadable report naming the foreign namespace", fixture.scope, cases, err)
+							t.Errorf("foreign %s element read %+v, %v; want an unreadable report naming the foreign namespace", scoped.scope, cases, err)
 						}
 					}
 				})
