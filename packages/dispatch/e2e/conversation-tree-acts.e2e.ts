@@ -357,12 +357,25 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
   }
 });
 
+/** The room between a question's answer field and what its row draws next: the line under the
+ *  words where one is drawn, else the end of the row. */
+async function roomUnderField(question: Locator): Promise<number> {
+  return question.evaluate((row) => {
+    const field = row.querySelector("[data-ask-answer]");
+    const under = row.querySelector("[data-tree-fields]");
+    if (field === null || under === null) throw new Error("the question draws no answer field");
+    const line = under.getBoundingClientRect();
+    const next = line.height > 0 ? line.top : row.getBoundingClientRect().bottom;
+    return next - field.getBoundingClientRect().bottom;
+  });
+}
+
 for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
     // SLOW(>=2s): one page load; an answer started, grown, refused by the server and sent.
-    test("tree-answer-place: the answer's field is one line high, grows by one line, and keeps its words in their place when the server refuses them; sending them leaves the rows above and below where they stand", async ({
+    test("tree-answer-place: the answer's field is one line high with no empty band under it, grows by one line, and keeps its words in their place when the server refuses them; sending them leaves the rows above and below where they stand", async ({
       page,
     }) => {
       await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
@@ -390,6 +403,10 @@ for (const { height, line, touch, width } of FIELD_STATES) {
         height: line,
         line,
       });
+      expect(
+        await roomUnderField(question),
+        "no empty band stands under the field: the Answer button keeps no line of its own"
+      ).toBeLessThanOrEqual(12);
 
       await question.getByRole("radio", { name: "Other" }).click();
       await expect(field).toBeFocused();

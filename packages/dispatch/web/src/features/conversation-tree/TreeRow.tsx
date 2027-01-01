@@ -10,6 +10,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
@@ -35,7 +36,7 @@ import {
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
-import { TreeAnswer, TreeOptions } from "./TreeAnswer";
+import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { kindsUnder } from "./tree-lines";
@@ -262,9 +263,11 @@ function narrowKind(row: Row): string | null {
 function NarrowKind({
   row,
   fits = false,
+  covered = false,
 }: {
   readonly row: Row;
   readonly fits?: boolean;
+  readonly covered?: boolean;
 }): ReactNode {
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const word = narrowKind(row);
@@ -272,7 +275,7 @@ function NarrowKind({
   return (
     <span
       aria-hidden
-      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${covered ? "invisible" : ""} ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
       data-tree-narrow-kind=""
     >
       {word}
@@ -294,19 +297,25 @@ function useAskedBack(issueKey: string, askId: string | undefined): boolean {
 
 type UnderWords = "none" | "narrow" | "line";
 
+/** A line under the words always when it holds a removal or a note; only in a narrow tree when it
+ *  holds no more than an open question's state or the kind word, which a wide tree draws in its
+ *  margin. */
 function underWords(row: Row, note: string | undefined): UnderWords {
-  if (row.state === "deleted" || note !== undefined || isOpenQuestion(row)) return "line";
-  return narrowKind(row) === null ? "none" : "narrow";
+  if (row.state === "deleted" || note !== undefined) return "line";
+  return isOpenQuestion(row) || narrowKind(row) !== null ? "narrow" : "none";
 }
 
 function UnderLine({
   issueKey,
   row,
   note,
+  covered,
 }: {
   readonly issueKey: string;
   readonly row: Row;
   readonly note: string | undefined;
+  /** The Answer button stands over the end of the line, where the kind word stood. */
+  readonly covered: boolean;
 }): ReactNode {
   const line = useRef<HTMLSpanElement | null>(null);
   const open = isOpenQuestion(row);
@@ -335,16 +344,41 @@ function UnderLine({
           data-tree-field="under"
           ref={line}
         >
-          {state === null ? null : <span className="min-w-0 whitespace-nowrap">{state}</span>}
+          {state === null ? null : (
+            <span className={`min-w-0 whitespace-nowrap ${open ? "@min-[600px]/tree:hidden" : ""}`}>
+              {state}
+            </span>
+          )}
           {note === undefined ? null : (
-            <span className={`flex min-w-0 flex-1 ${state === null ? "" : "pl-2"}`}>
+            <span
+              className={`flex min-w-0 flex-1 ${state === null ? "" : open ? "pl-2 @min-[600px]/tree:pl-0" : "pl-2"}`}
+            >
               <RefusalNote place="alone" words={note} />
             </span>
           )}
-          <NarrowKind fits={row.state === "deleted"} row={row} />
+          <NarrowKind covered={covered} fits={row.state === "deleted"} row={row} />
         </span>
       )}
     </>
+  );
+}
+
+/** A wide tree draws an open question's state in its margin, where it draws a decided one's. */
+function OpenMargin({
+  issueKey,
+  row,
+}: {
+  readonly issueKey: string;
+  readonly row: Row;
+}): ReactNode {
+  const askedBack = useAskedBack(issueKey, row.node.id);
+  return (
+    <span
+      className={askedBack ? "text-page-muted" : "text-page-waiting-text"}
+      data-tree-margin-state={askedBack ? "asked-back" : "unanswered"}
+    >
+      {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
+    </span>
   );
 }
 
@@ -813,6 +847,8 @@ function TreeRowView({
     under === "line";
   const fieldsGap = holdsFields ? "mt-1" : under === "narrow" ? "mt-1 @min-[600px]/tree:mt-0" : "";
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
+  const answerable = row.kind === "question" && closed === undefined && mayAnswer;
+  const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
       ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
@@ -922,6 +958,7 @@ function TreeRowView({
         {row.kind === "question" && closed === undefined ? (
           mayAnswer ? (
             <TreeAnswer
+              actionsSlot={actionsSlot}
               answering={answering}
               askId={row.node.id}
               issueKey={issueKey}
@@ -938,6 +975,8 @@ function TreeRowView({
       >
         {decided ? (
           <span data-tree-decision="">{TREE_WORDS.decided}</span>
+        ) : isOpenQuestion(row) ? (
+          <OpenMargin issueKey={issueKey} row={row} />
         ) : (
           <span aria-hidden>{marginWord(row.kind)}</span>
         )}
@@ -958,7 +997,12 @@ function TreeRowView({
               unsaved={unsaved}
             />
           ) : (
-            <UnderLine issueKey={issueKey} note={note} row={row} />
+            <UnderLine
+              covered={answerable && answering}
+              issueKey={issueKey}
+              note={note}
+              row={row}
+            />
           )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
             <TreeMentionFailures
@@ -983,6 +1027,17 @@ function TreeRowView({
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
         </div>
       </div>
+      {answerable ? (
+        // The Answer button's place: in a narrow tree at the end of the line under the words, where
+        // the kind word stands; in a wide one in the margin, on the answer field's last line. Either
+        // way the open question keeps no line of its own for it, so the question with its field is
+        // as high as the question with its answer row under it once the answer is sent.
+        <span
+          className={`col-start-3 row-start-2 self-start justify-self-end @min-[600px]/tree:col-start-4 @min-[600px]/tree:row-start-1 @min-[600px]/tree:mb-1 @min-[600px]/tree:self-end @min-[600px]/tree:pl-3 ${answering ? "" : "invisible"}`}
+          ref={setActionsSlot}
+          {...{ [ANSWER_ACTIONS]: row.node.id }}
+        />
+      ) : null}
     </div>
   );
 }
