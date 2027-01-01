@@ -200,7 +200,7 @@ func TestTheGateKeepsALegacyListenerAliasSeparateFromTheRepositoryRecord(t *test
 	aggregate.SettledHash = aggregate.Hash()
 	r.records.set(aggregate)
 
-	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, apidelivery.NewCIGateForTest(matrixParent, 70), nil)
+	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, apidelivery.NewCIGateForTest(matrixParent, 70))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestTheGateKeepsAMergedListenerRecordHistoricalWhenAnotherRepositoryUsesIts
 	merged.SettledHash = merged.Hash()
 	r.records.set(merged)
 
-	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, apidelivery.NewCIGateForTest(matrixParent, 70), nil)
+	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, apidelivery.NewCIGateForTest(matrixParent, 70))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -263,7 +263,7 @@ func TestTheGatesReadAtAPriorCommitKeepsTheBranchFilter(t *testing.T) {
 	if control == nil || control.State != model.CIStateFail || control.Result != "ci-run:901" {
 		t.Fatalf("the named results route answers CI %+v, want the parent's failed run 901", control)
 	}
-	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, &checkkit.CiGate{}, nil)
+	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, &checkkit.CiGate{})
 	if err != nil {
 		t.Fatal(err)
 	}
