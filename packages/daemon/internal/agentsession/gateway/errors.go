@@ -3,6 +3,7 @@ package gateway
 import (
 	"errors"
 	"fmt"
+	"runtime/debug"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -49,12 +50,24 @@ func endedError(sid uuid.UUID, detail string) error {
 	return refusal(codeInvalidRequest, "Invalid request", legionacp.ErrorData{Code: legionacp.ErrSessionEnded, SessionID: sid.String(), State: string(sessionlog.StateEnded), Detail: detail})
 }
 
+func quarantinedError(sid uuid.UUID, reason string) error {
+	return refusal(codeInvalidRequest, "Session set aside", legionacp.ErrorData{
+		Code: legionacp.ErrSessionQuarantined, SessionID: sid.String(), State: "quarantined", Detail: reason,
+	})
+}
+
 func logError(sid uuid.UUID, err error) error {
 	var clientErr *acp.RequestError
 	if errors.As(err, &clientErr) {
 		return clientErr
 	}
+	var quarantined *sessionlog.Quarantined
+	if errors.As(err, &quarantined) {
+		return quarantinedError(sid, quarantined.Reason)
+	}
 	switch {
+	case errors.Is(err, event.ErrUnsupportedLayout):
+		return actorRefusal(sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
 	case errors.Is(err, sessionlog.ErrNoSession):
 		return refusal(codeResourceNotFound, "Resource not found", legionacp.ErrorData{Code: legionacp.ErrSessionNotFound, SessionID: sid.String()})
 	case errors.Is(err, sessionlog.ErrEnded):
@@ -77,7 +90,11 @@ func internal(err error) error {
 	return acp.NewInternalError(legionacp.ErrorData{Code: legionacp.ErrInternal, Detail: err.Error()})
 }
 
-func asRefusal(err *error) {
+func (c *conn) asRefusal(err *error) {
+	if recover() != nil {
+		c.g.opts.Logger.Error("gateway: recovered a request panic", "connection", c.id, "stack", string(debug.Stack()))
+		*err = errors.New("the gateway stopped this request; other sessions can continue")
+	}
 	var re *acp.RequestError
 	if *err != nil && !errors.As(*err, &re) {
 		*err = internal(*err)

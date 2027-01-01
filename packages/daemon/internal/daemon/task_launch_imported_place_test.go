@@ -81,7 +81,7 @@ func TestAnImportedLaunchOnTheIssuesWorkspaceMatchesTheSessionTheBootResumed(t *
 				Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: resumed.Session, Agent: string(resumed.Token),
 					Placement: &report.Placement{Workspace: "issue", PlaceKey: place.key, Repository: repository.String()}}}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
-			if matches := taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{launch}, launch, attempt, repository.String()); matches != place.issues {
+			if matches := taskSessionPlacementMatches(snapshot, issue, resumed, []store.SavedTaskLaunch{launch}, launch, attempt, repository.String()); matches != place.issues {
 				t.Fatalf("the launch the import placed at %+v matches the session the boot resumed in %s's own workspace: %t, want %t. "+
 					"Where a launch in that workspace does not match, runSelectedTask sets replaceSession %q, leaves the binding's session "+
 					"empty and returns, so the resumed worker never gets its step",
@@ -121,7 +121,7 @@ func TestTheNextLaunchMatchesTheWorkspaceOfTheHeldImportedLaunch(t *testing.T) {
 		launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: nextTask, Attempt: attempt.ID, Launch: 1},
 			Claim: resumed.Token, TeamRun: "team"}
 		snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{imported, attempt}}
-		return taskSessionPlacementMatches(snapshot, resumed, []store.SavedTaskLaunch{saved}, launch, attempt, repository.String())
+		return taskSessionPlacementMatches(snapshot, issue, resumed, []store.SavedTaskLaunch{saved}, launch, attempt, repository.String())
 	}
 	const task = "default/a"
 	for _, place := range importedIssuePlaces(issue, task) {
