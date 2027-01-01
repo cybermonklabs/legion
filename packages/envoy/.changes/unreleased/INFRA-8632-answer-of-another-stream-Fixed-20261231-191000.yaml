@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A read of a stream's info, the open of a bucket and a read of a stored message take no answer about
+  another stream, another subject or another number. The ordinary read of a bucket's key, by nats.go, does
+  not compare its answer. Until now such an answer could make a present session read as absent, open a
+  bucket on the records of another one or refuse a daemon's publish for good. Such a read now ends with an
+  error that names the other answer, and the read of a session's presence ends as unavailable.
+  A listener whose first read of the known-session bucket fails reads the bucket again. Until now it
+  served no 30-day record until it was restarted or got a new connection to NATS.
+  A write of a presence, a session position, the read service's own record or a record or list of
+  session mail takes no refusal by another stream: it is unknown whether the write was stored, as when
+  no answer comes. So the stop of a session's process no longer reports a newer record on such a refusal.
+  A refusal that names no stream still counts as the write's own.
+  A write whose subject lies outside the key-value buckets, and that names no stream, is refused before it
+  is sent.
+  Three log lines of a failed presence write or delete now say that it is not confirmed, because the
+  change may have been stored.
+time: 2026-12-31T19:10:00Z
+custom:
+  Issue: INFRA-8632

@@ -104,13 +104,7 @@ referencesTest(
     await expect(page.getByText("more references beyond 8 hops")).toHaveCount(0);
     const tabs = page.getByRole("tablist", { name: "Issue detail" });
     await expect(tabs.getByRole("tab", { name: "Artifacts 2", selected: true })).toBeVisible();
-    const views = page.getByRole("group", { exact: true, includeHidden: true, name: "View" });
-    await expect(
-      views.getByRole("button", { exact: true, includeHidden: true, name: "Plan" })
-    ).toHaveCount(1);
-    await expect(
-      views.getByRole("button", { exact: true, includeHidden: true, name: "Steps" })
-    ).toHaveCount(0);
+    await expect(tabs.getByRole("tab", { exact: true, name: "Plan" })).toHaveCount(1);
     await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     for (const tab of await tabs.getByRole("tab").all()) {
       await expect(tab).toHaveAccessibleName(await tab.innerText());
