@@ -137,7 +137,7 @@ func callerAnswering(answer func(w *callerWorld, target callerTarget) ciphertoke
 
 func sideBySideCaller(t *testing.T, id string) capturedCaller {
 	t.Helper()
-	for _, kind := range slices.Concat(capturedCallers, sideBySideCallers()) {
+	for _, kind := range slices.Concat(capturedCallers(), sideBySideCallers()) {
 		if kind.id == id {
 			return kind
 		}
@@ -155,7 +155,7 @@ var admittedFirst = []string{"cookie", "iap", "personal-person-approve", "person
 
 func admittedOf(answers map[string]sidebyside.Answer) (string, bool) {
 	order := slices.Clone(admittedFirst)
-	for _, kind := range capturedCallers {
+	for _, kind := range capturedCallers() {
 		if kind.id != sidebyside.CallerNone {
 			order = append(order, kind.id)
 		}
@@ -451,7 +451,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		}
 	}
 	if slices.Contains(sideBySideSessionMounts, mount.Name()) {
-		for _, kind := range capturedCallers {
+		for _, kind := range capturedCallers() {
 			if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
 				send(generate.SessionAs(kind.id))
 			}

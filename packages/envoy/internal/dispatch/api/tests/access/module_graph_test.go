@@ -1,0 +1,10 @@
+//go:build testhooks
+
+package access_test
+
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+
+var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
+	"GET /api/v2/lens-kinds":          "the kinds of lens, no project's row",
+	"GET /api/v2/reference-row-count": "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
+})
