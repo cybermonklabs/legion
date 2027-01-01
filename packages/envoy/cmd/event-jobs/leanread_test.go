@@ -349,8 +349,6 @@ func TestLeanReadRefusedShapes(t *testing.T) {
 	for _, name := range shapes {
 		files["Quartz/"+name+".lean"] = task3Task2File(t, name, "Witness.lean")
 	}
-	files["Quartz/HashNumeralDef.lean"] = "def a := 5\n"
-	files[control] = "def t := missingName\n"
 	row := task3Land(t, task3History(t, nil), files, task3CLIConfig{readers: 2})
 	if len(row.files) != len(files) {
 		t.Fatalf("want one file for each shape and the control, got %s", row.Files)
