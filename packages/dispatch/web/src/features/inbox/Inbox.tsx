@@ -226,13 +226,7 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import {
-  focusEmptyList,
-  InboxOwnSendContext,
-  landWhereRowStood,
-  placeAmongRows,
-  useInboxOwnSend,
-} from "./own-send-landing";
+import { useInboxOwnSend } from "./own-send-landing";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PANE_READER_MOVE } from "./pane-placement";
@@ -259,6 +253,12 @@ import {
   sectionTitles,
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
+import {
+  focusEmptyList,
+  InboxOwnSendContext,
+  landWhereRowStood,
+  placeAmongRows,
+} from "./send-form-landing";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -2253,7 +2253,7 @@ function InboxBody({
   // column still shows its ask (`useAnswerFormFocus`'s `handOffFocus`), so a column that goes
   // takes no such focus, and the focus falls to the body, which raises no `focusin`: the note
   // stands for the column drawn next to hand the focus to its own stop. A form that the reader's
-  // own Send took away hands off through `useSendFormRef` (`own-send-landing.ts`): the focus
+  // own Send took away hands off through `useSendFormRef` (`send-form-landing.ts`): the focus
   // falls to the body the same way, so the note stands then too. It also notes a control of the
   // phone's bars the focus lands on, for their own hand-off (`phoneBarFocus`), and forgets it
   // wherever else the focus lands.
