@@ -317,6 +317,7 @@ type backlogStopRig struct {
 	stream        jetstream.JetStream
 	logs          *syncBuffer
 	privateEvents bool
+	moves         int64
 }
 
 // newBacklogStopRig opens the workflow runtime with its task workflow wired as configureTaskWorkflow

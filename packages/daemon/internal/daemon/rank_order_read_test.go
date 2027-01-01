@@ -298,8 +298,10 @@ func (r *backlogStopRig) list(key, rank, status string) {
 
 func (r *backlogStopRig) offerMove(t *testing.T, issue, changed string, change func(*dispatch.IssueSummary), settled func(error)) {
 	t.Helper()
-	moved := r.client.move(t, issue, changed, backlogStopPerson, change)
-	hint := intake.IssueHint{Issue: issue, Event: 1000 + moved.Seq, Revision: moved.Seq, Kind: "issue.updated", Lifecycle: true}
+	r.moves++
+	id := 5000 + r.moves
+	moved := r.client.moveWithEventID(t, id, issue, changed, backlogStopPerson, change)
+	hint := intake.IssueHint{Issue: issue, Event: id, Revision: moved.Seq, Kind: "issue.updated", Lifecycle: true}
 	if moved.Status == record.DoneStatus {
 		hint.Kind, hint.Lifecycle = "issue.closed", false
 	}
