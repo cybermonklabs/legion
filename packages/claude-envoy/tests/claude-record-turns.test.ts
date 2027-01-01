@@ -408,7 +408,6 @@ const carriesOnNativePath: Carries = async ({ identity, rendered }, router) => {
   const message = {
     delivery,
     identity,
-    isDaemonInstruction: false,
     lines: [],
     rendered,
     startsTurn: true,
