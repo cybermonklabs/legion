@@ -713,7 +713,7 @@ func TestAGapEndsWhereNoMessageOfItIsLeft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			walk := b.cfg.roleKeepDrains.walks.begin(gap.From+1, end, leader)
+			walk := b.cfg.roleKeepDrains.walks.begin(&keptRoleSweep{from: gap.From + 1}, end, leader)
 			if err := walkKeptCopies(testwait.Context(t), b.cfg, walk, gap.From+1); err != nil {
 				t.Fatal(err)
 			}

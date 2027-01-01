@@ -432,8 +432,10 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 }
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	if walk, walked := walkKeptRoles(ctx, cfg, sweep); walk != nil {
-		sweepWalkedRoles(ctx, cfg, sweep, walk, walked)
+	pass := *sweep
+	if walk, walked := walkKeptRoles(ctx, cfg, &pass); walk != nil {
+		sweepWalkedRoles(ctx, cfg, &pass, walk, walked)
+		*sweep = pass
 	}
 }
 
