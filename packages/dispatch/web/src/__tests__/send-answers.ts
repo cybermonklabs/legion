@@ -200,6 +200,15 @@ export const answerAskDeclines = () =>
     "/api/v1/asks/*/decline"
   );
 
+export const answerAskStates = () =>
+  answerRoute<
+    (
+      id: string,
+      body: Body<"/api/v2/asks/{id}/state", "put">,
+      bounds: WriteBounds
+    ) => Promise<Result<"/api/v2/asks/{id}/state", "put">>
+  >("PUT", "/api/v2/asks/*/state");
+
 type ReviewBody = Omit<CreateArtifactReviewInput, "version">;
 
 export const answerVersionReviews = () =>
