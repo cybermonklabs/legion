@@ -51,7 +51,7 @@ The side that defines a shape holds its source; the other side is generated from
   They trim and fold a sender's session name the same way before deciding whether it names a publisher.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
-  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
+  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and into `schemas/dispatch-openapi-internal/`, the calls that only Dispatch's own programs make, and `go run -tags testhooks ./cmd/dispatch openapi` into those three and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`, `internal/record` and `internal/stateevent`).
@@ -163,7 +163,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 ## Build and deploy
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
-In CI, `bun run check:go`, `go run ./cmd/dispatch openapi --check` over the two public trees and the same command with `-tags testhooks` over all three refuse a stale generated file.
+In CI, `bun run check:go`, `go run ./cmd/dispatch openapi --check` over the two public trees and the internal one and the same command with `-tags testhooks` over all four refuse a stale generated file.
 The daemon-state models are the one output of `gen:go` that needs Go; the Envoy image's web stage has only Bun, so it runs `gen:go:envoy-web`, which leaves them as committed.
 
 ## Where to start
