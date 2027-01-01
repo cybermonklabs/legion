@@ -448,7 +448,8 @@ func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testn
 	t.Cleanup(owner.Close)
 	setStreamAllowsBatches(t, owner.Conn, true)
 	proxy := testnats.StartProxy(t, url)
-	client, err := Connect([]string{proxy.URL()}, options...)
+	noAnswerTimesOut := WithPublishAcknowledgementClock(clocktest.New(time.Now()))
+	client, err := Connect([]string{proxy.URL()}, append([]ConnectOption{noAnswerTimesOut}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

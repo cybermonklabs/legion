@@ -246,7 +246,8 @@ func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOpt
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	envoybustest.SetStreamAllowsBatches(t, conn, true)
-	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
+	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now()))
+	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), append([]envoybustest.ConnectOption{noAnswerTimesOut}, options...)...)
 }
 
 func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
