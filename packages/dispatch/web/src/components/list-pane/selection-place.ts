@@ -1,9 +1,9 @@
 import { type RefObject, useRef } from "react";
 
-import { askMovedTo, changedAskOf } from "./answer-changes";
+import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
+import type { InboxSection } from "../../features/inbox/sections";
 import type { KeepBegun } from "./keep-start";
-import { type InboxListRow, rowId } from "./list-row";
-import type { InboxSection } from "./sections";
 
 export interface PlacedRow {
   group: string;

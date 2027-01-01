@@ -9,17 +9,17 @@ import {
 import { createPortal } from "react-dom";
 
 import type { OpenAskOwner } from "../../api/types";
-import { usePaintMark } from "../../components/list/paint-mark";
+import { putTheBoxAt } from "../../features/doc/readers-place";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "../../features/inbox/AskOwnerLink";
+import { keepAnswerVisible, theAnswerKeeperMovedIt } from "../../features/inbox/answer-place";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
+import { takeSectionPlacement } from "../../features/inbox/pane-placement";
+import { PhoneBackButton, PhoneShape, phoneControl } from "../../features/inbox/phone-controls";
+import { ReadingViewSlotsContext, StripMarkHost } from "../../features/inbox/reading-view-slots";
+import { type KeyboardWrites, useKeyboardFrame } from "../../features/shell/useKeyboardFit";
 import { canvasText } from "../../theme/shell-classes";
-import { putTheBoxAt } from "../doc/readers-place";
-import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
-import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
-import { type InboxListRow, rowId } from "./list-row";
-import { takeSectionPlacement } from "./pane-placement";
-import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+import { usePaintMark } from "../list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 
 interface ReadingViewSteps {
   readonly next: ((event: Event) => void) | undefined;
@@ -148,6 +148,7 @@ export function PhoneReadingView({
   const next = step(steps.next);
   const itemControls = (
     <>
+      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Previous item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
       <button
         aria-disabled={previous === undefined || undefined}
         aria-label="Previous item"
@@ -158,6 +159,7 @@ export function PhoneReadingView({
       >
         <PhoneShape shape="previous" />
       </button>
+      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Next item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
       <button
         aria-disabled={next === undefined || undefined}
         aria-label="Next item"
