@@ -2587,6 +2587,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	pending, refused, err := a.settleSlotReservations(ctx, tx)
+	a.log.Info("DBG settled", "pending", fmt.Sprint(pending), "refused", fmt.Sprint(refused), "fact", fmt.Sprintf("%T", a.fact), "again", runsAgain(ctx))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -2713,6 +2714,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			issue := candidate.Issue
 			place := at + 1
 			reservation, reserved := pending[issue.Key]
+			a.log.Info("DBG candidate", "issue", issue.Key, "place", place, "refused", refused[issue.Key], "held", heldKeys(issue.Key), "stopped", facts.StoppedIssues[issue.Key], "reserved", reserved, "unadopted", slices.Contains(a.unadopted, issue.Key))
 			if refused[issue.Key] || heldKeys(issue.Key) || facts.StoppedIssues[issue.Key] || slices.Contains(a.unadopted, issue.Key) {
 				moves.pass(candidate, place, record.PassedHeldKey)
 				waits.stop(line[at : at+1])
@@ -2752,6 +2754,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			if canonical {
 				read, known := knownTaskAdmission(ctx, issue)
+				a.log.Info("DBG read", "issue", issue.Key, "known", known, "revision", read.revision, "last", issue.LastDispatchSeq, "err", fmt.Sprint(read.err), "eligible", read.facts.Eligible, "blocked", fmt.Sprint(read.facts.BlockedBy), "status", read.status)
 				if !known {
 					if candidate.Kind == record.LineAnswered {
 						_, stale := taskAdmissionReadOf(ctx, issue.Key)
@@ -2793,6 +2796,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				waits.reach(issue.Key, current.BlockedBy)
 				if !current.Eligible {
+					a.log.Info("DBG not eligible", "issue", issue.Key, "place", place, "err", fmt.Sprint(read.err), "revision", read.revision, "status", read.status)
 					moves.pass(candidate, place, record.PassedWaits)
 					continue
 				}
@@ -2809,6 +2813,13 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			if takes && canonical && !reserved && candidate.Part == record.PartStarting {
 				follows, err := a.orderFollowsSlot(ctx, issue.Key, pending.withSlots(slots))
+				{
+					names := []string{}
+					for _, c := range line {
+						names = append(names, c.Issue.Key)
+					}
+					a.log.Info("DBG check", "issue", issue.Key, "place", place, "line", names, "follows", follows, "err", fmt.Sprint(err), "again", runsAgain(ctx))
+				}
 				if err != nil {
 					return admitted, released, err
 				}
@@ -2860,6 +2871,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, err
 					}
 					pending[issue.Key] = r
+					a.log.Info("DBG reserve", "issue", issue.Key, "revision", read.revision)
 					held.Add(issue)
 					a.fact.wrote = true
 					moves.pass(candidate, place, record.PassedHeldKey)

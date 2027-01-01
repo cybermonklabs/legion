@@ -127,6 +127,7 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 		revision, known := checked[r.ID]
 		observed := readings[key]
 		if known && (revision == 0 || r.LocalRevision > revision || observed.err == nil && observed.revision > revision) {
+			a.log.Info("DBG refused", "issue", key, "checked", revision, "local", r.LocalRevision, "observed", observed.revision, "reserved", fmt.Sprintf("%+v", r))
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {
 				return nil, nil, err
 			}
