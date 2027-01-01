@@ -97,7 +97,10 @@ export class Preview {
   async projects(): Promise<string[]> {
     const rows = await everyRow(
       async ({ limit, offset }) =>
-        (await this.request("GET", `/api/v2/projects?limit=${limit}&offset=${offset}`)) as ListPage<{
+        (await this.request(
+          "GET",
+          `/api/v2/projects?limit=${limit}&offset=${offset}`
+        )) as ListPage<{
           readonly key: string;
         }>,
       ({ key }) => key,
