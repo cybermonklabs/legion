@@ -2701,18 +2701,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "jj --named receives BRANCH=@-: a bookmark name and a revision, not a credential.",
-        refused: [
-          ...[297, 301].map(
-            (line) =>
-              "scripts/e2e/leak-guard-image-probe.sh:" +
-              line +
-              ': env "$4=@-": a setting whose name is a variable, known only at run time'
-          ),
-          'scripts/e2e/leak-guard-image-probe.sh:318: jj "$3=@-": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
         why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
         refused: [
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',

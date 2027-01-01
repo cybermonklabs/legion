@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type Tie struct {
@@ -31,7 +33,7 @@ type CommitTies map[string]map[string]Tie
 func (ties CommitTies) fault() error {
 	for _, commit := range slices.Sorted(maps.Keys(ties)) {
 		switch {
-		case !hasWord(commit):
+		case !text.HasWordRune(commit):
 			return fmt.Errorf("commit %s: a commit of no letter and no digit names no commit", quoted(commit))
 		case ties[commit] == nil:
 			return fmt.Errorf("commit %s: it sets no map of the ties there, and a commit where no tie is known has an empty map or no key", quoted(commit))
@@ -39,7 +41,7 @@ func (ties CommitTies) fault() error {
 		for _, check := range slices.Sorted(maps.Keys(ties[commit])) {
 			tie, fault := ties[commit][check], error(nil)
 			switch {
-			case !hasWord(check):
+			case !text.HasWordRune(check):
 				fault = errors.New("a check of no letter and no digit names no check")
 			case tie.Known:
 				fault = tiePathsFault(tie.Paths)

@@ -211,7 +211,7 @@ var conversationWalk = `with recursive owned as materialized (
 	) moved on true
 	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
 )
-select placement.mark, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.removed, ` + conversationKey("f") + `
+select placement.mark, ` + conversationSuperseded + `, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.removed, ` + conversationKey("f") + `
 from placement
 left join facts f on true`
 
@@ -362,6 +362,10 @@ type ConversationProjection func(author model.Actor, text string) string
 // nothing under them. The roots, and the children of each node, stand in one order: by the rank
 // of each where its writer gave it a place, and by when it was made where it has none, compared
 // byte by byte.
+//
+// A supersession is no row. It is read, by a statement of its own, only where the issue has one, and
+// named on the rows of its branch. A row in several branches names one that holds before one that waits,
+// and then the one with the fewest rows, which is the nearest where one branch lies in the other.
 func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.IssueTreeEnd, limit int, project ConversationProjection) (ConversationPage, error) {
 	rows, err := s.q.Query(ctx, conversationWalk, s.issue, s.actor, s.viewer)
 	if err != nil {
@@ -369,11 +373,12 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 	}
 	defer rows.Close()
 	var page ConversationPage
+	var superseded bool
 	var walked []conversationWalked
 	for rows.Next() {
 		var kind, id, parentKind, parentID, key *string
 		var placed, shown, removed *bool
-		if err := rows.Scan(&page.Placement, &kind, &id, &parentKind, &parentID, &placed, &shown, &removed, &key); err != nil {
+		if err := rows.Scan(&page.Placement, &superseded, &kind, &id, &parentKind, &parentID, &placed, &shown, &removed, &key); err != nil {
 			return ConversationPage{}, fmt.Errorf("read the conversation walk of %s: %w", s.issue, err)
 		}
 		if kind == nil || id == nil || parentKind == nil || parentID == nil || key == nil {
@@ -411,6 +416,9 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 		}
 	}
 	page.Nodes, err = s.conversationNodes(ctx, listed, project)
+	if err == nil && superseded {
+		err = s.supersede(ctx, page.Nodes)
+	}
 	return page, err
 }
 
