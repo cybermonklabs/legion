@@ -7,9 +7,10 @@ body: |-
   requests than before. The staging step reads the attempts of its own push's run alone: before the
   run is bound it reads only runs on the push's ref, and after that only the bound run, so an
   unreadable first attempt of another of the bot's runs at the same commit no longer stops the
-  staging. A pass that binds the run lists the runs once. A staging tested on GitHub whose push
-  run stays unfound, because the run listing cannot be read, now ends as stalled 30 minutes after
-  the push was sent.
+  staging. A pass that binds the run lists the runs once. A staging whose push's test does not
+  start now ends as stalled 30 minutes after the push was sent, where before it waited for ever:
+  on GitHub when its run stays unfound because the run listing cannot be read, and on the build
+  service when the bot records no Job for the push, or has no build tester.
 time: 2027-01-01T05:33:59Z
 custom:
     Issue: INFRA-3663

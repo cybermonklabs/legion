@@ -36,16 +36,47 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 // its last read of them failed, zero where none failed.
 func RulesRetryAtForTest(b *Bot, repo string) time.Time { return b.rulesFailures[repo].until }
 
-// A GitHub tester's push still unbound StagingStallAfter after its send stalls. A build tester
-// binds no GitHub run, so its sent push stays unbound while its build runs and must not stall.
-func TestStagingUnboundSendStallsOnlyAGitHubTester(t *testing.T) {
+// A sent push stalls StagingStallAfter after its send only while its test has not started, and
+// the bot asks whether the test started only for an unbound push past that time. A GitHub test
+// starts when the push binds its run; a build test with no build tester never starts.
+func TestStagingSentPushStallsUntilItsTestStarts(t *testing.T) {
 	t.Parallel()
 	sent := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	for _, tester := range []string{TesterGitHub, "", TesterBuild} {
-		s := Staging{SHA: "sha", Tester: tester, Pushes: []StagingPush{{N: 1, SentAt: sent}}}
-		got := stagingStallReason(s, sent.Add(StagingStallAfter))
-		if want := tester != TesterBuild; (got != "") != want {
-			t.Errorf("tester %q: stall reason %q at StagingStallAfter after an unbound send, want a stall %t", tester, got, want)
+	reads := 0
+	started := func(answer bool) func() bool { return func() bool { reads++; return answer } }
+	unbound := Staging{SHA: "sha", Pushes: []StagingPush{{N: 1, SentAt: sent}}}
+	bound := Staging{SHA: "sha", Pushes: []StagingPush{{N: 1, SentAt: sent, Run: 501}}}
+	for _, tc := range []struct {
+		name      string
+		s         Staging
+		at        time.Duration
+		started   bool
+		stall     bool
+		readStart bool
+	}{
+		{"unbound_before_the_limit", unbound, StagingStallAfter - time.Second, false, false, false},
+		{"unbound_unstarted_at_the_limit", unbound, StagingStallAfter, false, true, true},
+		{"unbound_started_at_the_limit", unbound, StagingStallAfter, true, false, true},
+		{"unbound_started_three_hours_later", unbound, 3 * time.Hour, true, false, true},
+		{"bound_at_the_limit", bound, StagingStallAfter, false, false, false},
+	} {
+		reads = 0
+		got := stagingStallReason(tc.s, sent.Add(tc.at), started(tc.started))
+		if (got != "") != tc.stall || (reads != 0) != tc.readStart {
+			t.Errorf("%s: stall reason %q after %d start reads; want a stall %t and a start read %t", tc.name, got, reads, tc.stall, tc.readStart)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		s    Staging
+		want bool
+	}{
+		{"github_bound", Staging{Pushes: []StagingPush{{N: 1, Run: 501}}}, true},
+		{"github_unbound", Staging{Pushes: []StagingPush{{N: 1}}}, false},
+		{"build_without_tester", Staging{Tester: TesterBuild, Pushes: []StagingPush{{N: 1}}}, false},
+	} {
+		if got := (&Bot{}).testStarted(t.Context(), tc.s); got != tc.want {
+			t.Errorf("%s: test started %t, want %t", tc.name, got, tc.want)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -19,7 +20,7 @@ func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	return p.N, p.Run
 }
 
-func stagingStallReason(s Staging, now time.Time) string {
+func stagingStallReason(s Staging, now time.Time, testStarted func() bool) string {
 	if s.SHA == "" || len(s.Pushes) == 0 {
 		if now.Sub(s.StartedAt) >= StagingStallAfter {
 			return "the initial build and push did not finish within 30 minutes"
@@ -36,13 +37,25 @@ func stagingStallReason(s Staging, now time.Time) string {
 			return "the staging push did not finish within its 30-minute send budget"
 		}
 	}
-	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingStallAfter {
-		return "the staging push's run was not found within 30 minutes of its send"
+	if !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingStallAfter && !testStarted() {
+		return "the staging push's test did not start within 30 minutes of its send"
 	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
 	}
 	return ""
+}
+
+func (b *Bot) testStarted(ctx context.Context, s Staging) bool {
+	push := s.Pushes[len(s.Pushes)-1]
+	if s.Tester != TesterBuild {
+		return push.Run != 0
+	}
+	if b.BuildTester == nil || b.BuildTester.Journal == nil {
+		return false
+	}
+	events, err := b.BuildTester.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+	return err == nil && slices.ContainsFunc(events, func(e BuildEvent) bool { return e.Kind == BuildJobIntent })
 }
 
 func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (bool, error) {

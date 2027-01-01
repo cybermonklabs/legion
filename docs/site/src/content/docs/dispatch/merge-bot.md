@@ -693,8 +693,14 @@ are paced at **2 minutes**; the same-SHA recovery is designed to occur within th
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
-each later push's send budget from its own intent time, and a concluded-run verdict budget from
-its first persisted completion observation. Completed jobs alone do not start the last budget.
+each later push's send budget from its own intent time, a sent push's start budget from its send
+time under either tester, and a concluded-run verdict budget from its first persisted completion
+observation. Completed jobs alone do not start the last budget. A push's test starts when the
+push binds its GitHub run, or under the build tester when the build journal holds a Job intent
+for the push; a build staging whose bot has no build tester never starts. A test that started
+has no start budget, so a good build that runs for hours is not stalled by it. The bot reads the
+journal only for an unbound push past its start budget, so an unreadable run listing or a build
+that never launches ends the staging stalled instead of waiting for ever.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works
