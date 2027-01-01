@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "searchkit",
     srcs = [
-        "bridge_access_testhooks.go",
         "bridge_documents_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",
@@ -12,7 +11,11 @@ go_library(
         "graph_reader.go",
         "meaning_vectors_residency.go",
         "related_excluded_owners.go",
+        "related_items.go",
+        "related_meaning.go",
         "related_other_projects.go",
+        "related_records.go",
+        "related_search.go",
         "related_statements.go",
         "related_terms.go",
         "search.go",
@@ -45,6 +48,7 @@ go_library(
         "search_meaning_vectors_parallel.go",
         "search_meaning_walk.go",
         "search_origins.go",
+        "search_ranked_score.go",
         "search_ranked_words.go",
         "search_record.go",
         "search_request.go",

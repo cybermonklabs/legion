@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,6 +39,14 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 		tour = NewRouteTour(t)
 		issue = tour.Issue(t)
 	}
+	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+}
+
+// NewTaskWorkflowRigOnStore serves task workflow routes on the supplied database.
+func NewTaskWorkflowRigOnStore(t *testing.T, database *store.Store) TaskWorkflowRig {
+	t.Helper()
+	tour := newRouteTourOnStore(t, nil, nil, database)
+	issue := tour.Issue(t)
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 

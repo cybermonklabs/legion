@@ -118,7 +118,6 @@ func (r checkNodeRig) check(issue, text string, serves checkNodeAnswer, fields m
 
 func (r checkNodeRig) record(issue string, body map[string]any) *httptest.ResponseRecorder {
 	r.t.Helper()
-	delete(body, "role")
 	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 }
 
@@ -485,7 +484,6 @@ func TestAResultAgainstACheckNodeChangedAtEveryAttemptIsContended(t *testing.T) 
 		rig.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), issues.CheckNodeResolvedHookForTest{}, hook)))
 	})
 	body := apitest.ResultBody(current.Address, "pass", apitest.HeadCommit, nil)
-	delete(body, "role")
 	response := apitest.DispatchRequest(t, contended, http.MethodPost, "/api/v2/issues/"+rig.issue+"/results", body, "alice")
 	if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_CONTENDED" || response.Header().Get("Retry-After") != "1" {
 		t.Fatalf("a check node changed at each attempt: status=%d code=%s (%s) Retry-After=%q, want 409 CHECK_CONTENDED after 1",
