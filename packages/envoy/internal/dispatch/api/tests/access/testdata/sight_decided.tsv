@@ -170,6 +170,10 @@ agent	GET /api/v2/asks/{id}	thread.edits[].edited_by.id
 agent	GET /api/v2/asks/{id}	thread.followers[].session_id
 agent	GET /api/v2/asks/{id}	thread.replies[].author.id
 agent	GET /api/v2/block-links	to.changed_by[].id
+agent	GET /api/v2/comments/{id}	(after the writes) deliveries[].target
+agent	GET /api/v2/comments/{id}	(after the writes) direct_session_id
+agent	GET /api/v2/comments/{id}	(after the writes) mentions[].session_id
+agent	GET /api/v2/comments/{id}	(after the writes) mentions[].target
 agent	GET /api/v2/comments/{id}	addressed_to
 agent	GET /api/v2/comments/{id}	author.id
 agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
@@ -177,6 +181,7 @@ agent	GET /api/v2/comments/{id}	blocks.item.deleted_by.id
 agent	GET /api/v2/comments/{id}	blocks.item.made_by[].id
 agent	GET /api/v2/comments/{id}	deleted_by.id
 agent	GET /api/v2/comments/{id}	deliveries[].target
+agent	GET /api/v2/comments/{id}	direct_session_id
 agent	GET /api/v2/comments/{id}	mentions[].session_id
 agent	GET /api/v2/comments/{id}	mentions[].target
 agent	GET /api/v2/comments/{id}	replies[].author.id

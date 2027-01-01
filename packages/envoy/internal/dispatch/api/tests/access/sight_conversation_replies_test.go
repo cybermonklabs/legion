@@ -664,7 +664,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"items"`
 		}
-		path := "/api/v2/agents/" + owner.session + "/messages"
+		path := "/api/v2/agents/" + owner.session + "/comments"
 		decode(ask(owner, http.MethodGet, path, nil), &page)
 		if len(page.Items) == 0 || page.Items[0].ID != answered.root {
 			t.Errorf("once somebody answered in the name of %s, %s gives %s the conversations %v, want %s first", owner.session, path, owner.login, page.Items, answered.root)
