@@ -381,6 +381,10 @@ func throughStoreUnder(databaseURL string, locking pgmigrate.Locking, write func
 // listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
 // them for sessions fill left open.
 //
+// A server that fill stops can leave a connection in the making that no caller waits for any more.
+// A pool that closes meanwhile breaks it off, and no hook tells its backend, so the record would
+// miss it. So fillThroughStore closes the store once its pools make no connection.
+//
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
 // from the configuration of throughStore's, with the record added. The pools the given store
@@ -450,6 +454,12 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		database.FileSearch = store.FileSearchAll
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
+			making := fmt.Sprintf("the connections that the pools of Filled %q's store were making as its Fill returned to be made", key)
+			if waited := testwait.InHelper("storetest", making, func() bool {
+				return !slices.ContainsFunc(database.Pool.Stats(), func(pool store.PoolStats) bool { return pool.Stat.ConstructingConns() > 0 })
+			}); waited != nil {
+				err = errors.Join(err, waited)
+			}
 			open, takenOut := held.split()
 			if open > 0 {
 				go database.Pool.Close()
