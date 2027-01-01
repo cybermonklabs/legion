@@ -88,9 +88,7 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		if pair.carry == nil {
 			continue
 		}
-		continuing := nextOf(pair.carry)
-		carryID(continuing, heldBlock, named)
-		carryHeadingID(continuing, heldBlock)
+		carryID(nextOf(pair.carry), heldBlock, named)
 	}
 	for block := range alignment.unread {
 		stands.unread[liveOf(block)] = true
@@ -124,6 +122,7 @@ func carryID(next, live *Node, named map[string]int) {
 		return
 	}
 	next.Attrs = next.Attrs.withID(id)
+	carryHeadingID(next, live)
 }
 
 // carryHeadingID keeps the id that an open page gave a heading. Markdown writes no such id, so an

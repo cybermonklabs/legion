@@ -68,6 +68,20 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 			kept:    []string{"0", "2", "4"},
 		},
 		{
+			name: "a heading that a page named, whose words the upload holds twice: one of the two continues it",
+			live: "# Plan\n", upload: "# Plan\n\n# Plan\n",
+			pageIDs: []string{"plan"},
+			kept:    []string{"0"},
+			fresh:   []string{"1"},
+		},
+		{
+			name: "a heading that a page named, whose block id the upload names on a callout: no heading continues it",
+			live: "# Plan\n", upload: "# Plan\n\n:::callout{#named-elsewhere}\nNote.\n:::\n",
+			ids:     map[string]string{"0": "named-elsewhere"},
+			pageIDs: []string{"plan"},
+			fresh:   []string{"0"},
+		},
+		{
 			name: "a repeated paragraph whose id the store cannot hold is read in place of a gap's copy: the copy keeps the gap's id",
 			live: "P.\n\nSame.\n\nA.\n\nSame.\n\nB.\n\nZ.\n", upload: "A.\n\nSame.\n\nB.\n\nW.\n",
 			ids:     map[string]string{"1": "unstorable\x00id"},
@@ -128,6 +142,9 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 				}
 			}
 			for _, path := range row.fresh {
+				if got := pageIDOf(nextAt[path]); got != "" {
+					t.Errorf("uploaded block %s holds the page id %q, want none", path, got)
+				}
 				for livePath, held := range liveAt {
 					if nextAt[path].ID() == held.ID() {
 						t.Errorf("uploaded block %s holds live block %s's id %q, want a fresh one", path, livePath, held.ID())

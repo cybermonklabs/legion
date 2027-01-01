@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,11 +52,13 @@ func renderedList(rendered []string) string {
 //
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
-	const before, uploadedText = "The quick brown fox jumps.\n", "The quick brown dog.\n"
+	const before = "The quick brown fox jumps.\n"
+	withoutState := strings.NewReplacer(` state="open"`, "")
 	for _, test := range []struct {
 		name    string
 		closed  bool
 		anchors []uploadAnchor
+		upload  string
 		want    []string
 	}{
 		{name: "an open document"},
@@ -63,6 +66,7 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 		{name: "a document with an open comment", anchors: []uploadAnchor{{MarkComment, "quick"}}},
 		{name: "a document with an open question", anchors: []uploadAnchor{{MarkAsk, "quick"}}},
 		{name: "a document with an open suggestion", anchors: []uploadAnchor{{MarkSuggestion, "quick"}}},
+		{name: "an upload that writes a question's state", upload: checkedAsk, want: []string{withoutState.Replace(checkedAsk)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
@@ -77,12 +81,13 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 				closeDocumentRoom(t, service, artifactID)
 			}
 
+			upload := cmp.Or(test.upload, "The quick brown dog.\n")
 			renders := countRenders(t)
-			uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{Kind: "user", ID: "alice"})
+			uploaded, err := joinedReplaceText(service, artifactID, upload, model.Actor{Kind: "user", ID: "alice"})
 			rendered := renders()
 
-			if err != nil || uploaded != uploadedText {
-				t.Fatalf("the upload wrote %q, %v, want the uploaded markdown", uploaded, err)
+			if want := withoutState.Replace(upload); err != nil || uploaded != want {
+				t.Fatalf("the upload wrote %q, %v, want %q", uploaded, err, want)
 			}
 			if !slices.Equal(rendered, test.want) {
 				t.Fatalf("the upload rendered\n%s\nwant\n%s", renderedList(rendered), renderedList(test.want))
