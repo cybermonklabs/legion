@@ -92,6 +92,8 @@ const accessDrainBound = 5 * time.Second
 
 const logExitMargin = 500 * time.Millisecond
 
+const poolClosePastExit = time.Second
+
 const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
 
 const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the event log goes through neither),"
@@ -433,6 +435,9 @@ func isClosed(ch <-chan struct{}) bool {
 }
 
 func closePool(c clock.Clock, pool *store.Pool, by time.Time, bounds silenceBounds) {
+	if now := c.Now(); !now.Before(by) {
+		by = now.Add(poolClosePastExit)
+	}
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)

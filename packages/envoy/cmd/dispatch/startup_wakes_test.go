@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -39,8 +40,10 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	met, broker := metrics.New(), events.NewBroker()
+	broker.TimeDeliveries(events.NewLiveDelivery(met, clock.Real()))
 	state := &startupState{
-		ctx: ctx, cancel: cancel, database: database, met: metrics.New(),
+		ctx: ctx, cancel: cancel, database: database, met: met, broker: broker,
 		listenerHub: hub, natsClient: &envoybustest.Client{}, appCtx: &routes.AppContext{},
 		mergeWindow: []string{"acme/widgets"}, runner: jobRunner{roles: roles.All},
 		boot: bootConfig{
@@ -52,7 +55,6 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 	return logReaders{
 		events: map[string]<-chan struct{}{
 			"the suggestion sweep":       state.wakes.events,
-			"the Legion facts":           state.wakes.factsEvents,
 			"the private projects":       state.wakes.privateProjects,
 			"the event store's projects": state.wakes.eventStore,
 			"the merge window":           state.wakes.mergeWindow[1],
