@@ -59,6 +59,10 @@ In Claude Code, the claude-envoy plugin's Lattice save hook asks on `PostToolUse
 The hook is in a plugin of its own, `legion/lattice` in the built plugin, and the daemon adds it only for a Claude Code role of a pod whose workspace uses Lattice: to a native Claude Code launch and to the agent program's Claude Code adapter.
 A pod with no Lattice workspace starts no save hook.
 The harness waits up to two seconds for one line of durability information and gives it to the model with the tool's result.
+The request names the tool's working directory and, when the tool's input names one, the path the tool wrote.
+The launcher answers for the working copy that holds that path, or else for the one that holds the working directory, and names it: the line reads `Lattice save of <working copy>: <state> ...`.
+So a tool that edits another checkout by path gets that checkout's line, and a `recorded` line for one working copy covers nothing in another.
+A line the harness makes without the launcher's answer is `local` and names the working directory.
 Read-only tools skip the request: Oh My Pi's `read`, `find`, `glob`, `grep` and `ls`, and Claude Code's `Read`, `Glob`, `Grep` and `LS`.
 Codex and every other backend have no hook that sends this request, so the launch of such a role on an issue that uses Lattice is refused.
 
@@ -70,7 +74,7 @@ The launcher runs one save command at a time, and requests received after a save
 Before a tool's request joins a save, the launcher waits for its watcher to read the changes made before the request, so one write and its request start one save.
 That wait and the wait for the save share the two-second limit: if the watcher is late, the request still queues a save and the tool can get `local`, and the late change can start one more save.
 When a linked task copy needs saving, the launcher saves it before the standalone issue workspace, which holds the shared Jujutsu operation log.
-The task's durability line accounts for both saves.
+The task's durability line accounts for both saves and names the task copy.
 
 Only the issue save includes `/legion/scratch`, up to 256 MiB and 2,000 files.
 When provisioning restores the last recorded issue save, it restores the saved scratch if `/legion/scratch` is absent.

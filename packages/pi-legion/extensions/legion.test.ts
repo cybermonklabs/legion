@@ -8634,10 +8634,10 @@ describe("the model fallback", () => {
 
 describe("Lattice tool saves", () => {
   const original = [{ type: "text", text: "tool output" }];
-  const event = (toolName: string) => ({
+  const event = (toolName: string, input: Record<string, unknown> = {}) => ({
     toolName,
     toolCallId: "lattice-save-test",
-    input: {},
+    input,
     isError: false,
     content: original,
   });
@@ -8651,7 +8651,11 @@ describe("Lattice tool saves", () => {
       unix: socket,
       async fetch(request) {
         requests.push(await request.json());
-        return Response.json({ state: "recorded", notCovered: ["/legion/scratch"] });
+        return Response.json({
+          workingCopy: path.join(dir, "task"),
+          state: "recorded",
+          notCovered: ["/legion/scratch"],
+        });
       },
     });
     try {
@@ -8670,11 +8674,95 @@ describe("Lattice tool saves", () => {
         expect(await hook(event(tool), context)).toEqual({
           content: [
             ...original,
-            { type: "text", text: "Lattice save: recorded. Not covered: /legion/scratch." },
+            {
+              type: "text",
+              text: `Lattice save of ${path.join(dir, "task")}: recorded. Not covered: /legion/scratch.`,
+            },
           ],
         });
       }
       expect(requests).toEqual([{ cwd }, { cwd }]);
+    } finally {
+      await server.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A receipt names the working copy it reports. A tool that writes another checkout by path asks
+  // for that path, and its line names the working copy the launcher reports, not the session's.
+  test("a tool that writes another checkout by path gets the receipt of that checkout's working copy", async () => {
+    const dir = await mkdtemp("/tmp/ls-");
+    const socket = path.join(dir, "save.sock");
+    const cwd = path.join(dir, "demo-1.b");
+    const requests: { cwd?: string; path?: string }[] = [];
+    const server = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        const body = (await request.json()) as { cwd?: string; path?: string };
+        requests.push(body);
+        if (body.path?.startsWith(path.join(dir, "demo-1.a"))) {
+          return Response.json({
+            workingCopy: path.join(dir, "demo-1.a"),
+            state: "local",
+            reason: "save command failed",
+            notCovered: ["demo-1.a workspace changes"],
+          });
+        }
+        return Response.json({ workingCopy: cwd, state: "recorded", notCovered: [] });
+      },
+    });
+    try {
+      process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
+      const pane = await createPi({ bindEnvoy: false });
+      legionExtension(pane.pi);
+      const hook = pane.handlers.get("tool_result");
+      if (!hook) throw new Error("missing tool_result hook");
+      const context = sessionContext("ses_lattice", undefined, undefined, undefined, cwd);
+      const line = async (input: Record<string, unknown>) => {
+        const result = (await hook(event("edit", input), context)) as {
+          content: { text: string }[];
+        };
+        return result.content.at(-1)?.text;
+      };
+      expect(await line({ path: "../demo-1.a/notes.txt" })).toBe(
+        `Lattice save of ${path.join(dir, "demo-1.a")}: local (save command failed). Not covered: demo-1.a workspace changes.`,
+      );
+      expect(await line({ path: "notes.txt" })).toBe(`Lattice save of ${cwd}: recorded.`);
+      expect(requests).toEqual([
+        { cwd, path: path.join(dir, "demo-1.a", "notes.txt") },
+        { cwd, path: path.join(cwd, "notes.txt") },
+      ]);
+    } finally {
+      await server.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a receipt that names no working copy is an invalid save result and covers nothing", async () => {
+    const dir = await mkdtemp("/tmp/ls-");
+    const socket = path.join(dir, "save.sock");
+    const server = Bun.serve({
+      unix: socket,
+      fetch: () => Response.json({ state: "recorded", notCovered: [] }),
+    });
+    try {
+      process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
+      const pane = await createPi({ bindEnvoy: false });
+      legionExtension(pane.pi);
+      const hook = pane.handlers.get("tool_result");
+      if (!hook) throw new Error("missing tool_result hook");
+      const context = sessionContext("ses_lattice", undefined, undefined, undefined, dir);
+      expect(await hook(event("write"), context)).toEqual({
+        content: [
+          ...original,
+          {
+            type: "text",
+            text: `Lattice save of ${dir}: local (launcher returned an invalid save result). Not covered: workspace changes since the last confirmed save, /legion/scratch.`,
+          },
+        ],
+      });
     } finally {
       await server.stop(true);
       await rm(dir, { recursive: true, force: true });
@@ -8702,13 +8790,14 @@ describe("Lattice tool saves", () => {
       const hook = pane.handlers.get("tool_result");
       if (!hook) throw new Error("missing tool_result hook");
       const started = performance.now();
-      const result = await hook(event("write"), sessionContext("ses_lattice"));
+      const context = sessionContext("ses_lattice");
+      const result = await hook(event("write"), context);
       expect(result).toEqual({
         content: [
           ...original,
           {
             type: "text",
-            text: "Lattice save: local (2 s wait expired). Not covered: workspace changes since the last confirmed save, /legion/scratch.",
+            text: `Lattice save of ${context.cwd}: local (2 s wait expired). Not covered: workspace changes since the last confirmed save, /legion/scratch.`,
           },
         ],
       });

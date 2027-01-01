@@ -692,7 +692,7 @@ func TestThePodEndAsksTellALatticeRoleToPushWhatItsLastSaveDidNotCover(t *testin
 			// paragraph only when its pod sets LEGION_LATTICE_SERVER.
 			var lattice, off []string
 			for _, paragraph := range strings.Split(text, "\n\n") {
-				if strings.Contains(paragraph, "Lattice save:") {
+				if strings.Contains(paragraph, "Lattice save of") {
 					lattice = append(lattice, paragraph)
 				} else {
 					off = append(off, paragraph)
@@ -705,7 +705,7 @@ func TestThePodEndAsksTellALatticeRoleToPushWhatItsLastSaveDidNotCover(t *testin
 			if !strings.Contains(lattice[0], "`LEGION_LATTICE_SERVER`") {
 				t.Errorf("the %s ask's Lattice paragraph does not say that it applies when LEGION_LATTICE_SERVER is set:\n%s", name, lattice[0])
 			}
-			for _, word := range []string{"lattice save:", "not covered:", "tool result", "read-only", "most recent", "no such line", "change", "fail", "local", "restore", "delay", "push"} {
+			for _, word := range []string{"lattice save of <working copy>:", "not covered:", "tool result", "read-only", "most recent", "no such line", "change", "fail", "local", "restore", "delay", "push"} {
 				if !strings.Contains(on, word) {
 					t.Errorf("the %s ask's Lattice paragraph lacks %q:\n%s", name, word, lattice[0])
 				}
@@ -717,26 +717,30 @@ func TestThePodEndAsksTellALatticeRoleToPushWhatItsLastSaveDidNotCover(t *testin
 					t.Errorf("the %s ask's Lattice paragraph says %q, but a read-only tool result has no save line:\n%s", name, wording, lattice[0])
 				}
 			}
-			// A save line reports the working copy that the tool ran in (and the issue's working
-			// copy), so a later `recorded` line from task copy B settles nothing for task copy A. The
-			// ask sends the role to each edited working copy's own most recent line and leaves a
-			// working copy with none uncovered.
+			// A save line names the working copy it reports (with the issue's working copy), so a
+			// later `recorded` line for task copy B settles nothing for task copy A. The ask sends the
+			// role to each edited working copy's own most recent line, by the name the line gives, and
+			// leaves a working copy with none uncovered.
 			for _, scope := range []string{
-				"a save line reports the working copy that holds your working directory",
+				"each save line names the working copy it reports",
+				"the working copy that holds the path the tool wrote, or else the one that holds your working directory when the tool ran",
 				"the issue's working copy in `legion_workspace`, and no other working copy",
-				"for each working copy that you edited, use the most recent save line for that working copy from after your last edit there",
-				"a working copy with no such line is not covered, even when a later line for another working copy is `recorded`",
+				"for each working copy that you edited, use the most recent save line that names that working copy, from after your last edit there",
+				"a line that names another working copy covers nothing in this one, even when it is `recorded`",
+				"a working copy with no such line is not covered",
 				"push all work that its working copy's most recent save line does not show as covered",
 			} {
 				if !strings.Contains(on, scope) {
-					t.Errorf("the %s ask's Lattice paragraph does not bind a save line to its working copy (%q):\n%s", name, scope, lattice[0])
+					t.Errorf("the %s ask's Lattice paragraph does not bind a save line to the working copy it names (%q):\n%s", name, scope, lattice[0])
 				}
 			}
-			// The one latest line for every edit is the wording that let B's line cover A's edits.
+			// The one latest line for every edit is the wording that let B's line cover A's edits, and
+			// a line that names no working copy cannot be matched to one.
 			for _, wording := range []string{
 				"use the most recent such line from after your last edit",
 				"if there is no such line, treat every edit as not covered",
 				"push all work that the most recent save line does not show",
+				"`lattice save: <state>",
 			} {
 				if strings.Contains(on, wording) {
 					t.Errorf("the %s ask's Lattice paragraph still says %q, which lets a later line from another working copy cover these edits:\n%s", name, wording, lattice[0])

@@ -12,16 +12,19 @@ const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if 
 	"Read the lease head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`. Use `absent` for a new branch. Record the GitHub head the publish prints."
 
 // latticeSaveResults tells a role in a Lattice pod what a save promises. A save starts after files
-// change and can fail, stay local or leave paths out. Only a tool that can write gets a save line,
-// and the line reports the working copy of the tool's working directory with the issue's working
-// copy (launcher/lattice.go saveRound), so the role reads how far its saves reached from each edited
-// working copy's most recent save line and pushes the rest.
+// change and can fail, stay local or leave paths out. Only a tool that can write gets a save line.
+// The line names the working copy it reports, the one that holds the path the tool wrote or else
+// the tool's working directory, and reports it with the issue's working copy (launcher/lattice.go
+// serveRequest and saveRound). So the role reads how far its saves reached from each edited working
+// copy's most recent line that names it, and pushes the rest.
 const latticeSaveResults = "The launcher starts a save after files change. A save can fail, stay `local` or leave paths not covered. " +
-	"A tool result from a tool that can write can end with a line `Lattice save: <state> ... Not covered: ...`; a read-only tool result has none. " +
-	"A save line reports the working copy that holds your working directory when the tool runs, together with the issue's working copy in `LEGION_WORKSPACE`, and no other working copy. " +
-	"For each working copy that you edited, use the most recent save line for that working copy from after your last edit there to decide which of its edits the next pod can restore: " +
+	"A tool result from a tool that can write can end with a line `Lattice save of <working copy>: <state> ... Not covered: ...`; a read-only tool result has none. " +
+	"Each save line names the working copy it reports: the working copy that holds the path the tool wrote, or else the one that holds your working directory when the tool ran. " +
+	"It reports that working copy together with the issue's working copy in `LEGION_WORKSPACE`, and no other working copy. " +
+	"For each working copy that you edited, use the most recent save line that names that working copy, from after your last edit there, to decide which of its edits the next pod can restore: " +
 	"only a `recorded` save reaches it, and no path that the line names as not covered does. " +
-	"A working copy with no such line is not covered, even when a later line for another working copy is `recorded`. Push the rest."
+	"A line that names another working copy covers nothing in this one, even when it is `recorded`. " +
+	"A working copy with no such line is not covered. Push the rest."
 
 func ReleaseTask(round string, deletesAt time.Time) string {
 	at := deletesAt.UTC().Format(time.RFC3339)

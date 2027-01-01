@@ -5,6 +5,8 @@
 // the same tools ask, the wait is the same 2 s, and the words are the same. The hook exits 0 in
 // all cases, so it never stops the tool's result.
 
+import { resolve } from "node:path"
+
 const READ_ONLY_TOOLS: Readonly<Record<string, true>> = {
   Read: true,
   Glob: true,
@@ -20,6 +22,9 @@ interface ToolCall {
   readonly event: ToolEvent
   readonly tool: string | undefined
   readonly cwd: string
+  // The path the tool wrote, from its input, resolved against cwd: the launcher reports the working
+  // copy that holds it, so a tool that edits another checkout by path gets that checkout's receipt.
+  readonly path: string | undefined
 }
 
 // An input that does not parse names no tool, so the hook asks for a save: only a tool known to
@@ -33,22 +38,38 @@ function toolCall(text: string): ToolCall {
   }
   const fields =
     typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {}
-  const { hook_event_name: event, tool_name: tool, cwd } = fields
+  const { hook_event_name: event, tool_name: tool, cwd, tool_input: toolInput } = fields
+  const directory = typeof cwd === "string" && cwd !== "" ? cwd : process.cwd()
+  const toolArguments =
+    typeof toolInput === "object" && toolInput !== null
+      ? (toolInput as Record<string, unknown>)
+      : {}
+  const written = [
+    toolArguments["file_path"],
+    toolArguments["notebook_path"],
+    toolArguments["path"],
+  ].find((value): value is string => typeof value === "string" && value !== "")
   return {
     event: event === "PostToolUseFailure" ? "PostToolUseFailure" : "PostToolUse",
     tool: typeof tool === "string" ? tool : undefined,
-    cwd: typeof cwd === "string" && cwd !== "" ? cwd : process.cwd(),
+    cwd: directory,
+    path: written === undefined ? undefined : resolve(directory, written),
   }
 }
 
-function localLine(reason: string): string {
-  return `Lattice save: local (${reason}). ${UNSPECIFIED}`
+// A line the hook makes without the launcher's receipt names the tool's working directory; it
+// covers nothing there.
+function localLine(cwd: string, reason: string): string {
+  return `Lattice save of ${cwd}: local (${reason}). ${UNSPECIFIED}`
 }
 
-function receiptLine(report: unknown): string {
+function receiptLine(cwd: string, report: unknown): string {
   if (
     report !== null &&
     typeof report === "object" &&
+    "workingCopy" in report &&
+    typeof report.workingCopy === "string" &&
+    report.workingCopy !== "" &&
     "state" in report &&
     (report.state === "local" || report.state === "stored" || report.state === "recorded") &&
     "notCovered" in report &&
@@ -59,37 +80,37 @@ function receiptLine(report: unknown): string {
       "reason" in report && typeof report.reason === "string" ? ` (${report.reason})` : ""
     const uncovered =
       report.notCovered.length > 0 ? ` Not covered: ${report.notCovered.join(", ")}.` : ""
-    return `Lattice save: ${report.state}${reason}.${uncovered}`
+    return `Lattice save of ${report.workingCopy}: ${report.state}${reason}.${uncovered}`
   }
-  return localLine("launcher returned an invalid save result")
+  return localLine(cwd, "launcher returned an invalid save result")
 }
 
-async function askLauncher(socket: string, cwd: string, signal: AbortSignal): Promise<string> {
+async function askLauncher(socket: string, call: ToolCall, signal: AbortSignal): Promise<string> {
   try {
     const response = await fetch("http://localhost/save", {
       unix: socket,
       method: "POST",
-      body: JSON.stringify({ cwd }),
+      body: JSON.stringify({ cwd: call.cwd, path: call.path }),
       signal,
       redirect: "error",
     })
-    if (!response.ok) return localLine("launcher refused the save request")
-    return receiptLine(await response.json())
+    if (!response.ok) return localLine(call.cwd, "launcher refused the save request")
+    return receiptLine(call.cwd, await response.json())
   } catch {
-    return localLine(signal.aborted ? "2 s wait expired" : "launcher save request failed")
+    return localLine(call.cwd, signal.aborted ? "2 s wait expired" : "launcher save request failed")
   }
 }
 
 // The race ends the wait at 2 s even where a stage of the request does not see the abort.
-async function saveLine(cwd: string): Promise<string> {
+async function saveLine(call: ToolCall): Promise<string> {
   const socket = process.env["LEGION_LATTICE_SAVE_SOCKET"]
-  if (!socket) return localLine("launcher save socket unavailable")
+  if (!socket) return localLine(call.cwd, "launcher save socket unavailable")
   const signal = AbortSignal.timeout(SAVE_WAIT_MS)
   const expired = Promise.withResolvers<string>()
-  signal.addEventListener("abort", () => expired.resolve(localLine("2 s wait expired")), {
+  signal.addEventListener("abort", () => expired.resolve(localLine(call.cwd, "2 s wait expired")), {
     once: true,
   })
-  return Promise.race([askLauncher(socket, cwd, signal), expired.promise])
+  return Promise.race([askLauncher(socket, call, signal), expired.promise])
 }
 
 async function main(): Promise<void> {
@@ -101,13 +122,15 @@ async function main(): Promise<void> {
   if (!process.env["LEGION_LATTICE_SERVER"]) return
   let event: ToolEvent = "PostToolUse"
   let line: string
+  let cwd = process.cwd()
   try {
     const call = toolCall(text)
     event = call.event
+    cwd = call.cwd
     if (call.tool !== undefined && Object.hasOwn(READ_ONLY_TOOLS, call.tool)) return
-    line = await saveLine(call.cwd)
+    line = await saveLine(call)
   } catch {
-    line = localLine("launcher save request failed")
+    line = localLine(cwd, "launcher save request failed")
   }
   const output = { hookSpecificOutput: { hookEventName: event, additionalContext: line } }
   await Bun.write(Bun.stdout, `${JSON.stringify(output)}\n`)

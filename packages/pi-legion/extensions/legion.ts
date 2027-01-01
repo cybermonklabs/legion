@@ -131,27 +131,43 @@ const latticeReadOnlyTools: Record<string, true> = {
 };
 const latticeSaveWaitMs = 2_000;
 
-async function latticeSaveLine(cwd: string): Promise<string> {
+// The input fields that name the path a tool wrote. The launcher reports the working copy that
+// holds that path, so a tool that edits another checkout by path gets that checkout's receipt; a
+// tool with none of them gets the receipt of the working copy of its working directory.
+const latticeWrittenPathFields = ["path", "file_path", "notebook_path", "filePath"] as const;
+
+async function latticeSaveLine(cwd: string, input: unknown): Promise<string> {
   const unspecified =
     "Not covered: workspace changes since the last confirmed save, /legion/scratch.";
+  // A line made without the launcher's receipt names the tool's working directory and covers nothing.
+  const local = (reason: string) => `Lattice save of ${cwd}: local (${reason}). ${unspecified}`;
   const socket = process.env.LEGION_LATTICE_SAVE_SOCKET;
-  if (!socket) return `Lattice save: local (launcher save socket unavailable). ${unspecified}`;
+  if (!socket) return local("launcher save socket unavailable");
+  const fields =
+    typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
+  const written = latticeWrittenPathFields
+    .map((name) => fields[name])
+    .find((value): value is string => typeof value === "string" && value !== "");
   const signal = AbortSignal.timeout(latticeSaveWaitMs);
   try {
     const response = await fetch("http://localhost/save", {
       unix: socket,
       method: "POST",
-      body: JSON.stringify({ cwd }),
+      body: JSON.stringify({
+        cwd,
+        path: written === undefined ? undefined : path.resolve(cwd, written),
+      }),
       signal,
       redirect: "error",
     });
-    if (!response.ok) {
-      return `Lattice save: local (launcher refused the save request). ${unspecified}`;
-    }
+    if (!response.ok) return local("launcher refused the save request");
     const report = await response.json();
     if (
       report !== null &&
       typeof report === "object" &&
+      "workingCopy" in report &&
+      typeof report.workingCopy === "string" &&
+      report.workingCopy !== "" &&
       "state" in report &&
       (report.state === "local" || report.state === "stored" || report.state === "recorded") &&
       "notCovered" in report &&
@@ -162,12 +178,11 @@ async function latticeSaveLine(cwd: string): Promise<string> {
         "reason" in report && typeof report.reason === "string" ? ` (${report.reason})` : "";
       const uncovered =
         report.notCovered.length > 0 ? ` Not covered: ${report.notCovered.join(", ")}.` : "";
-      return `Lattice save: ${report.state}${reason}.${uncovered}`;
+      return `Lattice save of ${report.workingCopy}: ${report.state}${reason}.${uncovered}`;
     }
-    return `Lattice save: local (launcher returned an invalid save result). ${unspecified}`;
+    return local("launcher returned an invalid save result");
   } catch {
-    const reason = signal.aborted ? "2 s wait expired" : "launcher save request failed";
-    return `Lattice save: local (${reason}). ${unspecified}`;
+    return local(signal.aborted ? "2 s wait expired" : "launcher save request failed");
   }
 }
 
@@ -506,7 +521,7 @@ export default function legionExtension(pi: PiApi): void {
     return {
       content: [
         ...event.content,
-        { type: "text" as const, text: await latticeSaveLine(context.cwd) },
+        { type: "text" as const, text: await latticeSaveLine(context.cwd, event.input) },
       ],
     };
   });
