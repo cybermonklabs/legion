@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -151,6 +153,81 @@ func TestSearchIntakeChecksClaimsAfterStampingItsFirstTry(t *testing.T) {
 	}
 }
 
+func TestSearchIntakeStaysPendingWithoutGuardedListener(t *testing.T) {
+	const recipient = "ses_search_floor_pending"
+	const body = "A Search offer awaiting a guarded listener"
+	ctx := testwait.Context(t)
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		recipient: {title: "Search compatibility recipient", capabilities: []string{"aside"}},
+	}, nil)
+	upstream, err := url.Parse(listener.url)
+	if err != nil {
+		t.Fatalf("parse the listener's address: %v", err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(upstream)
+	var searchPosts, legacyPosts atomic.Int32
+	before := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/messages/send/search-v1":
+			searchPosts.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+			return
+		case "/v1/messages/send":
+			legacyPosts.Add(1)
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, before.Close)
+	listener.url = before.URL
+	rig := newIntentRig(t, "FLOOR", listener, nil, testserver.TestServerOptions{
+		IssuesTestOptions: apitest.IssuesTestOptions{
+			NewIssueSession:   recipient,
+			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
+		},
+	})
+	broker := newOfflineSearchPublisher(t, rig.database)
+	deps := api.ServerDepsForTest(rig.served)
+	deps.ControllerDeliveryGate = true
+	deps.AgentPublisher = broker
+	testserver.RunRelayBeside(t, rig.served)
+	awaitSearchIntakeReader(t, rig)
+
+	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+		map[string]string{"session": recipient, "body": body}, "alice")
+	post := rig.createdMessage(t, body, response)
+	testwait.Eventually(t, "the transient Search refusal to be recorded", func() bool {
+		var intentState, attemptState, failure, envelope string
+		var scheduled bool
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select i.state, d.state, coalesce(i.last_error, ''), coalesce(d.envelope_id, ''),
+			       i.next_attempt_at is not null and i.attempt_count > 0
+			from delivery_intents i
+			join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+			where i.post_kind = 'message' and i.post_id = $1 and i.reason = $2`,
+			post, model.IntentReasonSearchIntake).Scan(&intentState, &attemptState, &failure, &envelope, &scheduled); err != nil {
+			t.Fatalf("read the Search intent of %s: %v", post, err)
+		}
+		if intentState != model.IntentPending || attemptState != model.DeliveryStatePending || envelope != "" {
+			t.Fatalf("the Search intent is %s, its attempt %s with envelope %q (%s), want both pending and no envelope", intentState, attemptState, envelope, failure)
+		}
+		if failure == "" {
+			return false
+		}
+		if !strings.Contains(failure, "guarded Search send") {
+			t.Fatalf("the Search intent's failure is %q, want the guarded Search send named", failure)
+		}
+		return scheduled
+	})
+	if searchPosts.Load() == 0 || legacyPosts.Load() != 0 {
+		t.Fatalf("Dispatch posted %d guarded Search sends and %d unguarded sends, want at least one guarded and no unguarded send", searchPosts.Load(), legacyPosts.Load())
+	}
+	if copies := storedOfflineSearchCopies(t, broker, recipient); len(copies) != 0 {
+		t.Fatalf("Dispatch stored %+v for %s, want no copy while the listener serves no guarded Search send", copies, recipient)
+	}
+}
+
 func TestSearchIntakeRetriesAfterControllerClaimReadFailure(t *testing.T) {
 	t.Run("before the listener send", func(t *testing.T) { searchIntakeRetriesClaimRead(t, false) })
 	t.Run("before the offline queue publish", func(t *testing.T) { searchIntakeRetriesClaimRead(t, true) })
@@ -279,8 +356,13 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 
 func newOfflineSearchPublisher(t *testing.T, database *store.Store) *envoybustest.Client {
 	t.Helper()
-	ctx := testwait.Context(t)
 	_, addr := testnats.Start(t)
+	client, _ := connectOfflineSearchGate(t, database, addr)
+	return client
+}
+
+func connectOfflineSearchPublisher(t *testing.T, addr string) *envoybustest.Client {
+	t.Helper()
 	client, err := envoybustest.ConnectOwningStream([]string{addr}, envoybustest.WithReplicas(1), envoybustest.WithEnvironment(func(name string) (string, bool) {
 		if name == envoybustest.ControllerDeliveryGateEnvVar {
 			return "on", true
@@ -291,6 +373,13 @@ func newOfflineSearchPublisher(t *testing.T, database *store.Store) *envoybustes
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
+	return client
+}
+
+func connectOfflineSearchGate(t *testing.T, database *store.Store, addr string) (*envoybustest.Client, *store.ControllerDeliveryGate) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	client := connectOfflineSearchPublisher(t, addr)
 	gate := store.NewControllerDeliveryGate(database.Pool)
 	if err := gate.Initialize(ctx, nil); err != nil {
 		t.Fatal(err)
@@ -337,7 +426,7 @@ func newOfflineSearchPublisher(t *testing.T, database *store.Store) *envoybustes
 	if err := client.Connection().FlushWithContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return client
+	return client, gate
 }
 
 func storedOfflineSearchCopies(t *testing.T, client *envoybustest.Client, recipient string) []contracts.Envelope {

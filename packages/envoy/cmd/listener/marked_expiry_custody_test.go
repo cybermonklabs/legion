@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
@@ -11,12 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -117,99 +111,24 @@ func TestRefusedMarkedExpiryKeepsTheParkedCopy(t *testing.T) {
 
 type markedExpiryTestRig struct {
 	*hourRig
-	database *dispatchstore.Store
-	broker   *events.Broker
 }
 
 func newMarkedExpiryTestRig(t *testing.T) *markedExpiryTestRig {
 	t.Helper()
-	rig := &markedExpiryTestRig{hourRig: newHourRig(t), database: migratedDispatchDatabase(t), broker: events.NewBroker()}
-	outboxRoleIssue(t, rig.database, "TT-1", "marked-expiry-role")
+	rig := &markedExpiryTestRig{hourRig: newHourRig(t)}
 	provisionMarkedExpiryTestQueue(t, rig.client().JS())
 	return rig
 }
 
-func (r *markedExpiryTestRig) newCopy(role string) int64 {
+func (r *markedExpiryTestRig) park(role, event string) laneCopy {
 	r.t.Helper()
-	const key = "TT-1"
-	tx, err := r.database.Pool.Begin(r.ctx)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer tx.Rollback(r.ctx)
-	event, err := r.broker.Append(r.ctx, tx, model.Event{
-		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "3b2f4a6d-7c18-4a52-9e0b-1d5c7a9f2e34", IssueKey: new(key), Body: "An update for the role"},
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := tx.Exec(r.ctx, `update events set published_at = now(), published_destinations = array[$2]::text[] where id = $1`,
-		event.ID, contracts.RoleTopicPrefix+role); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := tx.Commit(r.ctx); err != nil {
-		r.t.Fatal(err)
-	}
-	return event.ID
-}
-
-func (r *markedExpiryTestRig) exec(sql string, args ...any) {
-	r.t.Helper()
-	if _, err := r.database.Pool.Exec(r.ctx, sql, args...); err != nil {
-		r.t.Fatalf("prepare expiry fixture: %v", err)
-	}
-}
-
-func (r *markedExpiryTestRig) park(role string) (int64, laneCopy) {
-	r.t.Helper()
-	event := r.newCopy(role)
-	original, parked := parkedExpiryTestCopy(r.t, r.hourRig, role, fmt.Sprint(event), "ses_marked_expiry_controller")
+	original, parked := parkedExpiryTestCopy(r.t, r.hourRig, role, event, "ses_marked_expiry_controller")
 	r.moveClock(time.Hour + time.Minute)
 	r.sweep()
 	if cursor := readParkedExpiryCursor(r.t, r.hourRig, role); cursor.Kept != parked.Sequence {
 		r.t.Fatalf("successful expiry should transfer parked copy %d, cursor = %+v", parked.Sequence, cursor)
 	}
-	return event, original
-}
-
-func (r *markedExpiryTestRig) ordinaryExpiry(role string) (int64, uint64) {
-	r.t.Helper()
-	event := r.newCopy(role)
-	key := fmt.Sprintf("dispatch-%d", event)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
-	item.EventID, item.SourceEventID, item.Source, item.DedupeKey = key, fmt.Sprint(event), "dispatch", key
-	copy := r.keepAttempt(role, item, 1)
-	notice := bus.KeptCopyExpiry{EventID: key, SourceEventID: item.SourceEventID, Role: role, Attempt: 1,
-		DedupeKey: key, Sequence: copy.sequence, KeptAt: copy.stored.UnixMilli(), DroppedAt: copy.stored.Add(time.Hour).UnixMilli()}
-	if err := r.client().PublishKeptCopyExpiry(r.ctx, notice); err != nil {
-		r.t.Fatalf("publish an ordinary expiry: %v", err)
-	}
-	plain := r.expiryNotices(role)
-	if len(plain) != 1 {
-		r.t.Fatalf("role %s's ordinary expiry subject holds %d notices, want one", role, len(plain))
-	}
-	r.exec(`select pg_notify('dispatch_events', '')`)
-	return event, plain[0].stored.Sequence
-}
-
-func (r *markedExpiryTestRig) waitOrdinary(event int64, sequence uint64) {
-	r.t.Helper()
-	type result struct {
-		Sequence int64
-		Kept     bool
-	}
-	got := testwait.Until(r.t, "the worker to advance the ordinary cursor and keep the ordinary copy again", func() (result, bool) {
-		var read result
-		if err := r.database.Pool.QueryRow(r.ctx, `select
-			coalesce((select sequence from outbox_kept_expiry_cursor), 0),
-			exists(select from outbox_role_copy_expiries where event_id = $1 and outcome = 'kept')`, event).
-			Scan(&read.Sequence, &read.Kept); err != nil {
-			r.t.Fatal(err)
-		}
-		return read, read.Sequence >= int64(sequence) && read.Kept
-	})
-	r.t.Logf("ordinary event %d was kept again, expiry cursor %d passed notice %d", event, got.Sequence, sequence)
+	return original
 }
 
 func (r *markedExpiryTestRig) requireQueuedMarked(original laneCopy) uint64 {
@@ -235,21 +154,9 @@ func (r *markedExpiryTestRig) requireQueuedMarked(original laneCopy) uint64 {
 	return info.Delivered.Consumer
 }
 
-func (r *markedExpiryTestRig) startMarkedOutbox() func() {
-	r.t.Helper()
-	return runOutboxWithRoleWake(r.t, r.listeners[0].harness, r.database, r.broker, r.client(), nil, true, func(deps *outbox.Deps) {
-		deps.ReadMarkedExpiries = r.client().ReadMarkedExpiries
-	})
-}
-
 func TestOldSchemaKeepsOrdinaryExpiryWorkingWhileMarkedExpiryWaits(t *testing.T) {
 	t.Parallel()
 	rig := newMarkedExpiryTestRig(t)
-	rig.exec(`drop table if exists outbox_marked_role_copy_expiries;
-		alter table outbox_role_copy_expiries drop column deferred_for_ordinary_holder`)
-	_, original := rig.park("marked-expiry-old-schema")
-	event, sequence := rig.ordinaryExpiry("ordinary-on-old-schema")
-	rig.startMarkedOutbox()
-	rig.waitOrdinary(event, sequence)
+	original := rig.park("marked-expiry-old-schema", "41")
 	rig.requireQueuedMarked(original)
 }

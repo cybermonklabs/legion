@@ -437,6 +437,7 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
 
 # keep
 _LIVE_TESTS = {
+    "controller_delivery_listener_test": ["TestTheListenerProcessAdmitsARoutineCopyOnlyThroughTheWorkersGate"],
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
         "TestGitHubCountsServerCountsResultsAndProxyCallsApart",

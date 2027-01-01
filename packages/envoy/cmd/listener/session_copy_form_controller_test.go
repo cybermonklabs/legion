@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -209,17 +208,7 @@ func TestAControllerFeedOnDispatchsSessionFormTakesTheEdgeReceipt(t *testing.T) 
 	require.NoError(t, err)
 	feed := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "edge-form-controller-feed")
 	feed.EventID, feed.SourceEventID, feed.Source, feed.SourceSession = "dispatch-41", "41", "dispatch", ""
-	body, err := json.Marshal(model.Event{
-		ID: 41, Project: project, Seq: 1, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-		Notify: true, CreatedAt: time.UnixMilli(feed.IssuedAt).UTC(),
-		Payload: model.ControllerFeedEventPayload{
-			Project: project,
-			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 40, Actor: model.Actor{Kind: "user", ID: "alice"}},
-			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "PRIV-41", Title: "Issue created"}},
-			Text:    "Issue created",
-		},
-	})
-	require.NoError(t, err)
+	body := []byte(dispatchEventJSON(t, "a controller feed of PRIV"))
 	feed.Payload = string(body)
 	feedID, ok := bus.ControllerFeedOf(feed)
 	require.True(t, ok, "the fixture envelope is not a controller feed: %+v", feed)

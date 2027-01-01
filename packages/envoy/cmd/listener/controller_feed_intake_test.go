@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -75,19 +74,7 @@ func TestEdgeControllerFeedIntakeRequiresTheReceivingSessionsProof(t *testing.T)
 	subject := contracts.LegacyAgentSubject(holder)
 	feed := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "edge-controller-feed")
 	feed.EventID, feed.SourceEventID, feed.Source, feed.SourceSession = "dispatch-41", "41", "dispatch", ""
-	body, err := json.Marshal(model.Event{
-		ID: 41, Project: project, Seq: 1, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-		Notify: true, CreatedAt: time.UnixMilli(feed.IssuedAt).UTC(),
-		Payload: model.ControllerFeedEventPayload{
-			Project: project,
-			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 40, Actor: model.Actor{Kind: "user", ID: "alice"}},
-			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "PRIV-41", Title: "Issue created"}},
-			Text:    "Issue created",
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	body := []byte(dispatchEventJSON(t, "a controller feed of PRIV"))
 	feed.Payload = string(body)
 	if !contracts.DispatchPayloadIsEvent(body) {
 		t.Fatalf("the fixture cannot pass the edge's Dispatch event check: %s", body)

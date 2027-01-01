@@ -73,18 +73,22 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		status   int
+		outcome  rolesend.Outcome
 		decision rolesend.Decision
 		why      string
 	}{
-		{"a bare 400", 400, ended, "Envoy found a fault in Dispatch's request (`bad_request`)"},
-		{"a bare 403", 403, again, "Envoy could not take it"},
-		{"a bare 409", 409, ended, "Envoy already holds another message under its id (`key_taken`)"},
-		{"a bare 500", 500, again, "Envoy did not confirm it, so it may have arrived (`maybe_stored`)"},
-		{"a bare 503", 503, again, "Envoy could not take it"},
+		{"a bare 400", 400, rolesend.Refused, ended, "Envoy found a fault in Dispatch's request (`bad_request`)"},
+		{"a bare 403", 403, rolesend.Unavailable, again, "Envoy could not take it"},
+		{"a bare 409", 409, rolesend.Refused, ended, "Envoy already holds another message under its id (`key_taken`)"},
+		{"a bare 500", 500, rolesend.Unavailable, again, "Envoy did not confirm it, so it may have arrived (`maybe_stored`)"},
+		{"a bare 503", 503, rolesend.Unavailable, again, "Envoy could not take it"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			answer := rolesend.StatusAnswer(row.status)
+			if answer.Outcome != row.outcome {
+				t.Errorf("the answer's outcome is %s, want %s", answer.Outcome, row.outcome)
+			}
 			if got := rolesend.DecidePost(answer); got != row.decision {
 				t.Errorf("a post is %s, want %s", got, row.decision)
 			}
