@@ -59,7 +59,7 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	zero, creation, caller := strings.Repeat("0", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	pushedAt := now.Add(-time.Minute).Format(time.RFC3339)
-	load := func(launcherMember string) *config.Config {
+	load := func(launcherMember string) config.Config {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "ordinary-grade.json")
 		deployment := fmt.Sprintf(`{
@@ -203,7 +203,7 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	})
 	appStore := memory.New(memory.Secret{Name: secretPrefix + appSlug, Tags: map[string]string{policy.TagType: policy.TypeGitHubApp},
 		Value: policytest.TypeValue(policy.TypeGitHubApp)})
-	serve := func(cfg *config.Config) (*httptest.Server, podclient.Pods) {
+	serve := func(cfg config.Config) (*httptest.Server, podclient.Pods) {
 		t.Helper()
 		grades := newOrdinaryGradeService(cfg.OrdinaryGrades, st, appStore, cfg.Secrets.Prefix(), secrets.GitHubApp{}, &http.Client{Transport: transport})
 		if grades == nil || grades.Installer == nil {
