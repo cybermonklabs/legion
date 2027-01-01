@@ -208,7 +208,7 @@ if [[ -n "$checked" ]]; then
     [[ -z "$names" ]] || filter=(-test.skip "^($names)\$")
   fi
 fi
-if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
+if ((${TEST_TOTAL_SHARDS:-0} > 1)) && [[ -v DISPATCH_RELEASE_ONE_BASE_BUILD ]]; then
   lists=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
   mkdir -p "$lists"
   export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt

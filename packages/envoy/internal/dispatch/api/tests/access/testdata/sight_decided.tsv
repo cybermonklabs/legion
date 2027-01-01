@@ -17,6 +17,7 @@ agent	GET /api/v1/asks/{id}	followers[].session_id
 agent	GET /api/v1/asks/{id}	replies[].author.id
 agent	GET /api/v1/asks/{id}/followers	followers[].session_id
 agent	GET /api/v1/block-links	to.changed_by[].id
+agent	GET /api/v1/comments/{id}	comment.addressed_to
 agent	GET /api/v1/comments/{id}	comment.author.id
 agent	GET /api/v1/comments/{id}	comment.deleted_by.id
 agent	GET /api/v1/comments/{id}	comment.deliveries[].target
@@ -37,6 +38,7 @@ agent	GET /api/v1/events/log	[].payload.author.act.session
 agent	GET /api/v1/events/log	[].payload.author.id
 agent	GET /api/v1/events/log	[].payload.claim.actor.id
 agent	GET /api/v1/events/log	[].payload.deleted_by.id
+agent	GET /api/v1/events/log	[].payload.direct_session_id
 agent	GET /api/v1/events/log	[].payload.edited_by.id
 agent	GET /api/v1/events/log	[].payload.mentions[].session_id
 agent	GET /api/v1/events/log	[].payload.mentions[].target
@@ -168,6 +170,7 @@ agent	GET /api/v2/asks/{id}	thread.edits[].edited_by.id
 agent	GET /api/v2/asks/{id}	thread.followers[].session_id
 agent	GET /api/v2/asks/{id}	thread.replies[].author.id
 agent	GET /api/v2/block-links	to.changed_by[].id
+agent	GET /api/v2/comments/{id}	addressed_to
 agent	GET /api/v2/comments/{id}	author.id
 agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
 agent	GET /api/v2/comments/{id}	blocks.item.deleted_by.id
@@ -188,6 +191,7 @@ agent	GET /api/v2/events	items[].payload.author.act.session
 agent	GET /api/v2/events	items[].payload.author.id
 agent	GET /api/v2/events	items[].payload.claim.actor.id
 agent	GET /api/v2/events	items[].payload.deleted_by.id
+agent	GET /api/v2/events	items[].payload.direct_session_id
 agent	GET /api/v2/events	items[].payload.edited_by.id
 agent	GET /api/v2/events	items[].payload.mentions[].session_id
 agent	GET /api/v2/events	items[].payload.mentions[].target

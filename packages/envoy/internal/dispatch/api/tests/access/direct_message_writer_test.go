@@ -455,8 +455,8 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	deliver()
 	for _, reader := range []messageCaller{visible, outsider} {
 		reads := reader.who == visible.who
-		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, asked) != reads {
-			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want the message that it answered: %t", reader.who, changes, reads)
+		if changes, _ := answersOf(reader, "v1", "?after="+url.QueryEscape(cursors[reader.who])); strings.Contains(changes, "The last one here.") != reads || strings.Contains(changes, asked) {
+			t.Errorf("%s reads what changed since the hidden agent alone wrote: %s, want its words: %t, and never the message that it answered", reader.who, changes, reads)
 		}
 		path := "/api/" + version + "/agents/" + visibleAgent + "/messages"
 		response := serve(reader.request(t, http.MethodGet, path, nil))

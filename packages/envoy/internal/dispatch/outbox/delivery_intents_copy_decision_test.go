@@ -828,6 +828,7 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 	const ofRole, ofSession, ofAnotherRole = "role:" + role, "session:" + session, "role:a-failed"
 	const eventID = int64(9107)
 	const abandoned = `update comment_deliveries set created_at = now() - interval '80 hours', claimed_at = null where comment_id = $1`
+	const ofAMessage = `update delivery_intents set post_kind = 'message', reason = 'direct', dedupe_id = post_id::text || ':' || delivery`
 	agentKey := func(target string) string { return "agent." + session + "." + comment + ":" + target + ":steer" }
 	roleKey := func(target string) string { return "envoy.role.forward.publish." + comment + ":" + target + ":steer" }
 	for _, row := range []struct {
@@ -861,6 +862,11 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 		{name: "an attempt that a Retry to another session replaced", mentions: []mention{{ofRole, session, "pending"}, {ofRole, other, "pending"}},
 			arrange:    `update delivery_intents set event_id = event_id - 1 where post_id = $1 and attempt = 2`,
 			atListener: agentKey(ofRole), atService: roleKey(ofRole)},
+		{name: "a carried message's failed attempt", mentions: []mention{{ofSession, session, "failed"}},
+			arrange:    ofAMessage + ` where post_id = $1`,
+			atListener: agentKey(ofSession), atService: agentKey(ofSession)},
+		{name: "none: a carried message's attempt of a later event, which reached the session", mentions: []mention{{ofSession, session, "sent"}},
+			arrange: ofAMessage + `, event_id = event_id + 1 where post_id = $1`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
