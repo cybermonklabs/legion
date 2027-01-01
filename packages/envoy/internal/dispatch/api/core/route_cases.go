@@ -173,7 +173,10 @@ func (sent *CaseFields) Has(field string) bool {
 }
 
 // Text is the value of field, and "" for one that the request does not send. A member of the body
-// that holds no string is refused once the choice has answered.
+// that holds no string is refused once the choice has answered. A parameter that the route's Query
+// states with commas and that a Pick of the route's own reads can be sent more than once: its value
+// is then all of them with commas between, as the decoder reads such a list. Any other parameter that
+// is sent twice is refused before the choice.
 func (sent *CaseFields) Text(field string) string {
 	if text, named := sent.texts[field]; named {
 		return text

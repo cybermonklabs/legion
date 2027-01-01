@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -294,6 +295,92 @@ func TestASwitchLooksAtTheBodyOfARemoval(t *testing.T) {
 			if answer := remove(address, body); answer.Code != http.StatusOK || removals.Swap(0) != 1 {
 				t.Errorf("%s with the body %q: answered %d %s, want one removal", address, body, answer.Code, answer.Body.String())
 			}
+		}
+	}
+}
+
+type partQuery struct {
+	Parts []string `query:"parts,comma" enum:"rows,faults"`
+	Names []string `query:"names,comma"`
+	Place *string  `query:"place"`
+}
+
+type partFaultsQuery struct {
+	Parts []string `query:"parts,comma" enum:"rows,faults"`
+	Place *string  `query:"place"`
+}
+
+func partsRow(pattern, named string, by core.CaseChoice) core.RouteRowForTest {
+	entry := func(pattern string) core.RouteRowForTest {
+		row := testserver.MadeUpRow()
+		row.Pattern, row.Versions, row.List = pattern, core.OnlyV2ForAPI, core.ListBoundsForTest{}
+		row.Sight, row.Handler = core.SightOpenOnlyForAPI, echoed
+		return row
+	}
+	faults := core.Case{Entry: entry("/made-up-faults")}
+	faults.Entry.Query = partFaultsQuery{}
+	one := core.Case{Entry: entry("/made-up-rows/{number}"), Path: map[string]string{"number": "names"}}
+	if by.Pick != nil {
+		one.Takes = []string{"parts"}
+	}
+	return core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: pattern, Versions: core.OnlyV2ForAPI, Query: partQuery{}, Shape: one.Entry.Shape,
+		By: by, Cases: core.Cases{named: one, "faults": faults},
+	}
+}
+
+func pickOfParts(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
+	switch names := sent.Text("names"); {
+	case !slices.Contains(strings.Split(sent.Text("parts"), ","), "rows"):
+		return "faults", nil
+	case strings.Contains(names, ","):
+		return "", sent.Refuse("names", "one name goes with rows, and this request sends %s", names)
+	}
+	return "rows", nil
+}
+
+// A list that the address states with commas is one list however often a request sends it, for a Pick
+// that reads it. A parameter that names the case by its value or by being there, that no Pick reads, or
+// that holds one value is still refused when it is sent twice.
+func TestASwitchReadsAListThatIsSentInPartsForItsPickAlone(t *testing.T) {
+	t.Parallel()
+	rig := newSwitchRig(t)
+	names := []string{"rows", "faults"}
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler,
+		partsRow("/made-up-picked", "rows", core.CaseChoice{Fields: []string{"parts", "names", "place"}, Names: names, Pick: pickOfParts}),
+		partsRow("/made-up-unread", "rows", core.CaseChoice{Fields: []string{"parts"}, Names: names, Pick: pickOfParts}),
+		partsRow("/made-up-valued", "rows", core.CaseChoice{Value: "parts"}),
+		partsRow("/made-up-sent", "names", core.CaseChoice{Sent: []string{"names"}, None: "faults"}))
+	const rows, faults = "GET /api/v2/made-up-rows/{number}", "GET /api/v2/made-up-faults"
+	for _, sent := range []struct {
+		target, refusal string
+		want            echo
+	}{
+		{target: "picked?parts=rows,faults&names=a", want: echo{Entry: rows, Number: "a"}},
+		{target: "picked?parts=rows&parts=faults&names=a", want: echo{Entry: rows, Number: "a"}},
+		{target: "picked?parts=faults&parts=rows&names=a", want: echo{Entry: rows, Number: "a"}},
+		{target: "picked?parts=rows&names=a,b", refusal: "one name goes with rows, and this request sends a,b"},
+		{target: "picked?parts=rows&names=a&names=b", refusal: "one name goes with rows, and this request sends a,b"},
+		{target: "picked?parts=faults&parts=faults", want: echo{Entry: faults, Query: "parts=faults&parts=faults"}},
+		{target: "picked?place=here&place=there", refusal: "place is given 2 times; it holds one value"},
+		{target: "unread?parts=rows&parts=faults&names=a", want: echo{Entry: rows, Number: "a"}},
+		{target: "unread?parts=rows&names=a&names=b", refusal: "names is given 2 times; it holds one value"},
+		{target: "valued?parts=rows&names=a", want: echo{Entry: rows, Number: "a"}},
+		{target: "valued?parts=rows&parts=rows&names=a", refusal: "parts is given 2 times; it holds one value"},
+		{target: "sent?names=a", want: echo{Entry: rows, Number: "a"}},
+		{target: "sent?names=a&names=b", refusal: "names is given 2 times; it holds one value"},
+	} {
+		answer := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, "/api/v2/made-up-"+sent.target, nil), apitest.BrokerTestPerson))
+		if sent.refusal != "" {
+			requireRefused(t, sent.target, answer, http.StatusBadRequest, "INVALID_QUERY", sent.refusal)
+			continue
+		}
+		if answer.Code != http.StatusOK {
+			t.Errorf("%s: answered %d %s, want 200", sent.target, answer.Code, answer.Body.String())
+			continue
+		}
+		if got := apitest.DecodeBody[echo](t, answer); got != sent.want {
+			t.Errorf("%s: the entry read %+v, want %+v", sent.target, got, sent.want)
 		}
 	}
 }
