@@ -48,11 +48,11 @@ const launchFailureHour = time.Hour
 // rootConflictSession is the session name the root architect records, and which the boot finds held for no claim.
 const rootConflictSession = "ses_root_conflict"
 
-// persistingLaunches is how many launches a root architect whose system prompt is too large at every launch gets
-// while the rig passes one hour: one in each hour. Each start after such a failure is a failed launch of the hour,
-// and with the limit of rootFailureLimit that start fills the hour, so INFRA-3570 holds it until that failure is an
-// hour old.
-const persistingLaunches = 2
+// persistingHours is how many times a root architect whose system prompt is too large at every launch is held in
+// the persisting scenario; the rig passes the hold once between them. Each start after such a failure is a failed
+// launch of the hour once it launches, and with the limit of rootFailureLimit the start after it is held until that
+// launch is an hour old.
+const persistingHours = 2
 
 // rootFailure names how the root architect's claim fails.
 type rootFailure string
@@ -65,9 +65,9 @@ const (
 	endsWithNextArchitect rootEnd = ""
 	// endsStopped is no next architect: the root's task was stopped, and the claim stays failed.
 	endsStopped rootEnd = "no next architect, the task stopped"
-	// endsPastTheLimit is every launch refused: each start after a failure fills the hour's launch failure limit,
-	// which INFRA-3570 holds until the hour has passed, so the architect gets persistingLaunches launches while the
-	// rig passes one hour.
+	// endsPastTheLimit is every launch refused: each start after a failure fills the hour's launch failure limit once
+	// it launches, and INFRA-3570 holds the next start until the hour has passed, so the architect gets three launches
+	// while the rig passes one hour: the first, the start right after its failure, and the start after the hour.
 	endsPastTheLimit rootEnd = "every launch refused, the end of a launch refused past the limit"
 )
 
@@ -531,7 +531,7 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 			state, failedLaunches := storedClaim()
 			return state != string(supervise.StateFailed) && state != string(supervise.StateExhausted) && failedLaunches >= rootFailureLimit
 		}
-		for hour := 1; hour <= persistingLaunches; hour++ {
+		for hour := 1; hour <= persistingHours; hour++ {
 			if !testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
 				makeStartsDue()
 				refused, _ := rt.counts()
@@ -543,17 +543,19 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 					"with %d failed launches of the hour, want it held after its launch %d: neither failed nor exhausted, with %d failed launches of the hour",
 					refused, launched, key, state, failedLaunches, hour, rootFailureLimit)
 			}
-			if hour < persistingLaunches {
+			if hour < persistingHours {
 				clock.passTheHold(holdEnd())
 			}
 		}
 		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			makeStartsDue()
 		}
-		if refused, launched := rt.counts(); refused != persistingLaunches || launched != 0 {
+		// The first launch, the start right after its failure, and the start after the hour the rig passes.
+		if refused, launched := rt.counts(); refused != 3 || launched != 0 {
 			t.Errorf("a system prompt too large at every launch: %s's architect was refused %d launches and launched %d times, "+
-				"want exactly %d launches, all refused, one in each hour; %s's outbox holds the supervise rows %v",
-				key, refused, launched, persistingLaunches, key, outboxPayloads(t, pool, key, record.OutboxKindSupervise))
+				"want exactly 3 launches, all refused: the first, the start after its failure, and the start after the hour the rig "+
+				"passes; %s's outbox holds the supervise rows %v",
+				key, refused, launched, key, outboxPayloads(t, pool, key, record.OutboxKindSupervise))
 		}
 		if state, failedLaunches := storedClaim(); !held() {
 			t.Errorf("a system prompt too large at every launch: %s's architect's claim is stored %s with %d failed launches of the hour, "+
@@ -746,6 +748,19 @@ func outboxPayloads(t *testing.T, pool *store.Pool, issue string, kind record.Ou
 	return payloads
 }
 
+// launchesRanOut is the sentence a claim's failure starts with when its launch failures ran out, as a launch refused
+// past the limit ends it.
+const launchesRanOut = "launch failures ran out"
+
+// loopOutcome is how the restart loop scenario ends: the starts after failures that launched the architect, whether
+// the last start waits in the launch hold with the claim not failed, and whether the claim ended as its launch
+// failures ran out.
+type loopOutcome struct {
+	Restarts int
+	Held     bool
+	RanOut   bool
+}
+
 // rootLoopLimit is the launch failure limit of the restart loop scenario.
 const rootLoopLimit = 2
 
@@ -824,13 +839,16 @@ func TestARootArchitectThatFailsAfterEachReadyIsNotStartedAgainWithoutBound(t *t
 		restarts++
 	}
 	// An architect does not exhaust here, so the hold at rootLoopLimit failed launches of the hour bounds its starts.
-	// Each start after such a failure is recorded as a failed launch before the hold reads the hour, so the start
-	// that brings the hour to the limit is held: rootLoopLimit-1 starts, then the hold until the oldest is an hour old.
-	if got := machine.Claim(); restarts != rootLoopLimit-1 {
-		t.Errorf("a root architect that reached ready and then failed for a provider error that cannot clear was started again %d times "+
-			"after up to %d such failures, want %d: each start after a failure inside the launch failure window is a failed launch of the "+
-			"hour, which ready keeps, and the start that brings the hour to the limit of %d is held; the claim is %s with failure %q, "+
-			"%d failed launches recorded and budgets %+v", restarts, rootLoopFailures, rootLoopLimit-1, rootLoopLimit, got.State, got.Failure,
-			len(got.LaunchFailureTimes), got.Budgets)
+	// Each start after such a failure counts as a failed launch of the hour once it launches, and ready keeps those
+	// failed launches, so rootLoopLimit starts launch and the next one waits in the hold, with the claim not ended.
+	got := machine.Claim()
+	outcome := loopOutcome{Restarts: restarts, Held: restarts < rootLoopFailures && got.State != supervise.StateFailed,
+		RanOut: strings.HasPrefix(got.Failure, launchesRanOut+": ")}
+	if want := (loopOutcome{Restarts: rootLoopLimit, Held: true, RanOut: false}); outcome != want {
+		t.Errorf("a root architect that reached ready and then failed for a provider error that cannot clear, up to %d times, ended as %+v, "+
+			"want %+v: each start after a failure inside the launch failure window is a failed launch of the hour once it launches, and "+
+			"the start after the hour holds the limit of %d waits in the hold; the claim is %s with failure %q, %d failed launches "+
+			"recorded and budgets %+v", rootLoopFailures, outcome, want, rootLoopLimit, got.State, got.Failure, len(got.LaunchFailureTimes),
+			got.Budgets)
 	}
 }

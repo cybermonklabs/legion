@@ -561,6 +561,11 @@ type Machine struct {
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
 
+	// countRestartAtLaunch marks a start of a failed root architect that counts as a failed launch of the hour once
+	// it passes the launch hold (retry). It is not stored: a daemon that stops between that start and its launch
+	// loses the one count.
+	countRestartAtLaunch bool
+
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
 	taskStartLet bool
@@ -2346,6 +2351,10 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	}
 	if until, full := m.launchFailuresFull(); full {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+	}
+	if m.countRestartAtLaunch {
+		m.countRestartAtLaunch = false
+		m.recordLaunchFailure()
 	}
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
 		retired, err := m.deps.RetireBoundReports(ctx, m.current())
