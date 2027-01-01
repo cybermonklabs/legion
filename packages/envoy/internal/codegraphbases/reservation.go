@@ -344,7 +344,7 @@ func (c Consumer) tryRemoteLocked(ctx context.Context, checkout, repo string, re
 	}
 	if err == nil || errors.Is(err, ErrIndexPartial) {
 		if markErr := c.markFromIndex(ctx, best.bucket, repo, repositoryID, engine, index); markErr != nil {
-			return Prepared{}, false, withdrawalBaseMissing(markErr)
+			return Prepared{}, false, withdrawalBaseMissing(markErr, func(generation string) bool { return generation == best.id })
 		}
 	}
 	if err != nil {

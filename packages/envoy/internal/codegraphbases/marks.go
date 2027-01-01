@@ -42,6 +42,7 @@ type repoMarksResult struct {
 	reads       marksRead
 	unavailable error
 	err         error
+	installed   []string
 }
 
 // Marks reads the index of each bucket that supplied an installed base, then the other configured indexes, and applies every withdrawal that any of them lists.
@@ -175,7 +176,8 @@ func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources
 
 func (c Consumer) applyMarks(ctx context.Context, engineHash, repo string, repositoryID int64) error {
 	result := c.readRepoMarks(ctx, engineHash, repo, repositoryID, false, selectionMarks)
-	return errors.Join(withdrawalBaseMissing(result.err), ctx.Err())
+	installed := func(generation string) bool { return slices.Contains(result.installed, generation) }
+	return errors.Join(withdrawalBaseMissing(result.err, installed), ctx.Err())
 }
 
 func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, repositoryID int64, allowInstalled bool, pass marksPass) repoMarksResult {
@@ -299,7 +301,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			reads[strings.TrimSuffix(prefix, "/")] = observed
 		}
 	}
-	return repoMarksResult{reads: reads, unavailable: errors.Join(unavailable...), err: errors.Join(failures...)}
+	return repoMarksResult{reads: reads, unavailable: errors.Join(unavailable...), err: errors.Join(failures...), installed: generations}
 }
 
 func marksBaseDir(engineDir, repo string) (string, error) {

@@ -95,6 +95,7 @@ go_test(
         "store_decode_test.go",
         "store_publication_reds_test.go",
         "timestamp_contract_test.go",
+        "withdrawal_record_retry_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":codegraphbases"],

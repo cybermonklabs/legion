@@ -635,7 +635,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			continue
 		}
 		if err := c.markFromIndex(ctx, bucket, repo, repositoryID, engine, index); err != nil {
-			return Prepared{}, withdrawalBaseMissing(err)
+			return Prepared{}, err
 		}
 		addIndexWithdrawals(withdrawn, index)
 		if readErr == nil {
@@ -874,12 +874,25 @@ func (e *unrecordedWithdrawalError) Error() string {
 
 func (e *unrecordedWithdrawalError) Unwrap() error { return e.err }
 
-func withdrawalBaseMissing(err error) error {
-	var unrecorded *unrecordedWithdrawalError
-	if errors.As(err, &unrecorded) {
+func withdrawalBaseMissing(err error, chosen func(generation string) bool) error {
+	if unrecordedChoice(err, chosen) {
 		return fmt.Errorf("%w: %w", ErrBaseMissing, err)
 	}
 	return err
+}
+
+func unrecordedChoice(err error, chosen func(generation string) bool) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *unrecordedWithdrawalError:
+		return chosen(e.generation)
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), func(inner error) bool { return unrecordedChoice(inner, chosen) })
+	case interface{ Unwrap() error }:
+		return unrecordedChoice(e.Unwrap(), chosen)
+	}
+	return false
 }
 
 func (c Consumer) markWithdrawal(bucket, repo string, repositoryID int64, engine, generation string) error {
@@ -893,11 +906,11 @@ func (c Consumer) markWithdrawal(bucket, repo string, repositoryID int64, engine
 	if err != nil {
 		return err
 	}
-	if err := writeWithdrawalTombstone(repoDir, scoped); err != nil {
-		return err
-	}
 	if prior == nil {
 		c.log("recorded withdrawal of generation %s listed by gs://%s/%s", generation, bucket, object)
+	}
+	if err := writeWithdrawalTombstone(repoDir, scoped); err != nil {
+		return err
 	}
 	legacy := filepath.Join(repoDir, "withdrawn", generation)
 	base := filepath.Join(repoDir, "bases", generation)

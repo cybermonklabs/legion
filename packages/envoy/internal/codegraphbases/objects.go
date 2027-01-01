@@ -15,7 +15,10 @@ import (
 	"cloud.google.com/go/storage"
 )
 
-// Store accesses CodeGraph bases in regional Cloud Storage buckets.
+// Store accesses CodeGraph bases in regional Cloud Storage buckets. Client must
+// come from NewClient: only its transport enforces the response budget of
+// LimitStoreRequests, so through another client an object read whose responses
+// each end early keeps reopening until the caller's deadline.
 type Store struct {
 	Client *storage.Client
 	Now    func() time.Time
@@ -180,6 +183,17 @@ func (s Store) readIndexEntries(ctx context.Context, bucket, repo string, reposi
 			skip(reason)
 		} else if skipped == nil {
 			skipped = reason
+		}
+	}
+	if mode == indexConsumer {
+		listed := index.Withdrawn
+		index.Withdrawn = make([]string, 0, len(listed))
+		for i, id := range listed {
+			if !ValidGeneration(id) {
+				omit("", fmt.Errorf("read gs://%s/%s: %w: withdrawn item %d is not a valid generation", bucket, name, ErrObjectIntegrity, i))
+				continue
+			}
+			index.Withdrawn = append(index.Withdrawn, id)
 		}
 	}
 	for i, raw := range stored.Entries {
@@ -602,7 +616,7 @@ func (s Store) exactReader(ctx context.Context, bucket string, ref ObjectRef) (*
 	if err != nil {
 		return nil, err
 	}
-	r, err := o.Generation(ref.ObjectGeneration).NewReader(LimitStoreRequests(ctx))
+	r, err := o.Generation(ref.ObjectGeneration).Retryer(storage.WithMaxAttempts(MaxStoreRequests)).NewReader(LimitStoreRequests(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("read gs://%s/%s generation %d: %w", bucket, ref.Object, ref.ObjectGeneration, err)
 	}

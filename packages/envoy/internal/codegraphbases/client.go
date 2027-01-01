@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -15,23 +17,44 @@ import (
 )
 
 // MaxStoreRequests bounds one object read: the successful responses its reopens may
-// use, and the attempts of a metadata read, a listing page or a bucket role marker read.
+// use without the progress that LimitStoreRequests describes, and the attempts of each
+// request of a manifest or database read, a metadata read, a listing page or a bucket
+// role marker read.
 const MaxStoreRequests = 3
 
 // ErrStoreRequestLimit means an object read got its limit of successful responses
 // without finishing, as when the store ends each response early.
 var ErrStoreRequestLimit = errors.New("object read request limit reached")
 
+const storeProgressRefill = 1 << 20
+
 type storeRequestBudget struct{}
+
+type storeReadBudget struct {
+	responses atomic.Int32
+	reached   atomic.Int64
+}
+
+func (b *storeReadBudget) reach(offset int64) {
+	for {
+		reached := b.reached.Load()
+		if offset <= reached || b.reached.CompareAndSwap(reached, offset) {
+			return
+		}
+	}
+}
 
 // LimitStoreRequests gives one object read a response budget: through a client from
 // NewClient, the read and all its reopens and retries accept at most a few successful
 // responses, and the next request fails with ErrStoreRequestLimit without being sent.
 // Error responses and transport failures do not spend the budget; the client's retry
-// policy and the caller's deadline still bound them.
+// policy and the caller's deadline still bound them. A response that delivers at least
+// 1 MiB of object bytes past the furthest byte that the read's earlier responses
+// delivered gives its place in the budget back, so a long download that breaks now and
+// then still finishes, and a read that makes less progress than that still ends.
 func LimitStoreRequests(ctx context.Context) context.Context {
-	budget := new(atomic.Int32)
-	budget.Store(MaxStoreRequests)
+	budget := new(storeReadBudget)
+	budget.responses.Store(MaxStoreRequests)
 	return context.WithValue(ctx, storeRequestBudget{}, budget)
 }
 
@@ -65,19 +88,21 @@ type generationTransport struct {
 }
 
 func (t generationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	budget, limited := req.Context().Value(storeRequestBudget{}).(*atomic.Int32)
-	if limited && budget.Load() <= 0 {
+	budget, limited := req.Context().Value(storeRequestBudget{}).(*storeReadBudget)
+	if limited && budget.responses.Load() <= 0 {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, fmt.Errorf("%w: %d responses did not finish the read", ErrStoreRequestLimit, MaxStoreRequests)
+		return nil, fmt.Errorf("%w: %d responses each delivered less than %d MiB of new object bytes", ErrStoreRequestLimit, MaxStoreRequests, storeProgressRefill>>20)
 	}
 	res, err := t.next.RoundTrip(req)
 	if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 {
 		return res, err
 	}
 	if limited {
-		budget.Add(-1)
+		budget.responses.Add(-1)
+		offset := responseOffset(res)
+		res.Body = &progressBody{ReadCloser: res.Body, budget: budget, offset: offset, from: max(offset, budget.reached.Load())}
 	}
 	query := req.URL.Query()
 	expected := query.Get("generation")
@@ -88,4 +113,34 @@ func (t generationTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}
 	}
 	return res, nil
+}
+
+func responseOffset(res *http.Response) int64 {
+	if res.StatusCode != http.StatusPartialContent {
+		return 0
+	}
+	first, _, _ := strings.Cut(strings.TrimPrefix(res.Header.Get("Content-Range"), "bytes "), "-")
+	offset, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || offset < 0 {
+		return 0
+	}
+	return offset
+}
+
+type progressBody struct {
+	io.ReadCloser
+	budget       *storeReadBudget
+	offset, from int64
+	refilled     bool
+}
+
+func (b *progressBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.offset += int64(n)
+	b.budget.reach(b.offset)
+	if !b.refilled && b.offset-b.from >= storeProgressRefill {
+		b.refilled = true
+		b.budget.responses.Add(1)
+	}
+	return n, err
 }

@@ -280,7 +280,7 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 		return "upload", Entry{}, fmt.Errorf("invalid publication metadata for generation %s", entry.Generation)
 	}
 	if entry.Parent != nil && !ValidGeneration(*entry.Parent) {
-		return "upload", Entry{}, fmt.Errorf("invalid parent generation %q", *entry.Parent)
+		return "upload", Entry{}, fmt.Errorf("invalid parent generation for generation %s", entry.Generation)
 	}
 	var result string
 	var published Entry
