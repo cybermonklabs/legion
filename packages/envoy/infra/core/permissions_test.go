@@ -248,6 +248,10 @@ func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 		"session":  core.SessionPermissions(),
 	} {
 		for _, entry := range sessionConsumerPublish {
+			if name == "dispatch" && entry == "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*" {
+				require.Contains(t, p.Publish.Allow, entry, "the dispatch set reads no session consumer's INFO for historical mail custody")
+				continue
+			}
 			require.NotContains(t, p.Publish.Allow, entry, "the %s set publishes %q", name, entry)
 		}
 	}
