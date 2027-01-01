@@ -368,6 +368,111 @@ func TestALandingsWaitGoesOnAcrossARestart(t *testing.T) {
 	}
 }
 
+// stagingClaimAt is the time of the claim of the repository's staging step that stands, the epoch where
+// none does.
+func stagingClaimAt(t *testing.T, w *waitingLanding) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := w.p.QueryRow(t.Context(), `select coalesce((select claimed_at from merge_bot_marks where repo=$1 and kind='staging'),'epoch'::timestamptz)`,
+		stagingRepo).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// claimedStep is one step of the bot's loop (Bot.Step), and whether it took the staging step.
+func claimedStep(t *testing.T, w *waitingLanding) bool {
+	t.Helper()
+	before := stagingClaimAt(t, w)
+	w.b.Step(t.Context())
+	return !stagingClaimAt(t, w).Equal(before)
+}
+
+// anotherProcessClaims writes a claim of the staging step that the bot did not write, at the database's
+// time moved by shift.
+func anotherProcessClaims(t *testing.T, w *waitingLanding, shift time.Duration) {
+	t.Helper()
+	if _, err := w.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=now()+$1::bigint*interval '1 microsecond' where repo=$2`,
+		shift.Microseconds(), stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// landingInClaimedSteps is a landing of three members whose #1 GitHub does not answer for, which the bot
+// takes through the steps of its loop, with a claim interval short enough that each step it takes alone
+// claims the staging step. The bot's next group goes without #1.
+func landingInClaimedSteps(t *testing.T) *waitingLanding {
+	t.Helper()
+	w := newWaitingLanding(t, 3)
+	w.b.Intervals = mergebot.Intervals{Staging: time.Microsecond, Landing: 2 * time.Microsecond}
+	delete(w.g.pulls, 1)
+	deliverStagingPass(t, w.stagingRig)
+	if !claimedStep(t, w) || !w.open(t) {
+		t.Fatalf("setup: the bot took no first step of the landing:\n%s", w.logs.String())
+	}
+	w.nextGroup(t, 2, 3)
+	return w
+}
+
+// Two processes can take turns at the staging steps of one repository, as beside a deploy. What one of
+// them keeps in memory of a landing's wait then misses what the other saw in its steps, such as GitHub's
+// answer for a member. So after another process held the staging step, a process goes on from the wait
+// that the staging stored, and a member leaves only after a silence of the whole limit that this
+// process saw (round 3 finding F4 on #19887).
+func TestAProcessGoesOnFromTheStoredWaitAfterAnotherProcessHeldTheStagingStep(t *testing.T) {
+	w := landingInClaimedSteps(t)
+	since := w.now
+	w.now = w.now.Add(time.Minute)
+	if !claimedStep(t, w) {
+		t.Fatal("setup: the bot did not take its second staging step")
+	}
+	if wait := w.first(t).LandingWait; wait == nil || wait.Member != 1 || !wait.Since.Equal(since) {
+		t.Fatalf("setup: after a minute the staging shows %+v, want #1's wait since %s", wait, since)
+	}
+	anotherProcessClaims(t, w, time.Hour)
+	w.now = w.now.Add(time.Minute)
+	if claimedStep(t, w) {
+		t.Fatal("setup: the bot took the staging step that another process holds")
+	}
+	anotherProcessClaims(t, w, -time.Hour)
+	w.now = since.Add(mergebot.LandingWaitLimit)
+	if !claimedStep(t, w) {
+		t.Fatal("setup: the bot did not take the staging step once the other claim was old")
+	}
+	w.requireOpen(t, "at the limit of a silence that another process's staging steps came in,")
+	if wait := w.first(t).LandingWait; wait == nil || !wait.Since.Equal(since) {
+		t.Fatalf("after another process held the staging step the staging shows %+v, want the stored wait since %s", wait, since)
+	}
+	w.now = w.now.Add(mergebot.LandingWaitLimit)
+	if !claimedStep(t, w) {
+		t.Fatal("setup: the bot did not take its staging step")
+	}
+	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
+}
+
+// A staging step that the process's own claim still holds is no step of another process: the process
+// keeps what it saw of the wait, and the member leaves at the limit.
+func TestAProcessKeepsItsWaitWhileItsOwnClaimHoldsTheStagingStep(t *testing.T) {
+	w := landingInClaimedSteps(t)
+	since, short := w.now, w.b.Intervals
+	w.b.Intervals = mergebot.Intervals{Staging: time.Hour, Landing: 2 * time.Hour}
+	w.now = w.now.Add(time.Minute)
+	if claimedStep(t, w) {
+		t.Fatal("setup: the bot took the staging step within its own claim's interval")
+	}
+	w.b.Intervals = short
+	w.now = since.Add(mergebot.LandingWaitLimit - time.Minute)
+	if !claimedStep(t, w) {
+		t.Fatal("setup: the bot did not take its staging step")
+	}
+	w.requireOpen(t, "before the limit")
+	w.now = since.Add(mergebot.LandingWaitLimit)
+	if !claimedStep(t, w) {
+		t.Fatal("setup: the bot did not take its staging step at the limit")
+	}
+	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
+}
+
 // Each member that left is told once, also where none is left to merge and the staging is discarded.
 func TestALandingThatEveryMemberLeftOwesNoSecondNotice(t *testing.T) {
 	w := newWaitingLanding(t, 2)
