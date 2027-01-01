@@ -149,8 +149,13 @@ export function openMail(
 
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
-    case "message":
-      return { id: item.mail.message_id, text: item.envelope.payload_summary };
+    case "message": {
+      const { message_id: id } = item.mail;
+      return {
+        id: item.givenAgain ? `${id} ${item.givenAt}` : id,
+        text: item.envelope.payload_summary,
+      };
+    }
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
     case "gap": {
@@ -168,6 +173,9 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
   }
 }
 ```
+
+A message with `givenAgain` is one that an operator gives again, or that a server brought late.
+The host shows it although it knows the message, once for each `givenAt`, so it keeps the two together.
 
 `opening.signIn` is what `brokerSignIn` returns.
 `change` follows a topic and ends one, `want` asks for a role, `close` stops the program, and `end` ends the session.

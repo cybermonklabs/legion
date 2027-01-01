@@ -1086,9 +1086,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const held = await heldBy(identity);
     const { handOvers, native } = held.current;
     const isNamed =
-      mail.givenAt === undefined &&
-      native.messageIds.has(mail.id) &&
-      (held.by === undefined || held.isUnfinished === true);
+      mail.givenAt === undefined
+        ? native.messageIds.has(mail.id) && (held.by === undefined || held.isUnfinished === true)
+        : native.messageIds.has(`${mail.id} ${mail.givenAt}`);
     const by = isNamed ? "name" : held.by;
     const mayHaveBeenSeen =
       mail.givenAt === undefined &&
