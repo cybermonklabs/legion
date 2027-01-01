@@ -3240,9 +3240,10 @@ values of that read. It refuses the request if the grant has expired (`407 GRANT
 refresh refuses the grant, the refresh no longer releases the request's slot
 (`403 NO_VALUE_RELEASED`), the channel list no longer allows the Slack post, or the
 refreshed values changed type or GitHub value, or added restrictions (`503 GRANT_UNREADABLE`, so the command
-can send the request again). Every request, also one without a body, is held to its grant and to its
-person once more directly before it leaves, where the last check of them is more than 5 seconds old. AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
-stream and are checked by the watch.
+can send the request again). Every request, also one without a body, is held to its grant once
+more directly before it leaves, where the last check of it is more than 4 seconds old, and to its
+person, where the request asked about them more than 5 seconds ago. AWS requests that supply a
+payload hash or `UNSIGNED-PAYLOAD` can still stream and are checked by the watch.
 
 Minted values without an expiry get the same ten-minute check, except for minted capabilities,
 which expire with their grants. A refresh reads the whole grant, so a grant that holds both
