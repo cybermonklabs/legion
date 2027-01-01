@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +105,10 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 					Attempts: []dispatch.WorkflowAttempt{{ID: l.attempt, Task: completed.ID, TaskKey: l.completedKey,
 						PlanID: plan.ID, PlanVersion: 1, Definition: completed, Current: true, PassStands: true, Decision: "pass"}}}
 			}
+			// The leaf's first phase writes its own plan once it holds its slot. The fake accepts that write and counts
+			// it, so a count before the design gate opens shows the leaf started early. A reopened ancestor writes no
+			// plan: its plan in force, with its completed task, stands (R41).
+			var leafPlans atomic.Int32
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 				for _, l := range levels {
 					if req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+l.issue+"/tasks/"+l.completedKey+"/take" {
@@ -111,6 +116,22 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 						w.WriteHeader(http.StatusConflict)
 						return true
 					}
+					if req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+l.issue+"/plans/") {
+						t.Errorf("the daemon wrote a plan %s for reopened %s; its plan in force stands", req.URL.Path, l.issue)
+						w.WriteHeader(http.StatusConflict)
+						return true
+					}
+				}
+				if id, planned := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"+leaf+"/plans/"); planned && req.Method == http.MethodPut {
+					var written dispatch.TaskPlanWrite
+					if err := json.NewDecoder(req.Body).Decode(&written); err != nil {
+						t.Errorf("decode the plan write of %s: %v", leaf, err)
+					}
+					leafPlans.Add(1)
+					if err := json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: id, Source: written.Source, Generation: int64(written.Generation)}); err != nil && !clientGone(req, err) {
+						t.Errorf("encode the plan of %s: %v", leaf, err)
+					}
+					return true
 				}
 				r.board.mu.Lock()
 				var snapshot dispatch.WorkflowSnapshot
@@ -221,11 +242,17 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				}
 			}
 			architect := r.registerArchitect(root)
-			startedEarly := slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-				return call.Method == "Spawn" && call.Spec.Issue == leaf
-			})
-			if taskAdmissionSlot(t.Context(), t, r, leaf) || r.board.wrote(leaf, "in_progress") || startedEarly {
-				t.Fatalf("leaf %s took a slot or started before the design gate of %s opened", leaf, root)
+			// With the gate open, the leaf takes its slot, writes its plan and starts, and the middle issue starts, within
+			// the first passes after the root's re-admission; the shut gate must hold both through this window.
+			startedEarly := func() bool {
+				return taskAdmissionSlot(t.Context(), t, r, leaf) || r.board.wrote(leaf, "in_progress") || leafPlans.Load() != 0 ||
+					slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+						return call.Method == "Spawn" && (call.Spec.Issue == leaf || call.Spec.Issue == middle)
+					})
+			}
+			if testwait.Holds(5*time.Second, 100*time.Millisecond, startedEarly) {
+				t.Fatalf("leaf %s or middle issue %s took a slot, wrote a plan or started before the design gate of %s opened; slots %v\nlog:\n%s",
+					leaf, middle, root, slotHolders(t, r.st.Pool()), r.logs.String())
 			}
 			if status, failure := r.registerGate(t, architect, registerBody("reopened-middle-spec", 1, "", 0)); status != http.StatusOK {
 				t.Fatalf("register the approved spec of %s: HTTP %d %s", root, status, failure)
