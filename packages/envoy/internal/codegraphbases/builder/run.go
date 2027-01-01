@@ -155,7 +155,7 @@ func verifyProductionBuckets(ctx context.Context, store *codegraphbases.Store, b
 	var errs []error
 	for i, region := range regions {
 		if outcomes[i].err != nil {
-			errs = append(errs, fmt.Errorf("verify %s production bucket: %w", region, outcomes[i].err))
+			errs = append(errs, &typedReason{reason: "verify " + region + " production bucket: its role could not be verified", err: outcomes[i].err})
 		} else {
 			verified[region] = buckets[region]
 		}
