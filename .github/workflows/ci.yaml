@@ -105,6 +105,11 @@ jobs:
     environment:
       name: build-service
       deployment: false
+    # actions: read lets the step after Build and test read the result of the inventory job.
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -202,7 +207,8 @@ jobs:
           df -h /
           df -i / || true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &root-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: &checkout-stall
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
           GIT_HTTP_LOW_SPEED_TIME: '120'
@@ -212,12 +218,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Reserve the merge checkout directory
+      - &reserve-merge-checkout
+        name: Reserve the merge checkout directory
         if: &pull-request github.event_name == 'pull_request'
         working-directory: .
         run: mkdir .worktrees
 
-      - name: Check out the pull request merge commit
+      - &merge-checkout
+        name: Check out the pull request merge commit
         if: *pull-request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
@@ -227,7 +235,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Find the comparison base
+      - &find-comparison-base
+        name: Find the comparison base
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -299,7 +308,8 @@ jobs:
             printf 'TESTED_SHA=%s\n' "$head"
           } >> "$GITHUB_ENV"
 
-      - name: Verify CI helper paths
+      - &verify-helper-paths
+        name: Verify CI helper paths
         if: *pull-request
         run: |
           set -euo pipefail
@@ -365,7 +375,8 @@ jobs:
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
         run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
 
-      - uses: ./.github/actions/setup-bazel
+      - &setup-bazel
+        uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
           host-go: 'true'
@@ -374,7 +385,8 @@ jobs:
           # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
           tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
 
-      - name: Use the pull request build toolchain
+      - &build-toolchain
+        name: Use the pull request build toolchain
         if: *pull-request
         run: |
           set -euo pipefail
@@ -452,6 +464,17 @@ jobs:
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
+          # Beside Build and test, the inventory's checkout and Bazel servers take this runner's CPUs and disk while
+          # Build and test loads, analyses and fetches: in one trial Build and test took 326 s beside it and 191 s
+          # without it. So on the first attempt of a pull request whose required tests run in this one job, the
+          # inventory job checks the same merge on a runner of its own, and this job fails after Build and test if
+          # that job does not pass. A later attempt can test a newer base, so it checks the inventory here.
+          if [[ $GITHUB_EVENT_NAME == pull_request && ${LEGION_ONE_JOB:-} == true && $GITHUB_RUN_ATTEMPT == 1 &&
+                $TESTED_SHA == "$GITHUB_SHA" ]]; then
+            printf 'LEGION_INVENTORY_JOB=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            echo 'The inventory job checks the test inventory on a runner of its own; this job waits for its result after Build and test.'
+            exit 0
+          fi
           # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
           # sends its actions to the build service; only those that need this runner run here
           # (bazel/remote/README.md). On a pull request whose selection comes from ci-required.py, which reads
@@ -595,7 +618,8 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
-      - name: Check test inventory beside Build and test
+      - &inventory-beside-build
+        name: Check test inventory beside Build and test
         id: inventory-beside-build
         background: true
         # A pull request that changes a checker runs the base's and then its own, each within the limit below.
@@ -940,6 +964,37 @@ jobs:
 
       - wait: inventory-beside-build
 
+      - name: Wait for the inventory job
+        if: env.LEGION_INVENTORY_JOB != ''
+        timeout-minutes: 30
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The inventory job of this attempt checks the merge this job tested (LEGION_INVENTORY_JOB): it runs only
+          # on a first attempt, which tests GitHub's merge commit, and it refuses any other.
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          while :; do
+            found=$(gh api --paginate "$jobs" --jq '.jobs[] | select(.name == "inventory") | [.status, (.conclusion // "none"), .html_url] | @tsv')
+            if [[ $(grep -c . <<< "$found") != 1 ]]; then
+              printf '::error::This run has %s jobs named inventory in attempt %s, not one, so the test inventory of %s is unchecked.\n' \
+                "$(grep -c . <<< "$found")" "$GITHUB_RUN_ATTEMPT" "$LEGION_INVENTORY_JOB"
+              exit 1
+            fi
+            IFS=$'\t' read -r status conclusion url <<< "$found"
+            if [[ $status == completed ]]; then
+              if [[ $conclusion == success ]]; then
+                echo "The inventory job passed for $LEGION_INVENTORY_JOB: $url"
+                exit 0
+              fi
+              printf '::error::The inventory job ended %s, so the test inventory of %s does not hold: %s\n' \
+                "$conclusion" "$LEGION_INVENTORY_JOB" "$url"
+              exit 1
+            fi
+            sleep 10
+          done
+
       - name: Release report disk reserve
         if: &report always() && steps.package-check.outcome != 'failure'
         working-directory: .
@@ -1147,6 +1202,47 @@ jobs:
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
+
+  inventory:
+    # The test inventory of the first attempt of a pull request whose ci runs its required tests in one job: ci's
+    # `if` with LEGION_ONE_JOB's terms and the first attempt. ci then skips its own inventory and fails after Build and
+    # test unless this job passes (Wait for the inventory job).
+    name: inventory
+    needs: prepare-packages
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && github.run_attempt == '1' &&
+      (!inputs.selection || inputs.selection == 'required') && github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      LEGION_ONE_JOB: 'true'
+      LEGION_PACKAGE_TESTS: required
+      BAZELISK_SKIP_WRAPPER: '1'
+      BAZEL_REPOSITORY_CACHE: ''
+    defaults: *package_defaults
+    steps:
+      - *root-checkout
+      - *reserve-merge-checkout
+      - *merge-checkout
+      - *find-comparison-base
+      - *verify-helper-paths
+      - *setup-bazel
+      - *build-toolchain
+      - name: Check the inventory of GitHub's merge commit
+        run: |
+          set -euo pipefail
+          # ci waits for this job only where it tested GitHub's merge commit, so this job checks that merge alone.
+          if [[ $TESTED_SHA != "$GITHUB_SHA" ]]; then
+            printf '::error::This job tested %s, not the merge commit %s that ci tests on a first attempt.\n' "$TESTED_SHA" "$GITHUB_SHA"
+            exit 1
+          fi
+          printf 'LEGION_INVENTORY_BESIDE_BUILD=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+      - *inventory-beside-build
+      - wait: inventory-beside-build
 
   package-part:
     needs: prepare-packages
