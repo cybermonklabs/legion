@@ -1737,6 +1737,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -4431,6 +4432,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "named-shape",
     "open-docs",
     "prepare",
+    "prepare-deadlock-stops",
     "prepare-m1-life",
     "prepare-multiplied-resume-failed",
     "prepare-ready-tier",
