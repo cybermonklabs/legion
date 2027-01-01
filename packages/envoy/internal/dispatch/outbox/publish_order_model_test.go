@@ -1,6 +1,6 @@
 package outbox
 
-//ci:reads packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt TestTheOutboxKeepsTheModelsPublishOrder passes it to Quint to generate ITF traces
+//ci:reads packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt TestTheOutboxKeepsTheModelsPublishOrder replays the ITF traces that Quint generates from it
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"math/big"
+	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -776,6 +779,10 @@ func (r *orderModelReplay) name(send *orderModelSend) (string, []int, error) {
 }
 
 func (r *orderModelReplay) record(p *orderModelOutbox, fenced, fails, holds bool) error {
+	var began time.Time
+	if err := r.database.Pool.QueryRow(r.t.Context(), `select clock_timestamp()`).Scan(&began); err != nil {
+		return err
+	}
 	p.recording = false
 	if !fenced {
 		p.records.goOn <- !fails
@@ -809,7 +816,7 @@ func (r *orderModelReplay) record(p *orderModelOutbox, fenced, fails, holds bool
 	} else {
 		r.seen["a record of recipients that the pass looked up"]++
 	}
-	return r.schedule(`now() + interval '1 hour' where published_at is null and next_attempt_at > now()`)
+	return r.schedule(`now() + interval '1 hour' where published_at is null and next_attempt_at >= $1`, began.Add(retry.BaseDelay))
 }
 
 func (r *orderModelReplay) shutDown(p *orderModelOutbox, was orderModelProcess, holds bool, after orderModelState) error {
@@ -979,14 +986,22 @@ func (r *orderModelReplay) compareRow(now orderModelState, event int) error {
 	return nil
 }
 
-// TestTheOutboxKeepsTheModelsPublishOrder replays traces of the publish order's model against the
-// outbox's own take, read, sends and record on a real Postgres. The stream is a stand-in that gives
-// the model's answers. The outbox must hand off what the model hands off, alone or in one batch,
-// and leave the rows and its memory of what it sent as the model has them.
-// modelTraces runs quint for the runs side by side, since each start of it takes seconds, and answers
-// the traces of each module.
 func modelTraces(t *testing.T, runs []modelreplay.RunOptions) map[string][]modelreplay.Trace {
 	t.Helper()
+	if names, archived := os.LookupEnv(modelreplay.TraceArchivesEnv); archived {
+		var built, named []string
+		for _, name := range strings.Fields(names) {
+			built = append(built, strings.TrimSuffix(path.Base(name), ".tar"))
+		}
+		for _, run := range runs {
+			named = append(named, run.Module)
+		}
+		slices.Sort(built)
+		slices.Sort(named)
+		if !slices.Equal(built, named) {
+			t.Fatalf("%s holds the runs %q, and the test names %q", modelreplay.TraceArchivesEnv, built, named)
+		}
+	}
 	quint, traces := modelreplay.Quint(t), map[string][]modelreplay.Trace{}
 	var mu sync.Mutex
 	if !t.Run("traces", func(t *testing.T) {
@@ -1005,6 +1020,11 @@ func modelTraces(t *testing.T, runs []modelreplay.RunOptions) map[string][]model
 	return traces
 }
 
+// TestTheOutboxKeepsTheModelsPublishOrder replays traces of the publish order's model against the
+// outbox's own take, read, sends and record on a real Postgres. The stream is a stand-in that gives
+// the model's answers. The outbox must hand off what the model hands off, alone or in one batch,
+// and leave the rows and its memory of what it sent as the model has them. Each replay has a database
+// of its own, so that they can run side by side.
 func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 	t.Parallel()
 	var runs []modelreplay.RunOptions
@@ -1024,16 +1044,25 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 		})
 	}
 	traces, seen := modelTraces(t, runs), map[string]int{}
+	var mu sync.Mutex
 	for _, run := range runs {
-		for index, trace := range traces[run.Module] {
-			if !t.Run(run.Module+"/"+trace.Name, func(t *testing.T) {
-				modes := deliveryWriteModes()
-				replay := newOrderModelReplay(t, seen, modes[index%len(modes)], index/len(modes)%2 == 0)
-				defer replay.close()
-				modelreplay.Replay(t, trace, replay.step)
-			}) {
-				return
+		if !t.Run(run.Module, func(t *testing.T) {
+			for index, trace := range traces[run.Module] {
+				t.Run(trace.Name, func(t *testing.T) {
+					t.Parallel()
+					modes, held := deliveryWriteModes(), map[string]int{}
+					replay := newOrderModelReplay(t, held, modes[index%len(modes)], index/len(modes)%2 == 0)
+					defer replay.close()
+					modelreplay.Replay(t, trace, replay.step)
+					mu.Lock()
+					defer mu.Unlock()
+					for behaviour, count := range held {
+						seen[behaviour] += count
+					}
+				})
 			}
+		}) {
+			return
 		}
 	}
 	t.Logf("the traces held %v", seen)

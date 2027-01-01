@@ -1,6 +1,6 @@
 package outbox
 
-//ci:reads packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt TestTheOutboxKeepsTheModelsDeliveryPaths passes it to Quint to generate ITF traces
+//ci:reads packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery_replay.qnt TestTheOutboxKeepsTheModelsDeliveryPaths replays the ITF traces that Quint generates from it
 //ci:reads packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery.qnt TestTheOutboxKeepsTheModelsDeliveryPaths imports it through the replay modules
 
 import (

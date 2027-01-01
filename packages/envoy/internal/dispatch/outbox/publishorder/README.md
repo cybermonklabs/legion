@@ -148,15 +148,24 @@ Three events for the session are the fewest that can make a fast batch of its co
 
 ## The replays
 
+The Bazel targets of the outbox's two replays read their traces from archives that build actions make, `publish_order_traces` and `publish_order_delivery_traces`.
+A replay fails where an archive is missing, holds another number of traces or belongs to no run of the test.
+`models run` starts Quint in the test itself.
+
 **The core.**
 `../publish_order_model_test.go` runs the outbox's own take, read, sends and record on a real Postgres, one outbox for each process.
 A stand-in for the stream gives each answer that the model gives, and a clock of its own tells each process whether it slept past its hold.
 After each step the test compares what the outbox handed off, what the rows say and which events the outbox counts as sent before.
 The traces take turns between the two storage modes of the delivery state, `compatibility` and `state-only`, and between recipients recorded at the commit and recipients looked up.
 The test names the behaviours that its traces must hold, and fails if one is absent.
+Its Bazel target replays four traces at a time, each on a database of its own.
 
 The model does not follow which failed send an event waited for, so after an orderly stop it allows an event that is not due and one that is.
 The test first checks the row that the outbox wrote, and then sets the row to the trace's choice so that later steps can follow it.
+
+A failed send waits at least one second on the database's clock.
+After each record the test moves that wait an hour ahead, so that only the trace ends it.
+It finds the wait by the database's time from before the record, so a slow machine does not change what it finds.
 
 **The delivery paths.**
 `../publish_order_delivery_model_test.go` replays fixed paths of `publish_order_delivery_replay.qnt` on the outbox's hold, scan, recipient resolution, role claims, kept lanes and intents.

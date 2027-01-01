@@ -31,6 +31,31 @@ EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 # keep
 PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
 
+# The module, seed, traces and steps of each run that TestTheOutboxKeepsTheModelsPublishOrder names. Each run is a
+# cached build action, since the Quint starts take most of a small test's time on a busy machine.
+# keep
+PUBLISH_ORDER_RUNS = [
+    ("publish_order_replay", "0x7177", 30, 50),
+    ("publish_order_session_replay", "0x7178", 10, 50),
+    ("publish_order_fault_replay", "0x7179", 3, 50),
+    ("publish_order_stop_replay", "0x717a", 3, 50),
+    ("publish_order_deadline_replay", "0x717e", 3, 50),
+]
+
+# The same of each run that TestTheOutboxKeepsTheModelsDeliveryPaths names.
+# keep
+PUBLISH_ORDER_DELIVERY_RUNS = [
+    ("publish_order_delivery_owners_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_forward_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_kept_handover_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_refusal_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_http_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_record_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_controller_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_wake_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_mailbox_replay", "0x717b", 1, 24),
+]
+
 # keep
 PUBLISH_ORDER_DELIVERY_MODEL = [
     "TestTheDeliveryReplayRejectsStoragePastARefusedSend",
@@ -680,6 +705,76 @@ go_tagged_test(
 )
 
 # keep
+[
+    genrule(
+        name = "%s_%s" % (group, module),
+        testonly = True,
+        srcs = models + ["//packages/envoy/modelreplay:model-traces.sh"],
+        outs = ["model-traces/%s.tar" % module],
+        cmd = " ".join([
+            "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
+            "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+            "$(location //bazel/tools:quint)",
+            "$(location //bazel/tools:quint_row)",
+            "$(location //bazel/tools:quint_evaluator)",
+            "$(location //bazel/tools:quint_evaluator_row)",
+            "$(location //bazel/tools:jq)",
+            "60",
+        ] + ["$(location %s)" % model for model in models] + [
+            "--",
+            "$@",
+            "$(location %s)" % models[0],
+            module,
+            seed,
+            str(traces),
+            str(traces),
+            str(steps),
+        ]),
+        tags = [
+            "block-network",
+        ],
+        tools = [
+            "//bazel/tools:jq",
+            "//bazel/tools:quint",
+            "//bazel/tools:quint_evaluator",
+            "//bazel/tools:quint_evaluator_row",
+            "//bazel/tools:quint_row",
+            "//packages/envoy/modelreplay/quintrun/quinttrace",
+        ],
+    )
+    for group, models, runs in [
+        (
+            "publish_order_traces",
+            ["publishorder/publish_order.qnt"],
+            PUBLISH_ORDER_RUNS,
+        ),
+        (
+            "publish_order_delivery_traces",
+            [
+                "publishorder/publish_order_delivery_replay.qnt",
+                "publishorder/publish_order_delivery.qnt",
+            ],
+            PUBLISH_ORDER_DELIVERY_RUNS,
+        ),
+    ]
+    for module, seed, traces, steps in runs
+]
+
+# keep
+filegroup(
+    name = "publish_order_traces",
+    testonly = True,
+    srcs = [":publish_order_traces_" + run[0] for run in PUBLISH_ORDER_RUNS],
+)
+
+# keep
+filegroup(
+    name = "publish_order_delivery_traces",
+    testonly = True,
+    srcs = [":publish_order_delivery_traces_" + run[0] for run in PUBLISH_ORDER_DELIVERY_RUNS],
+)
+
+# keep
 go_test_part(
     name = "outbox_publish_order_model_test",
     size = "small",
@@ -688,13 +783,17 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PUBLISH_ORDER_MODEL),
+        "-test.parallel=4",
         "-test.v",
     ],
     data = [
         ":publish_order_model",
+        ":publish_order_traces",
         "//:bazel_pins",
     ],
     deadline = 60,
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :publish_order_traces)"},
+    tags = ["cpu:4"],
     tools = ["quint"],
 )
 
@@ -710,10 +809,12 @@ go_test_part(
         "-test.v",
     ],
     data = [
+        ":publish_order_delivery_traces",
         ":publish_order_model",
         "//:bazel_pins",
     ],
     deadline = 60,
+    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :publish_order_delivery_traces)"},
     tools = ["quint"],
 )
 

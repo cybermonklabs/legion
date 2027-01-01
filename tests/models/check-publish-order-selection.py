@@ -8,9 +8,13 @@ OUTBOX = "//packages/envoy/internal/dispatch/outbox:"
 LISTENER = "//packages/envoy/cmd/listener:"
 GROUP = OUTBOX + "publish_order_model"
 READS = "//tests/models:publish_order_model_reads"
-REPLAYS = frozenset(OUTBOX + name for name in (
-    "outbox_publish_order_model_test", "outbox_publish_order_delivery_model_test",
-))
+CORE_TEST = OUTBOX + "outbox_publish_order_model_test"
+DELIVERY_TEST = OUTBOX + "outbox_publish_order_delivery_model_test"
+REPLAYS = frozenset({CORE_TEST, DELIVERY_TEST})
+TRACED = {
+    "publish_order": CORE_TEST, "publish_order_delivery": DELIVERY_TEST,
+    "publish_order_delivery_replay": DELIVERY_TEST,
+}
 LISTENER_TEST = LISTENER + "listener_publish_order_delivery_model_test"
 COMPILED = REPLAYS | {LISTENER_TEST}
 FORMAL = frozenset(OUTBOX + "formal_model_publish_order" + suffix for suffix in (
@@ -143,7 +147,8 @@ def main():
             require_equal(name + " native/Python", native[name], full[name])
             require_equal(name + " full", expected, full[name])
             if name != "model_group":
-                expected_masked = (set() if name in MODELS else REPLAYS if name in
+                expected_masked = ({TRACED[name]} if name in TRACED else set() if name in MODELS else
+                                   REPLAYS if name in
                                    ("core_driver", "delivery_driver", "outbox_library", "batch_source") else
                                    {LISTENER_TEST})
                 masked[name] = selected(nodes, edges, source, public, masked=True)
@@ -173,7 +178,13 @@ def main():
                      [("model_group", False, {target})])
         for name in MODELS:
             omission("model filegroup publishorder/** -> " + name,
-                     declaration_edges(edges, [GROUP], INPUTS[name]), [(name, False, public)])
+                     declaration_edges(edges, [GROUP], INPUTS[name]),
+                     [(name, False, public - masked[name])])
+        for name, target in TRACED.items():
+            omission("model traces -> " + name,
+                     {(owner, child) for owner, child in edges
+                      if child == INPUTS[name] and "_traces_" in owner},
+                     [(name, True, {target})])
         go_edges = {(owner, child) for owner, child in edges if owner == GROUP and child.endswith(".go")}
         omission("model filegroup *.go", go_edges,
                  [(name, False, public - REPLAYS) for name in ("core_driver", "delivery_driver", "batch_source")])
