@@ -1,14 +1,9 @@
 import { createContext, type ReactNode, useContext, useEffect, useId } from "react";
 
-import {
-  badgeMed,
-  diffAddedText,
-  diffRemovedText,
-  selectedCardBorder,
-} from "../../../theme/classes";
-import { textMutedOnSurface, textMutedOnSurfaceMuted } from "../../../theme/shell-classes";
-import { ChangeLine, Chip, Parts, Spinner } from "../plan-card/plan-parts";
-import { type DiffLine, type RowView, rowView } from "../plan-card/plan-rows";
+import { badgeMed, diffAddedText, selectedCardBorder } from "../../../theme/classes";
+import { textMutedOnSurface } from "../../../theme/shell-classes";
+import { ChangeLine, Chip, DocumentChange, Parts, Spinner } from "../plan-card/plan-parts";
+import { type RowView, rowView } from "../plan-card/plan-rows";
 import type { ChangePlan, PlanRow } from "../plan-card/run-api";
 import { drewRows, type PagePlan, usePagePlan } from "./page-plan";
 import { drawnRows, rowPlace } from "./plan-places";
@@ -180,18 +175,6 @@ export function PlannedNewIssues({
   );
 }
 
-function DiffRows({ lines }: { readonly lines: readonly DiffLine[] }): ReactNode {
-  return lines.map((line, at) => (
-    <span
-      className={`block font-mono ${line.kind === "added" ? diffAddedText : line.kind === "removed" ? diffRemovedText : textMutedOnSurfaceMuted}`}
-      // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are drawn once from the edit and never reorder
-      key={at}
-    >
-      {line.text}
-    </span>
-  ));
-}
-
 export function PlannedDocument({ artifact }: { readonly artifact: string }): ReactNode {
   const page = usePagePlan();
   const drawing = useContext(Drawing);
@@ -215,13 +198,7 @@ export function PlannedDocument({ artifact }: { readonly artifact: string }): Re
               <Parts parts={view.sentence} />
               <PlanNumber row={row} />
             </span>
-            {view.summary === undefined ? null : <p className="min-w-0">{view.summary}</p>}
-            {view.diff.length === 0 ? null : (
-              <details className="text-xs">
-                <summary className={textMutedOnSurface}>The full change</summary>
-                <DiffRows lines={view.diff} />
-              </details>
-            )}
+            <DocumentChange view={view} />
           </div>
         );
       })}

@@ -3,7 +3,7 @@ import type { ChangePlan, ChangeRun, PlanRow, PlanValue } from "./run-api";
 export function planRow(row: number, shape: Partial<PlanRow> = {}): PlanRow {
   return {
     after: { priority: 1 },
-    arguments: {},
+    arguments: { body: { priority: 1 }, method: "PATCH", path: "/api/v2/issues/DEMO-15" },
     before: { priority: null, priority_from: null, resolved_priority: null },
     class: "field",
     fields: ["priority"],
@@ -12,10 +12,26 @@ export function planRow(row: number, shape: Partial<PlanRow> = {}): PlanRow {
     needs: [],
     row,
     state: "waiting",
-    tool: "dispatch_update_issue",
+    tool: "dispatch",
     undoable: true,
     ...shape,
   };
+}
+
+export function fieldRow(
+  row: number,
+  body: Readonly<Record<string, unknown>>,
+  shape: Partial<PlanRow> = {}
+): PlanRow {
+  const issue = shape.issue ?? "DEMO-15";
+  return planRow(row, {
+    arguments: { body, method: "PATCH", path: `/api/v2/issues/${issue}` },
+    editable: Object.keys(body),
+    fields: Object.keys(body),
+    issue,
+    item: issue,
+    ...shape,
+  });
 }
 
 export function callRow(

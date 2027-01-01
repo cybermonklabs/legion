@@ -38,8 +38,6 @@ import {
   badgeHigh,
   diffAddedBg,
   diffAddedText,
-  diffRemovedBg,
-  diffRemovedText,
   inlineWarningText,
   successText,
   textPrimaryOnSurface,
@@ -75,6 +73,7 @@ import {
   CHIP,
   ChangeLine,
   Chip,
+  DocumentChange,
   IssueKey,
   type MARK_PATHS,
   MarkIcon,
@@ -94,15 +93,14 @@ import {
 } from "./plan-review";
 import {
   cannotUndo,
-  type DiffLine,
   endsSomething,
   fieldLabel,
+  isMessage,
   lastingWords,
   type Part,
   partsText,
   planCount,
   planTitle,
-  type RowBody,
   type RowEdits,
   type RowView,
   reviewWaitWords,
@@ -125,7 +123,7 @@ import {
   undoneWords,
   undoStateOf,
 } from "./result-words";
-import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
+import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { forgetRun, markGone } from "./run-store";
 import { didWords, durationWords, type RunStep, stepWords } from "./step-words";
 import { failureKept, phaseOf, type RunningStep, useRunRead } from "./useRun";
@@ -215,7 +213,7 @@ const LASTING_CHIP = `${CHIP} font-medium ${badgeBlocking.bg} ${badgeBlocking.te
 
 const SOURCE_CHIP = `${CHIP} ${badgeHigh.bg} ${badgeHigh.text}`;
 
-function SourceMark({ source }: { readonly source: RowSource }): ReactNode {
+function SourceMark({ source }: { readonly source: NonNullable<PlanRow["source"]> }): ReactNode {
   const record = ISSUE_KEY_WHOLE.test(source.record) ? (
     <IssueKey issue={source.record} tone={badgeHigh.text} />
   ) : (
@@ -528,15 +526,6 @@ function EditorField({
           readOnly={readOnly}
         />
       );
-    case "check":
-      return (
-        <Checkbox
-          checked={editor.value === "true"}
-          label={editor.label}
-          onCheckedChange={(checked) => onEdit(String(checked))}
-          readOnly={readOnly}
-        />
-      );
     case "words":
       return (
         <Field error={editor.refusal} label={editor.label}>
@@ -577,8 +566,7 @@ function useRowEditing(model: RunModel, row: PlanRow, reviewing: boolean): RowEd
   const edits = model.edits[row.row];
   const editors = reviewing
     ? rowEditors(row, edits).filter(
-        (editor) =>
-          editor.field !== "body" && (row.class !== "create_plain" || editor.field !== "title")
+        (editor) => row.class !== "create_plain" || editor.field !== "title"
       )
     : NO_EDITORS;
   const [chosen, setChosen] = useState<boolean | undefined>(undefined);
@@ -642,7 +630,7 @@ function BodyBlock({
   onEdit,
   readOnly,
 }: {
-  readonly body: RowBody;
+  readonly body: { readonly label: string; readonly text: string };
   readonly editable: boolean;
   readonly error?: string;
   readonly onEdit: (words: string) => void;
@@ -823,22 +811,6 @@ function CallValues({
   );
 }
 
-function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
-  const words = line.text === "" ? " " : line.text;
-  switch (line.kind) {
-    case "added":
-      return (
-        <ins className={`block px-2 py-1 no-underline ${diffAddedBg} ${diffAddedText}`}>
-          {words}
-        </ins>
-      );
-    case "removed":
-      return <del className={`block px-2 py-1 ${diffRemovedBg} ${diffRemovedText}`}>{words}</del>;
-    case "same":
-      return <span className={`block px-2 py-1 ${textMutedOnSurface}`}>{words}</span>;
-  }
-}
-
 function SpecPart({
   editor,
   spec,
@@ -886,37 +858,6 @@ function SpecPart({
         )}
       </details>
     </div>
-  );
-}
-
-function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
-  const added = view.diff.filter((line) => line.kind === "added").length;
-  const removed = view.diff.filter((line) => line.kind === "removed").length;
-  return (
-    <>
-      {view.summary === undefined ? null : (
-        <p className={`break-words text-sm leading-prose ${textSecondaryOnSurface}`}>
-          {view.summary}
-        </p>
-      )}
-      {view.diff.length === 0 ? null : (
-        <details className="min-w-0 text-sm">
-          <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>
-            Show the change: {removed} {removed === 1 ? "line" : "lines"} out, {added}{" "}
-            {added === 1 ? "line" : "lines"} in
-          </summary>
-          <div
-            className={`mt-1 flex min-w-0 flex-col overflow-hidden whitespace-pre-wrap break-words rounded-md border leading-prose ${borderDefault}`}
-            data-plan-diff=""
-          >
-            {view.diff.map((line, at) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a diff is fixed text in order, and one line can come twice.
-              <DiffRow key={at} line={line} />
-            ))}
-          </div>
-        </details>
-      )}
-    </>
   );
 }
 
@@ -1235,21 +1176,6 @@ function PlanRowItem({
         )}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
         <RowEditors editing={editing} model={model} project={rowProject(row)} row={row.row} />
-        {view.quote === undefined ? null : (
-          <p
-            className={`border-l-2 pl-2 text-xs leading-prose ${borderDefault} ${textMutedOnSurface}`}
-          >
-            Asked: “{view.quote}”
-          </p>
-        )}
-        {view.body === undefined ? null : (
-          <BodyBlock
-            body={view.body}
-            editable={reviewing}
-            onEdit={(words) => model.edit(row.row, "body", words)}
-            readOnly={model.busy === "approve"}
-          />
-        )}
         {view.values.length === 0 ? null : (
           <CallValues
             editable={reviewing}
@@ -1335,7 +1261,7 @@ function PlanFoot({
   const busy = model.busy !== undefined;
   const notMade = notMadeSentence(rows, plan);
   const words = approveWords(rows, model.ticks);
-  const sent = rows.some((row) => row.class === "send" && row.state === "done");
+  const sent = rows.some((row) => isMessage(row) && row.state === "done");
   let body: ReactNode;
   switch (model.phase) {
     case "review": {

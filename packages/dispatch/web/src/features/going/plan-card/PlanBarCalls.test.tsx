@@ -5,7 +5,9 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type Bar,
+  box,
   flush,
+  focusOn,
   give,
   openBar,
   planFoot,
@@ -94,7 +96,7 @@ test("a call row in review gives each editable value an input by its type, and A
   }
 });
 
-test("Approve stays held while an edited call value does not fit its type", async () => {
+test("Approve and Enter stay held while an edited call value does not fit its type, and the Enter hint says why", async () => {
   const bar = openBar();
   try {
     await planSeen(bar, changePlan([issueCall]));
@@ -102,7 +104,16 @@ test("Approve stays held while an edited call value does not fit its type", asyn
     await bar.user.clear(priority);
     await tick(600, 100);
     expect(planRowElement(0).textContent).toContain("Priority needs a whole number.");
-    await bar.user.click(screen.getByRole("button", { name: "Approve 1 change" }));
+    const approve = screen.getByRole("button", { name: "Approve 1 change" });
+    await bar.user.click(approve);
+    await flush();
+    expect(reviewed(bar)).toEqual([]);
+    await focusOn(box());
+    expect(document.querySelector("[data-bar-hint]")?.textContent).toBe(
+      "Priority needs a whole number."
+    );
+    expect(approve.querySelector("[data-enter-key]")).toBeNull();
+    await bar.user.keyboard("{Enter}");
     await flush();
     expect(reviewed(bar)).toEqual([]);
   } finally {
