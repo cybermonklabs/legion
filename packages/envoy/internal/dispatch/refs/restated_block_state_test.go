@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
@@ -183,18 +183,9 @@ func requireBlockState(t *testing.T, document parentDocument, blockID, state, vi
 		{graphstore.AttributeState, node.State, states},
 		{graphstore.AttributeVisibility, node.Visibility, []string{node.Visibility}},
 	} {
-		current, held, err := graphstoretest.CurrentValue(ctx, document.database.Pool, BlockNodeKind, address, attribute.name)
-		if err != nil || !held || current != attribute.row {
-			t.Errorf("block %s's row reads %s %q and the log's newest is %q (held %t, %v)",
-				blockID, attribute.name, attribute.row, current, held, err)
-		}
-		history, err := graphstore.History(ctx, document.database.Pool, BlockNodeKind, address, attribute.name)
-		if err != nil {
-			t.Fatalf("read block %s's %s history: %v", blockID, attribute.name, err)
-		}
-		stated := make([]string, len(history))
-		for position, tuple := range history {
-			stated[position] = tuple.ToID
+		stated := storetest.StatedValues(t, document.database, BlockNodeKind, address, attribute.name)
+		if len(stated) == 0 || stated[len(stated)-1] != attribute.row {
+			t.Errorf("block %s's row reads %s %q and the log states %v, want that value newest", blockID, attribute.name, attribute.row, stated)
 		}
 		if !slices.Equal(stated, attribute.want) {
 			t.Errorf("block %s's log states %s %v, want %v: one value for each write that moved it, none for one that kept it",

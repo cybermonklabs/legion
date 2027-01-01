@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch stores fewer and shorter rows in `graph_tuples`. A new row leaves out its writer where the event that caused it has the same actor and both belong to one project. The first write of a block in a document leaves out the rows that state the block live and in its document, where the row that names its parent already says so. The graph answers, the counts of what links to a document and `census --store` stay the same, and stored rows stay as they are. Update from the release that first reads this shorter form: an earlier release fails on a row without a writer, so do not roll back past that release.
+time: 2027-01-01T00:30:00Z
+custom:
+  Issue: INFRA-7288

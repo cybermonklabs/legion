@@ -136,7 +136,6 @@ func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
 func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	changeRow(t, database, `alter table graph_tuples alter column who drop not null`)
 	var event int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify)
 		values (0, 'test.tuple', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {

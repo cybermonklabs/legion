@@ -498,12 +498,12 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 		}
 	}
 	history := apitest.StateHistoryOfNode(t, rig.Database, refs.BlockNodeKind, rig.RequirementNode)
-	if len(history) != 1+len(moves) {
-		t.Fatalf("the requirement holds %d state tuples %+v, want the one its first write stated and one for each of %v", len(history), history, moves)
+	if len(history) != len(moves) {
+		t.Fatalf("the requirement holds %d state tuples %+v, want one for each of %v and none for its first write", len(history), history, moves)
 	}
 	for index, state := range moves {
-		if tuple := history[1+index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
-			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", 1+index, tuple, state)
+		if tuple := history[index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
+			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", index, tuple, state)
 		}
 	}
 

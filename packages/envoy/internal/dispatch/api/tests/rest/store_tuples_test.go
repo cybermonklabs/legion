@@ -45,11 +45,12 @@ import (
 //     transaction appended, attributes and relations alike, is read with no `to_kind` filter,
 //     its cause is that event's own id, and the test fails on any that is not, naming a
 //     base-attribute tuple whose cause reads 0;
-//   - a deleted block's node kept, its `state` moved to `gone` by a tuple appended after the
-//     live one, and no node row deleted, across two versions the block index wrote;
+//   - a deleted block's node kept, its `state` moved to `gone` by the one state tuple it has, and
+//     no node row deleted, across two versions the block index wrote;
 //   - every node the run wrote carrying `visibility` and carrying `state`, read as the tuples
 //     they are and not as the row's columns, after the run's last write, but for a document's
-//     block, whose visibility its document's tuple alone carries;
+//     block, whose visibility its document's tuple alone carries, and whose state its row alone
+//     carries until a version drops it;
 //   - a `person`, a `role`, a `session` and a page node resolved through the one reader every
 //     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
 //     session id, and the role the page hangs under;
@@ -188,9 +189,9 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
 			}
-			if ofDocument && attribute == "visibility" {
+			if ofDocument && (attribute == "visibility" || held.State == graphstore.StateLive) {
 				if ok {
-					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Kind, held.ID, value)
+					t.Fatalf("%s %s, a live block of a document, carries a %s tuple, %q", held.Kind, held.ID, attribute, value)
 				}
 				continue
 			}
@@ -342,13 +343,11 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	for _, tuple := range history {
 		states = append(states, tuple.ToID)
 	}
-	if want := []string{graphstore.StateLive, graphstore.StateGone}; !slices.Equal(states, want) {
-		t.Errorf("the dropped block's state history reads %v, want %v: the gone appended after the live", states, want)
+	if want := []string{graphstore.StateGone}; !slices.Equal(states, want) {
+		t.Errorf("the dropped block's state history reads %v, want %v: the first write of a block states no state", states, want)
 	}
-	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
-		t.Fatalf("read the kept block's state: %v", err)
-	} else if !ok || state != graphstore.StateLive {
-		t.Errorf("the kept block's state reads %q (held %t), want %q", state, ok, graphstore.StateLive)
+	if kept, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, "block", refKey+"#kept"); err != nil || !held || kept.State != graphstore.StateLive {
+		t.Errorf("the kept block's row reads the state %q (held %t, %v), want %q", kept.State, held, err, graphstore.StateLive)
 	}
 }
 
