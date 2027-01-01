@@ -503,6 +503,61 @@ func TestARegistrationPlannedFromAnOlderRowTellsALostTopicsGap(t *testing.T) {
 	}
 }
 
+// A registration that finds a consumer which starts later than its session is owed asks for the consumer
+// a second time. Another call can have made one meanwhile that starts early enough and lacks a topic, so
+// only the second call finds that topic lost, and the session hears of that too. Control: judge by what
+// the first call found.
+func TestATopicThatOnlyARegistrationsSecondConsumerCallFindsLostTellsAGap(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	rig.deps.consumers.gaps = &gapNotices{delivery: rig.deps.consumers}
+	ctx, name := testwait.Context(t), fixedConsumerName(t, filterLostSession)
+	lost := rig.store(t, heldAddedMessage)
+	rig.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", heldAdded, filterLostOther))
+	if start := rig.startSeq(t, filterLostSession); start <= lost {
+		t.Fatalf("the plant did not take: the consumer starts at %d, want it past message %d on the topic", start, lost)
+	}
+	follows := rig.filters(t, filterLostSession)
+	writes := func(filters []string) {
+		if _, err := rig.consumers.UpdateFilter(ctx, filterLostSession, filters); err != nil {
+			t.Fatalf("set the consumer's topics to %v: %v", filters, err)
+		}
+	}
+	writes(sessionConsumerFilter(filterLostSession, []string{contracts.LegacyAgentSubject(filterLostSession), filterLostOther}))
+	makeWithout := rig.anotherConsumerAt(t, filterLostSession, lost)
+	writes(follows)
+	promised := rig.entry(t, filterLostSession)
+	promised.ConsumerStart = lost
+	promised.MarkConsumerUnconfirmed()
+	if err := rig.harness.sessions.Put(filterLostSession, promised); err != nil {
+		t.Fatalf("promise the session the start %d: %v", lost, err)
+	}
+
+	consumers, reads := rig.deps.consumers.consumers, 0
+	consumers.SetInfoFault(func(string) error {
+		if reads++; reads != 2 {
+			return nil
+		}
+		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+			t.Fatalf("delete the consumer that the first call found: %v", err)
+		}
+		makeWithout()
+		answer, err := rig.harness.client.Connection().RequestWithContext(ctx, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, []byte(`{"batch":1,"expires":200000000}`))
+		if err != nil || answer.Header.Get("Status") != "408" {
+			t.Fatalf("the plant did not take: a short pull was answered %+v (%v), want the 408 that the server sends after it has looked for a message", answer, err)
+		}
+		return nil
+	})
+	answer := rig.subscribe(t, consumerRegistration(filterLostSession, "epoch-2", heldAdded, filterLostOther))
+	consumers.SetInfoFault(nil)
+	if start, filters := rig.startSeq(t, filterLostSession), rig.filters(t, filterLostSession); start != lost || !slices.Contains(filters, heldAdded) {
+		t.Fatalf("after %d reads the consumer starts at %d and follows %v, want the one made at %d with the topic %s back", reads, start, filters, lost, heldAdded)
+	}
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+		t.Errorf("a message on the followed topic went by, and the registration was answered %s, want a gap", answer.raw)
+	}
+}
+
 // A topic that the session starts to follow was on no list before, so no message on it is missing.
 // Controls: compare the consumer's filter with the topics that the registration is about to store, and
 // take every message stored since the consumer's start for one on the topic.

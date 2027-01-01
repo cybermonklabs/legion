@@ -4,7 +4,7 @@
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import { viewButton } from "./issue-views";
+import { viewTab } from "./issue-views";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
@@ -71,7 +71,7 @@ function marked(page: Page): Promise<boolean> {
 }
 
 async function expectTodaysPage(page: Page): Promise<void> {
-  await expect(viewButton(page, "Spec")).toBeVisible();
+  await expect(viewTab(page, "Spec")).toBeVisible();
   await expect(page.locator("[data-issue-page]")).toHaveCount(0);
 }
 
@@ -83,7 +83,7 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   const newPage = page.locator("[data-issue-page]");
   await expect(newPageHeading(page)).toHaveText(issue.title);
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
-  await expect(viewButton(page, "Spec")).toHaveCount(0);
+  await expect(viewTab(page, "Spec")).toHaveCount(0);
   await expect(newPage.getByRole("tab")).toHaveCount(0);
   const footSlot = '[data-testid="issue-composer"], [data-outline-end]';
   const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
@@ -206,7 +206,7 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await signIn(page.context(), "alice");
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(viewButton(page, "Spec")).toHaveCount(0);
+  await expect(viewTab(page, "Spec")).toHaveCount(0);
 
   await setMarker(page);
   await openSettings(page);
@@ -244,7 +244,7 @@ test("a second tab of the same login follows the setting with no reload @phone",
   await words.click();
   await expect(checkbox).toBeChecked();
   await expect(newPageHeading(second)).toHaveText(issue.title);
-  await expect(viewButton(second, "Spec")).toHaveCount(0);
+  await expect(viewTab(second, "Spec")).toHaveCount(0);
   expect(await marked(second)).toBe(true);
   if (isPhone) await assertPageFits(second);
 
@@ -271,7 +271,7 @@ test("withIssuePage turns the new issue page on at the first load of the default
   if (!isPhone) await page.setViewportSize(desktop);
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(viewButton(page, "Spec")).toHaveCount(0);
+  await expect(viewTab(page, "Spec")).toHaveCount(0);
   if (isPhone) await assertPageFits(page);
 
   await withAlice(browser, async (alice) => {
@@ -279,7 +279,7 @@ test("withIssuePage turns the new issue page on at the first load of the default
     if (!isPhone) await alice.setViewportSize(desktop);
     await alice.goto(`/issues/${issue.key}`);
     await expect(newPageHeading(alice)).toHaveText(issue.title);
-    await expect(viewButton(alice, "Spec")).toHaveCount(0);
+    await expect(viewTab(alice, "Spec")).toHaveCount(0);
     if (isPhone) await assertPageFits(alice);
   });
 });

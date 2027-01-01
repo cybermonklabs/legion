@@ -312,9 +312,13 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
-		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
-		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
+		with written as (
+			insert into events (artifact_id, seq, type, actor, payload, notify)
+			select artifact_id, 1, 'comment.created', author, to_jsonb(c), true
+			from comments c where id = $1
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text] from written`, comment, contracts.LegacyAgentSubject(apitest.AnswersSession))
 	f.PublishedRecipient(t, "comment.created", comment, apitest.AnswersSession)
 	rig.Settle(t)
 	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", apitest.DatabaseCut(t, f.Database))
@@ -346,9 +350,13 @@ func TestATokenWithoutAPersonFindsAHiddenAgentsAnswersAsThoseOfAnAgentWithoutARe
 	cursor := f.List(t, unknown, "").Cursor
 	comment := f.Comment(t, map[string]any{"body": "The deploy is done."}, "alice")
 	apitest.SeedExec(t, f.Database, "the comment, delivered to both agents", `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations)
-		select issue_key, 1000, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text, $3::text]
-		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(hidden), contracts.LegacyAgentSubject(unknown))
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select issue_key, 1000, 'comment.created', author, to_jsonb(c), true
+			from comments c where id = $1
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text, $3::text] from written`, comment, contracts.LegacyAgentSubject(hidden), contracts.LegacyAgentSubject(unknown))
 	apitest.SeedExec(t, f.Database, "both agents as that event's recipients", `
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select e.id, $2, agent, $3, 1, true, false, e.created_at
@@ -410,16 +418,19 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 			from first_ask returning *
 		), reply as (
 			update comments c set ask_id = first_ask.id from first_ask where c.id = $1 returning c.*
+		), written as (
+			insert into events (artifact_id, seq, type, actor, payload, notify)
+			select artifact_id, seq, kind, '{"kind":"user","id":"alice"}', payload, true
+			from (
+				select artifact_id, 1 as seq, 'ask.answered' as kind, to_jsonb(first_ask) as payload from first_ask
+				union all
+				select artifact_id, 2, 'ask.resolved', to_jsonb(declined_ask) from declined_ask
+				union all
+				select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
+			) written
+			returning id
 		)
-		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select artifact_id, seq, kind, '{"kind":"user","id":"alice"}', payload, true, now(), array[$3::text]
-		from (
-			select artifact_id, 1 as seq, 'ask.answered' as kind, to_jsonb(first_ask) as payload from first_ask
-			union all
-			select artifact_id, 2, 'ask.resolved', to_jsonb(declined_ask) from declined_ask
-			union all
-			select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
-		) written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
 	f.CatchUpAnswers(t)
 
 	checkAnswerAccessReads(t, apitest.ConversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -450,9 +461,13 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	cursor := f.List(t, apitest.ConversationSession, "").Cursor
 	apitest.SeedExec(t, f.Database, "a delivered standalone comment on the conversation file", `
-		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
-		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession))
+		with written as (
+			insert into events (artifact_id, seq, type, actor, payload, notify)
+			select artifact_id, 1, 'comment.created', author, to_jsonb(c), true
+			from comments c where id = $1
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$2::text] from written`, comment, contracts.LegacyAgentSubject(apitest.ConversationSession))
 	f.CatchUpAnswers(t)
 
 	requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
@@ -525,8 +540,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 				requireQuiet("once "+row.name, cursor)
 				return
 			}
-			requireAnswersRefusal(t, "bob's after read once "+row.name, answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor)),
-				http.StatusConflict, "ANSWERS_CURSOR_STALE")
+			apitest.RequireRefused(t, answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 			requireQuiet("from the new cursor", full("once "+row.name, comment))
 		})
 	}
@@ -559,8 +573,7 @@ func TestAProjectPublicAtTheAnswersCursorIsNoGain(t *testing.T) {
 			private := requireAnswersChanged(t, "bob's after read while ANS is private", read("?after="+url.QueryEscape(public)))
 			change(t, f)
 			requireAnswersChanged(t, "bob's after read from the cursor of the public project", read("?after="+url.QueryEscape(public)), comment)
-			requireAnswersRefusal(t, "bob's after read from the cursor of the private project", read("?after="+url.QueryEscape(private)),
-				http.StatusConflict, "ANSWERS_CURSOR_STALE")
+			apitest.RequireRefused(t, read("?after="+url.QueryEscape(private)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 		})
 	}
 }
