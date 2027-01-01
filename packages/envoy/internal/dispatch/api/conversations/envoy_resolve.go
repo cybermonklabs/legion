@@ -26,11 +26,10 @@ import (
 
 func (s *Server) ResolveDeliveryTarget(ctx context.Context, writer PostWriter, route model.Route, delivery string) DeliveryTarget {
 	var role legionRole
-	var known bool
 	if route.Kind == "role" {
 		var reached bool
 		var reachErr error
-		role, known, reached, reachErr = s.RoleReach(ctx, writer, route.ID)
+		role, reached, reachErr = s.RoleReach(ctx, writer, route.ID)
 		if reachErr != nil {
 			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed; the attempt is left to the next pass",
 				"role", route.ID, "writer", writer.Author.ID, "error", reachErr)
@@ -41,14 +40,14 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, writer PostWriter, r
 		}
 	}
 	if s.Deps.Envoy == nil {
-		return DeliveryTarget{resolveError: listenerNotConfiguredText}
+		return s.unheldRoleTarget(ctx, role, DeliveryTarget{resolveError: listenerNotConfiguredText}, false)
 	}
 	var target dispatchenvoy.Session
 	var err error
 	if route.Kind == "role" {
 		target, err = s.Deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-			return s.unheldRoleTarget(ctx, role, known, DeliveryTarget{resolveError: deliveryErrorText(err)}, dispatchenvoy.RoleAnswers(err))
+			return s.unheldRoleTarget(ctx, role, DeliveryTarget{resolveError: deliveryErrorText(err)}, true)
 		}
 	} else {
 		target, err = s.Deps.Envoy.SessionIncludingStopped(ctx, route.ID)
@@ -57,16 +56,12 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, writer PostWriter, r
 		}
 	}
 	if err != nil {
-		return DeliveryTarget{resolveError: deliveryErrorText(err)}
+		return s.unheldRoleTarget(ctx, role, DeliveryTarget{resolveError: deliveryErrorText(err)}, false)
 	}
 	if target.State == dispatchenvoy.StateGone {
-		answer := DeliveryTarget{
+		return s.unheldRoleTarget(ctx, role, DeliveryTarget{
 			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
-		}
-		if route.Kind == "role" {
-			return s.unheldRoleTarget(ctx, role, known, answer, false)
-		}
-		return answer
+		}, true)
 	}
 	if !apiaccess.AdvertisesDelivery(target, delivery) {
 		return DeliveryTarget{sessionID: target.SessionID, title: target.Title,
@@ -87,9 +82,10 @@ type PostWriter struct {
 type DeliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[DeliveryTarget]
-	// reachHeld marks a resolveError the writer rule of a Legion role gave: the writer may not
-	// reach the role's project, or a read that rule needs did not answer. Nothing of the post goes
-	// to the role, whichever path sends it (PrepareDeliveryAudience).
+	// reachHeld marks a resolveError that Dispatch's own checks of a Legion role gave before any
+	// send: the writer may not reach the role's project, the role is no Legion role that Dispatch
+	// holds, or a read one of those checks needs did not answer. Nothing of the post goes to the
+	// role, whichever path sends it (PrepareDeliveryAudience).
 	reachHeld bool
 }
 
@@ -106,38 +102,54 @@ func unknownSessionTarget(sessionID string, err error) DeliveryTarget {
 	return DeliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[DeliveryTarget]{listenerAnswer: answer}}
 }
 
-func (s *Server) unheldRoleTarget(ctx context.Context, role legionRole, known bool, answer DeliveryTarget, answers bool) DeliveryTarget {
-	if !known {
+// unheldRoleTarget is where a send to a role goes when the listener named no live holder of it, or
+// was not asked: answer is what the listener gave, and keeps says whether a Legion role may be
+// kept for its next holder, as it may where the listener answered that nobody, or only a gone
+// session, holds it. A token that is no Legion role takes answer. A Legion role that Dispatch
+// does not hold (legion.HeldRoleProject) fails at once with the listener's no-holder text,
+// whatever the listener's answer says of the role's project, and reachHeld holds it back from
+// both the listener's role publish and the role service; a read that check needs that fails
+// leaves the attempt to the next pass. A Legion role that Dispatch holds is kept (keptForRole)
+// where keeps is set, and takes answer where it is not.
+func (s *Server) unheldRoleTarget(ctx context.Context, role legionRole, answer DeliveryTarget, keeps bool) DeliveryTarget {
+	if role.token == "" {
 		return answer
 	}
-	if answers {
-		return DeliveryTarget{redirect: &handoffRedirect[DeliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
+	_, held, err := legion.HeldRoleProject(ctx, s.Deps.Store.Pool, role.token)
+	switch {
+	case err != nil:
+		slog.Warn("dispatch: a read of whether Dispatch holds the Legion role of a send failed; the attempt is left to the next pass",
+			"role", role.token, "error", err)
+		return DeliveryTarget{resolveError: storeReadPrefix + err.Error(), reachHeld: true}
+	case !held:
+		return DeliveryTarget{resolveError: listenerwire.NoRoleHolderError(role.token), reachHeld: true}
+	case !keeps:
+		return answer
 	}
-	return s.keptForRole(ctx, role, answer)
+	return keptForRole(role, answer)
 }
 
 // roleReach says whether the writer may reach the role's project. A read it needs fails with an
 // error, which a caller tells apart from a refusal: a refusal is the role's no-holder answer and
 // ends the send, where a read that failed is a fault of this pass, so the attempt is left to the
 // next one (retryableDeliveryFailure over storeReadPrefix).
-func (s *Server) RoleReach(ctx context.Context, writer PostWriter, token string) (role legionRole, known, reached bool, err error) {
+func (s *Server) RoleReach(ctx context.Context, writer PostWriter, token string) (role legionRole, reached bool, err error) {
 	role, ok := cutLegionRole(token)
 	if !ok {
-		return legionRole{}, false, true, nil
+		return legionRole{}, true, nil
 	}
 	project, held, err := s.projectOfRole(ctx, role)
 	if err != nil {
-		return role, false, false, fmt.Errorf("read the project of Legion role %s: %w", token, err)
+		return role, false, fmt.Errorf("read the project of Legion role %s: %w", token, err)
 	}
-	known = held || role.issue != ""
 	if !held {
-		return role, known, true, nil
+		return role, true, nil
 	}
 	sees, err := s.writerSeesProject(ctx, writer, project)
 	if err != nil {
-		return role, known, false, fmt.Errorf("read whether the writer of a post to Legion role %s sees its project: %w", token, err)
+		return role, false, fmt.Errorf("read whether the writer of a post to Legion role %s sees its project: %w", token, err)
 	}
-	return role, known, sees, nil
+	return role, sees, nil
 }
 
 func init() {
@@ -173,7 +185,7 @@ func (s *Server) answerPartiesReached(ctx context.Context, actor model.Actor, as
 		if err != nil || route.Kind != "role" {
 			return false
 		}
-		_, _, reached, err := s.RoleReach(ctx, writer, route.ID)
+		_, reached, err := s.RoleReach(ctx, writer, route.ID)
 		if err != nil {
 			slog.Warn("dispatch: a read the writer rule of a Legion role needs failed; the party this answer names stands",
 				"ask", askID, "role", route.ID, "error", err)
@@ -194,7 +206,7 @@ func (s *Server) pinnedRoleRefusal(ctx context.Context, writer PostWriter, targe
 	if !ok {
 		return "", false, nil
 	}
-	_, _, reached, err := s.RoleReach(ctx, writer, token)
+	_, reached, err := s.RoleReach(ctx, writer, token)
 	if err != nil {
 		return "", false, err
 	}
@@ -204,19 +216,46 @@ func (s *Server) pinnedRoleRefusal(ctx context.Context, writer PostWriter, targe
 	return listenerwire.NoRoleHolderError(token), true, nil
 }
 
+// resumedRoleRefusal asks again, for a role whose attempt resumes with a stored failure and no
+// session, each check Dispatch makes of a Legion role before any send: the writer rule
+// (pinnedRoleRefusal), then whether the role is a Legion role that Dispatch holds
+// (unheldRoleTarget). A refusal is the role's no-holder answer; a read either check needs that
+// fails is an error.
+func (s *Server) resumedRoleRefusal(ctx context.Context, writer PostWriter, target string) (string, bool, error) {
+	refused, denied, err := s.pinnedRoleRefusal(ctx, writer, target)
+	if err != nil || denied {
+		return refused, denied, err
+	}
+	token, ok := strings.CutPrefix(target, "role:")
+	if !ok {
+		return "", false, nil
+	}
+	if _, legionToken := cutLegionRole(token); !legionToken {
+		return "", false, nil
+	}
+	_, held, err := legion.HeldRoleProject(ctx, s.Deps.Store.Pool, token)
+	switch {
+	case err != nil:
+		return "", false, fmt.Errorf("read whether Dispatch holds Legion role %s: %w", token, err)
+	case held:
+		return "", false, nil
+	}
+	return listenerwire.NoRoleHolderError(token), true, nil
+}
+
 type legionRole struct {
-	token, project, issue, role string
+	token, project, issue string
 }
 
 func cutLegionRole(token string) (legionRole, bool) {
 	if project, ok := legionclaim.CutControllerToken(token); ok {
 		return legionRole{token: token, project: project}, true
 	}
-	project, issue, role, ok := legionclaim.CutClaimToken(token)
+	project, issue, _, ok := legionclaim.CutClaimToken(token)
 	if !ok {
 		return legionRole{}, false
 	}
-	return legionRole{token: token, project: project, issue: issue, role: role}, true
+	return legionRole{token: token, project: project, issue: issue}, true
 }
 
 func (s *Server) projectOfRole(ctx context.Context, role legionRole) (string, bool, error) {
@@ -265,24 +304,8 @@ func (s *Server) postProject(ctx context.Context, writer PostWriter) (string, er
 	return "", nil
 }
 
-func (s *Server) keptForRole(ctx context.Context, role legionRole, answer DeliveryTarget) DeliveryTarget {
-	if !s.roleKnown(ctx, role) {
-		return answer
-	}
+func keptForRole(role legionRole, answer DeliveryTarget) DeliveryTarget {
 	return DeliveryTarget{redirect: &handoffRedirect[DeliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
-}
-
-func (s *Server) roleKnown(ctx context.Context, role legionRole) bool {
-	if role.issue == "" {
-		return true
-	}
-	record, err := legion.ReadClaimRecord(ctx, s.Deps.Store.Pool, role.issue, role.role)
-	if err != nil {
-		slog.Warn("dispatch: read the claim of a role with no live holder", "role", role.token, "error", err)
-		return true
-	}
-	return record.IssueHeld && (!record.DaemonNamed || record.DaemonToken == role.project) &&
-		(record.Claimed || slices.Contains(legionclaim.Roles, role.role))
 }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
