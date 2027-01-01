@@ -105,11 +105,18 @@ func said(err error) string {
 		return "it ran out of time"
 	case errors.Is(err, context.Canceled):
 		return "it was stopped"
-	case errors.As(err, &network):
+	case errors.As(err, &network), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "the connection failed"
 	}
 	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
 		err = inner
+	}
+	if joined, is := err.(interface{ Unwrap() []error }); is {
+		var all []string
+		for _, one := range joined.Unwrap() {
+			all = append(all, said(one))
+		}
+		return strings.Join(all, ", and ")
 	}
 	return fmt.Sprintf("an error of kind %T", err)
 }

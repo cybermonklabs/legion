@@ -37,7 +37,7 @@ func TestACloneThatIsNoFairPlaceIsRefusedBeforeAServerStarts(t *testing.T) {
 	}
 	other := maps.Clone(logs)
 	other["log_error_verbosity"] = "another"
-	const measurable = "track_io_timing|query id"
+	const measurable = "track_io_timing|query id|the counts of the statements"
 	for _, c := range []struct {
 		name     string
 		expected onesource.Expected
@@ -55,6 +55,28 @@ func TestACloneThatIsNoFairPlaceIsRefusedBeforeAServerStarts(t *testing.T) {
 		if err == nil || !regexp.MustCompile(c.says).MatchString(err.Error()) {
 			t.Errorf("%s: %v; want %q", c.name, err, c.says)
 		}
+	}
+}
+
+func TestADatabaseThatCountsNoStatementsIsRefusedBeforeAServerStarts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	for _, setting := range []string{"track_io_timing", "compute_query_id"} {
+		if _, err := conn.Exec(ctx, `set `+setting+` = on`); err != nil {
+			t.Skip("the test may not set what a measurement needs: ", err)
+		}
+	}
+	ready := func() error {
+		return onesource.Expected{}.Ready(ctx, onesource.NewLog(io.Discard, time.Now), conn)
+	}
+	mustExec(t, conn, `drop extension if exists pg_stat_statements`)
+	if err := ready(); err == nil || !strings.Contains(err.Error(), "the counts of the statements") {
+		t.Errorf("a database without the extension: %v; want a refusal for its counts", err)
+	}
+	mustExec(t, conn, `create extension pg_stat_statements`)
+	if err := ready(); err != nil {
+		t.Errorf("a database that counts its statements: %v; want no refusal", err)
 	}
 }
 

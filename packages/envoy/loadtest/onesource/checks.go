@@ -75,7 +75,13 @@ func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
 	if e.Bare {
 		return nil
 	}
-	return Named(ctx, db)
+	if err := Named(ctx, db); err != nil {
+		return err
+	}
+	if _, err := Counted(ctx, db, []int64{0}); err != nil {
+		return Fail("the counts of the statements, which each hour of load reads", err)
+	}
+	return nil
 }
 
 func keysOf(all map[string]string) func(func(string) bool) {

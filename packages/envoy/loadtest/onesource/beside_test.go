@@ -223,7 +223,9 @@ func TestAnHourInWhichTheDatabaseForgetsAStatementIsBroken(t *testing.T) {
 	mustExec(t, db, `create extension if not exists pg_stat_statements`)
 	mustExec(t, db, `create table public.counted (id int)`)
 	const counted = `select count(*) from counted`
-	mustExec(t, db, counted)
+	for range 300 {
+		mustExec(t, db, counted)
+	}
 	var id string
 	if err := db.QueryRow(ctx, `select queryid::text from pg_stat_statements where query = $1 and dbid = (select oid from pg_database where datname = current_database())`, counted).Scan(&id); err != nil {
 		t.Fatal(err)

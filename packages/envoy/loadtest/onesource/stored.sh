@@ -54,7 +54,7 @@ pg_restore -l "$W/dump" | grep -v 'COMMENT - EXTENSION' >"$W/list"
 pg_restore -j "$JOBS" --exit-on-error --no-owner -L "$W/list" -d "$(dsn first_half)" "$W/dump"
 rm -rf "$W/dump"
 sql -f "$W/after-restore.sql" "$(dsn first_half)"
-sql -c "delete from going_requests" "$(dsn first_half)"
+sql -c "delete from going_requests" -c "create extension if not exists pg_stat_statements" "$(dsn first_half)"
 dsn first_half >"$W/first"
 dsn second_half >"$W/second"
 if [ -n "${MIX:-}" ]; then

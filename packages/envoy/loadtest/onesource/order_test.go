@@ -588,8 +588,12 @@ func TestABrokenHourOfTheOriginalBuildOnlyRunsAgain(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
 	w.broken["first-1-try1"] = true
-	if _, err, _ := w.run(t, usual()); err != nil {
+	out, err, _ := w.run(t, usual())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if why := `"what":"the hour broke off","hour":"first-1-try1","why":"the load ended early"`; strings.Count(out, "the hour broke off") != 1 || !strings.Contains(out, why) {
+		t.Errorf("the log does not say once why the one hour broke off: %s", out)
 	}
 	if got := w.loadsRun("original"); !slices.Equal(got, []string{"first-1-try1", "first-1-try2"}) || !w.kept.Second.Result.PartTwoPassed {
 		t.Errorf("the original build ran %q, part 2 passed %v", got, w.kept.Second.Result.PartTwoPassed)

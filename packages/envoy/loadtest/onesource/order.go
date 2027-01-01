@@ -768,6 +768,9 @@ func (r *run) tryHour(ctx context.Context, build Build, name string) (Hour, erro
 		return hour, Fail("an hour of the load", err)
 	}
 	r.log.Say("an hour of the load", Name("build", Word(build)), Name("hour", Word(name)), At("from", hour.From), At("to", hour.To), Yes("whole", hour.Broken == ""), Count("missed", len(hour.Missed())))
+	if hour.Broken != "" {
+		r.log.Say("the hour broke off", Name("hour", Word(name)), Name("why", Word(hour.Broken)))
+	}
 	for _, n := range hour.Numbers {
 		r.sayNumber("a number of the hour", n)
 	}

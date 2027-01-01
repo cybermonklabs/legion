@@ -969,6 +969,9 @@ What stands behind the script's name goes to the program.
 `loadgen seeded-copy` writes the *copy.json* and the credentials that such a load needs, since `loadgen copy` multiplies no database on the same machine.
 `loadgen one-source-lists -h` gives its inputs.
 
+An hour breaks off where the load ends early, where too many requests miss their turn, or where the database forgot a counted statement because its `pg_stat_statements.max` is too low.
+The log then says why, and the hour runs again; a broken hour of the later build also fails part 2.
+
 The run itself cannot judge the processors of the database, since Cloud SQL's own metric for a clone comes in a file once the clone is gone.
 It gives each background pass's share of the processors for both builds, which no limit judges, and the hours that count.
 `loadgen one-source-lists -half-log <log>... -clone-minutes first=<file> -clone-minutes second=<file>` then cuts these hours out of the files and holds the whole database to 65% at p95 of the minutes and 85% in the highest one, by the same rules as each other number.
