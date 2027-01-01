@@ -90,6 +90,12 @@ func (w *modeWritePaths) AddToStack(context.Context, string, int, []int, bool) e
 	w.requests = append(w.requests, "stack add")
 	return errors.New("the mode test merges nothing")
 }
+func (w *modeWritePaths) OweWindowReads(context.Context, string, []int, string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests = append(w.requests, "window reads owed")
+	return nil
+}
 func (w *modeWritePaths) snapshot() ([]string, int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
