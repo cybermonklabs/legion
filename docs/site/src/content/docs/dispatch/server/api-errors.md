@@ -9,6 +9,8 @@ Some refusals keep `{code, error}` under `application/json`: each refusal outsid
 
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and at a path outside `/api/v1` and `/api/v2`, whose missing route answers `404 NOT_FOUND` with the message prefix `no route for `.
 A missing route answers `404 NO_ROUTE` under `/api/v2` and `410 API_V1_ENDED` under `/api/v1`.
+A route that `/api/v2` had and has no longer answers `410 API_ROUTE_ENDED`: its `hint` is the route that took its place, or `GET /api/v2` where none did.
+For a request of the web app, `hint` holds the whole text that `error` holds for every other caller, and `error` tells the person to reload the page.
 The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
@@ -21,6 +23,7 @@ The Legion daemon ends some outbox rows by status and code together, for example
 It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
+The answer for a missing route carries it too.
 
 For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
 The wait is the reconciliation period, not a promise that the index finishes by then.

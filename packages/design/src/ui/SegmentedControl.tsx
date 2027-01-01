@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
-import { BAR_FACE, type BarSize, CHOSEN_EDGE } from "./control-size";
+import { BAR_FACE, type BarSize, CHOSEN_EDGE, JOINED_TARGET } from "./control-size";
 import { pressOnce } from "./press-once";
 
 export interface Segment<Value extends string = string> {
@@ -9,9 +9,6 @@ export interface Segment<Value extends string = string> {
   readonly title?: string;
   readonly value: Value;
 }
-
-const TARGET =
-  "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2";
 
 const CHOSEN = `${CHOSEN_EDGE} font-semibold shadow-sm bg-surface text-text`;
 const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";
@@ -65,7 +62,7 @@ export function SegmentedControl<Value extends string>({
           <button
             aria-label={name}
             aria-pressed={chosen}
-            className={`${TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
+            className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
             data-design-focus=""
             key={part.value}
             onClick={() => onChange(part.value)}

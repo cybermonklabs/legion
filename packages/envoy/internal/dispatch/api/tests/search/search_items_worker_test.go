@@ -23,10 +23,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -65,7 +66,7 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 	var visible bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
-		refs.VisibleEnd(core.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		refs.VisibleEnd(searchkit.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
 		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
 		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
 	}
@@ -119,13 +120,13 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 
 // A write of a searched item reaches search_items through the dispatch_events notification its
 // queue row's statement sends (events.EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on a wake on events.EventsChannel of a listener hub of the
-// test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
-// retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
-// (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
-// written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a rest, and
-// the comment's row is in search_items as the live tables give it, which only that pass can have
-// written.
+// loop runs as RunSearchItemsWorker runs it, with its gap and its retries on the real clock, but on a
+// wake on events.EventsChannel of a listener hub of the test's own (hubtest.Wakes). A server wakes it
+// on events.SearchQueueChannel instead, with no notification (cmd/dispatch's configureWakes). Its boot
+// pass, and the one pass the hub's LISTEN gives its wake (pglisten.Hub.Wake), each end, the second in
+// a rest, a wait that holds no timer. A comment written on SRCH-1, which appends no event, then wakes
+// it: the pass after it ends in a rest, and the comment's row is in search_items as the live tables
+// give it, which only that pass can have written.
 //
 // Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
 // with the worker woken on another channel than the one the trigger notifies, no pass comes after
@@ -485,7 +486,8 @@ func (w *steppedSearchWorker) wakesFor(t *testing.T, span time.Duration) {
 // A drain that fails is tried again after 1, 2, 4 and 8 s, though the queue rows it left wake the
 // worker every 500 ms meanwhile, as events.LogWaker does while a row stands. A row that joins the
 // queue starts a drain with no wait for the retry. With no further wake, the worker drains at its
-// retry's time and then rests. A read of the queue that fails keeps its wait the same way.
+// retry's time and then rests. A read of the queue that fails keeps its wait the same way, and the next
+// wake after it writes a row that stands there.
 //
 // Negative controls: a pause that every wake ends drains at each second; one that no new row ends
 // leaves the new row for the retry; a wake in the pause that answers a rest loses the retry; and a
@@ -539,30 +541,40 @@ func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
 		t.Errorf("the queue holds %d rows after the retry (%v), want none", queued, err)
 	}
 
+	comment("A comment about the okapi.")
 	rename("search_items_queue", "search_items_queue_away")
 	worker.wakeAfter(t, time.Minute)
 	worker.passesThrough(t, worker.wait.At)
+	worker.passesThrough(t, worker.wait.At)
 	retryAt := worker.wait.At
-	if pause := retryAt.Sub(worker.fake.Now()); pause != 2*time.Second {
-		t.Fatalf("after a second read that failed the worker waits %v, want 2s", pause)
+	if pause := retryAt.Sub(worker.fake.Now()); pause != 4*time.Second {
+		t.Fatalf("after a third read that failed the worker waits %v, want 4s", pause)
 	}
 	worker.wakeAfter(t, time.Second)
 	if !worker.wait.OK || !worker.wait.At.Equal(retryAt) {
 		t.Errorf("a wake in the pause of a failed read left the worker waiting %+v, want the retry at %v that it had", worker.wait, retryAt)
+	}
+	rename("search_items_queue_away", "search_items_queue")
+	worker.wakeAfter(t, time.Second)
+	if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
+		t.Errorf("the wake after four reads of the queue that failed left %d rows there and the worker waits %+v, want none and a rest", queued, worker.wait)
 	}
 }
 
 const batchesTheLimitEnded = `select case when is_called then last_value else 0 end from batches_the_limit_ended`
 
 // A row takes its id before its write commits, so one can join the queue below the newest row that a
-// failed batch saw, in the pause or while that batch runs. It ends the pause as any new row does.
+// failed batch saw, in the pause or while that batch runs. It ends the pause as any new row does, also
+// where another process took a row meanwhile, and at the next wake where the first look at the queue
+// fails.
 //
-// Negative controls: a pause that looks for an id above the newest one leaves both rows for the
+// Negative controls: a pause that looks for an id above the newest one leaves the rows for the
 // retry, and so does one that reads the queue after the batch failed, for the row that committed
-// while the batch ran.
+// while the batch ran, and one that compares the newest id and the number of rows.
 func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 	t.Parallel()
-	for _, during := range []string{"the pause", "the batch that fails"} {
+	const inTheBatch, afterATake, beforeALookThatFails = "the batch that fails", "the pause, after another process took a row", "the pause, before a look that fails"
+	for _, during := range []string{"the pause", inTheBatch, afterATake, beforeALookThatFails} {
 		t.Run(during, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
@@ -583,7 +595,9 @@ func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 			if err := searchItemsRun(ctx, late, []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment that commits late.")}); err != nil {
 				t.Fatalf("write the comment that commits late: %v", err)
 			}
-			searchItemsCommit(t, database, "write a comment behind the open one", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the quokka.")})
+			searchItemsCommit(t, database, "write two comments behind the open one", []searchItemsStatement{
+				insertSearchComment(uuid.NewString(), "A comment about the quokka."), insertSearchComment(uuid.NewString(), "A comment about the numbat."),
+			})
 			rename("search_items", "search_items_away")
 
 			var commitInBatch atomic.Bool
@@ -597,18 +611,28 @@ func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 				}))
 			}))
 			worker.passesThrough(t, worker.fake.Now().Add(time.Second))
-			commitInBatch.Store(during == "the batch that fails")
+			commitInBatch.Store(during == inTheBatch)
 			worker.passesThrough(t, worker.fake.Now().Add(2*time.Second))
 			if pause := worker.wait.At.Sub(worker.fake.Now()); pause != 4*time.Second || commitInBatch.Load() {
 				t.Fatalf("after its third failure the worker waits %v and the open write still waits for a batch: %v, want 4s and false", pause, commitInBatch.Load())
 			}
-			if during == "the pause" {
+			if during == afterATake {
+				if _, err := database.Pool.Exec(ctx, `delete from search_items_queue where id = (select min(id) from search_items_queue)`); err != nil {
+					t.Fatalf("take the older of the two committed rows: %v", err)
+				}
+			}
+			if during != inTheBatch {
 				if err := late.Commit(ctx); err != nil {
 					t.Fatalf("commit the open write in the pause: %v", err)
 				}
 			}
 			rename("search_items_away", "search_items")
 
+			if during == beforeALookThatFails {
+				rename("search_items_queue", "search_items_queue_away")
+				worker.wakeAfter(t, time.Second)
+				rename("search_items_queue_away", "search_items_queue")
+			}
 			worker.wakeAfter(t, time.Second)
 			if queued := apitest.CountRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
 				t.Errorf("a wake after the late commit left %d rows in the queue and the worker waits %+v, want none and a rest", queued, worker.wait)
@@ -1287,7 +1311,7 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 			searchItemsSQL(`insert into commit_fails values (1)`),
 		})
 	})
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
+	if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("the transaction whose commit breaks a deferred unique constraint ended with %v, want the commit's unique violation", err)
 	}
 	if stamped != 1 {
@@ -1302,15 +1326,19 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 		}
 	}
 
-	apitest.SeedExec(t, database, "set the database's client_min_messages to warning", `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`)
+	if err := storetest.RunScript(ctx, database.Pool, `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`); err != nil {
+		t.Fatalf("set the database's client_min_messages to warning: %v", err)
+	}
 	quiet := storetest.SecondProcess(t, database)
 	heard := searchItemKey{"comment", uuid.NewString()}
-	if err := pgx.BeginFunc(ctx, quiet.Pool, func(tx pgx.Tx) error {
-		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
-			return err
-		}
-		return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
-			SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+	if err := quiet.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
+				return err
+			}
+			return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
+				SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+		})
 	}); err != nil {
 		t.Fatalf("write a comment, then run a migration that warns, on a database that sends no notice: %v", err)
 	}

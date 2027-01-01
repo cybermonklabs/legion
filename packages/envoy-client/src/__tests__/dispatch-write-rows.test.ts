@@ -251,12 +251,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "message",
-    route: "POST /api/v1/issues/{key}/messages",
+    route: "POST /api/v2/issues/{key}/messages",
     call: (client) => client.message("ACME-1", { body: "A message", actor }),
   },
   {
     method: "agentMessage",
-    route: "POST /api/v1/agents/{session_id}/messages",
+    route: "POST /api/v2/agents/{session_id}/messages",
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
   },
   {
@@ -272,8 +272,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "editMessage",
-    route: "PATCH /api/v1/messages/{id}",
+    route: "PATCH /api/v2/messages/{id}",
     call: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
+  },
+  {
+    method: "deleteMessage",
+    route: "DELETE /api/v2/messages/{id}",
+    call: (client) => client.deleteMessage("message-1", actor),
   },
   {
     method: "deliveryReply",
@@ -302,6 +307,21 @@ const CASES: readonly WriteRowCase[] = [
     method: "renameArtifact",
     route: "PATCH /api/v2/artifacts/{id}",
     call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
+    method: "deleteArtifact",
+    route: "DELETE /api/v2/artifacts/{id}",
+    call: (client) => client.deleteArtifact("doc-1", actor),
+  },
+  {
+    method: "followAsk",
+    route: "PUT /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.followAsk("ask-1", "session-1", actor),
+  },
+  {
+    method: "unfollowAsk",
+    route: "DELETE /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   },
   {
     method: "resolveComment",

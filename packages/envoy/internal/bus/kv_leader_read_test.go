@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -320,6 +321,94 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	}
 	if _, err := kv.NewestFromLeader(ctx, "ses_missing"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Errorf("NewestFromLeader(ses_missing) = %v, want %v", err, nats.ErrKeyNotFound)
+	}
+}
+
+func TestLeaderReadsOnAReplacedConnectionReportAnUnsentLoss(t *testing.T) {
+	t.Parallel()
+	client, kv := handleMoveClient(t)
+	revision, err := kv.Put("key", []byte("kept"))
+	if err != nil {
+		t.Fatalf("store the key: %v", err)
+	}
+	old := client.Connection()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	client.AddReconnectHook(func(ctx context.Context, conn *nats.Conn) error {
+		if conn == old {
+			return nil
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	defer close(release)
+	old.Close()
+	testwait.Receive(t, "the reconnect hook on the replacement connection", entered)
+	if client.Connection() == old {
+		t.Fatal("the reconnect hook ran on the closed connection")
+	}
+	ctx := testwait.Context(t)
+	for _, row := range []struct {
+		name string
+		call func() error
+	}{
+		{"GetFromLeader", func() error {
+			_, err := kv.GetFromLeader(ctx, "key")
+			return err
+		}},
+		{"GetRevisionFromLeader", func() error {
+			_, err := kv.GetRevisionFromLeader(ctx, "key", revision)
+			return err
+		}},
+		{"LastRevisionFromLeader", func() error {
+			_, err := kv.LastRevisionFromLeader(ctx, "key")
+			return err
+		}},
+		{"DeleteAtRead", func() error {
+			_, err := kv.DeleteAtRead(ctx, "key")
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := row.call()
+			_, answered, bounded := BoundedOn(ctx, kv, func() (struct{}, error) {
+				return struct{}{}, err
+			})
+			if answered || !errors.Is(bounded, ErrRequestLostWithConnection) || !RequestUnsent(bounded) || errors.Is(bounded, nats.ErrConnectionClosed) {
+				t.Fatalf("BoundedOn returned %v (answered %t, unsent %t), want an unanswered, unsent loss", bounded, answered, RequestUnsent(bounded))
+			}
+			if Reconnected(context.WithValue(ctx, hookRunKey{}, true), err) {
+				t.Fatal("Reconnected allowed a hook to retry before its run moved the handle")
+			}
+		})
+	}
+	js, err := JetStreamOn(client.Connection())
+	if err != nil {
+		t.Fatalf("open JetStream on the replacement connection: %v", err)
+	}
+	message, err := js.GetLastMsg("KV_"+kv.Bucket(), "$KV."+kv.Bucket()+".key", nats.Context(ctx))
+	if err != nil || message.Sequence != revision || string(message.Data) != "kept" {
+		t.Fatalf("the key after the lost delete is %v (%v), want its unchanged value at revision %d", message, err, revision)
+	}
+}
+
+func TestLeaderReadOfAStoppedClientIsNotARecoverableLoss(t *testing.T) {
+	t.Parallel()
+	_, kv := leaderReadBucket(t, "kv_leader_stopped")
+	kv.owner.Close()
+	_, err := kv.GetFromLeader(testwait.Context(t), "key")
+	if !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrRequestLostWithConnection) || RequestUnsent(err) {
+		t.Fatalf("the stopped client's leader read answered %v, want nats.ErrConnectionClosed without a recoverable loss", err)
+	}
+	if Reconnected(testwait.Context(t), err) {
+		t.Fatal("Reconnected allowed a retry on a stopped client")
 	}
 }
 

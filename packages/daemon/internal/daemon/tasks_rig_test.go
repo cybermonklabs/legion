@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -177,7 +178,7 @@ func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveR
 
 func (r *tasksRig) issueDir() string {
 	r.t.Helper()
-	dir, err := sandbox.WorkspaceDir(r.issueRepo(), r.key)
+	dir, err := rolestart.WorkspaceDir(r.issueRepo(), r.key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -206,6 +207,7 @@ type tasksPod struct {
 	launches       []tasksPodLaunch
 	copies         map[string]podCopy
 	runs           []string
+	dropsBranch    bool
 	refusedResumes []string
 	hold           func(ctx context.Context, method string, token claim.Token) error
 }
@@ -237,8 +239,6 @@ func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
 	return p.Runtime.Stop(ctx, loc)
 }
 
-// holdEffects runs hold before a process start or stop reaches the runtime. An error from hold is
-// the runtime's answer, so that effect does not happen.
 func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, token claim.Token) error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -316,6 +316,9 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.dropsBranch {
+		branch = ""
+	}
 	dir, err := p.copyDir(token, branch)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
@@ -335,7 +338,7 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if spec.Claim == "" {
 		return "", fmt.Errorf("no launch of %s", token)
 	}
-	issueDir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	issueDir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		return "", err
 	}
@@ -672,13 +675,19 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
+	return r.nextPromptWithin(what, r.stepWait())
+}
+
+func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
+	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
 		r.queue = r.queue[1:]
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	wait := testwait.Bounded(r.t, bound, testwait.Margin())
+	if !testwait.Holds(wait, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
 		tokens := make([]claim.Token, 0, len(r.claims))
@@ -696,7 +705,7 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		}
 		return false
 	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
+		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, wait.Round(time.Millisecond))
 	}
 	first, _, _ := strings.Cut(got.prompt.Message, "\n")
 	step, _ := taskStepOf(got.prompt)
@@ -949,12 +958,27 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
+// taskInput is one input a task merges into its working copy: the input task's id and the
+// revision it was told to merge.
+type taskInput struct{ id, head string }
+
+// mergeTaskInputs merges the input revisions the step's prompt names.
 func (r *tasksRig) mergeTaskInputs(step taskStep) {
+	var inputs []taskInput
+	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
+		inputs = append(inputs, taskInput{id: input[1], head: input[2]})
+	}
+	r.mergeInputs(step, inputs)
+}
+
+// mergeInputs merges each input into the step's working copy, in order. The one conflict it
+// repairs is task c's input into task d on the conflicting issue.
+func (r *tasksRig) mergeInputs(step taskStep, inputs []taskInput) {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
-	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
-		id, head := input[1], input[2]
+	for _, input := range inputs {
+		id, head := input.id, input.head
 		r.pod.mu.Lock()
 		out, err := r.pod.gitLocked(at, "merge", "--quiet", "--no-edit", head)
 		r.pod.mu.Unlock()
@@ -1069,8 +1093,6 @@ func (r *tasksRig) diagnose() string {
 	return out.String()
 }
 
-// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps.
-// The GitHub stand-in serves the repository alone.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

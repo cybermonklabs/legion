@@ -16,7 +16,7 @@ import (
 
 const chunk = `{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}`
 
-// Load, Resume and a Prompt that fails each return after the handler had the updates that came
+// Load and a Prompt that fails each return after the handler had the updates that came
 // before the answer. The handler is held on the first update, so a call that does not wait returns
 // while it is held.
 func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
@@ -30,10 +30,6 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			_, err := c.Load(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
 			return err
 		}},
-		{"Resume", acp.AgentMethodSessionResume, false, func(t *testing.T, c *Conn) error {
-			_, err := c.Resume(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
-			return err
-		}},
 		{"a failed Prompt", acp.AgentMethodSessionPrompt, true, func(t *testing.T, c *Conn) error {
 			s := &Session{c: c, id: "ses-1"}
 			_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
@@ -44,7 +40,7 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			t.Parallel()
 			h := newRecorder()
 			h.holdAt(1)
-			c, a := connect(t, resumeAndLoad, nil, h)
+			c, a := connect(t, loads, nil, h)
 			done := make(chan error, 1)
 			go func() { done <- tc.call(t, c) }()
 			m := a.next(tc.method)
@@ -79,7 +75,7 @@ func TestAnAnswerWaitsForTheNotificationsBeforeIt(t *testing.T) {
 	t.Parallel()
 	h, held := newRecorder(), make(chan struct{})
 	h.extension = func(string, json.RawMessage) (any, *acp.RequestError) { <-held; return nil, nil }
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	s := newSession(t, c, a, "ses-1", "")
 	done := make(chan error, 1)
 	go func() {
@@ -160,7 +156,7 @@ func TestErrKeepsTheReadersCause(t *testing.T) {
 
 	t.Run("a line the reader cannot take", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		go func() { _, _ = a.conn.Write([]byte(strings.Repeat("x", maxReadLine+1))) }()
 		select {
 		case <-c.Done():
@@ -178,7 +174,7 @@ func TestErrKeepsTheReadersCause(t *testing.T) {
 
 	t.Run("the agent's own exit, which is the control", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		_ = a.conn.Close()
 		select {
 		case <-c.Done():

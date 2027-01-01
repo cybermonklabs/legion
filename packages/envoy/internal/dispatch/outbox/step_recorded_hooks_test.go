@@ -226,7 +226,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(recordFixtures, name)
-	if *updateRecordFixtures {
+	if *update {
 		written, err := json.MarshalIndent(captured, "", "  ")
 		if err != nil {
 			t.Fatalf("encode %s: %v", name, err)

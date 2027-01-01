@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -745,7 +746,7 @@ const (
 const sweptDocument = "CORE-1/swept-md"
 
 // seededDrives are the drives of the store's writers over the history seedSizedHistory wrote, one
-// after another: the block index over the archive (refs.IndexBlocks, then graphstore.Caused, as a
+// after another: the block index over the archive (refsindex.IndexBlocks, then graphstore.Caused, as a
 // writer with no write phase runs it), the backfill's five passes, and the outbox, run whole,
 // publishing the comment's comment.created, then the receipt of its mention, then a held copy.
 // The outbox publishes the comment and the receipt in two drives, so the delivered_to each states
@@ -939,8 +940,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the seed (seedRunDrives), and the drives of the sites whose packages
-// import this one (ImportedDrives). It holds them to driving every site the
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the outbox's late
+// record of a session's copy (lateCopyDrives), the seed (seedRunDrives), and the drives of the
+// sites whose packages import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
 // appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
@@ -950,7 +952,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), seedRunDrives(t))
+		commandBarRunDrives(t), lateCopyDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1046,7 +1048,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
-		_, won, write, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
+		_, won, write, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
 			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
@@ -1064,14 +1066,8 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 	}
 }
 
-// publishTheLog runs the real outbox over database (outbox.New, Run) until it has published every
-// event the log holds unpublished: the comment's comment.created the history left, and then, once
-// appendTheMentionReceipt has appended it, the receipt of its mention's attempt. Every role is held
-// by censusRoleHolder and every send acknowledged at once. It stops the outbox and waits for it to
-// stop, so nothing it writes lands after this returns.
-func publishTheLog(t *testing.T, database *store.Store) {
+func startOutbox(t *testing.T, database *store.Store) (stop func()) {
 	t.Helper()
-	commits := watchOutboxCommits(t, database)
 	ctx, cancel := context.WithCancel(context.Background())
 	holders := newCensusRoles(time.Now())
 	done := make(chan struct{})
@@ -1082,10 +1078,19 @@ func publishTheLog(t *testing.T, database *store.Store) {
 			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 	}()
-	defer func() {
+	return func() {
 		cancel()
 		testwait.Receive(t, "the outbox to stop once its context ended", done)
-	}()
+	}
+}
+
+// publishTheLog runs the outbox over database (startOutbox) until it has published every event the
+// log holds unpublished: the comment's comment.created the history left, and then, once
+// appendTheMentionReceipt has appended it, the receipt of its mention's attempt.
+func publishTheLog(t *testing.T, database *store.Store) {
+	t.Helper()
+	commits := watchOutboxCommits(t, database)
+	defer startOutbox(t, database)()
 	wait := testwait.Context(t)
 	for {
 		var published bool
@@ -1180,7 +1185,7 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := before.Pool.Exec(ctx, view); err != nil {
+	if err := storetest.RunScript(ctx, before.Pool, view); err != nil {
 		t.Fatalf("make document_block_history in the database before the version form: %v", err)
 	}
 	for _, c := range []struct {
