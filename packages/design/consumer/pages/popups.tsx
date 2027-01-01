@@ -1,7 +1,4 @@
 import {
-  AlertDialog,
-  AlertDialogPopup,
-  AlertDialogTrigger,
   Button,
   Combobox,
   ComboboxChip,
@@ -40,7 +37,7 @@ import {
   Tabs,
   Tooltip,
 } from "@legion/design/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 export const title = "Popups";
 
@@ -115,25 +112,6 @@ function Preferences() {
         <DialogClose>Close preferences</DialogClose>
       </DialogPopup>
     </Dialog>
-  );
-}
-
-function Removal() {
-  const cancel = useRef<HTMLButtonElement>(null);
-  const [removed, setRemoved] = useState(false);
-  return (
-    <AlertDialog>
-      <AlertDialogTrigger>Remove project</AlertDialogTrigger>
-      <output data-testid="project-state">{removed ? "Project removed" : "Project kept"}</output>
-      <AlertDialogPopup cancelRef={cancel} className="flex flex-col gap-3">
-        <DialogTitle>Remove project?</DialogTitle>
-        <DialogDescription>This permanently removes the project.</DialogDescription>
-        <div className="flex flex-wrap justify-end gap-2">
-          <DialogClose onClick={() => setRemoved(true)}>Remove permanently</DialogClose>
-          <DialogClose ref={cancel}>Cancel</DialogClose>
-        </div>
-      </AlertDialogPopup>
-    </AlertDialog>
   );
 }
 
@@ -226,10 +204,7 @@ export function Page() {
           <PopoverClose>Close popover</PopoverClose>
         </PopoverPopup>
       </Popover>
-      <div className="flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-4">
-        <Preferences />
-        <Removal />
-      </div>
+      <Preferences />
       <Tabs defaultValue="overview">
         <TabList aria-label="Sections">
           <Tab value="overview">Overview</Tab>
