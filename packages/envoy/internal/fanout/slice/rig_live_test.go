@@ -54,9 +54,16 @@ type rig struct {
 	stored           []StoredList
 }
 
+const rigSlice = 3
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{t: t, ctx: testwait.Context(t), cluster: testnats.StartCluster(t, 3), slice: 3, writes: map[string]int{}}
+	return newRigWith(t, "")
+}
+
+func newRigWith(t *testing.T, config string) *rig {
+	t.Helper()
+	r := &rig{t: t, ctx: testwait.Context(t), cluster: testnats.StartClusterConfig(t, 3, config), slice: rigSlice, writes: map[string]int{}}
 	if err := fanouttest.MakeStores(r.ctx, r.cluster.URLs(), 4<<20); err != nil {
 		t.Fatal(err)
 	}
