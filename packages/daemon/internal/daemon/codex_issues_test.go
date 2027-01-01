@@ -1241,7 +1241,9 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		}
 	}
 	if waiting != nil && waiting.failureClock != nil {
-		cfg.LaunchFailureLimit = 1
+		// Two, not one: the workflow's start of a failed root architect is recorded as a failed launch of the hour
+		// before the launch hold reads the hour, so with a limit of one the hold would take the first such start.
+		cfg.LaunchFailureLimit = 2
 	}
 	repo := ghrepo.MustParse(scopedTaskRepository)
 	k := cfg.Runtime.Kubernetes
