@@ -216,8 +216,8 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 				}
 				return
 			}
-			if len(notes) != 1 || !inOrder(notes[0], late, row.note, "pull request") {
-				t.Errorf("the proof prints %q; want one line with %q, the file %s and the words on the pull request", notes, row.note, late)
+			if len(notes) != 1 || !inOrder(notes[0], late, row.note, readsFile) {
+				t.Errorf("the proof prints %q; want one line with %q, the file %s and %s", notes, row.note, late, readsFile)
 			}
 			c := migrated(t, server, cut.set)
 			released, err := readVersionRows(context.Background(), c.URL(), nil)
