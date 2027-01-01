@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -400,7 +401,7 @@ func TestVirtualPodUsesDeploymentMetadataDenialLabel(t *testing.T) {
 
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
-	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
+	checkout, err := rolestart.WorkspaceDir(rootSpec(t).Repository, testTree)
 	if err != nil {
 		t.Fatal(err)
 	}

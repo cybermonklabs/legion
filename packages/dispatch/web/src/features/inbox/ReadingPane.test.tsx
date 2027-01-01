@@ -3345,6 +3345,35 @@ test("a decision whose document's text cannot be read names the document and rea
   }
 });
 
+test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
+  const user = userEvent.setup();
+  getArtifactText.mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
+  );
+  const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const { runtime, view } = renderPane({
+    ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    getArtifactText.mockResolvedValue({
+      markdown: "",
+      token: "",
+      unsettled: true,
+      version: null,
+    });
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+    getBlocks.mockRestore();
+  }
+});
+
 test("a reply to a decision whose document cannot be read says so in the decision's card with Retry, which draws the document", async () => {
   const user = userEvent.setup();
   const ask = decisionAsk({

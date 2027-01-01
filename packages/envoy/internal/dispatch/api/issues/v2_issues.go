@@ -45,15 +45,41 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
-const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+const planEventText = "A closed issue takes a write too. But while the issue's own team holds its plan task, a task-form " +
+	"write needs an active Legion issue. A write that sets a field appends one plan.recorded, " +
+	"carrying the stored plan and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
 	"field, or one sent again, appends none. A task's fixes_defect names a defect report UUID recorded on the issue. " +
-	"An optional cancellations array gives each removed task's id and reason. Repeating the same cancellation write for a plan version answers its first plan record. " +
-	"A repeat with different input is 400 PLAN_INPUT. The event is published on " +
+	"An optional cancellations array gives each removed task's id and reason. A cancellation or transfer write that " +
+	"selects a new plan version saves its answer as that version's receipt. Dispatch checks the writer's current plan " +
+	"authority before it reads that receipt: a writer that no longer holds that authority is refused before Dispatch " +
+	"compares the bodies. After that check, the same write sent again answers its first plan record. When a task-form " +
+	"write for that plan id and version reaches the receipt, Dispatch compares its decoded body, actor aside, not its " +
+	"bytes. A different body is 400 PLAN_INPUT. " +
+	"The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
-	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
-	"notifies nobody."
+	"owns it, so no issue event list holds it and it does not move the issue's sequence. The event is quiet: its " +
+	"notify flag is false. The outbox still uses it to wake the issue and the issues that depend on it. The same " +
+	"write can also append events that an issue owns. For example, a message.created can tell the current " +
+	"architect that a cancelled task's pull request is still open. Such an event moves that issue's sequence."
+
+// planSourceDefaultText says, for both plan routes, how putIssuePlanFrom answers a task-form write
+// with source default once the issue's newest plan has source owner.
+const planSourceDefaultText = "A task-form write with source default writes nothing if the issue's newest plan has source " +
+	"owner and the same or a later generation, unless the write passes over that plan. It passes over an owner plan of " +
+	"tasks whose plan_group is owner or unset when the proven daemon of the issue's project writes plan_group default, " +
+	"with passes_over_version set to that plan's version and generation set to that plan's generation, while the issue " +
+	"has no task attempt and no recorded step. The default plan it writes then becomes the issue's newest plan. " +
+	"Otherwise, if no earlier step answers, it answers 200 with that plan, under the " +
+	"plan's own id, or 400 PLAN_INPUT if it names transfers. This check comes before Dispatch validates the plan record " +
+	"that it would store. "
+
+// planInputText says, for both plan routes, what plan validation (workflowstore.PlanWrite) refuses
+// of the id and of a null, and which body is 400 INVALID_JSON. encoding/json decodes a null as an
+// absent value.
+const planInputText = "The id must be a UUID: plan validation refuses any other id with 400 PLAN_INPUT. A body that " +
+	"does not decode, such as one with a string in generation, is 400 INVALID_JSON. A null decodes as an absent " +
+	"value, so plan validation refuses a null source with 400 PLAN_INPUT. "
 
 var (
 	ParentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}

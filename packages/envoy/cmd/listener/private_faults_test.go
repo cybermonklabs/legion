@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -27,15 +29,6 @@ import (
 )
 
 const rowReadForTheRefusedTopics = 2
-
-func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
-	t.Helper()
-	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
-	if err != nil || !found {
-		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
-	}
-	return entry
-}
 
 func TestARefusedRoleClaimLeavesTheSessionsCredential(t *testing.T) {
 	t.Parallel()
@@ -112,25 +105,6 @@ func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 			t.Errorf("%s: the answer reads %q, want %q", row.name, row.text, row.want)
 		}
 	}
-}
-
-func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
-	t.Helper()
-	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
-		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
-	}
-	for line := range strings.Lines(logs) {
-		var record struct {
-			Role     string `json:"role"`
-			Previous string `json:"previous_session_id"`
-			Claimant string `json:"session_id"`
-			Error    string `json:"error"`
-		}
-		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
-			return
-		}
-	}
-	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }
 
 func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) {
