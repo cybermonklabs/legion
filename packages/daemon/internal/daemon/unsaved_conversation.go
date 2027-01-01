@@ -183,7 +183,7 @@ func (u *unsavedConversations) raise(ctx context.Context, token claim.Token, eve
 	if err := u.alert(ctx, alertline.Alert{Project: u.project, Kind: unsavedNoticeSource, Issue: u.project, Role: string(slot),
 		Key: unsavedNoticeSource + "/" + event, Text: fmt.Sprintf(
 			"The conversation of the %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on. "+
-				"If the pod ends before a save succeeds, the next agent starts without the turns since then. The error of the last save: %s",
+				"If the pod ends before a save succeeds, the next agent starts without the turns since then. The error of a failed save: %s",
 			slot, token, unsaved.Since.UTC().Format(time.RFC3339), storetext.FarSideError(unsaved.Error))}); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
 		return false, err
 	}
