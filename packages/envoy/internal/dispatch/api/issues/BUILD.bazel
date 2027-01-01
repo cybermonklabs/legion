@@ -128,6 +128,7 @@ go_library(
         "results_rows.go",
         "results_settled_check.go",
         "route_api_internal_agents_{session_id}_task+get.go",
+        "route_api_internal_issues_{key}_runs_{run}_reports_{receipt}+get.go",
         "route_api_v1_issues+get.go",
         "route_api_v1_issues+post.go",
         "route_api_v1_issues_resolve+get.go",
@@ -280,6 +281,8 @@ go_library(
         "v2_refusals.go",
         "v2_role_holders.go",
         "v2_threads.go",
+        "workflow_report_answers.go",
+        "workflow_report_launches.go",
         "workflow_reports.go",
         "workflow_tasks.go",
     ],
@@ -369,6 +372,7 @@ go_test(
     size = "small",  # keep
     srcs = ["server_stand_ins_test.go"],
     embed = [":issues"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",

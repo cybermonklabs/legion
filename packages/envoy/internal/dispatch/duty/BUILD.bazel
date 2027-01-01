@@ -77,6 +77,7 @@ go_test(
     ],
     embed = [":duty"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
