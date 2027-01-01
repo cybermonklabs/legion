@@ -427,8 +427,10 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 
 // TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides calls search_texts_copied as dispatch_app, the role
 // of a request. It answers the texts that search_texts_nearest answers the same reader, in the same order, and no text
-// of the hidden project, though dispatch_app may read every copy. embeddings has no row rule of its own, so the test
-// makes one. The control gives the function its owner's rights.
+// of the hidden project, though dispatch_app may read every copy. The copy of text 5 is wrong and its owner waits for a
+// repair, so the text comes in its right place only where the queue is read with its owner's rights. What a request
+// learns of the queue names no text. One rule takes the place of the rules of embeddings, and dispatch_app may read the
+// queue, which its policy shows as empty, so each control fails by its answer and not by an error.
 func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -438,8 +440,10 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 		       ('[' || s || ',' || sqrt(1 - s * s) || repeat(',0', 1534) || ']')::vector, now() - interval '1 hour', '{b1}', case n % 2 when 0 then 'HIDDEN' else 'LABL' end
 		  from (select n, 1 - 0.1 * n as s from generate_series(1, 8) n) texts`)
 	changeRow(t, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select project_key, kind, id, split_part(split_part(id, '#', 1), '/', 2), 'user', model, embedding::halfvec(1536)
+		select project_key, kind, id, split_part(split_part(id, '#', 1), '/', 2), 'user', model,
+		       case text_snapshot when 'text 5' then ('[-1' || repeat(',0', 1535) || ']')::halfvec(1536) else embedding::halfvec(1536) end
 		  from embeddings where model = 'm' and text_snapshot not in ('text 3', 'text 4')`)
+	changeRow(t, db, `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('message_block', 'message/00000000-0000-4000-8000-000000000005')`)
 	const near = `select coalesce(array_agg((right(split_part(n.id, '#', 1), 1))::int order by n.distance, n.id), '{}') from `
 	const arguments = `('message_block', 'm', now(), null, ('[1' || repeat(',0', 1535) || ']')::vector`
 	for _, test := range []struct {
@@ -448,6 +452,7 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 	}{
 		{"with the caller's rights", ``, []int{1, 3, 5, 7}},
 		{"control: with the owner's rights", `alter function public.search_texts_copied(text, text, timestamptz, text, vector, bigint) security definer`, []int{1, 2, 3, 4, 5, 6, 7, 8}},
+		{"control: the queue read with the caller's rights", `alter function public.dispatch_meaning_owners_queued(text) security invoker`, []int{1, 3, 7, 5}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := db.Pool.Begin(t.Context())
@@ -456,8 +461,9 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 			}
 			defer tx.Rollback(t.Context())
 			for _, statement := range []string{
-				`alter table public.embeddings enable row level security`,
+				`drop policy dispatch_row_security on public.embeddings`,
 				`create policy one_project_alone on public.embeddings for select to dispatch_app using (project_key = 'LABL')`,
+				`grant select on public.meaning_vectors_owner_repairs to dispatch_app`,
 				test.change,
 				`set local role dispatch_app`,
 			} {
@@ -468,13 +474,14 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
-			var copies int
+			var copies, queued int
 			var byCopies, byVectors []int
-			if err := tx.QueryRow(t.Context(), `select (select count(item_vector) from public.meaning_vectors), (`+near+`public.search_texts_copied`+arguments+`, 100) n), (`+near+`public.search_texts_nearest`+arguments+`) n)`).Scan(&copies, &byCopies, &byVectors); err != nil {
+			if err := tx.QueryRow(t.Context(), `select (select count(item_vector) from public.meaning_vectors), (select count(*) from public.meaning_vectors_owner_repairs),
+				(`+near+`public.search_texts_copied`+arguments+`, 100) n), (`+near+`public.search_texts_nearest`+arguments+`) n)`).Scan(&copies, &queued, &byCopies, &byVectors); err != nil {
 				t.Fatal(err)
 			}
-			if copies != 6 {
-				t.Errorf("dispatch_app reads %d copies, want all 6", copies)
+			if copies != 6 || queued != 0 {
+				t.Errorf("dispatch_app reads %d copies and %d rows of the queue, want all 6 copies and no row", copies, queued)
 			}
 			if !slices.Equal(byVectors, []int{1, 3, 5, 7}) {
 				t.Errorf("search_texts_nearest answers the texts %v, want those of the open project", byVectors)
@@ -482,6 +489,88 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 			if !slices.Equal(byCopies, test.want) {
 				t.Errorf("search_texts_copied answers the texts %v, want %v", byCopies, test.want)
 			}
+			var hashes string
+			if err := tx.QueryRow(t.Context(), `select public.dispatch_meaning_owners_queued('message_block')::text`).Scan(&hashes); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(hashes, "message") || strings.Contains(hashes, "0000000005") {
+				t.Errorf("the function for the queue answers a request %s, want no name of a text", hashes)
+			}
 		})
+	}
+}
+
+// TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow: a project goes private and back, and a
+// writer leaves an old copy of its nearest text in the detached partition. The partition is attached after the search
+// took its snapshot, so PostgreSQL plans with it, while the newer copy stands where the plan no longer looks. The
+// control counts a copy of every partition.
+func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVSNAP", 5)
+	const turned = `update embeddings set embedding = ('[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']')::vector where kind = 'issue' and id = $1`
+	for n := 1; n <= 5; n++ {
+		execFixture(t, ctx, db, "turn a text from the query", turned, fmt.Sprintf("MVSNAP-%d", n), 0.1*float64(n))
+	}
+	p.attach(t)
+	p.record(t, "private", 1, "committed")
+	p.step(t)
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := writer.Exec(ctx, turned, "MVSNAP-1", 0.9); err != nil {
+		t.Fatal(err)
+	}
+	p.runPass(t, 5)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if older, newer := p.rowsIn(t, p.partition), p.rowsIn(t, "meaning_vectors_default"); older != 1 || newer != 5 {
+		t.Fatalf("before the switch back the detached partition holds %d vectors and the default partition %d, want the older one and all 5", older, newer)
+	}
+	search, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = search.Rollback(context.WithoutCancel(ctx)) }()
+	const nearest = `select coalesce(array_agg(n.id order by n.distance, n.id), '{}') from (select * from `
+	const arguments = `('issue', 'test', now() + interval '1 hour', $1, ('[1' || repeat(',0', 1535) || ']')::vector`
+	answers := func(project *string) (byCopies, byVectors []string) {
+		t.Helper()
+		if err := search.QueryRow(ctx, `select (`+nearest+`public.search_texts_copied`+arguments+`, 3)) n), (`+nearest+`public.search_texts_nearest`+arguments+`) limit 3) n)`, project).Scan(&byCopies, &byVectors); err != nil {
+			t.Fatal(err)
+		}
+		return byCopies, byVectors
+	}
+	want := []string{"MVSNAP-1", "MVSNAP-5", "MVSNAP-4"}
+	if byCopies, byVectors := answers(&p.key); !slices.Equal(byCopies, want) || !slices.Equal(byVectors, want) {
+		t.Fatalf("before the partition is attached the nearest texts are %q by the copies and %q by every vector, want %q", byCopies, byVectors, want)
+	}
+	p.record(t, "public", 2, "cancelled")
+	p.runPass(t, 2)
+	if !p.attached(t) {
+		t.Fatal("the partition is not attached, so the search meets nothing new")
+	}
+	for _, project := range []*string{&p.key, nil} {
+		if byCopies, byVectors := answers(project); !slices.Equal(byCopies, want) || !slices.Equal(byVectors, want) {
+			t.Errorf("of the project %v the nearest texts are %q by the copies and %q by every vector, want %q", project, byCopies, byVectors, want)
+		}
+	}
+	var function string
+	if err := search.QueryRow(ctx, `select pg_get_functiondef('public.search_texts_copied(text, text, timestamptz, text, vector, bigint)'::regprocedure)`).Scan(&function); err != nil {
+		t.Fatal(err)
+	}
+	const condition = `c.tableoid = any (v_partitions)`
+	if strings.Count(function, condition) != 1 {
+		t.Fatalf("the function holds %q %d times, want once", condition, strings.Count(function, condition))
+	}
+	if _, err := search.Exec(ctx, strings.Replace(function, condition, "true", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if byCopies, _ := answers(&p.key); slices.Equal(byCopies, want) {
+		t.Errorf("the control, which counts the copies of every partition, answers %q too, so the old copy shows nothing", byCopies)
 	}
 }

@@ -265,7 +265,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
                 left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
                where v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
+                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "$7") + `
 ),
 ` + searchMeaningIssueProjection
 	askProject := searchAsOfAsksOfEveryProject
@@ -283,7 +283,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
-			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
+			searchAsOfAskWindowProject(cut, scope), strconv.Itoa(searchWindowCandidates))) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, scope,
@@ -293,7 +293,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
                  `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
-			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
+			searchAsOfEntryIssueAtCut(cut), strconv.Itoa(searchWindowCandidates))) + `,
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
 }
@@ -304,8 +304,8 @@ const (
 	searchCopiedIssues = "1500"
 )
 
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	project, filter, depth := "null", "", strings.TrimPrefix(limit, "limit ")
+func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, depth string) string {
+	project, filter := "null", ""
 	if scope == meaningOneProject {
 		project = "$2"
 	}
@@ -325,13 +325,14 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
       first as materialized (
         select n.id, n.covers, n.distance, row_number() over () as place
           from public.search_texts_copied` + texts + `, ` + first + `) n
-         where (select copies.ready from copies)
+         where (select copies.ready from copies) and n.distance < 'NaN'
       ),
       reach as materialized (
-        select case when copies.ready then coalesce(least(
-                 (select f.distance from first f where f.place = ` + depth + `::bigint * 5 / 4 + 100) + 2 * ` + searchCopiedMargin + `,
-                 (select f.distance from first f where f.place = ` + first + `)), 'infinity') else '-infinity' end as half
-          from copies
+        select border.half, border.half - ` + searchCopiedMargin + ` as exact
+          from (select case when copies.ready then coalesce(least(
+                         (select f.distance from first f where f.place = ` + depth + `::bigint * 5 / 4 + 100) + 2 * ` + searchCopiedMargin + `,
+                         (select f.distance from first f where f.place = ` + first + `)), 'infinity') else '-infinity' end as half
+                  from copies) border
       )
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
@@ -345,26 +346,26 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
                          from first f
                         where f.distance <= (select reach.half from reach)
                        offset 0) e
-                where e.distance <= (select reach.half - ` + searchCopiedMargin + ` from reach)
+                where e.distance <= (select reach.exact from reach)
                 order by e.distance, e.id)
               union all
               (select e.id, e.covers, e.distance
                  from public.search_texts_nearest` + texts + `) e
                 where (select reach.half < 'infinity' from reach)
-                  and e.distance > (select reach.half - ` + searchCopiedMargin + ` from reach))
+                  and e.distance > (select reach.exact from reach))
             ) e` + filter + `
           offset 0
         ) tested
        where tested.kept is not null
-       ` + limit + `
+       limit ` + depth + `
     ) w`
 }
 
-func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, limit string) string {
+func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, depth string) string {
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
                   from (select (`+item+`
                  limit 1) as kept offset 0) entry, q
-                 where case when entry.kept is null then false else `+held+` end`, limit)
+                 where case when entry.kept is null then false else `+held+` end`, depth)
 }
 
 func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {

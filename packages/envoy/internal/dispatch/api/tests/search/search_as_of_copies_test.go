@@ -101,7 +101,7 @@ var faultsOfCopies = []struct{ name, plant, rule, without string }{
 			update public.meaning_vectors c set embedding = (select embedding from far) from near
 			 where near.place between 31 and 32 and c.kind = near.kind and c.id = near.id and c.project_key = near.project_key returning c.kind, split_part(c.id, '#', 1) as owner)
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id) select distinct kind, owner from old on conflict do nothing`,
-		`split_part(c.id, '#', 1) <> all (v_queued)`, `true`,
+		`hashtextextended(split_part(c.id, '#', 1), 0) <> all (v_queued)`, `true`,
 	},
 	{
 		"copies are of another model",
@@ -221,6 +221,33 @@ func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 	}
 	if margin := searchkit.SearchCopiedMarginForTest; s.answersTheSame(t, strings.ReplaceAll(s.sql, margin, "0"), limit) {
 		t.Errorf("without the margin of %s the search answers the same rows, so the texts show nothing", margin)
+	}
+}
+
+// TestASearchAtACutByTheCopiesAnswersNoTextWithoutADistance: of each kind the 50 nearest texts keep their vectors and
+// every other text has the zero vector, which has no distance. So the place that sets the border of the first comparison
+// holds such a text. The control keeps them in the first list: their distance sets the border, and every text passes it.
+func TestASearchAtACutByTheCopiesAnswersNoTextWithoutADistance(t *testing.T) {
+	t.Parallel()
+	s := newCopiedSearch(t)
+	setTableTriggers(t, t.Context(), s.database, "embeddings", "disable", cutReadsMirrorTriggers...)
+	for _, table := range []struct{ name, vector string }{{"embeddings", "vector"}, {"meaning_vectors", "halfvec(1536)"}} {
+		apitest.SeedExec(t, s.database, "texts with the zero vector in "+table.name, `
+			update public.`+table.name+` v set embedding = array_fill(0::real, array[1536])::`+table.vector+`
+			  from (select kind, id, row_number() over (partition by kind order by embedding <=> $1::`+table.vector+`, id) as place
+			          from public.`+table.name+` where kind = any($2)) n
+			 where v.kind = n.kind and v.id = n.id and n.place > 50`, embed.Literal(s.vector), copiedKinds)
+	}
+	const limit = 100
+	if !s.answersTheSame(t, s.sql, limit) {
+		t.Error("where most texts have no distance, a search by the copies answers other rows")
+	}
+	const condition = ` and n.distance < 'NaN'`
+	if count := strings.Count(s.sql, condition); count != len(copiedKinds) {
+		t.Fatalf("the search holds %q %d times, want once for each of %q", condition, count, copiedKinds)
+	}
+	if s.answersTheSame(t, strings.ReplaceAll(s.sql, condition, ""), limit) {
+		t.Errorf("the control without %q answers the same rows, so the texts show nothing", condition)
 	}
 }
 
