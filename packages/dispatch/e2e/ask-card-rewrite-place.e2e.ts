@@ -1789,7 +1789,8 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
 });
 
 // SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
-test("a mounted decision draws the later settled Rewrite while its room update is held", async ({
+for (const round of [1, 2, 3])
+  test(`a mounted decision draws the later settled Rewrite while its room update is held, probe ${round}`, async ({
   browser,
 }) => {
   await seedProject();
@@ -1798,6 +1799,22 @@ test("a mounted decision draws the later settled Rewrite while its room update i
   const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
   try {
     const page = await alice.newPage();
+    const seen: [number, string][] = [];
+    let logging = false;
+    const t0 = Date.now();
+    const note = (line: string) => {
+      if (logging) seen.push([Date.now() - t0, line]);
+    };
+    const path = (url: string) => url.replace(/^[a-z]+:\/\/[^/]+/, "");
+    page.on("request", (r) => note(`req ${r.method()} ${path(r.url())}`));
+    page.on("requestfinished", (r) => note(`fin ${r.method()} ${path(r.url())}`));
+    page.on("websocket", (ws) => {
+      ws.on("framereceived", (frame) =>
+        note(
+          `ws ${path(ws.url())} ${typeof frame.payload === "string" ? frame.payload.slice(0, 400) : `bytes ${frame.payload.length}`}`
+        )
+      );
+    });
     const room = await holdEditorMessages(page, seeded.artifactId);
     const opened = await openPlace(page, "document page", seeded);
     await placeBeforePress(page, opened, "document page");
@@ -1826,6 +1843,27 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     const askReads = await holdRequests(page, "GET", askUrl);
     let second: string;
     let settledRead: Promise<Response>;
+    await page.evaluate((origin) => {
+      const into = window as unknown as { __slotSeen?: [number, string][] };
+      const lines: [number, string][] = [];
+      into.__slotSeen = lines;
+      let last = "";
+      const check = () => {
+        const found = document.querySelectorAll("[data-dispatch-ask-question] [data-ask-question]");
+        const badge = document.querySelector("[data-ask-rewrite]")?.getAttribute("data-ask-rewrite") ?? "-";
+        const now = `slot ${found.length} badge ${badge} ${(found[0]?.textContent ?? "").slice(0, 90)}`;
+        if (now !== last) lines.push([Date.now() - origin, now]);
+        last = now;
+      };
+      check();
+      new MutationObserver(check).observe(document.body, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }, t0);
+    logging = true;
     room.hold();
     try {
       second = await pressRewrite(secondPage, seeded.askId);
@@ -1837,7 +1875,17 @@ test("a mounted decision draws the later settled Rewrite while its room update i
       await expect.poll(room.queued).toBeGreaterThan(0);
       await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
       await expect(opened.question).toContainText(MARKER);
-      await expect(slot).toHaveCount(0);
+      try {
+        await expect(slot).toHaveCount(0, { timeout: 5_000 });
+      } catch (error) {
+        const slotSeen = await page.evaluate(
+          () => (window as unknown as { __slotSeen?: [number, string][] }).__slotSeen ?? []
+        );
+        const all = [...seen, ...slotSeen].sort((a, b) => a[0] - b[0]);
+        throw new Error(
+          `PROBE first=${first} second=${second} held asks=${reads.count()} ask=${askReads.count()}\n${all.map(([at, line]) => `${at} ${line}`).join("\n")}\n${String(error).slice(0, 300)}`
+        );
+      }
       settledRead = page.waitForResponse(
         (response) =>
           response.ok() && response.request().method() === "GET" && asksUrl.test(response.url())
