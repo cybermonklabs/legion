@@ -459,6 +459,28 @@ var (
 	commandReachQuery  = reachStatement(true)
 )
 
+type answerReadProbe struct {
+	mode          string
+	started, last time.Time
+	stages        strings.Builder
+}
+
+func newAnswerReadProbe(mode string) answerReadProbe {
+	now := time.Now()
+	return answerReadProbe{mode: mode, started: now, last: now}
+}
+
+func (probe *answerReadProbe) phase(name string) {
+	now := time.Now()
+	fmt.Fprintf(&probe.stages, " %s=%d", name, now.Sub(probe.last).Nanoseconds())
+	probe.last = now
+}
+
+func (probe *answerReadProbe) report(err error) {
+	probe.phase("finish")
+	fmt.Printf("answer-read-sql mode=%s success=%t total_ns=%d%s\n", probe.mode, err == nil, probe.last.Sub(probe.started).Nanoseconds(), probe.stages.String())
+}
+
 // Changes is session's after read: what changed in its answers since the read that took the
 // position after, up to horizon upTo, an event id at or below which every event is final. Its list
 // is the list as of its next position from floor, the earliest start an after read renders (api's
@@ -495,28 +517,39 @@ func Changes(
 	commandOutcomes bool,
 ) (Change, error) {
 	upTo = max(upTo, after.ID)
+	mode := "delta"
+	if after.ID == upTo && after.Unsettled.IsZero() {
+		mode = "delta-idle"
+	}
+	probe := newAnswerReadProbe(mode)
 	var change Change
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		probe.phase("begin")
 		var err error
 		if err = checkCursor(ctx, tx, after, upTo, floor); err != nil {
 			return err
 		}
+		probe.phase("cursor")
 		if gained, err := access.GainedBetween(ctx, tx, viewer, after.ID, upTo); err != nil {
 			return err
 		} else if gained {
 			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
 		}
+		probe.phase("gains")
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
+		probe.phase("position")
 		unseen := hidden
 		if !unseen {
 			unseen, err = OutOfSight(ctx, tx, viewer, session)
 		}
+		probe.phase("sight")
 		if err != nil || unseen {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, viewer, session, after, upTo, floor)
+		probe.phase("touched")
 		if err != nil {
 			return err
 		}
@@ -524,8 +557,10 @@ func Changes(
 			return nil
 		}
 		change.Changed, change.Removed, err = renderTouched(ctx, tx, viewer, session, touched, after.ID, change.Next.ID, floor, commandOutcomes)
+		probe.phase("render")
 		return err
 	})
+	probe.report(err)
 	if err != nil {
 		return Change{}, fmt.Errorf("read session %q answers after %s: %w", session, after.Cursor(), err)
 	}

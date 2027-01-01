@@ -99,12 +99,16 @@ const Window = 72 * time.Hour
 // List reads the list the current state decides (query); a read that hands out a cursor reads it as
 // of its position instead (ListAsOf).
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	probe := newAnswerReadProbe("current")
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		probe.phase("begin")
 		var err error
 		items, err = list(ctx, tx, viewer, session, since, nil, commandOutcomes)
+		probe.phase("list")
 		return err
 	})
+	probe.report(err)
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
@@ -122,23 +126,30 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 // list are read in the same snapshot, under their generic plans (listAsOfPlan). A session out of
 // viewer's sight (OutOfSight) lists nothing, and its position is the one any other session gets.
 func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
+	probe := newAnswerReadProbe("as-of")
 	var position Position
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		probe.phase("begin")
 		var err error
 		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
+		probe.phase("position")
 		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
 			return err
 		}
+		probe.phase("set-plan")
 		moved, err := movedAfter(ctx, tx, position.ID)
 		if err != nil {
 			return err
 		}
+		probe.phase("moved")
 		items, err = list(ctx, tx, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
+		probe.phase("list")
 		return err
 	})
+	probe.report(err)
 	if err != nil {
 		return Position{}, nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
