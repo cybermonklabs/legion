@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
@@ -12,13 +12,17 @@ function drawsDocument({ kind }: IssueRoute): boolean {
   return kind === "artifact" || kind === "issue" || kind === "spec";
 }
 
-export function useDrawerPage(issue: IssueDetails | undefined): void {
+export function useDrawerPage(
+  issue: IssueDetails | undefined,
+  dock: HTMLElement | null = null
+): void {
   const setPage = useMarginDrawer()?.setPage;
   const specSlug = primarySpec(issue)?.slug;
   const leaveFocus = useRef(false);
   const page = useMemo<MarginDrawerPage>(
     () => ({
       chrome: pageChrome,
+      dock,
       leaveFocusOnNextOpen: () => {
         leaveFocus.current = true;
       },
@@ -37,9 +41,9 @@ export function useDrawerPage(issue: IssueDetails | undefined): void {
       },
       words: { close: CONTROL_LABELS.close, details: CONTROL_LABELS.details },
     }),
-    [specSlug]
+    [dock, specSlug]
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (setPage === undefined) return;
     setPage(page);
     return () => setPage(undefined);

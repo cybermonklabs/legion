@@ -69,6 +69,7 @@ import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
   issue as drawerIssue,
+  OVERLAY_WIDTH,
   PHONE_WIDTH,
   stubViewport,
 } from "../margin/margin-fixture";
@@ -4426,7 +4427,7 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
     client.setQueryData(["agents"], []);
     client.setQueryData(["issue-messages", KEY], []);
     const events = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-    const viewport = stubViewport(DESKTOP_WIDTH);
+    const viewport = stubViewport(OVERLAY_WIDTH);
     const hold: { draw?: () => void } = {};
     function PendingHistory(): ReactNode {
       const [drawn, setDrawn] = useState(false);

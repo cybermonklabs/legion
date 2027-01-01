@@ -11,7 +11,7 @@ import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
 import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
-import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
+import { freeze, HELP_LINES, KEY_REPORTS, PROPERTY_GROUP_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 
@@ -768,7 +768,7 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   APPROVAL_STATE_WORDS,
   CONTROL_LABELS,
   PROPERTY_LABELS,
-  MARGIN_SECTION_NAMES,
+  PROPERTY_GROUP_NAMES,
   BLOCK_ATTRIBUTE_LABELS,
   NODE_FACT_LABELS,
   AUTHOR_KIND_WORDS,

@@ -19,6 +19,54 @@ export type CollapsibleProps = Omit<
   readonly children: ReactNode;
 };
 
+export interface CollapsibleTriggerProps {
+  readonly controls: string;
+  readonly disabled?: boolean;
+  readonly label: string;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly open: boolean;
+  readonly triggerLabel?: string | undefined;
+  readonly variant: "default" | "heading" | "navigation";
+}
+
+const TRIGGER_LOOK: Readonly<Record<CollapsibleTriggerProps["variant"], string>> = {
+  default: buttonLook("ghost", false),
+  heading: HEADING_LOOK,
+  navigation: HEADING_LOOK,
+};
+
+export function CollapsibleTrigger({
+  controls,
+  disabled = false,
+  label,
+  onOpenChange,
+  open,
+  triggerLabel,
+  variant,
+}: CollapsibleTriggerProps) {
+  return (
+    <button
+      {...usePaletteMark()}
+      aria-controls={open ? controls : undefined}
+      aria-expanded={open}
+      aria-label={triggerLabel}
+      className={`group self-start ${TRIGGER_LOOK[variant]}`}
+      data-design-focus=""
+      data-disabled={disabled ? "" : undefined}
+      data-panel-open={open ? "" : undefined}
+      disabled={disabled}
+      onClick={() => onOpenChange(!open)}
+      tabIndex={0}
+      type="button"
+    >
+      <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
+        <Icon name="chevron-down" />
+      </span>
+      {variant === "heading" ? <span className="font-semibold">{label}</span> : label}
+    </button>
+  );
+}
+
 export function Collapsible({
   label,
   triggerLabel,
@@ -42,28 +90,18 @@ export function Collapsible({
   const navigation = variant === "navigation";
   return (
     <div {...props} {...state} className={`flex flex-col ${navigation ? CONTROL_GAP : "gap-2"}`}>
-      <button
-        {...usePaletteMark()}
-        aria-controls={shown ? (controls ?? panel) : undefined}
-        aria-expanded={shown}
-        aria-label={triggerLabel}
-        className={`group self-start ${navigation ? HEADING_LOOK : buttonLook("ghost", false)}`}
-        data-design-focus=""
-        data-disabled={disabled ? "" : undefined}
-        data-panel-open={shown ? "" : undefined}
+      <CollapsibleTrigger
+        controls={controls ?? panel}
         disabled={disabled}
-        onClick={() => {
-          onOpenChange?.(!shown);
-          setOwnOpen(!shown);
+        label={label}
+        onOpenChange={(next) => {
+          onOpenChange?.(next);
+          setOwnOpen(next);
         }}
-        tabIndex={0}
-        type="button"
-      >
-        <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
-          <Icon name="chevron-down" />
-        </span>
-        {label}
-      </button>
+        open={shown}
+        triggerLabel={triggerLabel}
+        variant={variant}
+      />
       {shown ? (
         <div {...state} className={navigation ? "pl-3" : "pl-indent"} id={panel}>
           {children}

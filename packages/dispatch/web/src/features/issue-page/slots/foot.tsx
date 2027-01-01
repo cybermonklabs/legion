@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useFootInset } from "../../../hooks/useFootInset";
+import { FootReferences } from "../FootReferences";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
 import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";
@@ -35,6 +36,9 @@ const FootContents = memo(function FootContents({
   useFootInset(wrapper, shown && !threads, "page");
   return (
     <>
+      <div className="order-1 min-w-0 pt-3">
+        <FootReferences issueKey={issue.key} />
+      </div>
       {place.viewOn || place.documentOpen ? null : (
         <div className="relative order-1 top-[calc(var(--issue-composer-height,0px)-0.75rem)]">
           <IssueReadMark issueKey={issue.key} />
