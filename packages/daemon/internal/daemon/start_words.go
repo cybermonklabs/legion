@@ -84,7 +84,7 @@ func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, m
 	if task.Task == "" {
 		return d, "", nil
 	}
-	if d, why, err = machine.DeliveryHolds(ctx, task, written == ""); errors.Is(err, supervise.ErrMachineBusy) {
+	if d, why, err = machine.DeliveryHolds(ctx, task, written == "" || startTextFault("repeat-reads-again")); errors.Is(err, supervise.ErrMachineBusy) {
 		err = wait.Errorf("the words of a start wait for the machine of %s: %w", of.Agent, err)
 	}
 	return d, why, err
@@ -126,7 +126,7 @@ func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
 		return false
 	}
 	c := supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending}
-	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) {
+	if !r.claimByCommand(c) && !supervise.RunsNothingState(held.State) && !startTextFault("setting-alone") {
 		// A process that still runs keeps its way when its role leaves the setting.
 		c.Locator = &runtime.Locator{}
 	}
@@ -155,7 +155,7 @@ func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Tok
 func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (string, error) {
 	inOrder := func(ctx context.Context, tx pgx.Tx) error {
 		_, before, err := waitingStarts(ctx, tx, row.Issue, of.Agent, row.ID)
-		if err == nil && before {
+		if err == nil && before && !startTextFault("no-order") {
 			err = wait.Routine(wait.Errorf("the words of a start wait for an earlier message to %s", of.Agent))
 		}
 		return err
@@ -165,7 +165,7 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		if said = first.Message; said == "" || first.Payload != noNews {
 			return said, nil
 		}
-	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, inOrder); err != nil {
+	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, inOrder); err != nil && !startTextFault("composes-behind") {
 		return "", err
 	}
 	d, why, err := r.startWords(ctx, row.ID, of, machine, said)
@@ -180,12 +180,18 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 	}
 	if said != "" {
 		if why != "" {
-			return "", nil
+			if !startTextFault("repeat-not-checked") {
+				return "", nil
+			}
+		}
+		if startTextFault("repeat-composed-again") {
+			d, _, err = r.startWords(ctx, row.ID, of, machine, "")
+			return d.Task + d.StepGuidance(), err
 		}
 		return said, nil
 	}
 	var written record.FirstPublish
-	if err := store.TransactScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := faultScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := inOrder(ctx, tx); err != nil {
 			return err
 		}
@@ -194,7 +200,7 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 			return err
 		}
 		words := startNews{task: d.Task}
-		if of.News && issue != nil {
+		if of.News && issue != nil && !(why != "" && startTextFault("news-dropped-with-words")) {
 			if words, err = r.newsOfStart(ctx, tx, *issue, payload, of.Agent); err != nil {
 				return err
 			}
@@ -203,11 +209,13 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 			words = startNews{}
 		}
 		if d.RetroRun > 0 || d.Phase == phase.Retro {
-			words.task += d.StepGuidance()
+			if !startTextFault("no-guidance") {
+				words.task += d.StepGuidance()
+			}
 		}
 		composed := record.FirstPublish{Message: words.task, Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 		written, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, nil)
-		if err != nil || written != composed || len(words.news) == 0 {
+		if err != nil || written != composed || len(words.news) == 0 || startTextFault("marks-lost") {
 			return err
 		}
 		return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
@@ -267,7 +275,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	}
 	if over[token] || supervise.ClaimOver(&held) {
 		ended := true
-		if of != nil && afterCloseStart(of.Request) {
+		if of != nil && afterCloseStart(of.Request) && !startTextFault("retro-over-at-once") {
 			_, why, err := r.startWords(ctx, row.ID, *of, machine, of.Request.Task)
 			if err != nil {
 				return err
