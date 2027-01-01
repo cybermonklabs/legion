@@ -170,10 +170,14 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	sizes := [...]int{20, 50, 200}
 	var histories [len(sizes)][turns]uuid.UUID
 	for i, size := range sizes {
+		began := time.Now()
 		histories[i][0], _ = r.fixture(size, "--compressible-prefix")
+		t.Logf("profile: fixture %d MiB took %s", size, time.Since(began))
 		r.cloneHistory(histories[i][0], histories[i][1:], int64(size)<<20)
 	}
+	bootBegan := time.Now()
 	r.startAll()
+	t.Logf("profile: harness startup took %s", time.Since(bootBegan))
 	driver := r.proc(r.driverRole())
 	client := r.dial()
 	var baseline [turns]int64
@@ -221,6 +225,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			current.Store(h)
 			defer current.Store(nil)
 			var pendingTurns [turns]*pending
+			modelBegan := time.Now()
 			for i, sid := range sessions {
 				pendingTurns[i] = client.prompt(sid, "e2e-resume: history-memory "+sid.String(), "")
 			}
@@ -234,6 +239,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 					t.Fatalf("only %d of %d turns reached a successful model response", i, turns)
 				}
 			}
+			t.Logf("profile: %d MiB model requests arrived in %s", size, time.Since(modelBegan))
 			busy := r.sampleBusyMemory(driver)
 			for _, request := range observed {
 				if err := request.ctx.Err(); err != nil {
@@ -770,6 +776,7 @@ func (r *rig) quickTurn(prompt string) error {
 func (r *rig) idleMemory(p *proc) int64 {
 	t := r.t
 	t.Helper()
+	began := time.Now()
 	conn, err := pgxConnect(r.ctx, r.dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -800,6 +807,7 @@ func (r *rig) idleMemory(p *proc) int64 {
 		}
 		return false
 	})
+	t.Logf("profile: %s idle witness took %s", p.role, time.Since(began))
 	return anonMemory(t, p.pid())
 }
 
@@ -844,6 +852,7 @@ func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {
 
 func (r *rig) sampleBusyMemory(p *proc) int64 {
 	r.t.Helper()
+	began := time.Now()
 	most := anonMemory(r.t, p.pid())
 	ticks := time.NewTicker(500 * time.Millisecond)
 	defer ticks.Stop()
@@ -851,6 +860,7 @@ func (r *rig) sampleBusyMemory(p *proc) int64 {
 		testwait.Receive(r.t, "the next busy memory sample", ticks.C)
 		most = max(most, anonMemory(r.t, p.pid()))
 	}
+	r.t.Logf("profile: %s busy samples took %s", p.role, time.Since(began))
 	return most
 }
 
