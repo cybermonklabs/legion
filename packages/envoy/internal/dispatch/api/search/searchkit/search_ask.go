@@ -75,7 +75,7 @@ type pageItems struct {
 	hits                     map[[2]string]*displaymodel.SearchResult
 	asks, comments, messages []string
 	asksRead, asksResolved   []string
-	atTheCut                 *core.AsksAtTheCut
+	atTheCut                 *AsksAtTheCut
 	reads                    searchReads
 }
 

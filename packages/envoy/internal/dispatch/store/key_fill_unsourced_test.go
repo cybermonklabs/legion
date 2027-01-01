@@ -29,14 +29,6 @@ func (c oldCatalog) sources(name string) []string {
 	return sources
 }
 
-func (c oldCatalog) names(t *testing.T, name string, edge RowSecurityParent) (found bool) {
-	t.Helper()
-	if err := c.database.Pool.QueryRow(t.Context(), `select exists (select from public.`+name+` t, public.`+edge.Table+` p where `+edge.On+`)`).Scan(&found); err != nil {
-		t.Fatal(err)
-	}
-	return found
-}
-
 type catalogRows struct {
 	keys             string
 	complete, closed bool
