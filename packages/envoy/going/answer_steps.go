@@ -13,6 +13,7 @@ import (
 
 const (
 	seedingSearchStep = "search"
+	lookStep          = "look"
 	modelStep         = "model"
 	pacerStep         = "pacer"
 )
@@ -63,6 +64,13 @@ func (s *answerSteps) seedingSearch(begun, ended time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.add(answerStep{name: seedingSearchStep, start: begun.Sub(s.started), end: ended.Sub(s.started)})
+}
+
+// looked records how long the card waited, after its search, for its typed look at the words.
+func (s *answerSteps) looked(ended time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.add(answerStep{name: lookStep, start: s.mark, end: ended.Sub(s.started)})
 }
 
 func (s *answerSteps) paced(held time.Duration, ended time.Time) {

@@ -5,7 +5,8 @@ body: |-
   holds the new words, with one or two sentences that say what changes and the lines it takes out
   and puts in. The bar edits the document at once only when the words explicitly ask for a direct
   edit; that edit is one row for each document, which shows the text of each block it changes
-  before and after, and Undo takes it back. The planner asks which blocks of the document change
+  before and after, and Undo takes it back. If the document changed after the plan was made, the
+  edit changes nothing and its row says to ask again. The planner asks which blocks of the document change
   and where new text goes, so a rewrite, a move or a new step between two steps can be planned, and
   a question about a heading or words the document does not have says so. A quote that stands twice
   in the document names which one. The Undo of a suggestion in a project's own document rejects

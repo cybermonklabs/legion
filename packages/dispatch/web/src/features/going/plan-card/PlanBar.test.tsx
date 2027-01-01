@@ -800,7 +800,9 @@ test("words typed while a plan waits stop the run without rejecting its request,
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([]);
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([{ state: "stopped" }]);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([
+      { reason: "superseded", state: "stopped" },
+    ]);
     expect(writes(bar, "POST", "/api/v2/going-runs").at(-1)).toEqual(
       expect.objectContaining({ continues: "run-1", words: "only the priority" })
     );
@@ -1151,7 +1153,9 @@ test("while the plan lands the row being made carries the moving mark, and once 
     expect(marks()).toEqual(["done", "running", "waiting"]);
     expect(planRowElement(1).querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(planFoot().textContent).toContain("Making the changes…");
-    expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain("1 of 3 made");
+    expect(
+      screen.getByRole("region", { name: "Plan" }).querySelector("[data-plan-header]")?.textContent
+    ).toBe("Applying 2 of 3…");
 
     const landed = landing.map((row) => ({
       ...row,

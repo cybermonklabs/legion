@@ -403,6 +403,65 @@ test("a conversation reopens with its earlier turns, and Undo reverses the earli
   }
 });
 
+function replacedAt(undoable: boolean): {
+  readonly read: GoingConversationRead;
+  readonly runs: Map<string, ChangeRun>;
+} {
+  const replacedRun = changeRun({
+    id: "run-1",
+    plan: changePlan([planRow(0, { state: undoable ? "done" : "waiting" })], { run: "run-1" }),
+    state: "stopped",
+    stop_reason: "SUPERSEDED: its person's next message replaced it",
+    undoable,
+    words: "Set DEMO-15 to P1",
+  });
+  const read = readOf();
+  const turns = read.turns ?? [];
+  const replacing = { ...read, turns: [{ ...turns[0], ...replacedRun }, turns[1]] };
+  const runs = new Map<string, ChangeRun>([
+    ["run-1", replacedRun],
+    [
+      "run-2",
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        state: "waiting",
+        words: "Now assign it to me",
+      }),
+    ],
+  ]);
+  return { read: replacing as GoingConversationRead, runs };
+}
+
+function earlierTurn(): HTMLElement {
+  const earlier = document.querySelector('[data-plan-earlier="run-1"]');
+  if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
+  return earlier;
+}
+
+test("a turn that the person's next words replaced reopens greyed as Replaced, with no words of a stop", async () => {
+  const page = open(replacedAt(false), "/command-bar/run-1");
+  try {
+    await flush();
+    expect(earlierTurn().hasAttribute("data-plan-replaced")).toBe(true);
+    expect(within(earlierTurn()).getByText("Replaced")).toBeDefined();
+    expect(earlierTurn().textContent).not.toContain("Stopped");
+  } finally {
+    page.restore();
+  }
+});
+
+test("a replaced turn that made a change keeps its Undo and is not greyed", async () => {
+  const page = open(replacedAt(true), "/command-bar/run-1");
+  try {
+    await flush();
+    expect(earlierTurn().hasAttribute("data-plan-replaced")).toBe(false);
+    expect(within(earlierTurn()).getByRole("button", { name: /^Undo/u })).toBeDefined();
+  } finally {
+    page.restore();
+  }
+});
+
 test("the newest turn of a conversation that waits can be approved from History", async () => {
   const read = readOf();
   const runs = new Map<string, ChangeRun>([
@@ -507,6 +566,33 @@ test("a conversation Dispatch no longer holds says it is kept for seven days", a
   try {
     await flush();
     expect(screen.getByText(/no longer has this conversation/u)).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a conversation whose approver signed out after the approval says so at its end, with what it made", async () => {
+  const rows = [0, 1, 2].map((row) => planRow(row, { state: "approved" }));
+  const plan = changePlan(rows, { run: "run-1", state: "approved" });
+  const stopped = changeRun({
+    id: "run-1",
+    plan,
+    state: "stopped",
+    stop_reason: "SESSION_ENDED: the person this run acts for signed out",
+    words: "Set DEMO-15 to P1",
+  });
+  const read = {
+    ...conversation({ state: "stopped", stop_reason: stopped.stop_reason }),
+    turns: [{ ...stopped, context: null, frames: [], plan, steps: [], undoable: false }],
+  } as GoingConversationRead;
+  const page = open({ read, runs: new Map([["run-1", stopped]]) }, "/command-bar/run-1");
+  try {
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    const view = screen.getByTestId("command-bar-conversation");
+    expect(view.querySelector("[data-plan-end]")?.textContent).toBe(
+      "Stopped because your sign-in ended. Made 0 of 3 changes."
+    );
   } finally {
     page.restore();
   }
