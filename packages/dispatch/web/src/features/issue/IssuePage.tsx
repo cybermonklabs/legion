@@ -26,7 +26,7 @@ import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { useKeptElement } from "../../components/useKeptElement";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { useNavigationState, usePageAddress } from "../../lib/page-address";
+import { goesToDocument, useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -56,7 +56,7 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { buildReferencePath, documentRoute, goesToDocument } from "../refs/routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptPanel } from "../shell/KeptPanel";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";

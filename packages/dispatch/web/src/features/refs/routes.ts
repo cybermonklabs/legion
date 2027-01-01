@@ -643,19 +643,6 @@ export function documentAddress(
     : documentItemPath(artifact, { blockID: item.blockID, id: item.id, kind: item.kind });
 }
 
-/** The state of a move to an item's document by the item's own address, from a place that does not
- *  hold the document's. Without it the issue page opens such an address in its Threads tab. */
-export const TO_DOCUMENT = { toDocument: true } as const;
-
-export function goesToDocument(state: unknown): boolean {
-  return (
-    state !== null &&
-    typeof state === "object" &&
-    "toDocument" in state &&
-    state.toDocument === true
-  );
-}
-
 export function issueArtifactItemPath(
   key: string,
   slug: string,

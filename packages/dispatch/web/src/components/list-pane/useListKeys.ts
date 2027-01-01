@@ -8,7 +8,6 @@ import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "../../features/inbo
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "../../features/inbox/PaneDocument";
 import { PANE_READER_MOVE } from "../../features/inbox/pane-placement";
 import { COPY_REF_SELECTOR } from "../../features/refs/CopyRefButton";
-import { TO_DOCUMENT } from "../../features/refs/routes";
 import {
   DIALOG_SCOPE,
   type KeyBinding,
@@ -24,7 +23,7 @@ import {
   quoteReplyKey,
   quoteSelection,
 } from "../../features/threads/quote-reply";
-import { useAddressNavigate } from "../../lib/page-address";
+import { TO_DOCUMENT, useAddressNavigate } from "../../lib/page-address";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { rowPaneKeys } from "./row-pane-keys";
