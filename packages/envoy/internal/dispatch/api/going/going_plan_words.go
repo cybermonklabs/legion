@@ -370,32 +370,41 @@ func goingNamesSplit(names []string) (issues, projects []string) {
 	return issues, projects
 }
 
+var goingNamesSeenSQL = `with viewers as (select distinct given.viewer from unnest($3::jsonb[]) as given(viewer))
+	select k.key, bool_or(not ` + access.IssueKeyHiddenClause("k.key", "v.viewer") + `),
+		exists (select 1 from issues i where i.key = k.key) from unnest($1::text[]) as k(key) cross join viewers v group by k.key
+	union all select p.key, bool_or(` + access.ProjectClause("p.key", "v.viewer") + `), true
+		from projects p cross join viewers v where p.key = any($2::text[]) group by p.key`
+
 func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []string, before ...model.Viewer) (seen, mentioned, lost []string, err error) {
 	if len(names) == 0 {
 		return nil, nil, nil, nil
 	}
-	issues, projects := goingNamesSplit(names)
 	after, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return s.namesSeenBy(ctx, names, append(slices.Clone(before), after))
+}
+
+func (s *Server) namesSeenBy(ctx context.Context, names []string, viewers []model.Viewer) (seen, mentioned, lost []string, err error) {
+	issues, projects := goingNamesSplit(names)
+	arguments := make([]string, len(viewers))
+	for i, viewer := range viewers {
+		arguments[i] = string(access.VisibilityArgument(viewer))
+	}
 	visible, stands := make(map[string]bool, len(names)), make(map[string]bool, len(names))
-	for _, viewer := range append(slices.Clone(before), after) {
-		rows, err := s.Deps.Store.Pool.Query(ctx, `select k.key, not `+access.IssueKeyHiddenClause("k.key", "$3")+`,
-			exists (select 1 from issues i where i.key = k.key) from unnest($1::text[]) as k(key)
-		union all select p.key, `+access.ProjectClause("p.key", "$3")+`, true from projects p where p.key = any($2::text[])`,
-			issues, projects, access.VisibilityArgument(viewer))
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		var name string
-		var sees, held bool
-		if _, err := pgx.ForEachRow(rows, []any{&name, &sees, &held}, func() error {
-			visible[name], stands[name] = visible[name] || sees, stands[name] || held
-			return nil
-		}); err != nil {
-			return nil, nil, nil, err
-		}
+	rows, err := s.Deps.Store.Pool.Query(ctx, goingNamesSeenSQL, issues, projects, arguments)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var name string
+	var sees, held bool
+	if _, err := pgx.ForEachRow(rows, []any{&name, &sees, &held}, func() error {
+		visible[name], stands[name] = visible[name] || sees, stands[name] || held
+		return nil
+	}); err != nil {
+		return nil, nil, nil, err
 	}
 	for name, sees := range visible {
 		switch {
