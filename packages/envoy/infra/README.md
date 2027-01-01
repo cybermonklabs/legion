@@ -269,8 +269,9 @@ envoy-infra fanout sign \
 Give the addresses that fan-out itself has.
 Leave `NATIVE_NATS_URLS` and the three flags that begin with `--native-` out where one set of servers holds everything.
 Servers with the account layout `native` let no operator move a lead, so there the command moves it with the login `stepdown`.
-The command needs the hub in Kubernetes, with three servers in each set, because it reads and writes the ConfigMap `envoy-lacking-servers` there.
-So it does not run for a hub on AWS.
+These flags are for a hub in Kubernetes, with three servers in each set.
+For any other hub, see [a hub outside Kubernetes](#a-hub-outside-kubernetes).
+In Kubernetes the command reads and writes the ConfigMap `envoy-lacking-servers`.
 Each set has a namespace of its own, with such a ConfigMap of its own.
 An entry in one of them holds back no server and no note of the other set.
 The auth service has to be of this release or a later one, because it gives the operator the rights.
@@ -285,6 +286,36 @@ Where a freeze keeps the machines from restarting, give its end with `--freeze-e
 The command gives each server the lead of the note's stream in turn, and compares what it shows with the note.
 All turns together take 30 minutes at most.
 It prints numbers, digests, stored times and names of servers, and never the text of a message.
+
+### A hub outside Kubernetes
+
+The one-machine, Docker Compose and Amazon ECS setups have no Kubernetes.
+Name their NATS servers with `--servers` there:
+
+```sh
+export NATS_URLS=<the servers of the log>
+envoy-infra fanout sign \
+  --token-file <an operator's token> \
+  --servers <name>[,<name>,<name>]
+```
+
+Give one name for a server that stands alone, or all three names of a cluster.
+The name of a server is its `server_name`, which its monitoring port shows at `/varz`.
+The server of `single-node.compose.yml` has the name `envoy-nats`.
+It checks no login, so any text in the file of `--token-file` is enough there.
+`--servers` goes with no flag for Kubernetes or for a second set of servers, and not with `--freeze-ends`.
+
+Four things are different from a hub in Kubernetes:
+
+- The command runs at any hour, because no plan restarts these machines at night.
+- On a server that stands alone no lead moves.
+  The note goes when this server shows the right messages, or shows that they ended by age.
+  Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
+- The command writes no entry, so the parts below on entries do not apply.
+  Where one server of three shows a wrong message and another the right one, it prints the name of the wrong one and leaves the note.
+  Give that server an empty store, wait until it has the same messages as the others, and run the command again.
+- Each run asks every server again, also one that showed a wrong message before.
+  At the end of a run a server that showed everything right leads.
 
 ### What an answer means
 
@@ -307,7 +338,7 @@ The command reads the notes at one server, which can be behind the others: if th
 | `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
 | `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
-| `stays: the entry compare.fanout-sign stays` | Another line says why the entry stays. Run the command again |
+| `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
 | `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
 | `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
@@ -348,12 +379,12 @@ A younger entry can be that of a run that still goes on, so the command leaves i
 
 ### No server holds the messages
 
-The messages are gone from all three servers.
+The messages are gone from every server.
 The command does not remove the note, because fan-out may not go on in the same stores: their numbers will come again with other messages.
 The way on is a recovery without a restore, which gives the log and the mailboxes new identities.
 Then the note counts for nothing, and fan-out goes on behind the loss.
 No command of this release does that recovery.
-Leave fan-out stopped, keep the disks of all three servers, and ask the owner of the NATS hub.
+Leave fan-out stopped, keep the disk of every server, and ask the owner of the NATS hub.
 
 ## Census readers
 
