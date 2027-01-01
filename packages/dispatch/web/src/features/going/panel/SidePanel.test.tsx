@@ -1529,3 +1529,37 @@ test("History opened from a panel that covers the page closes the panel, so Hist
 test("History opened from the docked panel keeps the panel beside it", async () => {
   expect(await historyFromThePanel(false)).toEqual({ page: "/command-bar", panel: true });
 });
+
+test("Esc in the panel's box after the answer moves the focus to the page, and the panel stays", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(panelBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(document.activeElement, "the page").toBe(document.getElementById("main-content"));
+    expect(panel(), "the panel stays").toBeTruthy();
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Esc while the panel's run works and its box holds words not sent moves the focus to the page, and keeps the words and the run", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(panelBox());
+    await shell.user.paste("and who owns it?");
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(document.activeElement, "the page").toBe(document.getElementById("main-content"));
+    expect(panelBox().value, "the words not sent").toBe("and who owns it?");
+    expect(
+      shell.sent.filter((write) => write.path.endsWith("/state")),
+      "no stop"
+    ).toEqual([]);
+  } finally {
+    shell.restore();
+  }
+});
