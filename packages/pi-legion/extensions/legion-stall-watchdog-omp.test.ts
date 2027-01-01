@@ -140,7 +140,6 @@ test.skipIf(skip)(
     const pane = await startPane({
       name: "native-shell-timeout",
       stateDir: state,
-      config: ["bash:", "  autoBackground:", "    enabled: false"],
       reply: (index) =>
         index === 1
           ? [

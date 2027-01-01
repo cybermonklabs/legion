@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  While a project is private, the live socket's `timeline`, `measures` and `pipeline` views leave out its pull requests, issues, components, session titles, session groups and check runs for a person or a token that does not see it, with what is counted from them. Three bare numbers still tell of its pull requests: `unfetchable_count` counts those that Dispatch could not fetch too, and `deploys_with_prs` and `with_prs_per_day` count a deploy that shipped one merged before the window. The last error of the delivery reconcile reads "The last delivery reconcile failed." there.
+  While a project is private, the live socket's `timeline`, `measures` and `pipeline` views leave out its pull requests, issues, components, session titles, session groups and check runs for a person or a token that does not see it, with what is counted from them. Two bare numbers still tell of its pull requests: `deploys_with_prs` and `with_prs_per_day` count a deploy that shipped one merged before the window. The last error of the delivery reconcile reads "The last delivery reconcile failed." there.
   An open view follows a change of its reader's access with its next answer, which gives the view whole. Before, an open view kept the pull requests of a project that turned private. For a reader who does not see every project, a page that opens or connects again now waits for a new read and gets its view whole.
 time: 2026-12-31T05:00:00Z
 custom:

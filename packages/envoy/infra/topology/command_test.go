@@ -570,10 +570,14 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 func TestTopologyUsageRefusalsDoNotPrintSeed(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
+	for _, args := range [][]string{
+		{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed},
+		{"apply", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", seed},
+		{"check", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", "ENVOY_MEASURE," + seed},
+	} {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 2, command.Command(context.Background(), args, &stdout, &stderr))
-		require.NotContains(t, stdout.String()+stderr.String(), seed)
+		require.False(t, strings.Contains(stdout.String()+stderr.String(), seed), "the command exposed the test seed")
 	}
 }
 
