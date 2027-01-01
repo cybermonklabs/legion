@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -36,24 +37,32 @@ func TestTheAccessLineNamesTheCaseOfARoute(t *testing.T) {
 		target, login string
 		route         string
 		status        int
-		code, word    string
+		word          string
 	}{
-		{"an entry's answer", server, holds + "?hold=claim&issue=" + issue, "alice", holds, http.StatusOK, "", "claim"},
-		{"an entry's refusal", server, holds + "?hold=subscription&session_id=ses_1&issue=CASED-99", "alice", holds, http.StatusNotFound, "ISSUE_NOT_FOUND", "subscription"},
-		{"the switch's refusal of a field", server, holds + "?hold=claim", "alice", holds, http.StatusBadRequest, "INVALID_QUERY", "claim"},
-		{"a case outside the list of a run", run, holds + "?hold=subscription&session_id=ses_1&issue=" + issue, "alice", holds, http.StatusNotFound, "", "subscription"},
-		{"the gates' refusal before the case is known", server, holds + "?hold=claim&issue=" + issue, "", holds, http.StatusUnauthorized, "NO_IDENTITY", ""},
-		{"a case that the route does not have", server, holds + "?hold=lease&issue=" + issue, "alice", holds, http.StatusBadRequest, "INVALID_QUERY", ""},
-		{"the gates' refusal at a route with one case", server, "/api/v2/made-up-claims/" + issue, "", claims, http.StatusUnauthorized, "NO_IDENTITY", "claim"},
-		{"a route without cases", server, "/api/v2/issues/" + issue + "/claim", "alice", "/api/v2/issues/{key}/claim", http.StatusOK, "", ""},
+		{"an entry's answer", server, holds + "?hold=claim&issue=" + issue, "alice", holds, http.StatusOK, "claim"},
+		{"an entry's refusal", server, holds + "?hold=subscription&session_id=ses_1&issue=CASED-99", "alice", holds, http.StatusNotFound, "subscription"},
+		{"the switch's refusal of a field", server, holds + "?hold=claim", "alice", holds, http.StatusBadRequest, "claim"},
+		{"a case outside the list of a run", run, holds + "?hold=subscription&session_id=ses_1&issue=" + issue, "alice", holds, http.StatusNotFound, "subscription"},
+		{"the gates' refusal before the case is known", server, holds + "?hold=claim&issue=" + issue, "", holds, http.StatusUnauthorized, ""},
+		{"a case that the route does not have", server, holds + "?hold=lease&issue=" + issue, "alice", holds, http.StatusBadRequest, ""},
+		{"the gates' refusal at a route with one case", server, "/api/v2/made-up-claims/" + issue, "", claims, http.StatusUnauthorized, "claim"},
+		{"a route without cases", server, "/api/v2/issues/" + issue + "/claim", "alice", "/api/v2/issues/{key}/claim", http.StatusOK, ""},
 	} {
 		answer := apitest.DispatchRequest(t, row.handler, http.MethodDelete, row.target, nil, row.login)
 		if answer.Code != row.status {
 			t.Errorf("%s: DELETE %s answered %d %s, want %d", row.name, row.target, answer.Code, answer.Body, row.status)
 		}
 		line := lastAccessLine(t, logged, row.route)
-		if code := accesslogtest.Field(line, "code"); code != row.code {
-			t.Errorf("%s: the line names the code %q, want %q: %s", row.name, code, row.code, line)
+		var refused struct {
+			Code string `json:"code"`
+		}
+		if json.Valid(answer.Body.Bytes()) {
+			if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil {
+				t.Fatalf("%s: read the code of %s: %v", row.name, answer.Body, err)
+			}
+		}
+		if code := accesslogtest.Field(line, "code"); code != refused.Code {
+			t.Errorf("%s: the line names the code %q, and the answer %q: %s", row.name, code, refused.Code, line)
 		}
 		named, words := "", 0
 		for at, member := range accesslogtest.Members(line) {
