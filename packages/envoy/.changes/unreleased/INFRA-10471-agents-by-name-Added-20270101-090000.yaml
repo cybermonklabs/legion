@@ -9,7 +9,9 @@ body: |-
   the named roles are missing. A page has 50 sessions without `limit`, also with `ids` and `role`,
   and `limit=0` answers the count alone. Without `sort` the list is now in the order of
   `session_id`, so a reader of several pages misses no session; `sort=-last_seen` gives the order of
-  before, the newest heartbeat first.
+  before, the newest heartbeat first. `open_asks` counts the asks that the caller can open. In the
+  OpenAPI document of `/api/v2`, the schemas `Agent` and `PageOfAgentResponse` are now `AgentRow`
+  and `AgentsPage`, so a generated client sees new type names.
 time: 2027-01-01T09:00:00Z
 custom:
   Issue: INFRA-10471
