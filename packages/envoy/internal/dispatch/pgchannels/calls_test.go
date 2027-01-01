@@ -20,16 +20,20 @@ type call struct {
 	where, channel, payload string
 }
 
+// unreadStatement stands for the channel of a NOTIFY. The statement takes no parameter, so a key in it
+// is part of a text that is put together at run time.
+const unreadStatement = "{NOTIFY}"
+
 func (c call) String() string {
 	return fmt.Sprintf("%s sends %s on %s", c.where, cmp.Or(c.payload, "nothing"), c.channel)
 }
 
 var (
 	notifyCall      = regexp.MustCompile(`(?i)pg_notify"?\s*\(`)
-	notifyStatement = regexp.MustCompile(`(?im)(?:^|;|\b(?:begin|then|else|loop)\b)\s*notify\s+("[^"\n]+"|\{[^;\n]*\}|\w+)\s*(?:,\s*((?s:.+?)))?\s*(?:;|$)`)
-	mayNotify       = regexp.MustCompile("(?i)pg_notify|(?:[\"'`;\n]|\\b(?:begin|then|else|loop)\\b)\\s*notify\\s")
+	notifyStatement = regexp.MustCompile(`(?im)(?:^|[;'$]|\b(?:begin|then|else|loop)\b)\s*(notify\s+(?:"[^"\n]+"|\{[^;\n]*?\}|[\w%$\[\]]+)?)\s*(?:[,;'$]|$)`)
 	sqlParameter    = regexp.MustCompile(`\$(\d+)`)
 	sqlLiteral      = regexp.MustCompile(`^'([a-z_0-9]*)'$`)
+	castLiteral     = regexp.MustCompile(`^('[^']*')::text$`)
 	stringConstant  = regexp.MustCompile(`(?m)^\s*(?:const\s+)?([A-Za-z]\w*)\s*(?:string\s*)?=\s*"([a-z_0-9]+)"$`)
 	channelName     = regexp.MustCompile(`Channel$`)
 )
@@ -47,24 +51,21 @@ func callsIn(where, sql string, argument func(n int) string) []call {
 				n, _ := strconv.Atoi(parameter[1:])
 				return argument(n)
 			})
+			arguments[i] = castLiteral.ReplaceAllString(arguments[i], "$1")
 		}
 		channel, payload := arguments[0], arguments[1]
 		if literal := sqlLiteral.FindStringSubmatch(channel); literal != nil {
 			channel = literal[1]
 		}
-		calls = append(calls, call{where, channel, sentPayload(payload)})
+		if payload == "''" {
+			payload = ""
+		}
+		calls = append(calls, call{where, channel, payload})
 	}
-	for _, sent := range notifyStatement.FindAllStringSubmatch(sql, -1) {
-		calls = append(calls, call{where, strings.Trim(sent[1], `"`), sentPayload(strings.Join(strings.Fields(sent[2]), " "))})
+	for _, statement := range notifyStatement.FindAllStringSubmatch(sql, -1) {
+		calls = append(calls, call{where, unreadStatement, statement[1]})
 	}
 	return calls
-}
-
-func sentPayload(sql string) string {
-	if sql == "''" {
-		return ""
-	}
-	return sql
 }
 
 func sqlArguments(sql string) []string {
@@ -148,7 +149,7 @@ type goPackage struct {
 func (s *sources) calls() ([]call, error) {
 	directories := map[string]bool{}
 	for name, text := range s.files {
-		if bytes.Contains(bytes.ToLower(text), []byte("notify")) && mayNotify.Match(text) {
+		if bytes.Contains(bytes.ToLower(text), []byte("notify")) || bytes.Contains(text, []byte(laneSwitch+"(")) {
 			directories[path.Dir(name)] = true
 		}
 	}
@@ -214,6 +215,11 @@ func (p *goPackage) callsOf(name string, file *ast.File) []call {
 			return true
 		}
 		parents = append(parents, node)
+		if called, ok := node.(*ast.CallExpr); ok && calledName(called) == laneSwitch {
+			for _, wake := range called.Args[min(laneSwitchWakes, len(called.Args)):] {
+				calls = append(calls, call{name, p.text(file, wake), ""})
+			}
+		}
 		expression, ok := node.(ast.Expr)
 		if !ok || !isText(expression) {
 			return true
@@ -244,6 +250,23 @@ func (p *goPackage) callsOf(name string, file *ast.File) []call {
 		return false
 	})
 	return calls
+}
+
+// laneSwitch is cievents.SetServing, which notifies each channel that its caller names from argument
+// laneSwitchWakes on.
+const (
+	laneSwitch      = "SetServing"
+	laneSwitchWakes = 4
+)
+
+func calledName(called *ast.CallExpr) string {
+	switch function := called.Fun.(type) {
+	case *ast.Ident:
+		return function.Name
+	case *ast.SelectorExpr:
+		return function.Sel.Name
+	}
+	return ""
 }
 
 func isText(expression ast.Expr) bool {

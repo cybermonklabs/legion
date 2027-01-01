@@ -1456,7 +1456,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
   A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
-  `dispatch_doc_awareness` is the exception: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
+  Two channels say more: `delivery_freshness` sends two times and a fixed sentence.
+  `dispatch_doc_awareness` is the only one that names somebody: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
   A server also takes the message that the build before sends, which can hold a key.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
