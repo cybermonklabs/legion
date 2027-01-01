@@ -370,3 +370,65 @@ func TestLeftWarmupIsReadOverItsOwnTimes(t *testing.T) {
 		t.Errorf("the process that reads at Google asked %d times and holds %+v", asked, j.Warmup)
 	}
 }
+
+func TestCampaignWithNoGoogleIdentityTakesTheFlagsThatAreReadAgain(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		given func(now time.Time, flags productionFlags) (*productionFlags, error)
+		says  string
+	}{
+		"read now": {func(now time.Time, flags productionFlags) (*productionFlags, error) {
+			flags.ReadAt = now
+			return &flags, nil
+		}, ""},
+		"none": {func(time.Time, productionFlags) (*productionFlags, error) { return nil, nil }, "over 24h0m0s ago"},
+		"unreadable": {func(time.Time, productionFlags) (*productionFlags, error) {
+			return nil, errors.New("the reading is broken")
+		},
+			"are not taken, and those read at "},
+		"read in the future": {func(now time.Time, flags productionFlags) (*productionFlags, error) {
+			flags.ReadAt = now.Add(time.Hour)
+			return &flags, nil
+		}, "which is still to come"},
+		"of another instance": {func(now time.Time, flags productionFlags) (*productionFlags, error) {
+			flags.ReadAt, flags.Instance = now, "another"
+			return &flags, nil
+		}, "they are of the instance another"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			tc.cluster.polls = 4
+			tc.startsHandedOver(testNoCheckRehearsal(tc, "a first try"))
+			now, st := tc.clock.now(), tc.stateNow()
+			old := st.HandOver.ProductionFlags
+			old.ReadAt = now.Add(-24*time.Hour - time.Minute)
+			st.HandOver.ProductionFlags = old
+			b, err := json.Marshal(st)
+			if err == nil {
+				err = os.WriteFile(filepath.Join(tc.state, campaignStateFile), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.cluster.givenFlags = func() (*productionFlags, error) { return c.given(now, old) }
+			made, before := len(tc.cluster.creates), len(st.ProductionFlags)
+			status := tc.lead()
+			if c.says != "" {
+				if status != campaignExitGoogle || len(tc.cluster.creates) != made || !strings.Contains(tc.out.String(), c.says) {
+					t.Errorf("the process ended with exit %d and made %v, want %d, no Job and %q; it printed:\n%s", status, tc.cluster.creates[made:], campaignExitGoogle, c.says, &tc.out)
+				}
+				return
+			}
+			after := tc.stateNow()
+			if len(after.ProductionFlags) == before || !after.HandOver.ProductionFlags.ReadAt.Equal(now) {
+				t.Fatalf("the process, which ended with exit %d, held no new instance to the flags read at %s; it printed:\n%s", status, stampUTC(now), &tc.out)
+			}
+			for _, read := range after.ProductionFlags[before:] {
+				if !read.ReadAt.Equal(now) {
+					t.Errorf("the Job %s's instance is held to the flags read at %s, want those read at %s", read.Job, stampUTC(read.ReadAt), stampUTC(now))
+				}
+			}
+		})
+	}
+}
