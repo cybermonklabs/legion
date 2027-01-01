@@ -1081,6 +1081,12 @@ that release, stands until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` at m
 Dispatch's gauge `envoy_dispatch_access_loss_oldest_seconds` rises while there is a loss that the broker has
 not taken, also where the setting is missing.
 
+**To take only the read service back below the release that judges by the word `member` what a session
+may follow**, take the mail paths off the programs first, too. The older service judges the topics of
+each session as those of a limited member. So a session's next heartbeat takes its topics of GitHub,
+teams, meetings and Slack off its list, with the reason `limited_member`. Nothing adds them again by
+itself, also not once the service is forward again: each session has to follow them anew.
+
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
