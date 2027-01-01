@@ -76,18 +76,26 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 	}
 	for id, question := range questions {
 		decision := agentloop.Decision{Choice: s.choices[id], Confidence: 1}
+		var offered map[string]string
+		if question.Type == "choice" {
+			_ = json.Unmarshal(question.Criteria, &offered)
+		}
 		if odds, set := s.odds[id]; set {
-			decision.Probabilities = odds
+			decision.Probabilities = map[string]float64{}
 			for option, p := range odds {
-				if p > odds[decision.Choice] {
+				if _, held := offered[option]; held || offered == nil {
+					decision.Probabilities[option] = p
+				}
+			}
+			for option, p := range decision.Probabilities {
+				if p > decision.Probabilities[decision.Choice] {
 					decision.Choice = option
 				}
 			}
 		}
-		var offered map[string]string
-		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
+		if question.Type == "choice" && decision.Choice == "" && offered != nil {
 			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
-			for _, silent := range []string{unchanged, unnamed, none, nobody, anyone, "open"} {
+			for _, silent := range []string{unchanged, none, nobody, anyone, "open"} {
 				if _, held := offered[silent]; held {
 					decision.Choice = silent
 					break
@@ -102,7 +110,7 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		if share, set := s.shares[id]; set {
 			decision.Confidence = share
 		}
-		if s.yes[id] {
+		if s.yes[id] || strings.HasPrefix(id, fitsOf) {
 			decision.Noul = 1
 		}
 		if score, scored := s.scores[id]; scored {
