@@ -46,7 +46,7 @@ func newStopFanoutBoard(t *testing.T) *stopFanoutBoard {
 	t.Helper()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	for _, project := range []string{stopRootProject, testpg.Project} {
-		dispatchCall(t, d.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, nil)
+		dispatchCall(t, d.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, nil)
 	}
 	return &stopFanoutBoard{t: t, d: d, client: dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil))}
 }

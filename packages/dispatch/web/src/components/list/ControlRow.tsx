@@ -1,4 +1,4 @@
-import { CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -19,6 +19,12 @@ import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
+import {
+  type ControlRowScope,
+  DISPLAY_IN_MORE,
+  keepHandBack,
+  useControlRowKeys,
+} from "../control-keys";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
@@ -31,7 +37,7 @@ import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${CLEARANCE_FOR_32}`;
 
 export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
 
@@ -210,7 +216,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className="flex w-full flex-col items-start gap-2"
+      className={`flex w-full flex-col items-start gap-2 ${CLEARANCE_FOR_32}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}
@@ -289,6 +295,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelOptions & { readonly label: string };
+  readonly keyScope?: ControlRowScope;
   readonly main?: BarActionProps;
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
@@ -309,6 +316,7 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
+  keyScope,
   main,
   narrowClearInMore = false,
   narrowDisplayInMore = false,
@@ -320,17 +328,19 @@ export function ControlRow<TData = unknown>({
   trigger,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
+  useControlRowKeys(keyScope, rowRef);
   const handOff = useLeavingWatch<HandOff>();
   const boxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  const focused = useRef<{ element: Element; from: "action" | "chips" } | null>(null);
+  const focused = useRef<{ element: Element; from: "action" | "chips" | "more" } | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
   const layoutBefore = useRef(layout);
 
-  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
+  const [narrowWidth, changedByReader, byReader] = useNarrowBar(rowRef);
+  const narrowBar = narrowWidth || (chips !== undefined && search === undefined);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -419,36 +429,47 @@ export function ControlRow<TData = unknown>({
     if (next !== null) landWhole(next);
   });
   const wasNarrow = useRef(narrowBar);
+  const displayWasInMore = useRef(displayInMore);
+  const inPlaceOfMore = (row: HTMLElement) => {
+    if (controlIn(row, CONTROL.moreMenu) !== null) return null;
+    const first = displayWasInMore.current ? controlIn(row, CONTROL.displayMenu) : null;
+    if (first !== null && displayNow.current?.open === true) return null;
+    return first ?? row.querySelector<HTMLElement>("[data-bar-actions] button") ?? triggerNow();
+  };
   useLayoutEffect(() => {
     const refitted = causedByReader();
     layoutBefore.current = layout;
-    const narrowed = narrowBar && !wasNarrow.current;
+    const changed = narrowBar !== wasNarrow.current;
     wasNarrow.current = narrowBar;
     const held = focused.current;
     if (held === null || held.element.isConnected) return;
     focused.current = null;
     const ofChips = held.from === "chips";
-    const byTheReader = narrowed ? narrowedByReader.current : ofChips && refitted;
+    const ofMore = held.from === "more";
+    const byTheReader =
+      changed && (narrowBar || ofMore) ? changedByReader.current : ofChips && refitted;
     if (!byTheReader || !focusOnDocument() || rowRef.current === null) return;
     const lastChip = boxRef.current?.firstElementChild?.lastElementChild ?? null;
     const next = ofChips
       ? (moreRef.current ?? (lastChip === null ? triggerNow() : focusableOf(lastChip)))
-      : controlIn(rowRef.current, CONTROL.moreMenu);
+      : ofMore && !narrowBar
+        ? inPlaceOfMore(rowRef.current)
+        : controlIn(rowRef.current, CONTROL.moreMenu);
     if (next !== null) focusNoScroll(next);
   });
-  const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
-    const moved = displayInMore && !displayWasInMore.current;
+    const moved = displayInMore !== displayWasInMore.current;
     displayWasInMore.current = displayInMore;
     const held = focusedDisplay.current;
     const taken = held !== null && !held.isConnected;
     if (taken) focusedDisplay.current = null;
     const menu = displayNow.current;
-    if (!moved || menu === undefined || !menu.open) return;
-    menu.onOpenChange(false);
-    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
-      return;
-    const more = controlIn(rowRef.current, CONTROL.moreMenu);
+    const root = rowRef.current;
+    if (!moved || menu === undefined || !menu.open || root === null) return;
+    if (displayInMore) menu.onOpenChange(false);
+    if (keepHandBack(root) || !displayInMore) return;
+    if (!taken || !changedByReader.current || !focusOnDocument()) return;
+    const more = controlIn(root, CONTROL.moreMenu);
     if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
@@ -464,7 +485,7 @@ export function ControlRow<TData = unknown>({
     if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
     else if (element.closest("[data-bar-actions]") !== null) {
       focused.current = { element, from: "action" };
-    } else focused.current = null;
+    } else if (focused.current?.element !== element) focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (focusLeaves(focused.current?.element, event)) focused.current = null;
@@ -658,12 +679,16 @@ export function ControlRow<TData = unknown>({
   }
   if (moreActions.length > 0 || displayInMore) {
     end.push(
-      <MoreMenu
-        actions={moreActions}
-        display={displayInMore ? display : undefined}
+      // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of **More** took the focus, for the hand-off to the bar as it gets wider, so the box needs no role of its own.
+      <span
+        className="contents"
         key="more"
-        size={size}
-      />
+        onFocus={(event) => {
+          focused.current = { element: event.target, from: "more" };
+        }}
+      >
+        <MoreMenu actions={moreActions} display={displayInMore ? display : undefined} size={size} />
+      </span>
     );
   }
   const mainAction =
@@ -707,6 +732,7 @@ export function ControlRow<TData = unknown>({
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
       data-list-part="controls"
+      {...(displayInMore ? { [DISPLAY_IN_MORE]: "" } : undefined)}
       {...ARM_ON_PRESS}
       onBlur={onBlur}
       onFocus={onFocus}

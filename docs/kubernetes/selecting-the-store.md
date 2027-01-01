@@ -307,7 +307,6 @@ The transcript, claude-envoy's list of source sessions, the phase reminder's rec
 The pod's launcher keeps all four in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`).
 The agent's state home is visible at the same path in the container and the role's namespaces, so the launcher reads and restores the files where Claude Code and the plugin write them.
 This part of the launcher is the keeper.
-No plugin writes the handled-message record yet, and none asks for a save, so that record's row holds an empty line.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path:
 
@@ -339,7 +338,9 @@ An unfenced transcript write invalidates completeness too.
 A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
 These decisions survive a retry or a later takeover.
 The keeper then captures the transcript's and handled-message record's missing whole lines, up to the first line that is not valid UTF-8 or holds a zero byte.
-Unfinished or unstorable bytes and every line after the first unstorable line stay in the local file; later saves do not skip that line to save its suffix.
+The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
+A record's last line without its newline stays there too.
+A transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
 Acquisition and fresh transcript binding reserve the source row before the transcript row in the same transaction.
 
 Each new opening adds an empty line to its rows, or creates a missing row, to invalidate older length-only writes.
@@ -376,6 +377,14 @@ Where that row is the list's, the keeper reads it again and reconciles it with e
 A divergent list gets a durable incomplete entry, so neither a lost save answer nor a restored older database can make the transcript advance beside falsely whole evidence.
 A save the database refuses is logged and tried again at the next save, and the agent runs on.
 
+For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect hears when its conversation stays unsaved.
+When each pass of one minute left new lines of the conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first failure and the error of the last one.
+The daemon then queues one `message-refused` notice for the architect.
+The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
+A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
+Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
+Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.
+
 The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
 It names transcript rows, or a handled-message prefix, by position and SHA-256.
 The keeper saves, reads the named bytes back from the table and compares them before answering that they are saved.
@@ -390,8 +399,8 @@ The plugin then handles no messages until the saved prefix is back, which the ne
 Where the table holds no record, the launcher leaves an empty line and the plugin reconstructs the record from the transcript and older state files.
 
 A resume takes ownership before reading the transcript's write time for the recreated-workspace notice.
-It restores the saved transcript and matching local suffix, including unfinished or unstorable bytes.
-An exactly matching file keeps the row's `mtime_ms`.
+It restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
+The row keeps its `mtime_ms` where the file begins with exactly its bytes and holds no further line that the table can take.
 Comparison ignores empty fencing lines wherever they stand.
 A local transcript that ends inside the saved conversation gets the missing bytes back.
 If the saved and local transcripts diverge, the newer one wins by file mtime and row `mtime_ms`; equal times keep the local file.

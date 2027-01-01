@@ -114,9 +114,7 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	var unchosen []string
 	chosen := make([]string, 0, len(repos))
 	for _, full := range repos {
-		if r.fileChoosing != nil {
-			r.fileChoosing()
-		}
+		r.runBeforeFileChoice()
 		repo, heads, waiting, err := r.passFileHeads(choose, full)
 		if err != nil {
 			if choose.Err() == nil {
@@ -246,7 +244,9 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 const windowCatchUpFileLists = `
 	select f.number, f.head_sha, f.base_ref from pull_request_window_files f
 	join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
-	where f.repo = $1 and (f.read_at <= p.bootstrap_at or (p.uncertain and f.read_at <= p.invalidated_at))`
+	where f.repo = $1 and (f.read_at <= p.bootstrap_at or (p.uncertain and f.read_at <= p.invalidated_at))
+		and not coalesce(f.read_at <= case when not p.uncertain and p.invalidated_at > coalesce(p.bootstrap_at, '-infinity')
+			then p.invalidated_at else p.rewritten_at end, false)`
 
 const windowInvalidatedFileLists = `pull_request_window_files f
 	join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
@@ -471,7 +471,7 @@ func storeWindowFileRecovery(ctx context.Context, tx pgx.Tx, repo string, batch 
 		)
 		select (select count(*) from recovered),
 			(select count(*) from pending) - (select count(*) from recovered),
-			case when exists (select from recovered) then pg_notify($5, $1) end,
+			case when exists (select from recovered) then pg_notify($5, '') end,
 			exists (select from policy)`,
 		repo, batch.branch, batch.base, lists, mergewindow.MergeWindowChannel).Scan(&recovered, &remaining, nil, &current)
 	return
@@ -490,25 +490,28 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		return repo, nil, 0, err
 	}
 	rows, err := r.pool.Query(ctx, `
-		select number, head_sha, base_ref, failed_at from merge_window_file_failures where repo = $1
+		select number, head_sha, base_ref, failed_at, 'failed' from merge_window_file_failures where repo = $1
 		union all
-		select number, head_sha, base_ref, null from (`+windowCatchUpFileLists+`) catch_up`, full)
+		select number, head_sha, base_ref, null, 'catch_up' from (`+windowCatchUpFileLists+`) catch_up
+		union all
+		select number, head_sha, base_ref, read_at, 'read' from pull_request_window_files where repo = $1`, full)
 	if err != nil {
 		return repo, nil, 0, err
 	}
-	type at struct {
-		number     int
-		head, base string
-	}
-	failed := map[at]time.Time{}
-	catchingUp := map[at]bool{}
-	var key at
+	failed := map[windowFileKey]time.Time{}
+	lastRead := map[windowFileKey]time.Time{}
+	catchingUp := map[windowFileKey]bool{}
+	var key windowFileKey
 	var when *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when}, func() error {
-		if when == nil {
+	var kind string
+	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when, &kind}, func() error {
+		switch kind {
+		case "catch_up":
 			catchingUp[key] = true
-		} else {
+		case "failed":
 			failed[key] = *when
+		case "read":
+			lastRead[key] = *when
 		}
 		return nil
 	}); err != nil {
@@ -534,17 +537,14 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		if mergewindow.Ready(reviews(windowPullRequest(p), p), required, read.ApprovalCheck).Fact != mergewindow.UnreadCodeOwners {
 			group = ordinaryRest
 		}
-		if catchingUp[at{p.Head.Number, p.Head.HeadSHA, p.Head.BaseRef}] {
+		if catchingUp[windowFileKeyOf(p.Head)] {
 			group += catchUpWaiting
 		}
 		groups[group] = append(groups[group], p.Head)
 	}
-	byFailure := func(a, b PullRequestHead) int {
-		return failed[at{a.Number, a.HeadSHA, a.BaseRef}].Compare(failed[at{b.Number, b.HeadSHA, b.BaseRef}])
-	}
 	left := windowFileReads
 	for i, group := range groups {
-		slices.SortStableFunc(group, byFailure)
+		slices.SortStableFunc(group, windowFileReadOrder(failed, lastRead))
 		groups[i] = group[:min(left, len(group))]
 		left -= len(groups[i])
 	}
@@ -554,6 +554,32 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		heads = append(heads, groups[group]...)
 	}
 	return repo, heads, waiting, nil
+}
+
+type windowFileKey struct {
+	number     int
+	head, base string
+}
+
+func windowFileKeyOf(h PullRequestHead) windowFileKey {
+	return windowFileKey{h.Number, h.HeadSHA, h.BaseRef}
+}
+
+func windowFileReadOrder(failed, read map[windowFileKey]time.Time) func(a, b PullRequestHead) int {
+	outstandingFailure := func(key windowFileKey) time.Time {
+		at := failed[key]
+		if read[key].After(at) {
+			return time.Time{}
+		}
+		return at
+	}
+	return func(a, b PullRequestHead) int {
+		aKey, bKey := windowFileKeyOf(a), windowFileKeyOf(b)
+		if order := outstandingFailure(aKey).Compare(outstandingFailure(bKey)); order != 0 {
+			return order
+		}
+		return read[aKey].Compare(read[bKey])
+	}
 }
 
 func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int, postpone *[]PullRequestHead, cost *windowPassCost) error {
@@ -629,7 +655,7 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 	if recorded {
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, repo.full); err != nil {
+		if _, err := r.pool.Exec(writeCtx, `select pg_notify($1, '')`, mergewindow.MergeWindowChannel); err != nil {
 			r.logger.Warn("dispatch: merge window: wake the evaluator after the file reads", "repo", repo.full, "error", err)
 			stop = errors.Join(stop, err)
 		}

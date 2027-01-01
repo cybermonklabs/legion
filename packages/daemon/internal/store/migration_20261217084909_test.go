@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -29,16 +30,15 @@ func TestTheBootReleaseComesNullAndItsWayBackLetsItComeAgain(t *testing.T) {
 	migrateThrough(t, st, bootReleaseVersion)
 	previous := func(boot int64) (string, bool) {
 		t.Helper()
-		var release string
-		var known bool
-		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			release, known, err = PreviousBootRelease(ctx, tx, "LEGION", boot)
-			return err
-		}); err != nil {
+		var stored *string
+		err := st.Pool().QueryRow(ctx, `select release from daemon_boot where project = 'LEGION' and id < $1 order by id desc limit 1`, boot).Scan(&stored)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && stored == nil) {
+			return "", false
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
-		return release, known
+		return *stored, true
 	}
 	first := insert("LEGION")
 	if release, known := previous(first); known {
@@ -47,19 +47,13 @@ func TestTheBootReleaseComesNullAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if release, known := previous(earlier); known {
 		t.Fatalf("the first boot of the project reads release %q before it, want none known", release)
 	}
-	record := func(boot int64, release string) error {
-		return Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return RecordBootRelease(ctx, tx, boot, release) })
-	}
-	if err := record(first, "v2"); err != nil {
+	if _, err := st.Pool().Exec(ctx, `update daemon_boot set release = 'v2' where id = $1`, first); err != nil {
 		t.Fatalf("record the release of boot %d: %v", first, err)
 	}
 	insert("OTHER")
 	second := insert("LEGION")
 	if release, known := previous(second); !known || release != "v2" {
 		t.Fatalf("the boot before boot %d reads release %q (known %t), want v2: another project's boot is no boot of this one", second, release, known)
-	}
-	if err := record(1<<40, "v2"); err == nil {
-		t.Fatal("recording the release of a boot no row carries was taken, want it refused")
 	}
 
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, bootReleaseVersion, "the release that records the release each boot ran")); err != nil {

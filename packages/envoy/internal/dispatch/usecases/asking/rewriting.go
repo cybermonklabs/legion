@@ -32,6 +32,18 @@ func (e *EditRefused) Unwrap() error { return e.Err }
 // RewordInRun is Reword for a run of a model, which returns when the ask took the words. It fails
 // with an EditRefused, with what Judge returns, or with what kept it from writing.
 func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (Reworded, time.Time, error) {
+	type taken struct {
+		words Reworded
+		at    time.Time
+	}
+	made, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (taken, error) {
+		words, at, err := a.rewordInRun(ctx, run, who)
+		return taken{words: words, at: at}, err
+	})
+	return made.words, made.at, err
+}
+
+func (a *Asks) rewordInRun(ctx context.Context, run RunEdit, who model.Actor) (Reworded, time.Time, error) {
 	var reworded Reworded
 	var event *model.Event
 	var at time.Time
@@ -63,9 +75,12 @@ func (a *Asks) RewordInRun(ctx context.Context, run RunEdit, who model.Actor) (R
 				return &EditRefused{err}
 			}
 			edit.QuestionMarkdown, edit.Deletes = true, &deletes
+			edit.rewriteStarted, err = run.Run.StartedAt(joined, tx)
+			if err != nil {
+				return err
+			}
 		}
-		reworded.Previous = current.Ask.Previous()
-		if reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
+		if reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who); err != nil {
 			return &EditRefused{err}
 		}
 		if at, err = ledger.Now(joined); err != nil {

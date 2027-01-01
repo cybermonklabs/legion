@@ -17,10 +17,8 @@
 -- Push first; for an issue whose push you cannot confirm, carry its work out of the pod before the
 -- deletion, as 0033_tree_lifecycle.up.sql's step 2 describes (that release's pods have a container
 -- per role and no roles container, so exec into the implementer's, -c implementer). Against the
--- rollback runbook docs/kubernetes/the-ways-back-a-rollback-runs.md: confirm each push in its step
--- 1, with this release still running; delete the Sandboxes with every daemon stopped, after its
--- step 2 and before its step 7 pins the earlier image; this migration asks for nothing in its step
--- 6 that is not that deletion.
+-- rollback: confirm each push
+-- with this release still running; delete the Sandboxes with every daemon stopped.
 --
 -- From a release that also carries the one roles container (daemon API contract 39, the move
 -- 0054_issue_pod_roles_container.up.sql records), take that rollback's push, daemon stop and
@@ -33,9 +31,7 @@
 -- .resources key "issue" must be a role (architect, planner, implementer, tester, reviewer,
 -- merger, controller) (readResources in internal/config/kubernetes.go). Leave session_store and
 -- its key as they are: both releases require a store that keeps sessions in a database. Run the
--- earlier release's legion start --check-config on the file before re-pinning it. That edit and
--- its check belong before the runbook's step 7, which pins the earlier image and starts the
--- daemons: a daemon of the release before does not start on a file it refuses.
+-- earlier release's legion start --check-config on the file before re-pinning it.
 --
 -- It carries no way back: it changes no column, and the database needs no restore to roll its
 -- release back.

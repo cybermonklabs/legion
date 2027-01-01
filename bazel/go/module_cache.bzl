@@ -38,6 +38,8 @@ The BUILD file declares the module and skeleton targets as inputs of :modcache.
 The tree sits in a repository of its own so source_tree copies the main runfiles without it.
 """
 
+load(":release_platforms.bzl", "listed_platforms")
+
 _SCRIPT = """\
 set -euo pipefail
 go=$PWD/$1
@@ -158,10 +160,7 @@ go_module_cache = rule(
 )
 
 def _go_module_cache_repository_impl(rctx):
-    manifest = rctx.attr.platform_manifest
-    platforms = json.decode(rctx.read(manifest)).get(rctx.attr.platform_key)
-    if type(platforms) != "list" or not platforms:
-        fail("%s lists no platforms for %s" % (manifest, rctx.attr.platform_key))
+    platforms = listed_platforms(rctx, rctx.attr.platform_manifest, rctx.attr.platform_key)
     rctx.file("platforms.bzl", "PLATFORMS = %s\n" % json.encode(platforms))
     rctx.file("BUILD.bazel", rctx.read(rctx.attr.build_file))
 
