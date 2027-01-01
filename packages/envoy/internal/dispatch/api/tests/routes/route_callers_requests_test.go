@@ -275,6 +275,10 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
+	for name, request := range callerArtifactCases(t, requests) {
+		add(name, request)
+	}
+	delete(requests, "GET /api/v2/artifacts")
 	mounted := map[string]bool{}
 	var missing []string
 	for _, mount := range mounts {
