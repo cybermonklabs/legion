@@ -100,10 +100,6 @@ func FanoutLogReaders() []FixedReader {
 // deliver policy alone.
 func FanoutReaders() []FixedReader { return append(readersOf(fanoutStores()), FanoutLogReaders()...) }
 
-// FixedReaders is every consumer that provisioning makes: those of Declared's rows and
-// FanoutLogReaders.
-func FixedReaders() []FixedReader { return append(readersOf(Declared()), FanoutLogReaders()...) }
-
 func readersOf(stores []Store) []FixedReader {
 	var readers []FixedReader
 	for _, store := range stores {

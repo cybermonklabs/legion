@@ -75,6 +75,12 @@ func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any
 	return documents, nil
 }
 
+// IssueDocumentLive reports whether artifact is a document of issue that is neither retired nor deleted.
+func IssueDocumentLive(ctx context.Context, q store.Queryer, issue, artifact string) (live bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select `+liveIssueDocuments+notRetired+` and a.id::text = $2)`, issue, artifact).Scan(&live)
+	return live, err
+}
+
 type lifecycleWriteContextKey struct{}
 
 func withLifecycleWrite(ctx context.Context) context.Context {
@@ -472,7 +478,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err := latest.stored.Admit(); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))
 }
 
 func readIssueAskStateWrites(

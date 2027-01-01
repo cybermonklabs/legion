@@ -20,6 +20,12 @@ body: |-
   The line that names the store gives both limits. No store that stands gets a lower limit. A run with
   `--webhook-intake` refuses a cap below 25 GiB, since the listener takes no smaller bucket for the webhook
   repeat guard.
+
+  The topology login loses its right to ask for its own account, and `ENVOY_NEW_STORES_IN_GLOBAL` is gone.
+  Only the releases from `legion-envoy` 83.1.0 up to the one before this change had them. Roll out the auth
+  service first, then the topology job. Where the topology job comes from one of those releases, move the
+  job first, or both together: the new auth service refuses the question that such a job asks, and then the
+  whole run stops.
 time: 2027-01-01T03:00:00Z
 custom:
   Issue: INFRA-7052

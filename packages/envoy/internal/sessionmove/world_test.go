@@ -26,6 +26,7 @@ const (
 var (
 	morning   = time.Date(2026, 3, 2, 10, 2, 11, 0, time.UTC)
 	errDown   = errors.New("no answer")
+	errNewer  = errors.New("the record changed since it was read")
 	otherMove = strings.Repeat("e", 32)
 )
 
@@ -248,7 +249,7 @@ func (r records) Write(_ context.Context, record native.Transfer, revision uint6
 			return
 		}
 		if revision != r.revision {
-			err = sessionmove.ErrRevision
+			err = errNewer
 			return
 		}
 		if r.record().Kept && record.State == native.TransferOpen && !record.Delete && !record.Kept {
@@ -267,9 +268,11 @@ type oldSide struct{ *world }
 
 func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, err error) {
 	lost := o.call("look at the old side", func() {
-		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Changing: o.changing, Topics: slices.Clone(o.topics), Lanes: o.lanes}
+		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes}
 		switch {
 		case o.placeErr != nil:
+		case o.changing:
+			state.PlaceErr = sessionmove.ErrChanging
 		case o.consumer:
 			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceServer}
 		case o.noted:
