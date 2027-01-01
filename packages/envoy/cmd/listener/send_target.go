@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,8 @@ type sendTarget struct {
 	sessionID string
 	hasEntry  bool
 	alias     bool
+	judged    sessionVerdict
+	repeat    *keyedRepeat
 }
 
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
@@ -119,32 +122,58 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	if t.hasEntry {
 		return deliveryModeVerdict(address, t.entry, payload)
 	}
-	return stoppedDeliveryModeVerdict(address, t.known, payload)
+	return recordDeliveryModeVerdict(address, t.known, payload)
 }
 
-func (t sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger) string {
-	if t.hasEntry && t.entry.Delivery == session.DeliveryConsumer {
-		switch {
-		case !probeSessionConnection(ctx, d.clk(), d.client, t.sessionID, logger):
-			return sessionStateStopped
-		case !t.alias && len(t.entry.Capabilities) == 0:
-			return sessionStateNoReceiver
-		}
-		return sessionStateConnected
+func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) {
+	heard, err := relayUnprobed, error(nil)
+	if t.entry.Delivery == session.DeliveryConsumer {
+		heard, err = probe(ctx)
 	}
-	if t.hasEntry && !t.alias {
-		return sessionStateConnected
+	if heard == relayFailed {
+		logger.Warn("listener connection probe did not complete; the session counts as connected",
+			slog.String("session_id", t.sessionID), slog.String("error", err.Error()))
 	}
-	return sessionStateStopped
+	t.judged = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(t.entry.Capabilities) == 0, alias: t.alias})
+}
+
+func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger, connectedOnly bool) string {
+	if t.hasEntry {
+		t.judgeEntry(ctx, logger, d.probeOf(t.sessionID))
+	}
+	if connectedOnly && !t.judged.connected() {
+		return sessionStateStopped
+	}
+	return cmp.Or(t.judged.state(), sessionStateConnected)
+}
+
+type relayProber func(ctx context.Context) (relayProbe, error)
+
+func (d *listenerDeps) probeOf(sessionID string) relayProber {
+	return func(ctx context.Context) (relayProbe, error) {
+		return probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
+	}
+}
+
+var errSendAnswered = errors.New("the send is answered")
+
+func sendAnswered(answered bool) error {
+	if answered {
+		return errSendAnswered
+	}
+	return nil
 }
 
 type sendDuty struct {
-	address string
-	subject string
-	payload string
-	hold    *privateHold
-	read    *legionEntryRead
-	handOff func(context.Context) (bool, error)
+	address   string
+	subject   string
+	payload   string
+	hold      *privateHold
+	read      *legionEntryRead
+	probe     relayProber
+	readAgent func(context.Context) error
+	lookUp    func(context.Context) error
+	handOff   func(context.Context) (bool, error)
 }
 
 type sendDecision struct {
@@ -154,33 +183,70 @@ type sendDecision struct {
 }
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	var decision sendDecision
 	if !target.hasEntry {
-		if duty.handOff != nil {
-			handed, err := duty.handOff(ctx)
-			if err != nil {
+		if duty.readAgent != nil {
+			if err := duty.readAgent(ctx); err != nil {
 				return sendDecision{}, err
-			}
-			if handed {
-				return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
 			}
 		}
 		var needsList bool
 		if target.soughtSession, needsList = target.withAgent(*duty.read, duty.hold); needsList {
 			return sendDecision{}, errPrivateProjectsUnknown
 		}
-		if !target.recorded {
-			return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
-		}
-		if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
-			return sendDecision{}, refusal
-		}
-		decision.wakeOwed = true
 	}
-	if verdict := target.verdict(duty.address, duty.payload); verdict.refusal != "" {
+	if duty.lookUp != nil {
+		if err := duty.lookUp(ctx); err != nil {
+			return sendDecision{}, err
+		}
+	}
+	var decision sendDecision
+	if !target.hasEntry {
+		heard, probeErr := relayUnprobed, error(nil)
+		if target.recorded {
+			probe := duty.probe
+			if probe == nil {
+				probe = d.probeOf(target.sessionID)
+			}
+			heard, probeErr = probe(ctx)
+		}
+		target.judged = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(target.known.Capabilities)})
+		if target.judged == sessionUnread {
+			return sendDecision{}, &sessionUnreadError{sessionID: duty.address, err: probeErr}
+		}
+		if target.judged == sessionStopped {
+			stopped, err := decideStopped(ctx, d, target, duty)
+			if err != nil || stopped.outcome != "" {
+				return stopped, err
+			}
+			decision = stopped
+		}
+	}
+	if verdict := target.verdict(duty.address, duty.payload); target.repeat == nil && verdict.refusal != "" {
 		decision.outcome, decision.refusal = listenerwire.DispatchOutcomeRefused, verdict.refusal
 	}
 	return decision, nil
+}
+
+func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
+	if target.repeat == nil && duty.handOff != nil {
+		handed, err := duty.handOff(ctx)
+		if err != nil {
+			return sendDecision{}, err
+		}
+		if handed {
+			return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
+		}
+	}
+	if target.repeat != nil {
+		return sendDecision{wakeOwed: target.repeat.handoff == nil}, nil
+	}
+	if !target.recorded {
+		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
+	}
+	if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
+		return sendDecision{}, refusal
+	}
+	return sendDecision{wakeOwed: true}, nil
 }
 
 func directSendReceiver(

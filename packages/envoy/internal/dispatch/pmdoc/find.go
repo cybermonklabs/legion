@@ -658,6 +658,7 @@ type textForms struct {
 	endSpacesDone  bool
 	texts          []Range
 	textsDone      bool
+	carried        map[inlineMarkup][]uint64
 	lacking        map[inlineMarkup]lackingRunes
 }
 
@@ -920,8 +921,13 @@ func exactQuote(quote string) (quoteStep, bool) {
 
 func normalizedQuote(quote string) (quoteStep, bool) {
 	needle, _ := normalizedRanges(quote)
+	endsInSpace := unicode.IsSpace(lastRune(quote))
 	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
-		return normalizedQuoteMatches(text, quote)
+		matches := normalizedQuoteMatches(text, needle)
+		if endsInSpace {
+			return text.throughEndSpace(matches)
+		}
+		return matches
 	}}, len(needle) > 0
 }
 
@@ -931,9 +937,10 @@ func markdownQuote(quote string) (quoteStep, bool) {
 		return quoteStep{}, false
 	}
 	needle, _ := rendered.normalizedForm()
+	endsInSpace := unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value))
 	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
 		matches := normalizedMarkdownQuoteMatches(text, &rendered)
-		if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
+		if endsInSpace {
 			return text.throughEndSpace(matches)
 		}
 		return matches
@@ -966,10 +973,9 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
+func normalizedQuoteMatches(text flattenedText, needle []rune) []quoteMatch {
 	normalizedText, textSpans := text.normalizedForm()
-	needle, quoteSpans := normalizedRanges(quote)
-	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
+	if len(textSpans) == 0 {
 		return nil
 	}
 
@@ -985,9 +991,6 @@ func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
 			textFrom: from,
 			textTo:   to,
 		})
-	}
-	if unicode.IsSpace(lastRune(quote)) {
-		return text.throughEndSpace(matches)
 	}
 	return matches
 }
@@ -1075,10 +1078,9 @@ type lackingRunes struct {
 }
 
 func quoteMarkupChecks(text, quote flattenedText) []markupCheck {
-	_, spans := quote.normalizedForm()
 	var checks []markupCheck
 	for _, mark := range [...]inlineMarkup{inlineMarkupCode, inlineMarkupStrong, inlineMarkupEmphasis, inlineMarkupLink} {
-		carried := runeBits(quote.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		carried := quote.runesCarrying(mark)
 		if slices.ContainsFunc(carried, func(word uint64) bool { return word != 0 }) {
 			checks = append(checks, markupCheck{carried: carried, text: text.runesLacking(mark)})
 		}
@@ -1099,6 +1101,19 @@ func (c markupCheck) holdsAt(offset int) bool {
 		}
 	}
 	return true
+}
+
+func (t flattenedText) runesCarrying(mark inlineMarkup) []uint64 {
+	carried, done := t.forms.carried[mark]
+	if !done {
+		_, spans := t.normalizedForm()
+		carried = runeBits(t.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		if t.forms.carried == nil {
+			t.forms.carried = map[inlineMarkup][]uint64{}
+		}
+		t.forms.carried[mark] = carried
+	}
+	return carried
 }
 
 func (t flattenedText) runesLacking(mark inlineMarkup) lackingRunes {

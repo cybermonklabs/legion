@@ -5,7 +5,7 @@ import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from
 import { useLocation } from "react-router-dom";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -41,6 +41,7 @@ export interface VersionViewProps {
   definePlace: DefinitionPlace | undefined;
   highlight: Highlight | undefined;
   issueKey: string | null;
+  keepsDrawnOnRefusal?: boolean;
   keyScope: "document" | "inbox";
   onQuoteReply?: DocumentQuoteReply;
   owner: DocumentOwner | undefined;
@@ -56,6 +57,7 @@ export function VersionView({
   definePlace,
   highlight,
   issueKey,
+  keepsDrawnOnRefusal = false,
   keyScope,
   onQuoteReply,
   owner,
@@ -220,7 +222,10 @@ export function VersionView({
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
   }
-  if (markdown === undefined) {
+  if (
+    markdown === undefined ||
+    (!keepsDrawnOnRefusal && versionQuery.isError && isReadRefusal(versionQuery.error))
+  ) {
     return <p>Could not load this document version.</p>;
   }
 

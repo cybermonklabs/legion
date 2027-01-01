@@ -1,6 +1,6 @@
-import type { AskOption } from "../../api/types";
+import type { Actor, AskOption } from "../../api/types";
 import { type DraftPartyReader, readDraftParties } from "../refs/draft-party-reader";
-import { partyMention } from "../refs/party-mention";
+import { partyMention, sessionOfAddress } from "../refs/party-mention";
 import { partyReferenceCandidates } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
 
@@ -81,6 +81,26 @@ export function seededDraft(
   }
   if (seedMentions.length === 0) return body;
   return writeSeeds(seedMentions, body, reader.draftParties(body).targets);
+}
+
+export function commentReplyMentions(
+  author: Actor,
+  stored: readonly { readonly target: string }[],
+  authorLabel: (actor: Actor) => string
+): NonNullable<ReplyTarget["mentions"]> {
+  const targets =
+    author.kind === "session" ? [`session:${author.id}`] : stored.map((mention) => mention.target);
+  return [...new Set(targets)].map((target) => {
+    const sessionId = sessionOfAddress(target);
+    const session: Actor =
+      author.kind === "session" && author.id === sessionId
+        ? author
+        : { id: sessionId ?? "", kind: "session" };
+    return {
+      target,
+      title: sessionId === undefined ? target.slice("role:".length) : authorLabel(session),
+    };
+  });
 }
 
 export function replyPrefill(replyTo: ReplyTarget): Draft {

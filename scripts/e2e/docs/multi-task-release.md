@@ -75,7 +75,7 @@ The relay marks each pull request seen once its own change is delivered, and kee
 The run's project is `MT<n>`, its default repository `sjawhar/legion-smoke`, whose `main` requires the `gate` check.
 Each issue's work is files under `multi-task/<its key>/`.
 The person files the four issues through Dispatch's API, then moves the two roots to `todo` and labels them `legion`, in that order.
-Each spec gives the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell a root's architect to register its issue's blocks as they stand, and a parent's architect to give each child its plan while the child stands in `backlog`, since a child's work starts the moment it leaves `backlog`, on the default steps where it holds no plan, so a child's own architect comes too late to plan it; they also say to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone the status of a child the parent's spec leaves to the person.
+Each spec gives the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell a root's architect to register its issue's blocks as they stand, and a parent's architect to give each child its plan while the child stands in `backlog`, since a child becomes eligible for admission once it stands in `todo` with its own `legion` label, and then runs the default steps where it holds no plan, so a child's own architect comes too late to plan it; they also say to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone the status of a child the parent's spec leaves to the person.
 Nothing else of any agent's work is scripted: each role does what its release's role text says.
 
 Each `plan_task` is in task form: one `role`, its prerequisites in `needs`, the tasks a test or review judges in `attests`, and `merges` where a task merges by itself or not at all.
@@ -95,7 +95,7 @@ Each `needs` and `attests` names each task as Dispatch's block reference to it i
 
 - P, the parent, whose own plan is `own` (`implementer`), `own-test` (`tester`, needs and attests `own`) and `own-accept` (`acceptance`, `agent="owner"`, needs `own-test`), and its two children, C1 and C2, each an issue of the same three tasks under the names `child`, `child-test` and `child-accept`, which the person files under P in `backlog`.
   Each of those issues has a tester because a merge needs a test or review that attests each task it holds.
-  P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` once the checks of P's own task and of M have been judged, whatever they came to, so that where P's own task merged, P has no open task of its own while a child is open.
+  P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` and labels it `legion`, in that order, once the checks of P's own task and of M have been judged, whatever they came to, so that where P's own task merged, P has no open task of its own while a child is open.
 
 The daemon keeps no plan record of a task-form plan, so every check reads M's and P's plans from Dispatch: its steps read (`dispatch_steps`, `GET /api/v2/issues/{key}/step-tasks`) gives each task with its `document` and `needs`, its workflow read (`GET /api/v2/issues/{key}/workflow`) names the tasks of the plan in force (a historical task can hold a document too), and a merge run's task is `generated/merger/<generation>/<block_id>`, which the checks map to the plan task it merges through the plan document's blocks (`GET /api/v1/artifacts/{id}/versions/{v}?blocks=true&task-identities=true`).
 
@@ -109,13 +109,13 @@ Each check prints `== <check>`, its notes indented, and one of:
 
 - `UNKNOWN <check>: it needs <check>, which did not pass`, where a check the check needs did not pass, so nothing was judged.
 
-A failed scenario check does not end the run: M and P are judged apart, and the person moves C2 to `todo` whatever the checks before it came to.
+A failed scenario check does not end the run: M and P are judged apart, and the person moves C2 to `todo` and labels it `legion` whatever the checks before it came to.
 The last line is `multi-task release e2e: PASS`, or `multi-task release e2e: FAIL (<check>:<outcome> …)` naming every check that did not pass, and the run exits 0 only on PASS.
 A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the run at once, and so does a guard that ends the run's panes: the watcher's, for a pane whose endpoints leave the rig, and the airlock guard's (below).
 
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
-| `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
+| `p-child-started-by-architect` | | P's architect wrote C1's `todo` in Dispatch itself: the status change that moved C1 out of `backlog` is to `todo` and names a session of P's architect, never the daemon's `legion-daemon:<project>`; C2 stays in `backlog`. The check judges who wrote the status alone: C1 also needs its own `legion` label to start, and `c1-done` shows that it started | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
 | `m-plan-taken` | | Dispatch's steps of M hold M's nine tasks as the plan in force, with exactly the needs the spec gives each (`early` none, `early-test` `early`, `early-accept` `early-test`, `left` and `right` `early`, `checks` `left` and `right`, `checks-test` and `checks-review` `checks`, `checks-accept` `checks-test` and `checks-review`); a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | Dispatch's steps of M (the tasks the workflow read's plan names); Dispatch's workflow read of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
 | `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window `p-quiet-while-child-open` judges | Dispatch's steps of P (its merge run); C2's status |
 | `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementers worked at one time: the later start before the earlier end, where a start is the later of the step's `started_at`, which for a plan in task form is the time Dispatch granted the task, and the start of its worker's Oh My Pi session, which the header of the session file gives (`worker_began`); a step whose session has no file is `UNKNOWN` | Dispatch's steps of M; the panes' session files |
@@ -135,7 +135,7 @@ The gates each check waits on, where a release lacks them:
 
 - `m-plan-taken`: a release that reads only positional plans refuses M's task-form plan, and so does a release that refuses a second separately merging task; every check of M after it is then `UNKNOWN`.
 
-- `p-child-started-by-architect`: a release whose architect starts a child through `release_children` fails it, naming the daemon's write.
+- `p-child-started-by-architect`: a release in which the daemon writes a child's `todo`, as `release_children` did before it answered `410 ROUTE_REMOVED`, fails it, naming the daemon's write.
 
 - `p-own-task-ends`: a release that gives a parent's admission slot back to wait on its children never merges P's own task before C2 starts, and fails it; `p-quiet-while-child-open` is then not judged.
 

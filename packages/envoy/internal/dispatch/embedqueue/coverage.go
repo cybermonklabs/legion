@@ -492,6 +492,9 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
+	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
+	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)

@@ -287,6 +287,15 @@ function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void
   place.giveBack(landing.mayFocus);
 }
 
+function storedId(answer: unknown): string | undefined {
+  return typeof answer === "object" &&
+    answer !== null &&
+    "id" in answer &&
+    typeof answer.id === "string"
+    ? answer.id
+    : undefined;
+}
+
 interface LineAim {
   readonly author: Actor | undefined;
   readonly kind: NodeType;
@@ -411,8 +420,13 @@ function WriteLine({
         if (next === "ask" || next === "comment") writer.setKind(next);
         return undefined;
       }}
-      onSent={() =>
-        finish(writer, place, { mayFocus: place.sendFocus(), to: aim?.landsOn ?? "newest", under })
+      onSent={(answer) =>
+        finish(writer, place, {
+          made: storedId(answer),
+          mayFocus: place.sendFocus(),
+          to: aim?.landsOn ?? "newest",
+          under,
+        })
       }
       outline={look}
       owner={owner}

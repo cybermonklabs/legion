@@ -73,6 +73,9 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+DISPATCH_API = DISPATCH + '/api'
+CENSUS = DISPATCH_API + '/tests/issues'
+CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -100,6 +103,8 @@ DISPATCH_TEST_INPUTS = {
 }
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
+API = DISPATCH + '/api'
+SERVED_ROUTES = API + '/tests/routes'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'api/core/requestkit', 'api/legion', 'api/usecases', 'store', 'processes',
 ))}
@@ -126,10 +131,12 @@ RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
+    SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    CENSUS: {'issue_key_census_test'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
@@ -379,7 +386,24 @@ def dead_code_targets(changed):
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 
-def related_targets(changed, definitions, script_tests):
+def census_inputs(base):
+    entry = git('ls-tree', '--full-tree', '-z', base, '--', CENSUS_INPUTS)
+    if not entry:
+        return set()
+    if entry.split()[0] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular file at {CENSUS_INPUTS}')
+    lines = git('show', f'{base}:{CENSUS_INPUTS}').splitlines()
+    return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
+
+
+def census_wanted(changed, census):
+    return bool(changed & census) or any(
+        name == CENSUS or name == DISPATCH_API
+        or (name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/'))
+        for name in changed)
+
+
+def related_targets(changed, definitions, script_tests, census):
     targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
@@ -387,6 +411,8 @@ def related_targets(changed, definitions, script_tests):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
+    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes')):
+        targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
@@ -394,6 +420,8 @@ def related_targets(changed, definitions, script_tests):
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]
+    if census:
+        targets[CENSUS] = RELATED_TESTS[CENSUS]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     if changed & CLIENT_INPUTS or any(
@@ -654,9 +682,16 @@ def select(base, head, mode='required'):
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
+        census = census_wanted(changed, census_inputs(base))
         readers = API_DOCUMENT_READERS if documents_changed else {}
-        related = related_targets(changed, new_tree, script_tests) | labels_in(readers, new_tree)
-        compared = related_targets(changed, old_tree, script_tests) | labels_in(readers, old_tree)
+        compared = related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree)
+        gone = sorted(label for label in compared
+                      if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
+        if gone:
+            sys.exit(f'The change removes the package of {", ".join(gone)}')
+        if census and CENSUS not in new_tree:
+            sys.exit(f'No BUILD file for test package {CENSUS!r}')
+        related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
@@ -672,6 +707,9 @@ def select(base, head, mode='required'):
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
         check_demotions(previous - labels, new_tree.keys(), triggered.keys())
+        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        if unlisted:
+            sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())

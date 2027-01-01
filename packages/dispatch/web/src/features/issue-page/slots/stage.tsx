@@ -34,7 +34,7 @@ import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot } from "./body";
-import { FailedLineLeaves } from "./failed-read-line";
+import { FailedLineLeaves, useRetryFocus } from "./failed-read-line";
 import { useFollowing } from "./following";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
@@ -79,22 +79,7 @@ export function StageSlot({
   );
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
-  const retryActs = useRef<AbortController | undefined>(undefined);
-  const retryFollowing = useRef<string | undefined>(undefined);
-  const watchRetry = useDelayedFocus();
-  const retry = useCallback(() => {
-    retryFollowing.current = following;
-    retryActs.current = watchRetry(() => false);
-  }, [following, watchRetry]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `following` is the trigger: a Retry's hand-off ends with the following it was armed in, and the release reads only refs
-  useLayoutEffect(
-    () => () => {
-      retryActs.current?.abort();
-      retryActs.current = undefined;
-      retryFollowing.current = undefined;
-    },
-    [following]
-  );
+  const [retryActs, retry] = useRetryFocus(following);
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
   const follow = useFollowPress(following, press, acts);
@@ -147,10 +132,7 @@ export function StageSlot({
           </StageBox>
         ) : View === undefined ? (
           <StageBox>
-            <BodySlot
-              {...props}
-              retryActs={swapped && retryFollowing.current === following ? retryActs : undefined}
-            />
+            <BodySlot {...props} retryActs={swapped ? retryActs : undefined} />
           </StageBox>
         ) : (
           <ViewStage acts={acts} key={preset} onRetry={retry}>

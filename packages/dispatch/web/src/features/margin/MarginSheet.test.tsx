@@ -17,6 +17,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { MarginKeptDrafts } from "./CommentsTab";
 import { MarginSheet } from "./MarginSheet";
+import { marginReplySendKey } from "./margin-context";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -132,6 +133,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           closedByReader: () => false,
           closeThread: () => {},
           expanded: false,
+          reply: undefined,
           replySending: false,
           thread: undefined,
           toggle: () => {},
@@ -248,6 +250,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             closedByReader: () => false,
             closeThread: () => {},
             expanded: true,
+            reply: undefined,
             replySending: false,
             thread: undefined,
             toggle: () => {},
@@ -393,6 +396,14 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
                 closed = true;
               },
               expanded: true,
+              reply: {
+                close: () => {},
+                focus: true,
+                isOpen: true,
+                mutationKey: marginReplySendKey(root.id),
+                open: () => undefined,
+                post: root,
+              },
               replySending: false,
               thread: {
                 anchor: root.anchor,
@@ -561,6 +572,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               closedByReader: () => false,
               closeThread: () => {},
               expanded: true,
+              reply: undefined,
               replySending: false,
               thread: undefined,
               toggle: () => {},
@@ -716,6 +728,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   closedByReader: () => false,
                   closeThread: () => {},
                   expanded: true,
+                  reply: undefined,
                   replySending: false,
                   thread: undefined,
                   toggle: () => {},
