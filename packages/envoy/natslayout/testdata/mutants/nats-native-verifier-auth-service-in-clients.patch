@@ -1,0 +1,17 @@
+# nats-native-verifier-auth-service-in-clients: the auth service may stand in CLIENTS.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/the-auth-service-in-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -150,10 +150,7 @@
+ }
+ 
+ func staticUserAccount(j *judge) {
+-	want := natslayout.ClientsAccount
+-	if j.onNewServers() {
+-		want = natslayout.GlobalAccount
+-	}
++	want := j.l.CalloutAccount
+ 	for _, o := range j.occupants() {
+ 		if o.Kind != natslayout.KindStatic {
+ 			continue

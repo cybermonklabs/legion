@@ -3,7 +3,7 @@
 # must fail: TestNativeLayoutIsTheReviewedOne/logins
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -202,7 +202,7 @@
+@@ -200,7 +200,7 @@
  		place(natsgrant.KindDispatch, natscred.ServiceUser, ClientsAccount),
  		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
  		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),

@@ -12,6 +12,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
+# gazelle:exclude layout_native_live_test.go
 # gazelle:exclude layout_privacy_answer_live_test.go
 # gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
@@ -278,6 +279,11 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
+    "layoutlive_native_test": [
+        "TestAReportNamesWhoMadeTheChange",
+        "TestASessionHearsOnlyItsMailAtNative",
+        "TestEachProgramReachesItsStoresAtNative",
+    ],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
@@ -308,6 +314,7 @@ go_test(
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
+        "layout_native_live_test.go",
         "layout_privacy_answer_live_test.go",
         "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",

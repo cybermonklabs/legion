@@ -3,7 +3,7 @@
 # must fail: TestNativeLayoutIsTheReviewedOne/crossings
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -157,7 +157,6 @@
+@@ -155,7 +155,6 @@
  	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")} {
  		n.stream(ClientsAccount, SessionAccount, asked)
  	}
