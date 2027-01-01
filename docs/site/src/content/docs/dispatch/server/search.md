@@ -494,7 +494,7 @@ An image rollback needs no schema change, but go back only to a release that hol
 - An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
   A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
 
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 90.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 91.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
 
 A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
 Once a server has begun to remove the older objects, the release must hold that migration too.
@@ -506,7 +506,7 @@ Remove the window repair's tables only after every process that uses them has st
 Once search upkeep is active on a switched database, a `worker` process removes the older triggers with their functions, tables, columns and indexes, in the background after it serves (`store.RetireSearchUpkeep`).
 No migration does it, because the drop of a trigger or a column waits for every open write of its table.
 
-Deploy this release only after `legion-envoy-v90.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
+Deploy this release only after `legion-envoy-v91.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
 Every server that still runs, and every release that a rollback may go back to, must hold that migration.
 Such a release holds a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
 The removal does not check which builds run.
@@ -705,16 +705,18 @@ The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
+It compares no stored text of a message whose `edited_at` and whose newest stored version are both no later than that time: such a message still has the text of then.
+It asks for both, because the second of two edits to the same text can have begun before the first: that edit stores no version, and its `edited_at` is earlier than the start of the text.
 It also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
-Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the vectors of the nearest texts.
-Half precision changes a distance by less than 0.00137, so the nearest texts up to a border are compared again exactly, and a text within that margin of the border counts as beyond it.
-The border stands a quarter and 100 places beyond the number of texts that the search needs, so that a few texts that the reader may not see, or that a filter drops, do not exhaust it.
-The first comparison lists 6,000 texts of a kind, or 1,500 issues, because each text within twice that margin behind this place is compared again too; where a full list ends sooner, its last text sets the border.
-If a reader needs more texts than stand before the border, the search goes on with the comparison of every full vector.
+Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the few vectors whose exact distance can change the answer.
+Half precision changes a distance by less than 0.00137, so the search reads the exact distance of a text only where that margin can change the answer: for the nearest items, whose order it decides, for the texts near the last one that it keeps, and for the texts near the lowest similarity of a result.
+It looks at the texts in the order of their copies, at each of them once.
+It goes on past the last text that it needs by twice that margin, because a text there can be nearer by its exact distance, and then stops.
+The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the reader needs more, the search lists every text of that kind by the copies.
 A text whose copy is missing, stands in another project, is of another model or waits for its repair is compared by its vector in `embeddings`.
 So is a text whose copy stands in a partition that was attached after the search took its snapshot, because that copy can be an old one.
 So the answer is that of the exact comparison, whatever state the copies are in, and `DISPATCH_MEANING_VECTOR_ARMS` has no part in it.

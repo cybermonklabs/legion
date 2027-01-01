@@ -110,7 +110,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	routes := apptest.ReadOnlyTable()
+	routes := slices.DeleteFunc(apptest.ReadOnlyTable(), testserver.MadeUp)
 	for _, file := range files {
 		t.Run(filepath.Base(file.Path), func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))

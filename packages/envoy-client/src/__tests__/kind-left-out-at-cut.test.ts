@@ -9,7 +9,7 @@ import {
   replay,
 } from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
-import { ReadCut } from "../dispatch-commands/as-of";
+import { LEFT_OUT, ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
 import { readPictures } from "../dispatch-picture-tools";
 
@@ -76,6 +76,15 @@ function withLegionLine(stdout: string): string {
     .replace(labels, `${labels}Legion: left out at ${base.cut}\n`);
 }
 
+function withCheckInNotices(stdout: string): string {
+  const references = "the issue's references now, ";
+  const section = "\nReferences:\n";
+  expect([references, section].map((part) => stdout.split(part).length)).toEqual([2, 2]);
+  return stdout
+    .replace(references, `${references}${LEFT_OUT.checkIn}, `)
+    .replace(section, `\nCheck-in: left out at ${base.cut}${section}`);
+}
+
 describe("the current server's answers keep the base reader's output", () => {
   test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
     expect(
@@ -91,7 +100,9 @@ describe("the current server's answers keep the base reader's output", () => {
       if (expected === undefined) throw new Error(`Missing base invocation ${name}`);
       const output = outputOf(expected);
       expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
-        name.endsWith("-issue") ? { ...output, stdout: withLegionLine(output.stdout) } : output
+        name.endsWith("-issue")
+          ? { ...output, stdout: withCheckInNotices(withLegionLine(output.stdout)) }
+          : output
       );
     });
   }

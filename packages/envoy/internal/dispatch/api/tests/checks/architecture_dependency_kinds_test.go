@@ -360,7 +360,7 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			namesKey := !row.undecodable || read.list == "edges"
 			t.Run(target, func(t *testing.T) {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
 					!strings.Contains(refusal.Error, row.names) || namesKey && !strings.Contains(refusal.Error, "dependency_kind") {
 					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming %q, and dependency_kind where %t", target, response.Code, refusal.Code, refusal.Error, row.names, namesKey)

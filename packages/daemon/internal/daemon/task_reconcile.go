@@ -261,7 +261,12 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	return err
 }
 
-func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
+func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (err error) {
+	defer func() {
+		if err == nil {
+			q.work.letWaitingRetrosGo(hint.Issue)
+		}
+	}()
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -270,7 +275,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	snapshot, err := q.workflowSnapshot(ctx, hint.Issue)
 	if err != nil {
 		if dispatch.Missing(err) {
-			return nil
+			return q.work.clearPausedTaskStarts(ctx, hint.Issue)
 		}
 		return err
 	}
@@ -475,7 +480,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		}
 		if !outside || snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
 			q.work.taskEnds.read(snapshot, nil)
-			return withReconcileErrors(nil)
+			return withReconcileErrors(q.work.clearPausedTaskStarts(ctx, hint.Issue))
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject {
@@ -1280,6 +1285,9 @@ func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispa
 		return nil
 	}
 	issue.DeliveredCommits = delivered
+	if issue.TaskCloseWorkers, err = q.work.heldTaskCloseWorkers(ctx, snapshot, issue.VerifiedCloseAt != nil); err != nil {
+		return err
+	}
 	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
 		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
 	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
@@ -1363,8 +1371,12 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
 	if closed, ok := fact.(intake.DispatchIssue); ok && snapshot.Issue == closed.Key {
-		if closed.VerifiedCloseAt != nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
-			closed.TaskCloseWorkers = heldTaskCloseWorkers(snapshot, closed.Parent == "" && snapshot.Parent == nil)
+		if snapshot.Status == record.DoneStatus && !snapshot.Open {
+			workers, err := q.work.heldTaskCloseWorkers(ctx, snapshot, closed.VerifiedCloseAt != nil)
+			if err != nil {
+				return err
+			}
+			closed.TaskCloseWorkers = workers
 		}
 		closed.DeliveredCommits = taskDeliveredCommits(snapshot)
 		fact = closed
@@ -1388,13 +1400,73 @@ func taskDeliveredCommits(snapshot dispatch.WorkflowSnapshot) []string {
 	return slices.Compact(commits)
 }
 
-func heldTaskCloseWorkers(snapshot dispatch.WorkflowSnapshot, keepRetros bool) []intake.TaskCloseWorker {
+func (w *workflowRuntime) heldTaskCloseWorkers(ctx context.Context, snapshot dispatch.WorkflowSnapshot, verified bool) ([]intake.TaskCloseWorker, error) {
+	workers, err := w.heldTaskCloseRetros(ctx, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	if verified {
+		workers = append(workers, runningLegacyProduction(snapshot)...)
+	}
+	if len(workers) == 0 {
+		return nil, nil
+	}
+	begun, err := w.bootStore.TreeCleanupBegun(ctx, w.projectID, snapshot.Issue)
+	if begun || err != nil {
+		return nil, err
+	}
+	return workers, nil
+}
+
+func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot dispatch.WorkflowSnapshot) ([]intake.TaskCloseWorker, error) {
+	var retros []intake.TaskCloseWorker
+	for _, slot := range snapshot.Tasks {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || uuid.Validate(attempt.ID) != nil || !ownRetro(snapshot, slot, attempt) || !attempt.Current || slot.ReleaseRequired {
+			continue
+		}
+		team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+		if err != nil {
+			return nil, err
+		}
+		if !launchReady(slot, attempt, team) {
+			continue
+		}
+		retro := intake.TaskCloseWorker{
+			TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID},
+			TeamRun:    team,
+		}
+		if len(attempt.Launches) != 0 {
+			launch := attempt.Launches[len(attempt.Launches)-1]
+			switch {
+			case launch.Number == 0:
+				continue
+			case launch.Retired || launch.EndedAt != nil:
+				retro.Launch = launch.Number + 1
+			default:
+				retro.Launch, retro.Session = launch.Number, launch.Session
+			}
+		}
+		if retro.Session == "" {
+			if !retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject) {
+				continue
+			}
+			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, claim.Agent(taskSlotName(taskAgentKey(snapshot, attempt))))
+			if err != nil {
+				return nil, err
+			}
+			retro.Claim = worker
+		}
+		retros = append(retros, retro)
+	}
+	return retros, nil
+}
+
+func runningLegacyProduction(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseWorker {
 	var workers []intake.TaskCloseWorker
 	for _, slot := range snapshot.Tasks {
-		legacyProduction := legacyProductionTask(slot.Key)
-		generatedRetro := keepRetros && slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, "generated/retro/")
-		if !(legacyProduction || generatedRetro) || slot.Serves == nil || *slot.Serves == "" ||
-			generatedRetro && !slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseRequired ||
+		if !legacyProductionTask(slot.Key) || slot.Serves == nil || *slot.Serves == "" ||
+			slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseRequired ||
 			uuid.Validate(slot.Attempt) != nil || uuid.Validate(slot.TeamRun) != nil {
 			continue
 		}
@@ -2237,8 +2309,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	}
 	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
 	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
-		// No task binds the child, so only the todo's own event names its parent. A later change of its
-		// parent, its status or its legion label, or its close, supersedes the todo; that event applies.
 		var superseded bool
 		if superseded, err = intake.TaskAdmissionSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision); err != nil {
 			return false, err
@@ -2477,8 +2547,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, preparedStop.joined)
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
-		// No task binds the child. Admission holds the parent for a child it did not declare only where
-		// the parent's plan names no role, which a pass knows only once it has read the parent's workflow.
 		applyCtx = q.work.admission.ReadTaskAdmission(applyCtx, []string{fact.Parent})
 	}
 	source := "dispatch"
@@ -3382,9 +3450,17 @@ func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, com
 	return ctx.Err()
 }
 
-func (w *workflowRuntime) wakeTaskIssue(ctx context.Context, issue string) error {
+func (w *workflowRuntime) wakeTaskIssue(ctx context.Context, issue string, passed func()) error {
 	hint := intake.IssueHint{Issue: issue, Reload: true}
-	return w.taskIssues.enqueue(ctx, hint, w.taskIssues.retryAfter(w.life, hint))
+	retry := w.taskIssues.retryAfter(w.life, hint)
+	err := w.taskIssues.enqueue(ctx, hint, func(err error) {
+		retry(err)
+		passed()
+	})
+	if err != nil {
+		passed()
+	}
+	return err
 }
 
 func (w *workflowRuntime) readAffectedTaskIssue(ctx context.Context, issue string) error {
@@ -3429,13 +3505,21 @@ func (w *workflowRuntime) readTaskIssueFacts(ctx context.Context, snapshot dispa
 	return local, err
 }
 
-func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) (result error) {
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
+	var starts *pausedTaskStarts
+	if w.pauses != nil {
+		if held, paused := w.pauses.service.Paused(); paused {
+			starts = &pausedTaskStarts{}
+			defer func() { result = starts.record(ctx, w, held, snapshot.Issue, result) }()
+		}
+	}
 	snapshot, waitsErr := w.endTaskWaits(ctx, snapshot)
-	outsideErr := errors.Join(waitsErr, w.applyOutsideTasks(ctx, snapshot, plans))
+	outsideErr := errors.Join(waitsErr, w.applyOutsideTasks(ctx, snapshot, plans, starts))
 	if snapshot.Project != w.dispatchProject {
+		starts.examinedAll()
 		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
 	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
@@ -3503,11 +3587,21 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults, passesOverOwnerPlan(snapshot, local))
 		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+			slot := slots[action.Task]
+			attempt, _ := taskAttemptOf(snapshot, slot.Attempt)
+			if err = starts.observe(ctx, w, snapshot, slot, attempt); err == nil {
+				err = w.launchSelectedTask(ctx, snapshot, slot)
+			}
+			if err != nil {
+				starts.fail(slot.Key)
+			}
 		case taskgraph.Release:
 			slot := slots[action.Task]
 			err = w.releaseSelectedTask(ctx, snapshot, slot)
 			closed = closed || err == nil && slot.ClosedAt == nil && !slot.Cancelled
+			if err != nil {
+				starts.fail(slot.Key)
+			}
 		case taskgraph.RequestClose:
 			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
@@ -3515,6 +3609,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
+	starts.examinedAll()
 	w.closedTaskReleases.note(w.log, snapshot.Issue, facts, actions, local.retroWorkers)
 	failures = append(failures, w.reopenAfterRelease(ctx, snapshot, team, closed))
 	return errors.Join(outsideErr, errors.Join(failures...))
@@ -4506,7 +4601,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 		if slot.Cancelled || legacyProductionTask(slot.Key) {
 			continue
 		}
-		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, "generated/retro/") &&
+		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, claim.RetroTaskPrefix) &&
 			slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != "" {
 			continue
 		}

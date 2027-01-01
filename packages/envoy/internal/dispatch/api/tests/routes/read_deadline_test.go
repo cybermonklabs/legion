@@ -391,8 +391,8 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v2/artifacts/" + document.ID + "/versions/1", versionStatement, "# Slow", 36985 * time.Millisecond},
 		{"/api/v2/artifacts/" + document.ID + "?include=text&as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
 		{"/api/v2/issues/" + issue + "?include=design_gates", "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
-		{"/api/v2/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
-		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
+		{"/api/v2/issues?as_of=" + past, "matched) as total, (select count(*) from fetched)", `"items":`, 38 * time.Second},
+		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, (select count(*) from fetched)", `"items":`, 38 * time.Second},
 		{"/api/v2/nodes?person=alice", "select 1 from placed counted", `"items":`, 27470 * time.Millisecond},
 		{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
@@ -433,7 +433,7 @@ func TestEachGETOperationListsTheReadDeadline(t *testing.T) {
 	checked := 0
 	for path, operations := range document.Paths {
 		operation, ok := operations["get"]
-		if !ok || operation.RefusalCodes == nil {
+		if !ok {
 			continue
 		}
 		checked++
@@ -442,6 +442,6 @@ func TestEachGETOperationListsTheReadDeadline(t *testing.T) {
 		}
 	}
 	if checked == 0 {
-		t.Fatal("no GET operation lists x-refusal-codes")
+		t.Fatal("the /api/v2 document has no GET operation")
 	}
 }
