@@ -62,7 +62,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	if was.consumerCreated != checked.consumerCreated {
 		c.open.clear()
 	}
-	c.open.checked(checked.firstSeq, consumer.NumAckPending)
+	c.open.checked(checked, consumer)
 	if c.replayer == nil {
 		return nil
 	}
@@ -122,7 +122,7 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
 	}
 	reading := ciStreamReading{
-		firstSeq: after.FirstSeq, lastSeq: after.LastSeq, firstTime: after.FirstTime, lastTime: after.LastTime,
+		firstSeq: after.FirstSeq, lastSeq: after.LastSeq,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
 		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),

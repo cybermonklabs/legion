@@ -11,19 +11,22 @@ import (
 )
 
 type ciOpenMessages struct {
-	mu         sync.Mutex
-	inFlight   map[uint64]time.Time
-	handedBack map[uint64]time.Time
-	firstSeq   uint64
-	ackPending int
-	holdsAll   bool
+	mu          sync.Mutex
+	inFlight    map[uint64]time.Time
+	handedBack  map[uint64]time.Time
+	firstSeq    uint64
+	ackPending  int
+	checkedAt   time.Time
+	undelivered bool
+	holdsAll    bool
 }
 
-func (o *ciOpenMessages) checked(firstSeq uint64, ackPending int) {
+func (o *ciOpenMessages) checked(reading ciStreamReading, consumer bus.CIConsumerState) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	maps.DeleteFunc(o.handedBack, func(seq uint64, _ time.Time) bool { return seq < firstSeq })
-	o.firstSeq, o.ackPending = firstSeq, ackPending
+	maps.DeleteFunc(o.handedBack, func(seq uint64, _ time.Time) bool { return seq < reading.firstSeq })
+	o.firstSeq, o.ackPending = reading.firstSeq, consumer.NumAckPending
+	o.checkedAt, o.undelivered = reading.now, consumer.NumPending > 0
 }
 
 func (o *ciOpenMessages) fetched(published map[uint64]time.Time) {
@@ -82,9 +85,13 @@ func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
 	return o.handedBack[seq]
 }
 
-func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Result, now time.Time) (acknowledged []time.Time, open time.Time) {
+func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Result) (acknowledged []time.Time, open time.Time) {
 	done := make(map[uint64]bool, len(results))
+	var newest time.Time
 	for i, result := range results {
+		if raws[i].PublishedAt.After(newest) {
+			newest = raws[i].PublishedAt
+		}
 		if result.Outcome != cievents.HandBackLater {
 			done[raws[i].StreamSeq] = true
 			acknowledged = append(acknowledged, raws[i].PublishedAt)
@@ -92,10 +99,13 @@ func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Resu
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !o.holdsAll {
-		return nil, now
+	open = o.checkedAt
+	if o.undelivered {
+		open = newest
 	}
-	open = now
+	if !o.holdsAll {
+		return nil, open
+	}
 	for _, held := range []map[uint64]time.Time{o.inFlight, o.handedBack} {
 		for seq, at := range held {
 			if !done[seq] && at.Before(open) {

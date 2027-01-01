@@ -510,12 +510,16 @@ func storable(s string) string {
 // another epoch than the stored one moves no sequence: the gap watch resets the position when the
 // stream is created again.
 //
-// acknowledged holds the publish times of the batch's messages that are not handed back, and open the
-// oldest one of a message the intake still holds, or the present. Where behind_since is the time of
-// an acknowledged message it moves on to open, since the gap watch takes a behind_since past MaxAge
-// for a loss. A message that NATS has not delivered needs no time here: its loss shows as a prefix
-// that left the stream. One that NATS delivered and the intake never read has no known time, so while
-// there is one the caller passes no acknowledged time, and behind_since stays.
+// acknowledged holds the publish times of the batch's messages that are not handed back. open is a
+// time that no message still to be applied is older than. It is the time of the oldest message that
+// the intake still holds, and no later than NATS's time at the check before the batch, or than the
+// newest message of the batch while NATS has messages that it has not delivered: once a newer message
+// is applied, the loss of one that the intake never read shows in behind_since alone.
+//
+// Where behind_since is the time of an acknowledged message it moves on to open, since the gap watch
+// takes a behind_since past MaxAge for a loss. A message that NATS delivered and the intake never read
+// has no known time, so while there is one the caller passes no acknowledged time, and behind_since
+// stays.
 func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time, acknowledged []time.Time, open time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,

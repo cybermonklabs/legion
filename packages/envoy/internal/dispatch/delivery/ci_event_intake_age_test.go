@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -100,28 +101,36 @@ func TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap(t *testing.T) 
 //
 // Mutants: a commit leaves behind_since as it stands (the applied message counts as a gap; fails); it
 // takes the present although a message of its batch, or of an earlier one, is handed back, or although
-// NATS waits for one that the intake never read (that message's loss counts as none; fails).
+// NATS waits for one that the intake never read (that message's loss counts as none; fails); it takes
+// the check's time although NATS has one that it has not delivered (the same; fails); it takes its own
+// time, or the one that NATS gave after it counted, for the time of the check (the same; fails).
 func TestAMessageAppliedBeforeItsMaxAgePassesIsNoGap(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	published := map[uint64]time.Time{1: base.Add(time.Minute + 123456789), 2: base.Add(2*time.Minute + 123456789), 3: base.Add(58*time.Minute + 123456789)}
+	published := map[uint64]time.Time{1: base.Add(time.Minute + 123456789), 2: base.Add(2*time.Minute + 123456789), 3: base.Add(58*time.Minute + 123456789), 5: base.Add(59 * time.Minute)}
 	type fetch struct {
 		brings, handedBack []uint64
 		oldest             uint64
 		ackPending         int
+		undelivered        uint64
 	}
 	for _, row := range []struct {
 		name    string
 		fetches []fetch
-		gapFrom uint64
+		last    time.Duration
+		gapFrom time.Time
 	}{
 		{name: "both applied", fetches: []fetch{{brings: []uint64{1, 2}, oldest: 1, ackPending: 2}}},
-		{name: "the newer one handed back in the same batch", gapFrom: 2,
+		{name: "the newer one handed back in the same batch", gapFrom: published[2],
 			fetches: []fetch{{brings: []uint64{1, 2}, handedBack: []uint64{2}, oldest: 1, ackPending: 2}}},
-		{name: "the newer one handed back in an earlier batch", gapFrom: 2,
+		{name: "the newer one handed back in an earlier batch", gapFrom: published[2],
 			fetches: []fetch{{brings: []uint64{1, 2}, handedBack: []uint64{1, 2}, oldest: 1, ackPending: 2}, {brings: []uint64{1}, oldest: 1, ackPending: 2}}},
-		{name: "the newer one delivered by NATS and never read", gapFrom: 1,
+		{name: "the newer one delivered by NATS and never read", gapFrom: published[1],
 			fetches: []fetch{{brings: []uint64{1}, oldest: 1, ackPending: 2}, {brings: []uint64{3}, ackPending: 2}}},
+		{name: "the newer one delivered by NATS after the commit and never read", gapFrom: published[1],
+			fetches: []fetch{{brings: []uint64{1}, oldest: 1, ackPending: 1, undelivered: 1}, {brings: []uint64{3}, ackPending: 2}}},
+		{name: "one stored after the check counted, and never read", last: time.Hour + 58*time.Minute + 25*time.Second, gapFrom: base.Add(58*time.Minute + 30*time.Second),
+			fetches: []fetch{{brings: []uint64{1, 2, 3}, oldest: 1, ackPending: 3}, {brings: []uint64{5}, ackPending: 2}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -134,20 +143,19 @@ func TestAMessageAppliedBeforeItsMaxAgePassesIsNoGap(t *testing.T) {
 					}
 					return nil
 				})), nil)
-			check := func(now, oldest time.Time, firstSeq, lastSeq uint64, ackPending int) {
+			check := func(now, oldest time.Time, firstSeq, lastSeq uint64, consumer bus.CIConsumerState) {
 				t.Helper()
 				if err := intake.recordPosition(t.Context(), func(context.Context, ciPosition) (ciStreamReading, bus.CIConsumerState, error) {
 					return ciStreamReading{epoch: 1, firstSeq: firstSeq, lastSeq: lastSeq, consumerCreated: 7, metadataOnly: true,
-						now: now, maxAge: time.Hour, oldest: oldest, oldestFound: !oldest.IsZero()}, bus.CIConsumerState{NumAckPending: ackPending}, nil
+						now: now, ruleNow: now.Add(20 * time.Second), maxAge: time.Hour, oldest: oldest, oldestFound: !oldest.IsZero()}, consumer, nil
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			check(base, base, 1, 0, 0)
+			check(base, base, 1, 0, bus.CIConsumerState{})
 			for i, fetch := range row.fetches {
 				now, newest := base.Add(time.Duration(58+i)*time.Minute+30*time.Second), slices.Max(fetch.brings)
-				check(now, published[fetch.oldest], 1, max(2, newest), fetch.ackPending)
-				intake.tuning.offset.Store(int64(time.Until(now)))
+				check(now, published[fetch.oldest], 1, max(2, newest), bus.CIConsumerState{NumAckPending: fetch.ackPending, NumPending: fetch.undelivered})
 				handedBack = fetch.handedBack
 				var raws []cievents.Raw
 				brought := map[uint64]time.Time{}
@@ -168,8 +176,8 @@ func TestAMessageAppliedBeforeItsMaxAgePassesIsNoGap(t *testing.T) {
 					intake.open.settled(seq, to)
 				}
 			}
-			next := base.Add(time.Hour + 4*time.Minute)
-			check(next, next, 3, 4, 1)
+			next := base.Add(cmp.Or(row.last, time.Hour+4*time.Minute))
+			check(next, next, 3, 6, bus.CIConsumerState{NumAckPending: 1})
 			rows, err := pool.Query(t.Context(), `select gap_from from ci_event_gaps`)
 			if err != nil {
 				t.Fatal(err)
@@ -179,8 +187,8 @@ func TestAMessageAppliedBeforeItsMaxAgePassesIsNoGap(t *testing.T) {
 				t.Fatal(err)
 			}
 			var want []time.Time
-			if row.gapFrom != 0 {
-				want = append(want, published[row.gapFrom].Truncate(time.Microsecond))
+			if !row.gapFrom.IsZero() {
+				want = append(want, row.gapFrom.Truncate(time.Microsecond))
 			}
 			if !slices.EqualFunc(got, want, time.Time.Equal) {
 				t.Errorf("once both messages are past MaxAge, with a fresh one pending, the check wrote gaps from %v, want from %v", got, want)
@@ -300,7 +308,7 @@ func TestOpenMessagesBecomeQuietAfterLostHandbackIsRecorded(t *testing.T) {
 	if open.quiet() {
 		t.Fatal("a handed-back message is not quiet")
 	}
-	open.checked(2, 0)
+	open.checked(ciStreamReading{firstSeq: 2}, bus.CIConsumerState{})
 	if !open.quiet() {
 		t.Fatal("a recorded, lost handback should not keep the intake busy")
 	}
@@ -354,7 +362,7 @@ func TestTheIntakeHoldsAllThatNATSWaitsForOnlyAtTheSameCount(t *testing.T) {
 		var open ciOpenMessages
 		open.fetched(map[uint64]time.Time{1: time.Now()})
 		open.settled(1, settledHandedBack)
-		open.checked(row.firstSeq, row.ackPending)
+		open.checked(ciStreamReading{firstSeq: row.firstSeq}, bus.CIConsumerState{NumAckPending: row.ackPending})
 		if row.bindsAgain {
 			open.clear()
 		}

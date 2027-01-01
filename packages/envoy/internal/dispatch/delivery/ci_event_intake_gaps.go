@@ -24,22 +24,21 @@ const (
 )
 
 type ciStreamReading struct {
-	firstSeq, lastSeq   uint64
-	firstTime, lastTime time.Time
-	epoch               int64
-	delivered           uint64
-	ackFloor            uint64
-	metadataOnly        bool
-	consumerCreated     int64
-	now                 time.Time
-	ruleNow             time.Time
-	maxAge              time.Duration
-	quiet               bool
-	oldest              time.Time
-	oldestFound         bool
-	handBackLost        bool
-	answer              bus.NotificationStreamState
-	oldEnd, wentBack    bool
+	firstSeq, lastSeq uint64
+	epoch             int64
+	delivered         uint64
+	ackFloor          uint64
+	metadataOnly      bool
+	consumerCreated   int64
+	now               time.Time
+	ruleNow           time.Time
+	maxAge            time.Duration
+	quiet             bool
+	oldest            time.Time
+	oldestFound       bool
+	handBackLost      bool
+	answer            bus.NotificationStreamState
+	oldEnd, wentBack  bool
 }
 
 type ciPosition struct {

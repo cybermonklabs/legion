@@ -480,6 +480,70 @@ func TestAMessageThatNATSDeliveredAndTheIntakeNeverReadIsOneGap(t *testing.T) {
 	}
 }
 
+// One fetch takes at most ciFetchMax messages, so a longer backlog leaves one in the stream. A pull that
+// nobody reads then takes it, and a newer message is applied, so its loss shows in behind_since alone.
+//
+// Mutant: the commit takes the time of the check although NATS has a message that it has not delivered
+// (the loss counts as none; fails).
+func TestAMessageDeliveredAfterAFullFetchAndNeverReadIsOneGap(t *testing.T) {
+	t.Parallel()
+	const maxAge = 2 * time.Second
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
+	r.tuning.fetchWait = outlastsAStall
+	applied, resume := make(chan int, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	var once sync.Once
+	fetched := func(n int) {
+		r.fetches.Add(1)
+		if n > 0 {
+			once.Do(func() {
+				applied <- n
+				<-resume
+			})
+		}
+	}
+	setFetched(t, r.tuning, &fetched)
+	unread := r.publishDeliveries(ciTestKind, ciFetchMax+1)
+	testwait.Span(t, 2*maxAge, "the messages to grow older than the commit of the full fetch by more than the last MaxAge")
+	r.start()
+	t.Cleanup(release)
+	if n := testwait.Receive(t, "the first fetch to be applied", applied); n != ciFetchMax {
+		t.Fatalf("the first fetch brought %d messages, want %d", n, ciFetchMax)
+	}
+	before, _ := r.position()
+	reply, err := r.admin.RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.MSG.NEXT."+ciRigStream+"."+ciRigDurable, []byte(`{"batch":1}`))
+	if err != nil {
+		t.Fatalf("take message %d from the durable: %v", unread, err)
+	}
+	if meta, err := reply.Metadata(); err != nil || meta.Sequence.Stream != unread {
+		t.Fatalf("the test took %+v (%v), want message %d", meta, err, unread)
+	}
+	release()
+	testwait.Until(t, "the durable to wait for the unread message alone", func() (string, bool) {
+		info := r.consumer()
+		return fmt.Sprintf("floor %d, ack pending %d", info.AckFloor.Stream, info.NumAckPending), info.AckFloor.Stream == unread-1 && info.NumAckPending == 1
+	})
+	r.awaitApplied(r.publishDelivery(ciTestKind, "applied-after", `{}`))
+	stored, err := r.js.GetMsg(ciRigStream, unread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.setMaxAge(maxAge)
+	r.awaitExpired(unread)
+	last := r.publishDelivery(ciTestKind, "checked", `{}`)
+	testwait.Until(t, "one more message to be applied", func() (ciRigPosition, bool) {
+		if _, err := r.js.GetMsg(ciRigStream, last); errors.Is(err, natsgo.ErrMsgNotFound) {
+			last = r.publishDelivery(ciTestKind, fmt.Sprintf("checked-after-%d", last), `{}`)
+		}
+		p, _ := r.position()
+		return p, p.lastApplied >= int64(last)
+	})
+	t.Logf("message %d stored at %s; behind_since after the full fetch's commit %s", unread, stored.Time, before.behindSince)
+	if gaps := r.gapRows(); len(gaps) != 1 || r.gapCounter() != 1 {
+		t.Errorf("after the unread message expired: gaps %+v, counted %d; want one", gaps, r.gapCounter())
+	}
+}
+
 func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
