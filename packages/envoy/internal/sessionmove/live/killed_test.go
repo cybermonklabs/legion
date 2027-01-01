@@ -255,12 +255,14 @@ func TestAMoveGoesOnThoughTheFirstDeleteFails(t *testing.T) {
 	m := s.mover(t, "has a delete that fails")
 	want := m.owesOneToItsClient(t)
 	stood := m.consumer(t)
-	relay.Arm(1)
+	const refusesDeletes = "test.refuses-deletes"
+	testnats.RespondOn(t, m.Admin, refusesDeletes, `{"type":"io.nats.jetstream.api.v1.consumer_delete_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+	relay.Misdirect(0, 1, refusesDeletes)
 	run := m.start(t)
 	m.awaitPermission(t)
 	m.hasTheListenerAsk(t)
 	if result, code := run.end(t); code != sessionmove.ExitDone {
-		t.Fatalf("the move ended with %d and\n%s", code, result)
+		t.Fatalf("the move ended with %d and\n%sstderr:\n%s", code, result, run.errout.String())
 	}
 	if relay.Sent() < 2 {
 		t.Errorf("the listener asked for the delete %d times", relay.Sent())

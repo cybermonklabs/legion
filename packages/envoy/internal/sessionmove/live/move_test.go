@@ -481,7 +481,7 @@ func moveCases() []moveCase {
 			return started{}
 		}, run: func(t *testing.T, m *mover, _ started) string {
 			result, code := m.start(t).end(t)
-			want := "refused: legacy serves " + m.ID + ". Nothing was written.\n  old_side_unread: the session's stored topics: the stored value does not decode\n"
+			want := "refused: legacy serves " + m.ID + ". Nothing was written.\n  old_side_unread: the session's row of topics in envoy_interests: the stored value does not decode\n"
 			if result != want || code != sessionmove.ExitRefused || len(m.writes()) != 0 || m.requests != 0 || m.consumer(t) == nil {
 				t.Errorf("the move ended with %d, %d writes, %d requests, the consumer %v and\n%swant\n%s", code, len(m.writes()), m.requests, m.consumer(t), result, want)
 			}

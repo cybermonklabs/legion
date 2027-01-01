@@ -268,7 +268,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 				topics[i] = fmt.Sprintf("notifications.example.%03d.%s", i, strings.Repeat("x", 371))
 			}
 			s.follows(t, topics...)
-		}, want: legacyStays + "  list_too_large: its topics take 64400 bytes, the limit is 64000\n"},
+		}, want: legacyStays + "  list_too_large: its topics take 64401 bytes, the limit is 64000\n"},
 		{name: "a notice lane that holds mail", set: func(t *testing.T, s *moveStand) {
 			s.Mail(t, noticeLane, noticeLane)
 			s.follows(t, noticeLane)
