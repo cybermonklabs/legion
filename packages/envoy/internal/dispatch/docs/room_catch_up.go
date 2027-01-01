@@ -48,7 +48,7 @@ const catchUpRows = `
 
 const catchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
-	       exists (select 1 from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)),
+	       (select coalesce(max(g.version), 0) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)),
 	       bounds.generation` + catchUpRows + `
 	order by stored.version`
 
@@ -77,9 +77,9 @@ var guardedRooms sync.Map
 
 func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (bounds storedBounds, rows []storedRow, err error) {
 	if _, known := guardedRooms.Load(room); !known {
-		var guarded bool
-		bounds, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
-		if err != nil || !guarded {
+		var newestGuard int64
+		bounds, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &newestGuard })
+		if err != nil || newestGuard == 0 {
 			return bounds, rows, err
 		}
 	}
@@ -134,9 +134,9 @@ func eachCatchUp(ctx context.Context, q store.Queryer, statement, room string, t
 }
 
 func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand, doc *crdt.Doc) (bounds storedBounds, added bool, err error) {
-	var guarded bool
-	bounds, err = eachCatchUp(ctx, q, catchUpStatement, room, stand.through, func(*storedRow) any { return &guarded }, func(bounds storedBounds, row storedRow) error {
-		if guarded || storedHistoryReplaced(stand, bounds) {
+	var newestGuard int64
+	bounds, err = eachCatchUp(ctx, q, catchUpStatement, room, stand.through, func(*storedRow) any { return &newestGuard }, func(bounds storedBounds, row storedRow) error {
+		if newestGuard > stand.through || storedHistoryReplaced(stand, bounds) {
 			return errUnfoldable
 		}
 		if row.version != 0 {

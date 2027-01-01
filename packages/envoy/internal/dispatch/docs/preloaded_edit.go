@@ -294,6 +294,45 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 	return edit, nil
 }
 
+func (s *Service) loadedUnderLock(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
+	line := accesslog.EditOf(ctx)
+	edit := preloadedEditOf(ctx, write.artifactID)
+	if edit != nil {
+		line.WorkedAgain(edit.again)
+	}
+	if edit == nil || !edit.foldFirst {
+		var document LoadedDocument
+		line.LoadsUnderLock()
+		err := whileLoading(ctx, func() (err error) {
+			document, err = s.persistence.LoadForEdit(ctx, write.artifactID, write.clientID)
+			return err
+		})
+		if err != nil || document.Doc != nil {
+			return document, err
+		}
+	}
+	line.LoadsUnderLock()
+	folded, err := s.foldedDocument(ctx, write.artifactID, write.clientID)
+	if err == nil {
+		s.commitHooks.coldForkDecoded(write.artifactID)
+	}
+	return folded, err
+}
+
+var errFoldDoesNotDecode = errors.New("decode live document")
+
+func (s *Service) foldedDocument(ctx context.Context, artifactID string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.loadForWrite(ctx, artifactID)
+	if err != nil {
+		return LoadedDocument{}, err
+	}
+	fork, err := buildFork(client, loaded.Update)
+	if err != nil {
+		return LoadedDocument{}, fmt.Errorf("%w: %w", errFoldDoesNotDecode, err)
+	}
+	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
+}
+
 func (s *Service) editCanOwn(doc *crdt.Doc) bool {
 	return eligibleEditDocument(doc, min(s.maxPendingItems, maxUpdateItems))
 }

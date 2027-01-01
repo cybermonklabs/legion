@@ -840,6 +840,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A load error ends the turn and is the edit's answer.
   An open document that holds an update which waits for a missing one is copied under the lock, because only the document itself can take the missing one.
   Where the stored history of a closed document holds such an update, or too many items for an edit to own, the edit folds that history before its lock (`foldedDocument`).
+  No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
+  So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
@@ -935,7 +937,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A settlement does not wait for a turn, because the caller whose turn it is can wait for a connection.
   A write waits at most one second in all for an open document that another catch-up holds: before its lock, under it, and after its commit, where it looks for its text.
   An edit never waits for it under the lock: it adds the rows that its copy lacks to the copy, and without a copy it loads the stored document.
-  A page waits at most one second too, for an open document that lacks stored rows, and then joins it as it stands and asks for the catch-up, because a signal of another server can be late or lost.
+  A page waits at most one second too, for an open document that lacks stored rows and for its own read of them, and then joins it as it stands and asks for the catch-up, because a signal of another server can be late or lost.
   Before the commit it then loads its document itself, and after it, it reads the stored document, so a catch-up that hangs delays an edit and does not stop it.
   Each try of an issue's close has that one second for all its documents together, because it holds the issue's lock while it waits.
   A write whose second is spent still uses the open document after its commit if nothing holds it at that moment, because a read of the stored document decodes all of it.

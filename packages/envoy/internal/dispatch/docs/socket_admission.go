@@ -465,7 +465,7 @@ func (s *Service) catchUpForPage(ctx context.Context, room string) error {
 	rooms, err := s.store.Pool.Rooms()
 	var outcome catchUpOutcome
 	if err == nil {
-		outcome, err = s.catchUpRoomFromPool(ctx, wait, rooms, room, live)
+		outcome, err = s.catchUpRoomFromPool(wait, wait, rooms, room, live)
 	}
 	switch {
 	case ctx.Err() != nil:

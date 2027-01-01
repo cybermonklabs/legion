@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,11 +36,19 @@ const (
 	typedBeforeEdit = "Typed before the edit."
 
 	writtenElsewhere = "Written by another server. "
+	typedFirst       = "Typed first. "
+	typedNext        = "Typed next. "
 )
 
 type editAgainRig struct {
 	*editRig
 	logged *apitest.LogBuffer
+	typed  *pageTyping
+}
+
+type pageTyping struct {
+	first []byte
+	next  crdt.ID
 }
 
 func newEditAgainRig(t *testing.T, customize ...func(*testserver.TestServerOptions)) editAgainRig {
@@ -54,7 +65,7 @@ func newEditAgainRig(t *testing.T, customize ...func(*testserver.TestServerOptio
 		}
 	})...)
 	tracer.countsWork(t)
-	return editAgainRig{editRig: newEditRigOn(server, newEditServer(t, database, nil), tracer), logged: logged}
+	return editAgainRig{editRig: newEditRigOn(server, newEditServer(t, database, nil), tracer), logged: logged, typed: &pageTyping{}}
 }
 
 func stopsTime(options *testserver.TestServerOptions) {
@@ -94,6 +105,46 @@ func (r editAgainRig) writesElsewhere(t *testing.T, document editedDocument) {
 		return nil
 	}); err != nil {
 		t.Fatalf("store the write of another server: %v", err)
+	}
+}
+
+func (r editAgainRig) typesElsewhere(t *testing.T, document editedDocument, typed []byte, waits bool) {
+	t.Helper()
+	page := apitest.ConnectBrowserPeer(t, r.second.documents, document.id)
+	testcleanup.Add(t, page.Close)
+	if err := page.Connection().Write(ygsync.EncodeUpdate(typed)); err != nil {
+		t.Fatalf("send what a page typed: %v", err)
+	}
+	testwait.Until(t, "the store to hold a waiting edit of the page, or none (the waiting parts)", func() (int64, bool) {
+		parts := apitest.CountRows(t, r.database, `select count(*) from doc_guarded_ranges where artifact_id = $1`, document.id)
+		return parts, parts > 0 == waits
+	})
+	page.CloseAndWait(t)
+	if err := r.second.documents.Evict(t.Context(), document.id); err != nil {
+		t.Fatalf("close the document in the page's server: %v", err)
+	}
+}
+
+func (r editAgainRig) sendsWaitingEdit(t *testing.T, document editedDocument) {
+	t.Helper()
+	page := decodedState(t, r.stored(t, document))
+	text := textsOf(page.GetXmlFragment("prosemirror"))[3]
+	r.typed.first = docspeer.Transact(page, func(transaction *crdt.Transaction) { text.Insert(transaction, 0, typedFirst, nil) })
+	r.typed.next = crdt.ID{Client: page.ClientID(), Clock: page.StateVector()[page.ClientID()]}
+	next := docspeer.Transact(page, func(transaction *crdt.Transaction) { text.Insert(transaction, len(typedFirst), typedNext, nil) })
+	r.typesElsewhere(t, document, next, true)
+}
+
+func (r editAgainRig) sendsMissingEdit(t *testing.T, document editedDocument) {
+	t.Helper()
+	r.typesElsewhere(t, document, r.typed.first, false)
+}
+
+func (r editAgainRig) refusesWaitingEdit(t *testing.T, document editedDocument) {
+	t.Helper()
+	won, _, err := docs.NewPgVersioned(r.database).RefuseGuarded(t.Context(), document.id, []crdt.ID{r.typed.next}, errors.New("the test refuses it"))
+	if err != nil || len(won) != 1 {
+		t.Fatalf("refuse the page's waiting edit: %v, %v", won, err)
 	}
 }
 
@@ -226,6 +277,40 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 		{name: "nothing happens"},
 		{name: "a closed document holds a waiting update", before: []step{editAgainRig.storesWaitingUpdate}},
 		{name: "an open document that is free holds a waiting update", before: []step{editAgainRig.storesWaitingUpdate, editAgainRig.opens}},
+		{
+			name:   "a closed document holds a page's waiting edit",
+			before: []step{editAgainRig.sendsWaitingEdit},
+			gone:   []string{typedNext},
+		},
+		{
+			name:      "a write lands beside a page's older waiting edit",
+			before:    []step{editAgainRig.sendsWaitingEdit},
+			meanwhile: []step{editAgainRig.writesElsewhere},
+			texts:     []string{writtenElsewhere}, gone: []string{typedNext},
+		},
+		{
+			name:      "a page's waiting edit gets its missing one",
+			before:    []step{editAgainRig.sendsWaitingEdit},
+			meanwhile: []step{editAgainRig.sendsMissingEdit},
+			texts:     []string{typedFirst + typedNext},
+		},
+		{
+			name:      "a page's waiting edit is refused",
+			before:    []step{editAgainRig.sendsWaitingEdit},
+			meanwhile: []step{editAgainRig.refusesWaitingEdit},
+			gone:      []string{typedNext},
+		},
+		{
+			name: "an open document that is busy holds a page's waiting edit", timeStops: true,
+			before:    []step{editAgainRig.sendsWaitingEdit, editAgainRig.opens},
+			meanwhile: []step{editAgainRig.staysBusyUntilTheCommit, editAgainRig.writesElsewhere},
+			texts:     []string{writtenElsewhere}, gone: []string{typedNext},
+		},
+		{
+			name:      "a page's waiting edit since the load",
+			meanwhile: []step{editAgainRig.sendsWaitingEdit},
+			want:      again(1, accesslog.EditUnfitUpdate), gone: []string{typedNext},
+		},
 		{name: "an install before the edit of an open document", installs: true, before: []step{editAgainRig.opens, editAgainRig.installs}},
 		{
 			name: "an open document that is busy and lacks no write holds a waiting update", timeStops: true,
