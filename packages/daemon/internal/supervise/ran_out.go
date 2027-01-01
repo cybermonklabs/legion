@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"time"
@@ -58,13 +57,15 @@ func RestartCounts(c Claim, retry RequestRetry) bool {
 // restartFailureRanOut answers the failure an architect's claim ends with for why. Where why is a cause no failure
 // budget counts and the starts after such failures spent the claim's launch budget (restartCounts), the claim ends
 // as a launch refused past the limit does: its launch failures ran out. The workflow starts no claim again whose
-// failure ran out a budget.
-func (m *Machine) restartFailureRanOut(ctx context.Context, why string) string {
+// failure ran out a budget. A root architect that owes a held refresh ends so too: the wait of an hour that lets
+// such an architect relaunch past the limit (launchExhausted) paces its relaunches, and nothing paces the
+// workflow's starts.
+func (m *Machine) restartFailureRanOut(why string) string {
 	if m.claim.Role != claim.RoleArchitect || BudgetRanOut(why) {
 		return why
 	}
 	m.forgiveLaunchFailures()
-	if !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) || !m.launchExhausted(ctx, true) {
+	if !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) {
 		return why
 	}
 	return LaunchFailuresRanOut + ": " + why

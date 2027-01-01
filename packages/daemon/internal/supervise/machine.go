@@ -3586,7 +3586,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
-	why = storetext.FarSideError(m.restartFailureRanOut(ctx, why))
+	why = storetext.FarSideError(m.restartFailureRanOut(why))
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
 	if loc != nil {

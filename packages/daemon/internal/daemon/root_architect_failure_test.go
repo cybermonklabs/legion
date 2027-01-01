@@ -100,15 +100,17 @@ const (
 // refused past the limit spends that budget, so a root architect whose launches are refused in its acceptance with
 // no hold gets no next architect either, though that standing is the one in which the daemon started any failed
 // owner again before: a start there would hand out the budget the refusals just spent, and again after each
-// refusal. Elsewhere INFRA-3570's architect retry owns such a failure.
+// refusal. Elsewhere INFRA-3570's architect retry owns such a failure. A root architect that owes a held refresh
+// gets the same bound: the refresh lets its relaunches wait out the hour past the limit, not the workflow's starts.
 func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNoCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		phase phase.Phase
-		hold  *record.Hold
-		how   rootFailure
-		ends  rootEnd
+		name        string
+		phase       phase.Phase
+		hold        *record.Hold
+		how         rootFailure
+		ends        rootEnd
+		refreshHeld bool
 	}{
 		{name: "prompt too large, outside its acceptance, in implementing", phase: phase.Implementing, how: failsPromptTooLarge},
 		{name: "prompt too large, in its acceptance while the root has an escalation hold", phase: phase.Held,
@@ -123,10 +125,12 @@ func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNo
 			hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, how: failsPromptTooLarge, ends: endsStopped},
 		{name: "prompt too large at every launch, in implementing: the launch budget ends it", phase: phase.Implementing,
 			how: failsPromptTooLarge, ends: endsPastTheLimit},
+		{name: "prompt too large at every launch while it owes a held refresh, in implementing: the launch budget ends it", phase: phase.Implementing,
+			how: failsPromptTooLarge, ends: endsPastTheLimit, refreshHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			failRootArchitect(t, tc.phase, tc.hold, tc.how, tc.ends)
+			failRootArchitect(t, tc.phase, tc.hold, tc.how, tc.ends, tc.refreshHeld)
 		})
 	}
 	t.Run("provider error that cannot clear, outside its acceptance, in implementing", func(t *testing.T) {
@@ -269,7 +273,7 @@ func keptControllerRows(t *testing.T, raw *pgxpool.Pool, issue, marker string) [
 	return kept
 }
 
-func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how rootFailure, ends rootEnd) {
+func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how rootFailure, ends rootEnd, refreshHeld bool) {
 	t.Helper()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -329,8 +333,17 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		_, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityOperator)
-		return err
+		if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityOperator); err != nil || !refreshHeld {
+			return err
+		}
+		// The root's architect owes a held refresh: its notice waits in the outbox until the architect runs again.
+		since := time.Now().Add(-time.Minute)
+		row, err := record.NewOutboxRow(key, record.Notice{Kind: record.RefreshHeldNotice, Role: claim.RoleArchitect, HeldSince: &since,
+			Reason: "The architect on " + key + " runs plugin contract 23. Its refresh to contract 24 waits for the current turn to end."}, since)
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
 	}
 	if how == failsSessionConflict {
 		// The boot reads the stored claims and fails each one that records a session name it does not hold, so the
@@ -555,6 +568,13 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 			t.Errorf("%s at every launch: %s's architect's claim is stored %s with failure %q and cause %q, "+
 				"want it ended as a launch refused past the limit: failed, its failure %q and then the refusal %q, its cause %s",
 				how, key, state, failure, cause, launchesRanOut+": ", fault, "launch_refused")
+		}
+		if refreshHeld {
+			var owed bool
+			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where issue = $1 and kind = 'notice'
+				and payload->>'kind' = 'refresh-held')`, key).Scan(&owed); err != nil || !owed {
+				t.Errorf("premise: %s's outbox holds a held refresh of its architect %v (%v), want it owed to the end", key, owed, err)
+			}
 		}
 		noControllerCopy()
 		return
