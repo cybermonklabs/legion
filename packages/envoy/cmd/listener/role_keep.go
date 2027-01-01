@@ -39,13 +39,6 @@ const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
 const directControllerKeepWindow = 3 * time.Hour
 
-func keptCopyWindow(stored bus.StoredMessage) time.Duration {
-	if stored.Keep.For > 0 {
-		return stored.Keep.For
-	}
-	return listenerRoleKeepWindow
-}
-
 func keepForDirectController(role string, item contracts.Envelope, sender requestSender, keep bus.Keep) bus.Keep {
 	if keep.For != 0 || item.Source != "agent" || item.SourceSession == "" ||
 		!sender.proven || sender.tokenSession != item.SourceSession {
@@ -63,21 +56,6 @@ func keepForDirectController(role string, item contracts.Envelope, sender reques
 		keep.For, keep.Key = directControllerKeepWindow, item.DedupeKey
 	}
 	return keep
-}
-
-func keptCopyStart(stored bus.StoredMessage) time.Time {
-	if !stored.Keep.Since.IsZero() {
-		return stored.Keep.Since
-	}
-	return stored.Time
-}
-
-func keptCopyDeadline(stored bus.StoredMessage) time.Time {
-	return keptCopyStart(stored).Add(keptCopyWindow(stored))
-}
-
-func keptCopyExpired(now time.Time, stored bus.StoredMessage) bool {
-	return now.After(keptCopyDeadline(stored))
 }
 
 const roleKeepDrainMax = 20
@@ -701,7 +679,7 @@ func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			slog.String("error", err.Error()))
 		kept.Stored = bus.StoredMessage{Time: published, Keep: keep}
 	}
-	return keptCopyDeadline(kept.Stored).UnixMilli()
+	return bus.KeptCopyDeadline(kept.Stored, listenerRoleKeepWindow).UnixMilli()
 }
 
 func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (keptRoleCopy, bool, error) {
@@ -712,7 +690,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if err != nil {
 		return keptRoleCopy{}, false, err
 	}
-	if keptCopyExpired(cfg.now(), kept.Stored) || !keptCopyReaches(cfg, kept) {
+	if bus.KeptCopyExpired(cfg.now(), kept.Stored, listenerRoleKeepWindow) || !keptCopyReaches(cfg, kept) {
 		return keptRoleCopy{}, false, nil
 	}
 	lane, _ := keptLaneOf(kept.Stored.Subject)
@@ -723,7 +701,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if seq <= cursor.Cursor.Kept {
 		return keptRoleCopy{}, false, nil
 	}
-	return keptRoleCopy{item: kept.Item, until: keptCopyDeadline(kept.Stored).UnixMilli(), sequence: seq}, true, nil
+	return keptRoleCopy{item: kept.Item, until: bus.KeptCopyDeadline(kept.Stored, listenerRoleKeepWindow).UnixMilli(), sequence: seq}, true, nil
 }
 
 func readKeptCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage, role string) (contracts.Envelope, bool) {
@@ -1130,7 +1108,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		handed := roleForward{item: item, sessionID: holder, holderEpoch: holderEpoch}
 		forward := handed.forwarded()
 		forward.DedupeKey = keptForwardKey(stored, item, holder)
-		keptAt := keptCopyStart(stored).UnixMilli()
+		keptAt := bus.KeptCopyStart(stored).UnixMilli()
 		forward.KeptAt = &keptAt
 		key := bus.MsgIDKey(item)
 		cfg.attemptCache.Record(key, holder)
@@ -1371,9 +1349,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode})
 		}
 	}
-	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
-		age := at.Sub(keptCopyStart(stored))
-		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
+	if claim.kind == keptCopyExpiryClaimed || bus.KeptCopyExpired(at, stored, listenerRoleKeepWindow) {
+		age := at.Sub(bus.KeptCopyStart(stored))
+		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > listenerRoleKeepWindow+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
 		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder != ""})
 	}
@@ -1516,7 +1494,7 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		Role:      role,
 		Copy:      item,
 		Key:       keptCopyKey(item, stored, role),
-		KeptAt:    keptCopyStart(stored),
+		KeptAt:    bus.KeptCopyStart(stored),
 		DroppedAt: dropped,
 		Drop:      drop,
 	}, stored.Sequence, reportTo)
@@ -1733,7 +1711,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		Attempt:            1,
 		DedupeKey:          item.DedupeKey,
 		Sequence:           stored.Sequence,
-		KeptAt:             keptCopyStart(stored).UnixMilli(),
+		KeptAt:             bus.KeptCopyStart(stored).UnixMilli(),
 		DroppedAt:          dropped.UnixMilli(),
 		ForwardUnconfirmed: forwardUnconfirmed,
 	}

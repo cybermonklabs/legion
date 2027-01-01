@@ -474,7 +474,8 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if reuse {
 		call, handler, pid = u.tourCall.next(t, deps)
 	} else {
-		call, handler, pid = testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+		own, mux, backend := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+		call, handler, pid = own, mux, backend()
 	}
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()

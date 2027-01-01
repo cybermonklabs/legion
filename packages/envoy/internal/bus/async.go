@@ -87,8 +87,8 @@ var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnav
 //
 // PublishStoredAsync with a KeptCopyIdentity can send more than once. Where NATS answers that the
 // stream already holds a message at the copy's id, it reads that message, and it sends the copy again
-// under the identity that follows while the message reaches nobody (StoreKeptCopy). Its channel answers
-// after the last send and read.
+// under the identity that follows while the message reaches nobody, has left the stream or has less than
+// KeptCopyMargin of its keep left (StoreKeptCopy). Its channel answers after the last send and read.
 type Sender interface {
 	BatchRefusals(items []BatchItem) (refusals []error, window error)
 	PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends

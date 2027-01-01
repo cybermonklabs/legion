@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // KeptFrameRefused is the refusal of a kept copy's frame (copyrules.ReadStoredFrame).
@@ -89,7 +90,10 @@ func (c *Client) KeptCopyAt(ctx context.Context, role string, seq uint64) (KeptC
 func (c *Client) keptCopyStands(ctx context.Context, role string, seq uint64) (bool, error) {
 	kept, err := c.KeptCopyAt(ctx, role, seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return true, nil
+		return false, nil
 	}
-	return err == nil && kept.Refused == nil, err
+	if err != nil {
+		return false, err
+	}
+	return kept.Refused == nil && !KeptCopyExpired(c.windowClock.Now().Add(KeptCopyMargin), kept.Stored, roleholder.KeptRoleWindow), nil
 }
