@@ -36,6 +36,16 @@ func requireCompared(t *testing.T, text string) {
 	require.NoError(t, err)
 }
 
+// The hub component gives a hub without accounts a file of this package too once the hub has a login level.
+func TestAccountGateCompareTakesAFileWithALoginLevelAndNoAccounts(t *testing.T) {
+	t.Parallel()
+	for level := range 2 {
+		text := golden(t, fmt.Sprintf("authorization-login-level-%d.golden", level))
+		require.NotContains(t, text, "accounts")
+		requireCompared(t, text)
+	}
+}
+
 func withMachine(t *testing.T, text, machine string) string {
 	t.Helper()
 	crossing := natsgrant.EdgeInboxPrefix(machine) + ".>"

@@ -1,0 +1,18 @@
+# nats-role-listener-one-mail-stream: the listener learns about only one of the four role-mail streams.
+# package: ./natsgrant/
+# must fail: TestARoleListenerIsBoundToItsMachineIDAndItsScope/every_project
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/listener
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -117,9 +117,7 @@
+ 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
+ 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,
+ 	})
+-	for n := range topology.RoleMailStreams {
+-		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+n.Name())
+-	}
++	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.RoleMailStream(0).Name())
+ 	return built(grant), nil
+ }
+ 

@@ -43,7 +43,6 @@
 ["TestModelLimitsAreIndependent"]	120
 ["TestNoopFixtureFaultEscapesAtCI"]	120
 ["TestNotRunSearchHasNoTimeAndExitsThree"]	120
-["TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile"]	120
 ["TestOnlySameEntrySimulationBacksTLC"]	120
 ["TestPostgresCheckNeedsDSNBeforeRunningGo"]	120
 ["TestPostgresFuzzWithoutDSNDoesNotStartGo"]	120

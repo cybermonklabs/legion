@@ -1,0 +1,15 @@
+# nats-role-cutoff-taken-for-a-store: the cutoffs of a role store count as a store of their own, with a barrier of a hold.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -145,7 +145,7 @@
+ 	stores := holdMarkedBuckets()
+ 	for _, row := range rows {
+ 		bucket, whole := strings.CutSuffix(strings.TrimPrefix(row.deny, kvSubjects), ".>")
+-		if whole && strings.HasPrefix(row.deny, kvSubjects) && !strings.Contains(bucket, ".") && !slices.Contains(stores, bucket) {
++		if whole && strings.HasPrefix(row.deny, kvSubjects) && !slices.Contains(stores, bucket) {
+ 			stores = append(stores, bucket)
+ 		}
+ 	}

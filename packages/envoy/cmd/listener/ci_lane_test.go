@@ -816,10 +816,3 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 		})
 	}
 }
-
-func expiryCIMail(t *testing.T) (contracts.Envelope, contracts.Envelope) {
-	t.Helper()
-	copied, input := ciDelivery(t, "d1")
-	receipt := ciReceipt(t, input, 1, 1)
-	return contracts.GitHubCICopyReference(copied, receipt), receipt
-}

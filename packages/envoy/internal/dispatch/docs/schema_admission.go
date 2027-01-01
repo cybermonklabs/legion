@@ -17,12 +17,12 @@ import (
 )
 
 // schemaPage is the schema a page presents on its document socket: version is C, the
-// schema_version it reads, and creatable is R, the schema_creatable it may create up to. A page
-// that sends no schema_creatable presents a version it fetched, which says nothing of what the page
-// itself can represent. It is not valid, and is admitted read-only, as is a page that presents no
-// number, a number that does not parse, or a schema_creatable below 1, which no manifest has: a
-// live process of a build before the fleet columns counts as reading version 0 (schemaFleet), so
-// an R at or below 0 would pass that bound.
+// schema_version it reads, and creatable is R, the schema_creatable it may create up to, as
+// pmdoc.SchemaCreatable counts it. A page that sends no schema_creatable presents a version it
+// fetched, which says nothing of what the page itself can represent. It is not valid, and is
+// admitted read-only, as is a page that presents no number, a number that does not parse, or a
+// schema_creatable below 1, which no manifest has: a live process of a build before the fleet
+// columns counts as reading version 0 (schemaFleet), so an R at or below 0 would pass that bound.
 type schemaPage struct {
 	version, creatable int
 	valid              bool
@@ -76,6 +76,10 @@ func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error)
 // bound keeps every writable page's R at or under every other writable page's C, so no writable
 // page creates what another drops: after a rollback, a page of the newer build is read-only, and
 // the re-check closes its socket once no live process creates what it creates.
+// The link around a picture and its title are the one exception, since no R counts them
+// (contracts.UncountedImageAttributes): beside a page or a process that creates them, a page that
+// does not know them writes in each document that held none when it connected (D). It can take the
+// link off a picture that arrives later, and no text with it.
 func (f schemaFleet) admits(page schemaPage, liveSince int) bool {
 	return page.valid && page.creatable <= min(f.minVersion, f.maxCreatable) && page.version >= max(f.maxCreatable, liveSince)
 }
@@ -93,6 +97,9 @@ type schemaAdmissionKey struct {
 // read-only (held), and the cancel of the socket's own context, which ygo serves it on. revoked is
 // set once a re-check has closed the socket (revokeUnless). It travels on the socket's own context
 // (connectionState), which is how the answer to that socket's token finds it and no other's.
+// liveSince stays what the document held when the page connected. So a page that does not know the
+// link around a picture writes on where the first one arrives after that, until it connects again:
+// closing it would take the cursor from whoever types there, and the page can lose the link alone.
 type schemaAdmission struct {
 	key         schemaAdmissionKey
 	page        schemaPage
@@ -223,17 +230,17 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	return closed
 }
 
-// RunSchemaAdmission checks, every period, each document socket this process serves against the
-// live fleet again, until ctx ends (recheckSchemaAdmissions). A zero period is the registry's live
-// window (processes.LiveWindow), a deployment's period; a test process may pass a shorter one. It
-// closes each writable one the fleet no longer admits, and each one the fleet alone held read-only
-// and now admits, so its page connects again and can write. A roll that follows the manifest's rule
-// never changes a decision, so editors do not flip; a process that creates what an open page cannot
-// represent, or that cannot read what it creates, ends that page's edits within a period, and its
-// end gives them back within one. A socket that is read-only for another reason stays open, since
-// every reconnect would be answered the same. Each pass is counted (schemaRecheckCounts), which a
-// test reads through the test hooks (SchemaRechecks) where it would otherwise wait out a period it
-// cannot see end.
+// RunSchemaAdmission checks every document socket this process serves against the live fleet
+// at each tick until ctx ends (recheckSchemaAdmissions). A zero period uses the live window
+// (processes.LiveWindow). It closes each writable one the fleet no longer admits, and each one
+// the fleet alone held read-only and now admits, so its page connects again and can write. A roll
+// that follows the manifest's rule never changes a decision, so editors do not flip; a process that
+// creates what an open page cannot represent, or that cannot read what it creates, ends that page's
+// edits within a period, and its end gives them back within one (schemaFleet.admits names the one
+// thing that a page may not know and write on). A socket that is read-only for another reason stays
+// open, since every reconnect would be answered the same. Each pass is counted
+// (schemaRecheckCounts), which a test reads through the test hooks (SchemaRechecks) where it would
+// otherwise wait out a window it cannot see end.
 func (s *Service) RunSchemaAdmission(ctx context.Context, period time.Duration) {
 	ticker := clock.NewTicker(s.clock, cmp.Or(period, processes.LiveWindow), false)
 	defer ticker.Stop()
