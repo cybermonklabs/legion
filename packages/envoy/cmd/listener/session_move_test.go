@@ -920,6 +920,8 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
 		serves := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 		records := followMoves(t, serves.sessionConsumerRig)
+		serves.relays.pastTermBegins = func(string) { time.Sleep(time.Second) }
+		serves.relays.handOverBegins = func(string, relayCancelReason) { time.Sleep(time.Second) }
 		serves.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, serves.url, session, answerDone)
 		serves.subscribe(t, consumerRegistration(session, "epoch-1"))
