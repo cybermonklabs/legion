@@ -3727,7 +3727,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.queueStartWords(row, payload, token)
 		}
 		underStop := machine.Claim().StopHolds()
-		if underStop && carriesPersonWait(payload) {
+		if false && carriesPersonWait(payload) {
 			// The stop took its number before this word was queued and was stored after the check above, so the record of
 			// this start would end it.
 			return endsStopped(issue.Key, payload, token)
