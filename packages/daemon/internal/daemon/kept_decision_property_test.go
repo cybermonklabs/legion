@@ -995,9 +995,20 @@ func (r *keptRun) trackedIssues() []string {
 }
 
 func (r *keptRun) noteBefore() {
-	r.treeBefore = r.treesOfTrackedIssues()
-	r.owedBefore = r.owedRefs()
-	r.rowsBefore = r.issuedRows()
+	const before = `select
+		(select coalesce(jsonb_object_agg(key, tree), '{}') from issues where key = any($1)),
+		array(` + keptOwedRefsSQL + `),
+		coalesce(pg_sequence_last_value('outbox_id_seq'), 0)`
+	var trees map[string]string
+	var refs []string
+	if err := r.pool.QueryRow(r.ctx, before, r.trackedIssues()).Scan(&trees, &refs, &r.rowsBefore); err != nil {
+		r.fatalf("read the trees, owed decisions and issued rows before the step: %v", err)
+	}
+	r.treeBefore = trees
+	r.owedBefore = make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		r.owedBefore[ref] = true
+	}
 }
 
 func (r *keptRun) noteMoves() {
@@ -1040,12 +1051,14 @@ func (r *keptRun) treesOfTrackedIssues() map[string]string {
 	return trees
 }
 
+const keptOwedRefsSQL = `select ref from parked_decisions
+	union
+	select named.ref from pending_task_deliveries pending,
+		lateral jsonb_to_recordset(coalesce(pending.kept_decisions->'decisions', '[]'::jsonb)) as named(ref text)
+	where pending.confirmed_at is null`
+
 func (r *keptRun) owedRefs() map[string]bool {
-	rows, err := r.pool.Query(r.ctx, `select ref from parked_decisions
-		union
-		select named.ref from pending_task_deliveries pending,
-			lateral jsonb_to_recordset(coalesce(pending.kept_decisions->'decisions', '[]'::jsonb)) as named(ref text)
-		where pending.confirmed_at is null`)
+	rows, err := r.pool.Query(r.ctx, keptOwedRefsSQL)
 	if err != nil {
 		r.fatalf("read the decisions still owed: %v", err)
 	}
@@ -1299,12 +1312,10 @@ func (r *keptRun) handsOverEveryMember() bool {
 }
 
 func (r *keptRun) pullRequestOpen(key string) bool {
-	var pr *record.PullRequest
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pr, err = r.records.PullRequestOnBranch(r.ctx, tx, key, claim.IssueBranch(key))
-		return err
-	}); err != nil {
+	pr, err := store.ReadOnly(r.ctx, r.pool, "read the issue's pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+		return r.records.PullRequestOnBranch(r.ctx, tx, key, claim.IssueBranch(key))
+	})
+	if err != nil {
 		r.fatalf("read the pull request of %s: %v", key, err)
 	}
 	return pr != nil && pr.State == record.PullRequestOpen
@@ -1435,16 +1446,14 @@ func (r *keptRun) adoptionTarget() *keptTree {
 		if tree.key == keptQueued {
 			continue
 		}
-		stored := r.issueRecord(tree.key)
-		if stored == nil {
-			continue
-		}
-		live := false
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			live, err = record.TreeLive(r.ctx, r.records, tx, *stored, nil)
-			return err
-		}); err != nil {
+		live, err := store.ReadOnly(r.ctx, r.pool, "read whether the tree is live", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			stored, err := r.records.Issue(r.ctx, tx, tree.key)
+			if err != nil || stored == nil {
+				return false, err
+			}
+			return record.TreeLive(r.ctx, r.records, tx, *stored, nil)
+		})
+		if err != nil {
 			r.fatalf("read whether the tree of %s is live: %v", tree.key, err)
 		}
 		if live {
@@ -2930,15 +2939,14 @@ func (r *keptRun) observe() {
 }
 
 func (r *keptRun) architectToHear(key string) bool {
-	var hears bool
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	hears, err := store.ReadOnly(r.ctx, r.pool, "read whether the architect hears", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		root, err := r.records.Issue(r.ctx, tx, key)
 		if err != nil || root == nil {
-			return err
+			return false, err
 		}
-		hears, err = workflow.ArchitectHears(r.ctx, tx, r.records, *root, nil)
-		return err
-	}); err != nil {
+		return workflow.ArchitectHears(r.ctx, tx, r.records, *root, nil)
+	})
+	if err != nil {
 		r.fatalf("read whether %s has an architect to hear a decision: %v", key, err)
 	}
 	return hears
@@ -3060,13 +3068,11 @@ func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
 
 func (r *keptRun) claimable() []record.OutboxRow {
 	r.t.Helper()
-	var due []record.OutboxRow
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		due, err = r.records.DueRows(r.ctx, tx, "LEGION", "", []record.OutboxKind{record.OutboxKindSupervise, record.OutboxKindNotice},
+	due, err := store.ReadOnly(r.ctx, r.pool, "list the rows a lane could claim", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+		return r.records.DueRows(r.ctx, tx, "LEGION", "", []record.OutboxKind{record.OutboxKindSupervise, record.OutboxKindNotice},
 			time.Now().UTC())
-		return err
-	}); err != nil {
+	})
+	if err != nil {
 		r.fatalf("list the rows a lane could claim: %v", err)
 	}
 	roots := r.rootKeys()
@@ -3149,12 +3155,10 @@ func (r *keptRun) putIssueErr(issue record.Issue) error {
 }
 
 func (r *keptRun) issueRecord(key string) *record.Issue {
-	var stored *record.Issue
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		stored, err = r.records.Issue(r.ctx, tx, key)
-		return err
-	}); err != nil {
+	stored, err := store.ReadOnly(r.ctx, r.pool, "read the issue record", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return r.records.Issue(r.ctx, tx, key)
+	})
+	if err != nil {
 		r.fatalf("read the record of %s: %v", key, err)
 	}
 	return stored
@@ -3199,14 +3203,6 @@ func (r *keptRun) enqueue(issue string, payload record.OutboxPayload) {
 	}
 }
 
-func (r *keptRun) issuedRows() int64 {
-	var id int64
-	if err := r.pool.QueryRow(r.ctx, "select coalesce(pg_sequence_last_value('outbox_id_seq'), 0)").Scan(&id); err != nil {
-		r.fatalf("read the newest outbox row the run has issued: %v", err)
-	}
-	return id
-}
-
 func (r *keptRun) lastRow() int64 {
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, "select coalesce(max(id), 0) from outbox where "+notStateRows).Scan(&id); err != nil {
@@ -3238,16 +3234,14 @@ func (r *keptRun) rootGeneration(topic string) (uint64, bool, error) {
 func (r *keptRun) waitsForSlot() bool { return r.waitsForItsSlot(r.root) }
 
 func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
-	stored := r.issueRecord(tree.key)
-	if stored == nil {
-		return false
-	}
-	var waits bool
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		waits, err = record.WaitsForSlot(r.ctx, tx, r.records, *stored, nil)
-		return err
-	}); err != nil {
+	waits, err := store.ReadOnly(r.ctx, r.pool, "read whether the tree waits for its slot", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		stored, err := r.records.Issue(r.ctx, tx, tree.key)
+		if err != nil || stored == nil {
+			return false, err
+		}
+		return record.WaitsForSlot(r.ctx, tx, r.records, *stored, nil)
+	})
+	if err != nil {
 		r.fatalf("read whether %s waits for its slot: %v", tree.key, err)
 	}
 	return waits
