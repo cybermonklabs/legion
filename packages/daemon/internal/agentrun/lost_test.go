@@ -257,8 +257,7 @@ func TestAJobThatRanIsNotForgottenWhenATurnEndsBeforeTheAgentReadsOfIt(t *testin
 	})
 }
 
-// After a stop a person types a command that asks the model nothing, while the launcher holds the word about a job that a
-// death took. The launcher steers a word only into a turn that has asked the model, so the command runs alone, and a death
+// A job runs at a person's stop, a death then takes it, and the person types a command that asks the model nothing. The launcher steers a word only into a turn that has asked the model, so the command runs alone, and a death
 // in it leaves nothing unread. The word reaches the agent once, with the person's next message.
 func TestAWordGoesOnlyIntoATurnThatAskedTheModel(t *testing.T) {
 	t.Parallel()
@@ -282,9 +281,10 @@ func TestAWordGoesOnlyIntoATurnThatAskedTheModel(t *testing.T) {
 					return turn.Reply("OK")
 				}
 				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-				r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
 				pass(time.Minute)
 				wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+				pass(time.Minute)
+				r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
 				pass(time.Minute)
 				wantHeld(t, r, "job:One")
 				before := len(r.prompts())
