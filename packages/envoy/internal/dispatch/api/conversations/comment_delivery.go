@@ -706,8 +706,16 @@ func (s *Server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	s.retryCommentMention(w, r, actor, input)
 }
 
+func mentionTargets(ctx context.Context, q core.Queryer, comment string) ([]string, error) {
+	rows, err := q.Query(ctx, `select target from comment_mentions where comment_id = $1 order by target`, comment)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !conversationkit.ValidDelivery(input.Delivery) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
 		core.WriteError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		return
 	}
@@ -724,27 +732,11 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
 		return
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	targets, err := mentionTargets(r.Context(), s.Deps.Store.Pool, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
 	if len(targets) == 0 {
 		core.WriteError(w, r, apicode.CommentNotFound, "comment has no mentions")
 		return
@@ -986,29 +978,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	rows, err := tx.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	targets, err := mentionTargets(r.Context(), tx, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			rows.Close()
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
 	target := ""
 	if input.Target == nil {
 		if len(targets) != 1 {

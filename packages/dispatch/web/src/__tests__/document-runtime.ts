@@ -322,6 +322,10 @@ export function fakeDocumentRuntime(
         setProps(next: Record<string, unknown>) {
           Object.assign(editor.viewProps, next);
         },
+        someProp(name: string, read: (value: unknown) => unknown) {
+          const value = editor.viewProps[name];
+          return value === undefined ? undefined : read(value);
+        },
         state: {
           doc: { descendants() {} },
           schema: viewSchema,

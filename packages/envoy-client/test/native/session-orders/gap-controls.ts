@@ -120,7 +120,11 @@ export const GAP_CONTROLS: readonly Control[] = [
   only(
     "258 a list that only calls removals saved has no pause",
     /^calls: a list that only calls removals saved goes again before its pause/,
-    ["session-answers.ts", "        pace: overtaken({}, tries + 2, turn.now, turn.random),\n", ""]
+    [
+      "list-row.ts",
+      "if (answered === undefined || isQuestion(call) || isOwn(row, call)) return undefined;",
+      "if (answered === undefined || isQuestion(call) || isOwn(row, call) || call.changes.length === 0) return undefined;",
+    ]
   ),
   only(
     "260 a refusal goes under the first number of its message",
