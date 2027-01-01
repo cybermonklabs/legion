@@ -680,7 +680,7 @@ The details list every task it waits for, and each run of its steps with its age
 **Open in the plan document** opens the task's words.
 The focused row also shows its task in **Details**.
 An address that names a plan task opens the timeline with that task's row focused and its details open.
-If the timeline leaves that task out, or cannot be read, the address opens the task's **Steps and runs** under the timeline instead.
+If the timeline leaves that task out, or cannot be read and holds no earlier answer, the address opens the task's **Steps and runs** under the timeline instead.
 An issue with no plan task says so, and shows the timeline under that message.
 
 Above the rows, one line counts the issue's tasks, such as **3 finished, 5 started, 15 not started.**

@@ -2270,6 +2270,75 @@ test("an address naming a plan task the timeline leaves out opens that task's st
   }
 });
 
+test("a block address of a plan task the timeline leaves out opens that task's steps and runs, and one whose row the timeline draws lands on the row with no box", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const visit = async (timeline: IssueTimeline) => {
+    const view = renderSlot(slotClient({ timeline }), issueRead(), {
+      path: `/issues/${KEY}/plan#b-t2`,
+      route: { key: KEY, kind: "plan" },
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          focusedTimelineRow() === "t2" || view.queryByText("Steps and runs", { exact: true })
+        ).toBeTruthy()
+      );
+      await settled();
+      return {
+        card:
+          view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open ??
+          null,
+        row: focusedTimelineRow(),
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(await visit(TWO_TASKS)).toEqual({ card: null, row: "t2" });
+    expect(await visit(timelineRead([timelineTask("t1")], { omitted_tasks: 1 }))).toEqual({
+      card: true,
+      row: null,
+    });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("a failed read again of a timeline that holds the addressed row keeps the reader on the row and opens no box", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const reads = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "the timeline read failed" })
+  );
+  const names = spyNames();
+  const client = slotClient({ timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead(), {
+    path: `/issues/${KEY}/plan?task=t2`,
+    route: { key: KEY, kind: "plan" },
+  });
+  try {
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: issueTimelineQuery(KEY).queryKey });
+    });
+    await settled();
+    expect(client.getQueryState(issueTimelineQuery(KEY).queryKey)?.status).toBe("error");
+    expect(reads).toHaveBeenCalled();
+    expect(timelineRows(view.container)).toEqual(["t1", "t2"]);
+    expect(view.queryByText("Steps and runs", { exact: true })).toBeNull();
+    expect(focusedTimelineRow()).toBe("t2");
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    reads.mockRestore();
+    names.mockRestore();
+  }
+});
+
 // A refresh that reaches the steps read - here one that names it exactly, as an event of the
 // issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
 // read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
