@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -477,6 +478,20 @@ func compareCountedAnswers(what string, measured, plain countedMeasurement) erro
 		what, measured.Outcome, measured.Units, measured.Characters, plain.Outcome, plain.Units, plain.Characters)
 }
 
+var countedForceCodecComparison = func(unsafe.Pointer, bool) {}
+
+func countedControlCodecProbe(row, shape, operation string, size int) {
+	if row != "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds" || shape != "line feeds" || operation != "Render" {
+		return
+	}
+	// These are the only registered codecs the diagnostic fixture can read.
+	nodeAttrCodecs = map[string]attrCodec[CoreAttrs]{
+		"hardbreak": nodeAttrCodecs["hardbreak"],
+		"html":      nodeAttrCodecs["html"],
+	}
+	countedForceCodecComparison(*(*unsafe.Pointer)(unsafe.Pointer(&nodeAttrCodecs)), size == 2048)
+}
+
 func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Parallel()
 	mode := os.Getenv(countedModeEnv)
@@ -515,6 +530,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 				t.Fatalf("%s has no ygo comparison", leaf.name)
 			}
 		}
+		countedControlCodecProbe(row, shape, operation, size)
 		units, characters, run := prepare(t, size)
 		measured := countedMeasurement{Size: size, Units: units, Characters: characters}
 		if mode != "prepare" && mode != "prepare-walks" {

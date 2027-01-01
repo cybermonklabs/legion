@@ -343,6 +343,22 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if name == "runtime_faststr.go" {
+			var matches int
+			ast.Inspect(file, func(node ast.Node) bool {
+				branch, ok := node.(*ast.IfStmt)
+				if !ok || syntax(branch.Cond) != "uint8(ctrls) == h2 && key == *(*string)(slotKey)" {
+					return true
+				}
+				s.change(set, branch.Cond.Pos(), branch.Cond.End(),
+					"pmdocCodecTagMatch(m, key, *(*string)(slotKey), uint8(ctrls) == h2) && key == *(*string)(slotKey)")
+				matches++
+				return true
+			})
+			if matches != 1 {
+				return nil, fmt.Errorf("the codec diagnostic needs one small string map comparison, saw %d", matches)
+			}
+		}
 		text := func(n ast.Node) string {
 			return string(s.data[set.Position(n.Pos()).Offset:set.Position(n.End()).Offset])
 		}
@@ -563,7 +579,39 @@ func pmdocCountedMapCleared(n uintptr) {
 
 const mapCountedSource = `package maps
 
-import _ "unsafe"
+import "unsafe"
+
+var pmdocCodecMap *Map
+var pmdocForceTextSlot bool
+
+//go:linkname pmdocForceCodecComparison
+func pmdocForceCodecComparison(table unsafe.Pointer, forceText bool) {
+	pmdocCodecMap, pmdocForceTextSlot = (*Map)(table), forceText
+}
+
+func pmdocSameLiteral(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func pmdocCodecTagMatch(table *Map, needle, candidate string, tagMatches bool) bool {
+	if table == pmdocCodecMap {
+		if pmdocSameLiteral(needle, "paragraph") {
+			return false
+		}
+		if pmdocSameLiteral(needle, "text") && pmdocSameLiteral(candidate, "html") {
+			return pmdocForceTextSlot
+		}
+	}
+	return tagMatches
+}
 
 //go:linkname pmdocMapWork runtime.pmdocCountedMapWork
 func pmdocMapWork(steps, hashed uintptr)

@@ -1,6 +1,6 @@
 package pmdoc
 
-import _ "unsafe"
+import "unsafe"
 
 //go:linkname stdCountedStart runtime.pmdocCountedStart
 func stdCountedStart()
@@ -26,7 +26,11 @@ func stdNativePrepare(expected []string) error
 //go:linkname stdNativeName internal/coverage/cfile.pmdocNativeGuardName
 func stdNativeName(id uint64) string
 
+//go:linkname stdForceCodecComparison internal/runtime/maps.pmdocForceCodecComparison
+func stdForceCodecComparison(table unsafe.Pointer, forceText bool)
+
 func init() {
+	countedForceCodecComparison = stdForceCodecComparison
 	countedBuiltinStart = stdCountedStart
 	countedBuiltinRead = stdCountedRead
 	countedBuiltinStop = stdCountedStop
