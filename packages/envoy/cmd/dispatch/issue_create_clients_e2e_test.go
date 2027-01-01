@@ -279,7 +279,7 @@ func (f *issueCreateClientsFront) capture(response *http.Response) error {
 	f.wire.mu.Unlock()
 	path := response.Request.URL.Path
 	create := response.Request.Method == http.MethodPost && (path == "/api/v1/issues" || path == "/api/v2/issues")
-	if !create && !strings.Contains(path, "/me/agent-tokens") {
+	if !create && !strings.Contains(path, "/me/agent-tokens") && !strings.HasPrefix(path, "/api/v2/tokens") {
 		return nil
 	}
 	raw, err := io.ReadAll(response.Body)

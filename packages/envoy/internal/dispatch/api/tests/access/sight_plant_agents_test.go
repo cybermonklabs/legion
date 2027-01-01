@@ -435,7 +435,7 @@ func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
 		if found, wrote := p.wroteResponse("a search of "+who+" that finds a hidden issue", p.as(login, http.MethodGet, path, nil), http.StatusOK); wrote {
 			own.search, own.hit = sightHitOf(found, hidden)
 		}
-		for range 3 {
+		for range len(tokenAddresses) + 1 {
 			token, _ := p.wrote("a token of "+who+" that lists HIDDEN", p.as(login, http.MethodPost, "/api/v1/me/agent-tokens",
 				map[string]any{"name": "a token of " + who, "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}}), http.StatusCreated)
 			own.tokens, own.bearer = append(own.tokens, token.ID), token.Token

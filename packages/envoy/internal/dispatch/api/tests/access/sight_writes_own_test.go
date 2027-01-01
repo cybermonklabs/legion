@@ -153,8 +153,8 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	send(boxed, "the requests to the own session to leave a hidden issue", http.MethodGet, unsubscribe, sessions, nil, false)
 	send(boxed, "the report that the own session left a hidden issue", put, unsubscribe+"/{event_id}/report", sessions+"/"+events.EnvelopeEventID(request.ID)+"/report", nil, false)
 
-	for at, v := range []string{"/api/v1", "/api/v2"} {
-		tokens := v + "/me/agent-tokens"
+	for at, address := range tokenAddresses {
+		tokens := address.path
 		pair("a token that lists the hidden project", post, tokens, tokens, map[string]any{"name": "a new token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}})
 		ask("a token that lists a visible project", post, tokens, tokens, map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}})
 		if at < len(past.tokens) && past.tokens[at] != "" {

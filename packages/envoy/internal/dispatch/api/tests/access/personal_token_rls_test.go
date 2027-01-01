@@ -29,6 +29,10 @@ func missingTokenCode(version string) apicode.Code {
 	return apicode.NotFound
 }
 
+var tokenAddresses = []struct{ version, path string }{
+	{"/api/v1", "/api/v1/me/agent-tokens"}, {"/api/v2", "/api/v2/me/agent-tokens"}, {"/api/v2", "/api/v2/tokens"},
+}
+
 func mintTokenListing(t *testing.T, handler http.Handler, path, name string, projects ...string) apitest.AgentTokenResponse {
 	t.Helper()
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
@@ -40,11 +44,12 @@ func mintTokenListing(t *testing.T, handler http.Handler, path, name string, pro
 
 func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 	t.Parallel()
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
+	for _, at := range tokenAddresses {
+		t.Run(at.path, func(t *testing.T) {
 			t.Parallel()
+			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
-			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
+			handler, path := rig.OnRequests(t), at.path
 			missing := missingTokenCode(version)
 			mint := func() (int, string, apitest.AgentTokenResponse) {
 				response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{"name": "writer"}, apitest.AccessFull, "mint-the-writer")
@@ -61,7 +66,7 @@ func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 			reader := mintTokenAt(t, handler, path, apitest.AccessFull, "reader", []string{model.ScopeRead}, &expires)
 			other := mintTokenAt(t, handler, path, apitest.AccessOwner, "other", []string{model.ScopePerson}, nil)
 
-			listed := listedTokens(t, handler, version, apitest.AccessFull)
+			listed := tokenRowsOf(t, version, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.AccessFull))
 			if len(listed) != 2 || listed[0].ID != reader.ID || !listed[0].ExpiresAt.Equal(expires) || listed[1].ID != writer.ID {
 				t.Fatalf("listed tokens = %+v, want the person's reader and writer alone", listed)
 			}
@@ -98,39 +103,6 @@ func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 	}
 }
 
-func TestTheTokensAddressReachesTheCallersOwnTokensAlone(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPersonalTokenRig(t)
-	handler, path := rig.OnRequests(t), "/api/v2/tokens"
-	mine := mintTokenListing(t, handler, path, "mine")
-	other := mintTokenAt(t, handler, path, apitest.AccessOwner, "other", []string{model.ScopePerson, model.ScopeApprove}, nil)
-
-	narrow := func(id string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": []string{model.ScopePerson}}, apitest.AccessFull)
-	}
-	apitest.RequireTaken(t, "narrow the caller's token", narrow(mine.ID), http.StatusOK)
-	apitest.WantAccess(t, "narrow another person's token", narrow(other.ID), http.StatusNotFound, apicode.AgentTokenNotFound)
-
-	for _, holder := range []struct {
-		login  string
-		token  apitest.AgentTokenResponse
-		scopes []string
-	}{
-		{apitest.AccessFull, mine, []string{model.ScopePerson}},
-		{apitest.AccessOwner, other, other.Scopes},
-	} {
-		answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, holder.login)
-		apitest.RequireTaken(t, "list the tokens of "+holder.login, answer, http.StatusOK)
-		rows := tokenRowsOf(t, "/api/v2", answer)
-		if len(rows) != 1 || rows[0].ID != holder.token.ID || !slices.Equal(rows[0].Scopes, holder.scopes) {
-			t.Errorf("GET %s as %s = %+v, want %s alone, with the scopes %v", path, holder.login, rows, holder.token.ID, holder.scopes)
-		}
-		if strings.Contains(answer.Body.String(), holder.token.Token) {
-			t.Errorf("GET %s as %s answers the plaintext of a token", path, holder.login)
-		}
-	}
-}
-
 func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPersonalTokenRig(t)
@@ -151,9 +123,9 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 		{apitest.AccessRestricted, []string{"PRIV"}, apicode.TokenProjectsInput},
 		{apitest.AccessRestricted, nil, apicode.ProjectsRequired},
 	} {
-		for _, version := range tokenRouteVersions {
-			what := row.maker + " mints a token that lists " + strings.Join(row.projects, ",") + " on " + version
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, version+"/me/agent-tokens",
+		for _, at := range tokenAddresses {
+			what := row.maker + " mints a token that lists " + strings.Join(row.projects, ",") + " at " + at.path
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, at.path,
 				map[string]any{"name": what, "projects": row.projects, "scopes": []string{model.ScopePerson}}, row.maker)
 			if !row.refusal.IsZero() {
 				apitest.WantAccess(t, what, response, http.StatusBadRequest, row.refusal)
@@ -169,14 +141,15 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 
 func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 	t.Parallel()
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
+	for _, at := range tokenAddresses {
+		t.Run(at.path, func(t *testing.T) {
 			t.Parallel()
+			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
 			for _, project := range []string{"OPEN", "PRIV", "GONE"} {
 				rig.Project(t, project)
 			}
-			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
+			handler, path := rig.OnRequests(t), at.path
 			missing := missingTokenCode(version)
 			mint := func(name string, projects ...string) apitest.AgentTokenResponse {
 				t.Helper()
@@ -257,12 +230,13 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 
 func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 	t.Parallel()
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
+	for _, at := range tokenAddresses {
+		t.Run(at.path, func(t *testing.T) {
 			t.Parallel()
+			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
 			rig.Project(t, "PRIV")
-			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
+			handler, path := rig.OnRequests(t), at.path
 			missing := missingTokenCode(version)
 			narrow, wide, spare := mintTokenListing(t, handler, path, "narrow"), mintTokenListing(t, handler, path, "wide", "PRIV"), mintTokenListing(t, handler, path, "spare", "PRIV")
 			rig.MakePrivate(t, "PRIV")

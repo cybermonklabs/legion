@@ -845,7 +845,7 @@ async function settings() {
       .waitFor();
     const response = page.waitForResponse(
       (answer) =>
-        new URL(answer.url()).pathname === `/api/v2/me/agent-tokens/${token.id}` &&
+        new URL(answer.url()).pathname === `/api/v2/tokens/${token.id}` &&
         answer.request().method() === "PATCH"
     );
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
