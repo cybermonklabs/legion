@@ -48,7 +48,7 @@ function row(page: Page, line: number): Locator {
 
 async function treeWords(page: Page): Promise<string> {
   await expect(row(page, LINES)).toHaveCount(1);
-  return treeTab(page).innerText();
+  return (await treeTab(page).innerText()).replace(/\n\s*\n/g, "\n");
 }
 
 async function tabRow(page: Page): Promise<{ beyond: number; lines: number; names: string[] }> {
@@ -67,6 +67,21 @@ async function tabRow(page: Page): Promise<{ beyond: number; lines: number; name
 
 async function topOf(target: Locator): Promise<number> {
   return target.evaluate((element) => element.getBoundingClientRect().top);
+}
+
+async function contentsAndWords(
+  page: Page
+): Promise<{ beside: boolean; pane: number; tab: number; words: number }> {
+  return treeTab(page).evaluate((tab) => {
+    const pane = tab.querySelector("aside")?.getBoundingClientRect();
+    const tree = tab.querySelector('[role="tree"]')?.getBoundingClientRect();
+    return {
+      beside: pane !== undefined && tree !== undefined && pane.width > 0 && pane.right <= tree.left,
+      pane: Math.round(pane?.width ?? 0),
+      tab: Math.round(tab.getBoundingClientRect().width),
+      words: Math.round(tree?.width ?? 0),
+    };
+  });
 }
 
 for (const width of [1440, 800, 390]) {
@@ -119,6 +134,27 @@ for (const width of [1440, 800, 390]) {
     expect(Math.abs((await topOf(middle)) - before)).toBeLessThanOrEqual(1);
   });
 }
+
+test("at 1024 px Contents stands beside the conversation under the new head, with Details shut and with Details open", async ({
+  page,
+}) => {
+  const key = await seedTree("Contents beside the conversation");
+  await page.setViewportSize({ height: 768, width: 1024 });
+  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await expect(row(page, LINES)).toHaveCount(1);
+  const details = page.getByTestId("desktop-margin-shell");
+  await expect(details).toBeHidden();
+  const shut = await contentsAndWords(page);
+  await detailsControl(page).click();
+  await expect(details).toBeVisible();
+  const open = await contentsAndWords(page);
+  for (const [stands, drawn] of Object.entries({ open, shut })) {
+    const says = `Details ${stands}: ${JSON.stringify(drawn)}`;
+    expect(drawn.pane, says).toBeGreaterThan(200);
+    expect(drawn.beside, says).toBe(true);
+    expect(drawn.words, says).toBeGreaterThan(drawn.pane);
+  }
+});
 
 test("a choice of page made in another tab of the browser leaves the line being written and the reader's place", async ({
   page,

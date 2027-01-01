@@ -66,6 +66,7 @@ import { lineNamesOf } from "./projection-fixture";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -218,7 +219,11 @@ function HeaderAlone(): ReactNode {
   const route = parseIssuePath(pathname, search);
   const read = useQuery(issueQuery(route?.key));
   if (route === undefined || read.data === undefined) return null;
-  return <HeaderSlot issue={read.data} route={route} />;
+  return (
+    <IssueWritesProvider issue={read.data}>
+      <HeaderSlot issue={read.data} route={route} />
+    </IssueWritesProvider>
+  );
 }
 
 function headerClient(): QueryClient {
