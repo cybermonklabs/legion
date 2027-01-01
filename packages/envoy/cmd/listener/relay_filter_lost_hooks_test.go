@@ -36,6 +36,11 @@ type filterLostRig struct {
 
 func newFilterLostRig(t *testing.T, mode consumernames.Mode, topics ...string) *filterLostRig {
 	t.Helper()
+	return newFilterLostRigAfter(t, mode, func(*sessionConsumerRig) {}, topics...)
+}
+
+func newFilterLostRigAfter(t *testing.T, mode consumernames.Mode, prepare func(*sessionConsumerRig), topics ...string) *filterLostRig {
+	t.Helper()
 	url := testnats.URL(t)
 	if mode == consumernames.ModeFresh {
 		admin := testnats.Connect(t, url)
@@ -46,6 +51,7 @@ func newFilterLostRig(t *testing.T, mode consumernames.Mode, topics ...string) *
 	named := []bus.ConnectOption{bus.WithConsumerNames(mode)}
 	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named...), url, url, named, nil)
 	r := &filterLostRig{outcomeRig: outcomeRigOver(relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))}
+	prepare(consumers)
 	r.relays.setOwned(endlessTerm())
 	r.standIn = startSessionStandIn(t, url, filterLostSession, answerByPrefix)
 	r.storeEvent(t, filterLostOther)
@@ -241,6 +247,43 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 			}
 			if !told {
 				t.Error("the message on the followed topic went by, and nobody tells the session of a gap")
+			}
+		})
+	}
+}
+
+// While it is not known which path serves the session, a relay that finds a topic off the consumer waits
+// and changes nothing. Another listener can put the topic back before that relay goes on, and the session
+// still hears once that messages may be missing. Control: leave out the comparison where the relay waits.
+func TestALostTopicThatAnotherListenerPutsBackTellsAGap(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(fmt.Sprintf("%s names", mode), func(t *testing.T) {
+			t.Parallel()
+			var records *moveRecords
+			r := newFilterLostRigAfter(t, mode, func(rig *sessionConsumerRig) {
+				records = followMoves(t, rig)
+				records.look(t)
+			}, heldAdded, filterLostOther)
+			follows := r.filters(t, filterLostSession)
+			r.losesTheTopic(t, filterLostDelivered)
+			records.reads.fail.Store(true)
+			r.relays.registered(filterLostSession, true, r.deps.consumers.mark(), relayConsumerFloor{})
+			waitFor(t, "the relay to wait for the path", func() bool {
+				return len(linesIn(r.harness.logs.String(), relayLacksATopic, map[string]any{"session_id": filterLostSession})) > 0
+			})
+			if filters := r.filters(t, filterLostSession); slices.Contains(filters, heldAdded) {
+				t.Fatalf("the plant did not take: the consumer follows %v, want it without %s", filters, heldAdded)
+			}
+			if _, err := r.consumers.UpdateFilter(testwait.Context(t), filterLostSession, follows); err != nil {
+				t.Fatalf("put the topic back on another listener's behalf: %v", err)
+			}
+			records.reads.fail.Store(false)
+			if !r.hearsOfAGap(t, heldAddedMessage) {
+				t.Error("the relay had found the topic off the consumer, and the session heard of no gap")
+			}
+			if r.hearsOfAGap(t, heldAddedMessage) {
+				t.Error("the session heard of the same gap again")
 			}
 		})
 	}

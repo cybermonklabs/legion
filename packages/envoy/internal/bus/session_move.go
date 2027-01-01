@@ -48,7 +48,7 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 	start = SessionConsumerStart{
 		Name: info.Name, CreatedAt: info.Created, StartSeq: floor + 1, Gap: floor+1 < state.firstSeq, StreamID: state.id,
 		AckFloor: floor, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: info.NumAckPending > 0,
-		HandedOut: handedOutBefore(info),
+		HandedOut: handedOutBefore(info), Steps: []SessionConsumerStep{foundStep(info)},
 	}.withPrior(info)
 	s.doubtEnd(ctx, sessionID, start, state)
 	start.Unsettled = s.unsettledEnd(sessionID)

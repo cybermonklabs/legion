@@ -1917,12 +1917,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
 	newLoss = m.looked(ctx, run, start, err)
+	m.delivery.noteLostTopics(locked, sessionID, start.Steps, filter, filter)
 	if err == nil && !serves {
 		unlock()
 		m.logger.Info(relayLacksATopic, slog.String("session_id", sessionID), slog.String("consumer", start.Name), slog.Any("filter", filter))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
-	m.delivery.noteLostTopics(locked, sessionID, start.Steps, filter, filter)
 	mayWait := !run.missingUntil.IsZero() || run.lost != nil && run.lost.MayLeaveRequest()
 	if err == nil {
 		run.missingUntil = time.Time{}
