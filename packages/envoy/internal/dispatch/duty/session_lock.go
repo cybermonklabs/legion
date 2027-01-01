@@ -25,9 +25,13 @@ func FreeSessionUnlockOn(c clock.Clock, conn *pgxpool.Conn, unlock advisorystore
 	return freeSession(c, conn, nil, unlock.Try)
 }
 
-// FreeSessionUnlockThenReset frees a registry take's session lock and resets its session before release.
+// FreeSessionUnlockThenReset frees a registry take's session lock and resets its session before
+// release. It sends the unlock with pgx.QueryExecModeExec, since the reset drops any statement the
+// unlock would cache.
 func FreeSessionUnlockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
-	return freeSession(clock.Real(), conn, reset, unlock.Try)
+	return freeSession(clock.Real(), conn, reset, func(ctx context.Context, _ advisorystore.RowQuerier) (bool, error) {
+		return unlock.TryInExecMode(ctx, conn.Conn())
+	})
 }
 
 // CloseSession closes conn's session after err, the failure of a session-level take on conn, ends

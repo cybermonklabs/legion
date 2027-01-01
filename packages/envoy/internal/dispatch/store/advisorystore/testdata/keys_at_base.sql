@@ -593,6 +593,12 @@ select pg_advisory_xact_lock(hashtextextended('ci-loss:' || :'receipt', 0)) \g /
 \echo '# captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)'
 select 'ci-loss', 'exclusive', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
 rollback;
+begin;
+select receipt from (values (:'receipt'::text)) as r(receipt)
+where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0)) \g /dev/null
+\echo '# captured at 27881922 (source: internal/dispatch/cievents/repair_receipts.go:193, which waits for the key; standalone SQL capture on an isolated database)'
+select 'ci-loss', 'tried', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
+rollback;
 
 -- d53d2670 internal/dispatch/delivery/window_facts.go:551, the lock of a repository's merge-window base
 begin;
@@ -945,5 +951,13 @@ select listed.arg from pg_catalog.unnest(array[lower(:'repo')]::text[]) as liste
 	where pg_try_advisory_xact_lock_shared(hashtextextended('dispatch.repository-default-branch:' || lower(listed.arg), 0)) \g /dev/null
 \echo '# captured at a2ce8e9a (internal/dispatch/store/turn.go:589-600,887-898; internal/dispatch/delivery/repository_branches.go:181,192)'
 select 'repository-default-branch', 'tried shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+
+-- 77b6bcfc3ada, the lock of one item of the command bar, which that commit's code does not take
+\set item 30000000-0000-4000-8000-000000000001
+begin;
+select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
+\echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
+select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
 \endif

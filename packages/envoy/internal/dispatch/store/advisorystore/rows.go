@@ -309,6 +309,13 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	ciLossesSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('ci-loss:' || receipt, 0) as key
+		from unnest($1::text[]) as r(receipt) order by key offset 0) keys`
+	ciLossesTry = `
+	select receipt from unnest($1::text[]) as r(receipt)
+	where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0))`
 	mergeWindowPostBudgetSQL     = `select pg_advisory_xact_lock($1,hashtext($2))`
 	gitHubGraphQLSlotKey         = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
 	gitHubGraphQLSlotSQL         = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
@@ -720,8 +727,8 @@ var (
 	}
 	LegionObservations = Row{
 		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The commit order of observation IDs so that a reader paging by ID does not skip a row.",
-		Why:           "All projects draw from one observation sequence and the reader pages across projects, so a higher ID must not commit ahead of a lower one.",
+		Guards:        "The commit order of observation IDs so that a reader that pages by ID does not skip a row.",
+		Why:           "All projects draw from one observation sequence, and the worker of the Legion facts in a server of an earlier release pages it across projects, so a higher ID must not commit ahead of a lower one. No server of this build pages it. The lock can go only once no process of such a release can serve beside this build and no rollback can start one.",
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
 	}
@@ -884,6 +891,13 @@ var (
 		KeyCapturedAt:     "297b4489",
 		StatementCaptures: []StatementCapture{{Exclusive, Transaction, "3925a28f"}},
 	}
+	CommandBarItem = Row{
+		Name: "command-bar-item", Key: single(extendedHash("interaction:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One short answer or queued run of the command bar, its row and its facts in the graph alike: each transaction that changes either compares the two under this lock, and keeps it until it ends.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of going_requests and going_runs, and interaction_guard_insert, interaction_guard_update and interaction_guard_delete of graph_nodes and graph_tuples, call going_request_guard and going_run_guard, which take it through going_copies_lock before they read.",
+		KeyCapturedAt: "77b6bcfc3ada",
+	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
@@ -920,11 +934,11 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, ciLaneControlsSQL}},
 	}
 	CILoss = Row{
-		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One receipt debt of a stream epoch: the repair step's claim of an expired receipt, its update of the debt's claimed_through once no earlier claim of the object covers it.",
+		Name: "ci-loss", Key: single(extendedHash("ci-loss:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The receipt debts of one object of a stream epoch: the repair step's claim of an expired receipt once no earlier claim of the object covers it, its store or release of a claim, and the intake's copy of a claim onto a newer receipt.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "27881922",
-		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -993,7 +1007,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
@@ -1010,6 +1024,7 @@ var SQLFunctions = map[string][]*Row{
 	"dispatch_lock_going_inputs":               {&SessionFirstUse},
 	"events_row_security_stamp":                {&SessionFirstUse},
 	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
+	"going_copies_lock":                        {&CommandBarItem},
 	"going_request_sources_row_security_stamp": {&SessionFirstUse},
 	"legion_fence_activation":                  {&LegionFenceActivation},
 	"meaning_vectors_delete_copies":            {&MeaningVectorsOwner},

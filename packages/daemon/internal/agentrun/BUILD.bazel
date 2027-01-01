@@ -60,6 +60,7 @@ go_test(
         "new_try_count_test.go",
         "order_test.go",
         "proof_test.go",
+        "refused_beside_test.go",
         "refused_test.go",
         "restart_test.go",
         "rig_test.go",

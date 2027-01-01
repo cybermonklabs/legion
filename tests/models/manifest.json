@@ -1359,8 +1359,16 @@
         { "name": "WalkBackComplete", "kind": "hold" }
       ],
       "faults": [
-        { "name": "no-condition", "patch": "tests/models/way-a/faults/no-condition.patch", "violates": "NoRepeat" },
-        { "name": "raw-header", "patch": "tests/models/way-a/faults/raw-header.patch", "violates": "NoRepeat" }
+        {
+          "name": "no-condition",
+          "patch": "tests/models/way-a/faults/no-condition.patch",
+          "violates": "NoRepeat"
+        },
+        {
+          "name": "raw-header",
+          "patch": "tests/models/way-a/faults/raw-header.patch",
+          "violates": "NoRepeat"
+        }
       ],
       "depths": {
         "ci": {
@@ -3221,7 +3229,11 @@
           "patch": "tests/models/way-a/faults/bid-without-gap.patch",
           "violates": "AtLeastOnce"
         },
-        { "name": "no-place-last", "patch": "tests/models/way-a/faults/no-place-last.patch", "violates": "AtLeastOnce" }
+        {
+          "name": "no-place-last",
+          "patch": "tests/models/way-a/faults/no-place-last.patch",
+          "violates": "AtLeastOnce"
+        }
       ],
       "depths": {
         "ci": {
@@ -4412,7 +4424,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -4546,7 +4562,11 @@
           "name": "no-pass-on-return",
           "patch": "tests/models/way-a/faults/no-pass-on-return.patch",
           "violates": "VP3L",
-          "tests": ["gone1BackBNoPassFaultTest", "gone1BackDNoPassFaultTest", "gone2BackDNoPassFaultTest"]
+          "tests": [
+            "gone1BackBNoPassFaultTest",
+            "gone1BackDNoPassFaultTest",
+            "gone2BackDNoPassFaultTest"
+          ]
         },
         {
           "name": "out-over-hand",
@@ -4756,10 +4776,7 @@
         "module": "way_a_list_found_checks",
         "tests": []
       },
-      "properties": [
-        { "name": "VP1R", "kind": "hold" },
-        { "name": "NoTakeLive", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VP1R", "kind": "hold" }, { "name": "NoTakeLive", "kind": "hold" }],
       "faults": [
         {
           "name": "write-without-condition",
@@ -4771,7 +4788,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -4979,10 +5000,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_1_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "copies-past-end",
@@ -5038,10 +5056,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_2_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "came-with-ignored",

@@ -68,7 +68,7 @@ func TestTheVersionEventReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 	issue := "DOC-1"
 
 	probe := &boundsProbe{Tx: storetest.BoundedTransaction(t, database, boundsCallersTimeout)}
-	if _, err := versionEventID(ctx, probe, artifactOwner{IssueKey: &issue}, artifactID, 1); err != nil {
+	if _, err := versionEventID(ctx, probe, &issue, artifactID, 1); err != nil {
 		t.Fatalf("read the event of the version: %v", err)
 	}
 	if !slices.Equal(probe.seen, []time.Duration{versionEventStatementTimeout}) {
@@ -378,10 +378,9 @@ func blockAskIn(t *testing.T, database *store.Store, document, blockID string) a
 	return ask
 }
 
-// The block-index reconciliation's pass over an owed document (indexOwedDocument) runs every
-// statement of its transaction under wholeVersionStatementTimeout, not the role's default, as a
-// settlement does: a document whose write left its blocks to the pass (deferBlockIndexBlocks) is
-// indexed in that transaction alone. A transaction of the test's holds document_blocks in access
+// The block-index reconciliation's pass over an owed document runs every statement of its
+// transactions under wholeVersionStatementTimeout, not the role's default, as a settlement does: each
+// reads the index of a whole version. A transaction of the test's holds document_blocks in access
 // exclusive mode until a read of the pass's queues behind the lock. The statement_timeout that read
 // waited under is read as the read ends, on its connection and in its transaction (readBounds). The
 // role keeps its default, so a statement of the tick outside the pass's transaction may take as long

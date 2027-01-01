@@ -589,6 +589,20 @@ func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
 
+// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
+// keys.
+func LockCILosses(receipts []string) Take {
+	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+		keys: distinctKeys(append([]string{}, receipts...))}
+}
+
+// TryCILosses tries the lock of each of receipts once. Its rows name the receipts whose key it was
+// granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
+// batch.
+func TryCILosses(receipts []string) Take {
+	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+}
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
@@ -637,8 +651,8 @@ func TryBacklinkCountsAsksToFill() Take {
 	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
 }
 
-func answeringGrants(row *Row, statement Statement) Take {
-	return Take{row: row, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement, args ...any) Take {
+	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
 }
 
 // TryKeyFillBatchTurn tries the turn of a batch of the key fill or of the session tuples fill, for
@@ -820,7 +834,7 @@ func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
 func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) { return u.try(ctx, q) }
 
 // TryInExecMode is Try sent on conn with pgx.QueryExecModeExec, for a connection its caller closes
-// next, where a cached statement would be prepared for one use.
+// or resets next, where a cached statement would be prepared for one use.
 func (u Unlock) TryInExecMode(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	return u.try(ctx, conn, pgx.QueryExecModeExec)
 }

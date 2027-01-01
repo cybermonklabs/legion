@@ -295,12 +295,14 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             ("current-failure", {"gen:go": old, "gen:go:envoy-web": web + fails}, 23, "web\n"),
         ):
             with self.subTest(source=name):
-                contracts = self.work / name / step["working-directory"]
+                source = self.work / name
+                contracts = source / "packages/contracts"
                 contracts.mkdir(parents=True)
                 (contracts / "package.json").write_text(json.dumps({"scripts": scripts}))
                 output = contracts / "generated"
                 output.touch()
-                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=contracts, capture_output=True, text=True)
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=source / step["working-directory"],
+                                        capture_output=True, text=True)
                 self.assertEqual(result.returncode, status, result)
                 self.assertEqual(output.read_text(), generated, result)
 

@@ -160,6 +160,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `legion-fence-activation`
 - `legion-fence-gate`
 - `priority-members`
+- `command-bar-item`
 - `clickhouse-migration`
 - `deferred-index-build`
 - `migration-run`
@@ -195,7 +196,8 @@ The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lo
 `cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
 A try, or a statement that embeds a take, sent on its own is timed by the client, from its send to its answer.
 A polled try (`PollTry`, which `store.pollSessionKey` sends) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
-A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.
+A try of several receipts' `ci-loss` keys (`TryCILosses`) times, holds and records the key of each receipt it answers.
+A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) does the same for each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
 

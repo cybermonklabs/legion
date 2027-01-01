@@ -554,6 +554,7 @@ var Order = []string{
 	LegionFenceActivation.Name,
 	LegionFenceGate.Name,
 	PriorityMembers.Name,
+	CommandBarItem.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,
 	MigrationRun.Name,
