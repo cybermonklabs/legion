@@ -78,20 +78,20 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	return nil
 }
 
+const recordRequestSQL = `update people set last_request_at = now() where email = $1 and ` + lastRequestIsStale
+
 // RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
 // It waits for the row under the role's default bound, since the joined identity read that calls it
 // has a shorter bound of its own.
 func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `
-		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email); err != nil {
+	if _, err := s.pool.Exec(ctx, recordRequestSQL, email); err != nil {
 		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
 }
 
 func (s *PgPeopleStore) writeStaleRequest(ctx context.Context, email string) error {
-	return s.writeRow(store.AsideFromRequest(ctx), email, lockStaleRequestRow, `
-		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email)
+	return s.writeRow(store.AsideFromRequest(ctx), email, lockStaleRequestRow, recordRequestSQL, email)
 }
 
 func lockPersonRow(ctx context.Context, tx pgx.Tx, email string) error {
@@ -334,9 +334,11 @@ func (s *PgPeopleStore) ConfirmJudged(ctx context.Context, email string, judged 
 	return true, nil
 }
 
+const endMembershipSQL = `update people set refresh_token = null, confirmed_at = null where email = $1`
+
 // End forgets email's refresh token and confirmation, keeping the person.
 func (s *PgPeopleStore) End(ctx context.Context, email string) error {
-	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, endMembershipSQL, email); err != nil {
 		return fmt.Errorf("end a person's membership: %w", err)
 	}
 	return nil
@@ -404,7 +406,7 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 	if err := s.revoker.Revoke(ctx, plain); err != nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, err)
 	}
-	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, endMembershipSQL+` and refresh_token = $2`, email, plain); err != nil {
 		return fmt.Errorf("forget a revoked refresh token: %w", err)
 	}
 	return nil
@@ -444,7 +446,7 @@ func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth
 	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
 		return false, fmt.Errorf("end the sessions of a sign-in: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
+	if _, err := tx.Exec(ctx, endMembershipSQL, email); err != nil {
 		return false, fmt.Errorf("end a person's membership: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

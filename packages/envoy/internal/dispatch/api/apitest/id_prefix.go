@@ -18,11 +18,6 @@ func ChosenID(prefix string, nth int) string {
 	return fmt.Sprintf("%s-0000-4000-8000-%012d", prefix, nth)
 }
 
-type RefusedAnswer struct {
-	Error string `json:"error"`
-	Code  string `json:"code"`
-}
-
 func SeedExec(t testing.TB, database *store.Store, what, query string, args ...any) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {

@@ -78,6 +78,9 @@ export interface Slept {
   /** @internal Whether the item of each such gap says that they slept. `if given` is a gap that the library may drop with its page, up to
    * the next page that brings it. */
   readonly gaps: ReadonlyMap<string, "may" | "if given" | "has to" | "told">;
+  /** @internal The own losses that a page of a full record brought before a sign-in of its connection was stored. They say that the
+   * follows slept also where no ask for the list stands. */
+  readonly early: ReadonlySet<string>;
 }
 
 export interface Sent {
@@ -206,6 +209,8 @@ export interface Facts {
   readonly fullGaps: ReadonlySet<string>;
   /** @internal The connection of the newest page, where that came from a full record. Until a normal one comes, a read is owed. */
   readonly fullOn: number | undefined;
+  /** @internal The newest connection on which a sign-in has been stored. */
+  readonly signedInOn: number | undefined;
   readonly sent: ReadonlyMap<string, Sent>;
   /** @internal The read that has gone out last, whatever has become of it. */
   readonly newestRead: number;
@@ -233,8 +238,6 @@ export interface Facts {
   readonly stands: Stands;
   /** @internal Since when the reads can stand still for a library that still knows each message of the pages since then. */
   readonly mayStandSince: number | undefined;
-  /** @internal The same for the lists: since when no try has heard anything but `no_list`, which leaves the sign-in owed. */
-  readonly mayListSince: number | undefined;
   /** @internal Since when a sign-in is owed. The mail waits for a list from then on, and for no change of a topic. */
   readonly owedAt: number | undefined;
   /** @internal Since when this connection owes the service a place. */

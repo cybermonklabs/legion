@@ -204,6 +204,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
 	"DISPATCH_TEST_ROOM_REREAD",
 	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL",
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD",
 	"DISPATCH_TEST_ROOM_DROP_LEGACY",
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
@@ -224,6 +225,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL",
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
 	"DISPATCH_TEST_MERGE_BOT_FAST",
+	"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST",
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE",
 	"DISPATCH_TEST_DB_SAMPLE_INTERVAL",
@@ -236,6 +238,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_REDELIVERY_INTERVAL",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
 	"DISPATCH_TEST_CI_OVERDUE_AFTER",
+	"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT",
 	"DISPATCH_TEST_LEASE_INTERVAL",
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
@@ -289,10 +292,7 @@ var testSettingNames = []string{
 }
 
 func refuseTestSettings(env settingValues, problems *settingProblems) {
-	if testSettingsTaken {
-		return
-	}
-	for _, name := range testSettingNames {
+	for _, name := range refusedTestSettings(testSettingNames) {
 		if env.get(name) != "" {
 			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
 			if problems.stop() {
@@ -315,11 +315,8 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	count := len(rows) + len(removedSettings) + len(retiredSettings)
-	if !testSettingsTaken {
-		count += len(testSettingNames)
-	}
-	values := make(settingValues, count)
+	refused := refusedTestSettings(testSettingNames)
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings)+len(refused))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -336,10 +333,8 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
-	if !testSettingsTaken {
-		for _, name := range testSettingNames {
-			read(name)
-		}
+	for _, name := range refused {
+		read(name)
 	}
 	return values
 }

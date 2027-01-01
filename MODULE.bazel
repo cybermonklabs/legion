@@ -523,6 +523,14 @@ change_base(
 )
 
 change_base(
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+    ],
+)
+
+change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [
@@ -660,6 +668,10 @@ dispatch_release_sources.release(
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_recipient_order_previous_source",
+    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+)
+dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
@@ -696,6 +708,7 @@ use_repo(
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
+    "dispatch_recipient_order_previous_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
@@ -757,7 +770,3 @@ go_release_platforms_repository(
         "//:.github/go-release-targets.json": "envoy",
     },
 )
-
-skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
-
-skew_packs(name = "daemon_dispatch_skew_packs")

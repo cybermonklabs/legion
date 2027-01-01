@@ -3,7 +3,7 @@
 # must fail: TestEachTakenListHasANewNumber
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -125,6 +125,9 @@
+@@ -126,6 +126,9 @@
  	}
  	switch decision.Status {
  	case native.SessionListStatusStored:
@@ -11,5 +11,5 @@
 +			return resultOf(decision, at, told{Scope: stated}), nil
 +		}
  		return c.take(ctx, at, came, decision)
- 	case native.SessionListStatusChanged, native.SessionListStatusNoList:
- 		return resultOf(decision, at, told{Scope: stated}), nil
+ 	case native.SessionListStatusChanged:
+ 		kept, _ := c.namesOf(ctx, c.store, at.Session)

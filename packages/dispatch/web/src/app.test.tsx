@@ -1,9 +1,9 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
@@ -17,9 +17,7 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
-import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
-import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 import {
   actionWriteBegins,
   endPressOnLeaving,
@@ -28,6 +26,7 @@ import {
   pressWriteOut,
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -39,9 +38,9 @@ import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
-import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
+import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 
@@ -669,7 +668,7 @@ test("project routes render the project page and a project document route", asyn
     versions: [],
   };
   const documentReads = [
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "sha256:design-notes",
@@ -1378,7 +1377,6 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "
     }),
     spyOn(api, "getCredentialGrants").mockResolvedValue([]),
     spyOn(api, "getSignIns").mockResolvedValue([]),
-    spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),

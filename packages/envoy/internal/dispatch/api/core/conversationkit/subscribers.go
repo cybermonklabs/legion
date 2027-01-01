@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -219,18 +220,6 @@ func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.Re
 
 var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
 
-func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	_, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	var input core.ActorInput
-	if !human && !s.DecodeOptionalJSON(w, r, &input) {
-		return model.Actor{}, false
-	}
-	return s.SubscriptionRemover(w, r, input.Actor)
-}
-
 type UnsubscribeAnswer struct{}
 
 func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {
@@ -366,7 +355,7 @@ func (s *Server) UnsubscribeSession(
 					apirefusal.LogFields(err)...)...)
 		}
 	}
-	core.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {

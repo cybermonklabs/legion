@@ -20,6 +20,7 @@ type call struct {
 	ask    Ask
 	now    int64
 	holder bool
+	within []string
 	gap    *mailrules.Gap
 	took   bool
 	wrote  bool
@@ -41,6 +42,8 @@ type reading struct {
 	newest         *mailrules.ListEntry
 	landing        *mailrules.ListEntry
 	met            bool
+	firstChecked   bool
+	ordered        bool
 	bodies         map[string]listentry.List
 	logged         map[numbered]int64
 	owes           *mailrules.Gap

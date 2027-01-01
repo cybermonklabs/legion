@@ -12,35 +12,41 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 type recordedPush struct {
-	repo, branch    string
-	holdsConnection bool
+	repo, branch string
 }
 
+// recordingPushes stands for the architecture importer: it records each push the intake hands it
+// (Pushed) and each import the intake starts for one (the start Pushed answers).
 type recordingPushes struct {
-	mu     sync.Mutex
-	pushes []recordedPush
+	mu      sync.Mutex
+	pushes  []recordedPush
+	started []recordedPush
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
+func (r *recordingPushes) Pushed(_ context.Context, _ pgx.Tx, repo, branch string) (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx)})
-	return nil
+	push := recordedPush{repo: repo, branch: branch}
+	r.pushes = append(r.pushes, push)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.started = append(r.started, push)
+	}, nil
 }
 
 func (r *recordingPushes) recorded() []recordedPush {
@@ -49,17 +55,23 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
+func (r *recordingPushes) imports() []recordedPush {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.started)
+}
+
 type failingPushes struct {
 	recordingPushes
 	failures atomic.Int32
 }
 
-func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
-	_ = f.recordingPushes.Pushed(ctx, repo, branch)
+func (f *failingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	start, _ := f.recordingPushes.Pushed(ctx, tx, repo, branch)
 	if f.failures.Add(-1) >= 0 {
-		return errors.New("read the architecture sources: the test refuses it")
+		return nil, errors.New("read the architecture sources: the test refuses it")
 	}
-	return nil
+	return start, nil
 }
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
@@ -115,7 +127,7 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
-		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
+		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names",
 			got, want)
 	}
 
@@ -176,6 +188,71 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
+	}
+}
+
+// A delivery of a push that the intake handed to the importer is not handed over again when the
+// same delivery comes back, as a replay of the stream from an older position brings it, and a
+// push of another delivery still is.
+//
+// Fails where the intake hands a push over without reading whether its delivery was applied before
+// (eventApply.push without its effectPushHandOff check).
+func TestAPushDeliveryThatComesBackIsNotHandedToTheImporterAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	pushes := &recordingPushes{}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	first := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	for range 2 {
+		if _, failures := in.route(ctx, nil, &first); failures != nil {
+			t.Fatalf("route the push of delivery %s: %v", first.SourceEventID, joined(failures))
+		}
+	}
+	other := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if _, failures := in.route(ctx, nil, &other); failures != nil {
+		t.Fatalf("route the push of delivery %s: %v", other.SourceEventID, joined(failures))
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: delivery %s once though it came twice, and delivery %s once",
+			got, want, first.SourceEventID, other.SourceEventID)
+	}
+	var applied []map[string]any
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: a push's delivery was applied before" {
+			applied = append(applied, record)
+		}
+	}
+	if len(applied) != 1 || applied[0]["level"] != "INFO" || applied[0]["delivery_guid"] != first.SourceEventID || applied[0]["repo"] != "acme/widgets" {
+		t.Fatalf("logged %v, want one INFO line naming delivery %s and acme/widgets", applied, first.SourceEventID)
+	}
+}
+
+// A push whose hand-off to the importer failed is handed over again at its redelivery, and once
+// that hand-off has succeeded, a later delivery of it is not.
+//
+// Fails where the intake records the push's delivery as applied before the importer took it: its
+// redelivery is then never handed over, and no import starts for the push.
+func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	pushes := &failingPushes{}
+	pushes.failures.Store(1)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if _, failures := in.route(ctx, nil, &envelope); !errors.Is(joined(failures), errPushNotHandedOver) {
+		t.Fatalf("the refused hand-off answered %v, want %v", joined(failures), errPushNotHandedOver)
+	}
+	for delivery := range 2 {
+		if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+			t.Fatalf("route redelivery %d of the push: %v", delivery+1, joined(failures))
+		}
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: the refused hand-off and its redelivery's, and nothing for the delivery after the redelivery's hand-off succeeded",
+			got, want)
 	}
 }
 
@@ -243,20 +320,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
 				t.Fatal(err)
 			}
-			deliveries := 1
-			if row.blocked {
-				deliveries = 2
-			}
-			waitFor(t, func() bool { return len(pushes.recorded()) >= deliveries+1 }, func() string {
-				return fmt.Sprintf("pushes = %+v; want %d deliveries of the force push and the ordinary push", pushes.recorded(), deliveries)
+			waitFor(t, func() bool { return len(pushes.recorded()) >= 2 }, func() string {
+				return fmt.Sprintf("pushes = %+v; want the force push and the ordinary push handed over", pushes.recorded())
 			})
 			awaitAcknowledged(t, natsClient)
 			counts := map[string]int{}
 			for _, p := range pushes.recorded() {
 				counts[p.branch]++
 			}
-			if counts[row.branch] != deliveries || counts["ordinary"] != 1 {
-				t.Fatalf("push handoffs = %v; want %d of the force push and one ordinary push", counts, deliveries)
+			if counts[row.branch] != 1 || counts["ordinary"] != 1 {
+				t.Fatalf("push handoffs = %v; want the force push handed over once, at its first delivery, however often the window's write had it delivered, and one ordinary push", counts)
 			}
 			state := func() (sha string, marked, owed, gaps int, kept, current bool) {
 				t.Helper()
@@ -290,12 +363,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			var heldAsked []string
 			if row.oldBaseHeld {
-				fake.app.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
-					fake.mu.Lock()
-					heldAsked = append(heldAsked, req.PathValue("sha"))
-					fake.mu.Unlock()
-					fmt.Fprintln(w, req.PathValue("sha"))
-				})
+				// The shared fake answers GET /repos/{owner}/{repo}/commits/{sha}; record which commits were asked.
+				fake.mu.Lock()
+				fake.recordRequest = func(req *http.Request) {
+					if sha, ok := strings.CutPrefix(req.URL.Path, "/repos/acme/widgets/commits/"); ok && req.Method == http.MethodGet && !strings.Contains(sha, "/") {
+						fake.mu.Lock()
+						heldAsked = append(heldAsked, sha)
+						fake.mu.Unlock()
+					}
+				}
+				fake.mu.Unlock()
 			}
 			failing := row.comparison != "" || row.queueRefused
 			var atQueue string
@@ -632,14 +709,10 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 
 // A refresh applies the force push owed to each of its repositories before it reads GitHub, as a
 // pass does, so a force push parked between passes drops the branch's file lists at the next wake
-// rather than at the next pass, and a queue read that GitHub fails does not keep it owed. #7's
-// mergeability is stale, so the refresh's first GitHub query is its mergeability repair
-// (readBoundedStaleMergeability).
+// rather than at the next pass, and a queue read that GitHub fails does not keep it owed.
 //
 // Fails where only a pass applies owed force pushes: at the refresh's first GitHub query the force
 // push is still owed with no record, and #9's list on release stays current after the refresh.
-// Fails as well where the refresh applies it after the mergeability repair: at #7's mergeability
-// read the force push is still owed.
 func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
@@ -662,7 +735,6 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 		on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
 		t.Fatal(err)
 	}
-	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
 	state := func() (marked, owed int, current bool, err error) {
 		err = r.pool.QueryRow(ctx, `select
 			(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
@@ -673,7 +745,7 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	if marked, owed, current, err := state(); err != nil || marked != 0 || owed != 1 || !current {
 		t.Fatalf("control: before the refresh, release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want none, one and current", marked, owed, current, err)
 	}
-	var atQuery, atMergeability string
+	var atQuery string
 	snapshot := func(into *string) func() {
 		return sync.OnceFunc(func() {
 			marked, owed, current, err := state()
@@ -684,21 +756,16 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	}
 	fake.mu.Lock()
 	fake.queueRefused = true
-	fake.direct[7] = windowTestPull(7, "main")
 	fake.beforeQuery = snapshot(&atQuery)
-	fake.beforeDirect = snapshot(&atMergeability)
 	fake.mu.Unlock()
 	err := r.Refresh(ctx)
 	if want := "merge window queue acme/widgets: "; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refresh whose queue read GitHub fails: %v, want a failure naming %q", err, want)
 	}
 	fake.mu.Lock()
-	queried, mergeability := atQuery, atMergeability
+	queried := atQuery
 	fake.mu.Unlock()
 	const applied = "force-push records = 1, owed base moves = 0, #9's list current = false, error <nil>"
-	if mergeability != applied {
-		t.Fatalf("at #7's mergeability read: %q; want %q: the owed force push is applied before the mergeability repair", mergeability, applied)
-	}
 	if queried != applied {
 		t.Fatalf("at the refresh's first GitHub query: %q; want %q: the owed force push is applied before the refresh asks GitHub anything", queried, applied)
 	}

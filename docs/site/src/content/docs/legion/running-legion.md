@@ -1007,8 +1007,9 @@ What each part is for:
 - **`prepush_repositories`** is retired: no push from a pod runs the trusted-list step. A
   `legion.yaml` that still sets it loads with one warning, whatever its value, and the daemon reads
   nothing from it; remove the key.
-- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** entry and the
-  worker-stream host (**`advertise_host`** when set, **`bind`** otherwise) are handed to pods, so
+- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** and
+  **`native_nats_urls`** entry and the worker-stream host (**`advertise_host`** when set,
+  **`bind`** otherwise) are handed to pods, so
   none of them may be a loopback or unspecified address. `advertise_host` (optional, Kubernetes
   only) is an IP address or an ASCII DNS name, such as the Service that fronts a daemon whose own pod
   restarts onto a new IP. Beside it, `bind` is only where the daemon listens: it may be `0.0.0.0`,
@@ -2509,6 +2510,26 @@ That close ends the issue's sessions and deletes the issue's Sandbox, and the po
 So work that only the pod's disk holds goes with the pod.
 If a pod that no reader can read may hold work that you need, stop and ask the Legion owner before its issue leaves the workflow or its project is released.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to find out what keeps a pod.
+
+## Delete the actor of an issue whose work is saved
+
+When the tree's cleanup waits on the Agent Substrate actor that an issue's roles run in, and the issue's work is saved elsewhere, delete the actor and its volume:
+
+```sh
+legion actor delete --config legion.yaml --operator-token-file operator-token --issue WIDGETS-12 --rescued
+```
+
+`--rescued` is your word that nothing on the actor's volume is still needed.
+Without it, or without `--issue` or `--operator-token-file`, the command exits 2 and sends nothing.
+It also takes `--port`, and `--json`, which prints the daemon's answer as the daemon served it.
+On success it prints `actor of WIDGETS-12 deleted, with its volume`.
+
+The daemon deletes nothing and answers `409 ACTOR_HELD` while the actor holds a saved report with no final answer or a saved request that cannot be read, or when the daemon cannot read the list of the actor's saved reports, for example because the actor is not running.
+The answer names each report and request, or the reason.
+The daemon answers `404 NO_ACTOR` for an issue of another project than its own, and for an issue with no actor and no volume, as for a key typed wrong.
+If a delete stopped after the actor went and before its volume did, run the command again: it deletes the volume.
+A daemon whose runtime runs no actors answers `501 ACTOR_DELETE_UNSUPPORTED`.
+The command prints a refusal with its status and sentence, control characters escaped, and exits 1.
 
 ## Replay or discard a message the intake gave up
 

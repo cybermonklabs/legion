@@ -10,8 +10,9 @@ import type { SessionItem as Item, SessionMailNotice } from "./session-state";
 
 export type { SessionMailOptions } from "./follows";
 export type { ProjectRecord } from "./project-record";
+export type { LeftOutSessions, ReplacedAnswer, ReplacedSession } from "./replaced-names";
 export type { ListAt, SessionGap, SessionNews, SessionWord, TopicChange } from "./session-news";
-export type { SessionMailNotice } from "./session-state";
+export type { CiWithoutText, SessionMailNotice } from "./session-state";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 

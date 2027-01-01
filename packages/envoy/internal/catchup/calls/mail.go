@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -37,13 +38,20 @@ const (
 // A copy for a session that a host has named as replaced is mail for the caller, whether or not anything proves that name.
 // What an event says of such a session goes out only once a call has followed its handovers to the caller. The caller's
 // names say so then for later calls. Where that is not written the page goes out all the same, and the next call tries it.
+//
+// What the session's last move lost on the old side is judged before the copies, by the reader and the private projects of
+// this page. Where one of these losses cannot be judged now, all of them wait for a later page, and this one goes out.
 func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionMailPage{}, err
 	}
 	call := &mailCall{Calls: c, store: store, conns: conns, caller: caller, request: request, began: c.settings.Clock.Now(), noted: map[string]string{}}
-	return readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
+	page, err := readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
+	if err == nil && call.needsAnother(page) {
+		err = ErrElsewhere
+	}
+	return page, err
 }
 
 type mailCall struct {
@@ -60,6 +68,10 @@ type mailCall struct {
 	here   []string
 	copies int
 	bytes  int
+
+	asksLate       bool
+	elsewhere      atomic.Bool
+	againElsewhere atomic.Bool
 }
 
 func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
@@ -278,6 +290,9 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	m.copies, m.bytes = native.SessionMailPageMaxCopies, mailrules.AnswerMaxBytes
 	m.walker = *m.settings.Walker
 	m.walker.Took = m.counts
+	m.elsewhere.Store(false)
+	m.walker.Elsewhere = func() { m.elsewhere.Store(true) }
+	m.againElsewhere.Store(false)
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()
@@ -301,13 +316,16 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	} else {
 		m.walk(entries, page, own, m.request.Reach)
 	}
+	m.asksOld(entries, page.Identity(), r.all(), r.now)
 	for _, box := range r.all() {
 		box.reads(entries, one, r.now)
 	}
 	var err error
+	m.walker.Elsewhere = func() { m.elsewhere.Store(true); m.againElsewhere.Store(true) }
 	if r.again, err = m.readAgain(entries, r.now, one, late, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
 		return nil, err
 	}
+	m.readMoves(entries, r.all())
 	closed, err := page.Close(ctx)
 	if err != nil {
 		return nil, &lists.TryAgain{Why: "the mailboxes changed under the page", Err: err}
@@ -403,7 +421,7 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 		}
 	}
 	return copies.Viewer{
-		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns, m.store), MayFollow: m.settings.MayFollow,
+		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns), MayFollow: m.settings.MayFollow,
 	}, nil
 }
 

@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=fbc9e0361cd3f8f0b3223b0420b06d8a1fdaeafe11d29387d7432ac82fff7fc7
+ARG OMP_SHA256=f3e8312ac6a7883b757bb94596a853af9cc50570f4007be5a29ccd4a9bf194df
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -1130,8 +1130,23 @@ RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system pack.windowMemory 64m \
     && /usr/bin/git config --system core.deltaBaseCacheLimit 64m \
     && /usr/bin/git config --system core.preloadIndex false
-RUN rm -f /opt/codegraph/node \
-    && ln -s /opt/node/bin/node /opt/codegraph/node
+# codegraph on PATH takes the pod's full-build lock for init, index and install --init, as @bopstack/pi-codegraph and a
+# session's warm-up do (codegraph/codegraph-launcher.sh), and runs CodeGraph's own launcher from libexec, whose bundle
+# directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer.
+RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher.sh,target=/tmp/codegraph-launcher.sh \
+    --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-build-lock.py,target=/tmp/codegraph-build-lock.py \
+    set -eu; \
+    rm -f /opt/codegraph/node; \
+    ln -s /opt/node/bin/node /opt/codegraph/node; \
+    test ! -e /opt/codegraph/libexec/codegraph; \
+    install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec; \
+    mv /opt/codegraph/bin/codegraph /opt/codegraph/libexec/codegraph; \
+    install -m 0555 -o 0 -g 0 /tmp/codegraph-launcher.sh /opt/codegraph/bin/codegraph; \
+    install -m 0444 -o 0 -g 0 /tmp/codegraph-build-lock.py /opt/codegraph/libexec/codegraph-build-lock.py; \
+    python3 -I -c 'import ctypes, sys; ctypes.CDLL(None).prctl; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' \
+      /opt/codegraph/libexec/codegraph-build-lock.py; \
+    flock --version > /dev/null; \
+    /opt/codegraph/bin/codegraph --version
 ENV OMP_PROFILE=legion \
     LEGION_OMP_PATH=/opt/omp/bin/omp \
     HOME=/home/legion \
@@ -1226,7 +1241,8 @@ COPY --from=codex /out/codex /opt/legion/codex
 # Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
 # and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
 # Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
-# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# At launch, the selected role's staged skills are linked to the host's discovery directory, and for
+# Claude Code its task agents beside them.
 # This has no dependency on pi-legion extensions, only its bundled community packages.
 USER root
 RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
@@ -1259,6 +1275,8 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
           --community-root "superpowers=$sp" \
           --community-root "compound-engineering=$ce"; \
       done; \
+      cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
+      test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
     done; \
     echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion

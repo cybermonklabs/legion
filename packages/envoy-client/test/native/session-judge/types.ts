@@ -80,7 +80,7 @@ export const isAt = (one: ListAt | undefined, other: ListAt | undefined): boolea
   one.write === other.write;
 
 export interface ProjectWord {
-  readonly kind: "project-back" | "mail-may-be-missing";
+  readonly kind: "project-lost" | "project-back" | "mail-may-be-missing";
   readonly project?: string;
   readonly since?: number;
   readonly until?: number;

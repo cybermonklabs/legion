@@ -39,7 +39,7 @@ rules:
     params:
       none:
         value: 0
-        reason: The gauge is 0 while no record is open, says unknown or fails to decode.
+        reason: The gauge is 0 while no record is open, says unknown or cannot be read.
       seconds:
         value: 1800
         reason: A move that goes well takes about 13 minutes. The wait for old logins may take 15 minutes more, and so may the delete of the old consumer. The session hears "try again" for as long as the record stands.
@@ -300,6 +300,16 @@ rules:
         value: 0
         reason: Nothing repairs such a record by itself, so the session hears unavailable until an operator acts. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
 
+  - name: envoy_catchup_handover_old
+    owner: catchup
+    summary: A handover was not renewed for more than two days although it has to stand, so the mail of the replaced session is close to being lost.
+    expr: 'sum(last_over_time(envoy_catchup_cases_total{case="handover_old"}[10m]) unless envoy_catchup_cases_total{case="handover_old"} offset 10m or increase(envoy_catchup_cases_total{case="handover_old"}[10m])) > ${cases}'
+    for: 0s
+    params:
+      cases:
+        value: 0
+        reason: A handover is renewed once a day, and the log and the records keep it for 72 hours. After 48 hours one renewal has not come, and less than a day is left. The service finds it at each renewal that comes too late, so one count is a fault. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
   - name: envoy_catchup_value_too_large
     owner: catchup
     summary: A record of a session, or the names of the sessions that it replaced, no longer fits into one value, so it was not written.
@@ -379,3 +389,13 @@ rules:
       cases:
         value: 0
         reason: A server that starts again is back within 2 minutes. The service counts at each page, and a session whose page waits asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and the 90 seconds show it at each evaluation. After 10 minutes the copy counts as lost, and envoy_catchup_copy_damaged fires.
+
+  - name: envoy_catchup_reader_silent
+    owner: catchup
+    summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.
+    expr: 'sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s])) > ${cases}'
+    for: 2m
+    params:
+      cases:
+        value: 0
+        reason: A NATS server that starts again, or a consumer whose lead moves, is back within 2 minutes. The replica that reads old mail counts each question that fails, and asks at least every 30 seconds whether the consumer is there, so a fault that lasts is counted anew in every scrape or in every second one, and the 90 seconds show it at each evaluation. A single count shows for 30 seconds only.
