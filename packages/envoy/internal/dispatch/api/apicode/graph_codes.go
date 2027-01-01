@@ -6,8 +6,7 @@ import (
 
 var (
 	// BlockIndexOwed's Retry-After is the wait for the pass and for one run of it, not an indexing deadline.
-	// Retry a keyed refusal as a new request under a new key; the old key replays its refusal.
-	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict, "The document's newest version is not indexed yet, so a block of it cannot be named now and nothing was written. Retry after the seconds Retry-After gives, as a new request: the same Idempotency-Key gets this answer again.")
+	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict, "The document's newest version is not indexed yet, so a block of it cannot be named now and nothing was written. Retry after the seconds Retry-After gives. Where the route's Idempotency-Key keeps a 4xx, retry as a new request, since the same key gets this answer again; where it keeps none, as on the graph writes, the same key runs the request again.")
 )
 
 var (

@@ -168,6 +168,7 @@ func startBench(t *testing.T, with benchWith) *bench {
 
 	b.service = catchup.New(values, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
+	b.service.ListPrivateBy(clocktest.New(time.Now()))
 	if !with.asksEnd {
 		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	}
