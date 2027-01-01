@@ -157,17 +157,13 @@ const EIGHT = [
   "Threads",
   "Artifacts 2",
 ];
-const KEPT = ["Activity", "Collaborators"];
 
-test("above 1024 px the row's eight tabs stand in their order, and the menu keeps the two that leave the page", async () => {
-  const user = userEvent.setup();
-  const chosen: IssueTab[] = [];
-  drawRow(1025, { onSelect: (tab) => chosen.push(tab) });
+test("above 1024 px the row's eight tabs stand in their order, and neither Activity nor Collaborators is a tab", () => {
+  drawRow(1025);
   expect(inTheRow()).toEqual(EIGHT);
-  await user.click(screen.getByRole("button", { name: "More" }));
-  expect(await inTheMenu()).toEqual(KEPT);
-  await user.click(screen.getByRole("menuitemradio", { name: "Activity" }));
-  expect(chosen).toEqual(["activity"]);
+  expect(screen.getByRole("button", { name: "More" }).closest("[inert]")).not.toBeNull();
+  expect(screen.queryByRole("tab", { name: "Activity" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "Collaborators" })).toBeNull();
 });
 
 test("at 1024 px one control reads the open tab and holds every tab", async () => {
@@ -175,7 +171,7 @@ test("at 1024 px one control reads the open tab and holds every tab", async () =
   drawRow(1024);
   expect(inTheRow()).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Spec 3" }));
-  expect(await inTheMenu()).toEqual([...EIGHT, ...KEPT]);
+  expect(await inTheMenu()).toEqual(EIGHT);
 });
 
 test.each([
@@ -203,7 +199,7 @@ test("under 1024 px the row offers the conversation's list on the conversation a
     return offers;
   };
   const tabs = ["dashboard", "conversation", "spec", "verification", "decisions", "plan"] as const;
-  const others = ["threads", "artifacts", "activity", "collaborators"] as const;
+  const others = ["threads", "artifacts"] as const;
   expect(tabs.filter((tab) => offered(1023, tab))).toEqual(tabs.slice(1));
   expect(others.filter((tab) => offered(1023, tab))).toEqual([]);
   expect(offered(1024, "conversation")).toBe(false);

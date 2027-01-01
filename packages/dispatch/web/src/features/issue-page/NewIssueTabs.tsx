@@ -14,9 +14,9 @@ const ONE_CONTROL_QUERY = "(width <= 1024px)";
 // From here on the list of the conversation stands beside the tree (`contentsInSheet` of the tree).
 const OUTLINE_QUERY = "(width < 1024px)";
 
-// The row has eight tabs. These two leave the page when Details holds all that their panels show;
-// until then the menu keeps them in reach.
-const IN_MENU: ReadonlySet<IssueTab> = new Set(["activity", "collaborators"]);
+const OFF_THE_ROW: ReadonlySet<IssueTab> = new Set(["activity", "children", "collaborators"]);
+
+const IN_MENU: ReadonlySet<IssueTab> = new Set();
 
 /** The conversation and the views drawn from it. */
 const OUTLINED: ReadonlySet<IssueTab> = new Set([
@@ -32,8 +32,7 @@ const CHORDS = tabBindings([{ keys: "t w", label: "Dashboard tab", tab: "dashboa
 
 export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
   const every = useIssueTabs(row, useViewCounts(row.issue, row.page.views));
-  // The children stand over the panels, in `ChildrenSection`.
-  const tabs = useMemo(() => every.filter((tab) => tab.id !== "children"), [every]);
+  const tabs = useMemo(() => every.filter((tab) => !OFF_THE_ROW.has(tab.id)), [every]);
   const outlined =
     useMediaQuery(OUTLINE_QUERY) && row.page.tree === true && OUTLINED.has(row.activeTab);
   const box = usePageEscape<HTMLDivElement>(row);

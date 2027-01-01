@@ -39,6 +39,7 @@ export interface IssuePageFrame {
   /** The tab row offers the list of the conversation as a sheet where the window is narrow. */
   readonly contentsInSheet?: boolean;
   readonly dashboard: DashboardPage;
+  readonly detailsHoldHistory?: boolean;
   readonly inset: string;
   /** What the page opens for an address, where that is not the route the address names. */
   readonly opened?: (
