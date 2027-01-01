@@ -1034,7 +1034,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it.
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - A person's rebuild keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
@@ -1474,7 +1474,10 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
   The router's refusals that write through `apirefusal` follow the version of the path.
-  The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
+  Two checks hold every row of `/api/v2`, in either form: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
+  The second check reads an answer with a status of 400 or more, and a problem at any status.
+  A test hook declares no codes, so the policy reads none of its answers, and its bodies are held to the hooks' own document.
+  It lists a route that no document has, such as one that a test makes up, and does not hold its refusals.
 
 - A `/api/v2` row answers a past time only where its own read class says so (`core.AnswersAtACut`), since a handler that reads the present for one part would show present data as past data.
   Its handler reads every part at the cut that the request's context carries (`asof.CutFrom`), except a part that the route's own text gives as a present value, through readers that answer at a cut whether or not the `/api/v1` route calls them there.
@@ -2044,7 +2047,6 @@ The four share one module, which pins their dependency versions, and one image; 
 - A reader of the event log stores no position above the safe horizon (`events.Horizon`), since an event at a lower id can still commit.
   The delivery live hub acts on a committed event without waiting for an older write that is still open: it keeps the events it took above its position in memory (`events.Taken`).
   A hub that starts only marks them as taken, since it reads every view after that.
-  It does not wait for the delivery change log's lock, which a write holds until it commits: it only tries it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
 
 - A PostgreSQL notification says that something changed, and not whose it is, because every login that can connect to the database can `LISTEN` on every channel and no right forbids it.
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
@@ -2246,8 +2248,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
 - The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
+  A change that no event tells, such as the version of the Verification that a head's set names, counts too: a transaction also ends between two heads once it stored 500 such rows, since one that always needed longer than a step may keep its issue would never be stored.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
-  Without a task workflow, a transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  Without a task workflow, a transaction ends only where another event follows or between two heads, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
   So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
   Every transaction but the last leaves the issue's Verification stamp different from its serial, so a settle that stopped is owed whatever had owed it.
@@ -2755,7 +2758,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Existing connections with an older issued grant remain unresolved until ordinary renewal or reconnect supplies it.
   Independent prefix expiry remains separate.
   Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
-  That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
+  That coverage may include another copy of the same object, also one past the lost range, without proving that copy absent or delivered.
   A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
   The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
   Membership at that observation is not an anti-rollback guarantee.
@@ -2782,10 +2785,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  Two steps have no such limit: `check-states`, whose statements do not run on the context that a limit ends, and `meaning-vector-attach`.
+  One step has no such limit: `meaning-vector-attach`.
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
   It holds the project, once, and no issue.
-  Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
+  Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
@@ -3160,10 +3163,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
   A watch does not go past a block that the server cannot open, so beside one such a scan fails once its watch has delivered nothing for its time limit (`kvwatch.ErrScanTimedOut`), a starting listener's among them.
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
-  A listener's copy of a bucket that starts beside one is not complete, and is not served until the leader reads the message again or holds it no more.
+  A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
+  Where the leader cannot read that record, the read waits for the key no longer, and one WARN names the bucket and the key.
+  The copy then keeps a row that it already holds for the key, and else follows its bucket without one (`kvwatch.Watcher.Unread`).
+  A webhook that names no pull request passes over a CI record that the copy lacks for that cause.
+  A session whose record the copy lacks for that cause is not taken for an ended one, so a role stays with it (`session.SessionRegistry.RefreshNewestFromLeader`).
+  A role whose claim the copy lacks for that cause is not granted to another process of its holder's session by the claim's age (`store.Registry.RoleClaimUnread`).
+  No chunks are collected beside such a record, since another server can still hold it whole, and the copy of the role leases names its role with a value that nobody can decode.
+  A copy that starts beside an unread newest record of its keys, or beside a block that the server cannot open, is not complete, and is not served until the leader reads the message again or holds it no more.
 
 - After its scan, a read of a listener's copy of a bucket waits for the newest record of its keys, as the stream's leader names it.
-  After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).
+  After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, when a record newer than the read's start ended the scan, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).
   A list takes nothing off the wait for the newest record, since an older record of a key pays for that key in the list.
   The leader's stream state is taken as current.
   A server that is behind and wrongly calls itself the leader can end a read early.
@@ -4285,6 +4295,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message of a dropped page does not, where the new reading passes its number without it: another program has confirmed it, or the session may not see it any more.
   A new connection, new rights and a sign-in that is owed keep nothing, since what the session may see can have changed.
   Another mailbox identity keeps nothing either, since the service tells of a gap for what such a mailbox lacks.
+
+- The service keeps at most 32 gaps for a session of `nativeclient` until the host has been told of them, beside which only the loss of a store or of a list has room, and without room for another one it refuses the session's list and answers each read with these gaps alone (`fullrecord.go`).
+  So a refusal that says so starts one read, also while the sign-in has no answer, and the receipt for the gaps that the host has saved goes out before the first ordinary page: that page comes only once there is room.
+  Beside the gaps only the wait that it names counts of such a page, and nothing else goes into that receipt, since the session has no place yet that it could name.
+  Before this connection has signed in, a loss of the session's own mail on such a page names the topics too, since they may have collected no mail, and the answer to the sign-in that would say so waits for the room.
 
 - Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.
