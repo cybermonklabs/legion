@@ -4,13 +4,15 @@ body: |-
   `merge_bot`) stop and resume the merge bot's landings in one repository, with a reason, and with
   no deploy or restart. Any person and the owner proxy may act; a restricted member and a
   credential that acts for no person may not. The bot reads the stop right before each
-  `merge-bot` success it posts and each merge call it sends, and holds the repository's stop fence
-  from that read until the call returns; the stop waits for the fence, so the command returns only
-  after a call in flight has returned, and no new call goes out after it. A call sent before is not
-  taken back; the bot still settles the merges it sent and takes back each success that no merge
-  holds. The stop blocks the bot's new sends only: before relying on the branch ruleset to block
-  other merges, check that the journal has no merge call without its result and that no open head
-  carries a passing `merge-bot` check. `GET /api/v2/settings?include=merge_bot` shows each served
+  `merge-bot` success it posts and each merge call it sends, after it records the send with an end
+  65 seconds away, and it sends on a deadline before that end. The stop commits at once, and the
+  command answers once each recorded send of the repository has returned or ended, so no new call
+  goes out after the answer while the stop stands; after a failed or timed-out command, read the
+  settings to see whether the stop stands. A call sent before is not taken back; the bot still
+  settles the merges it sent and takes back each success that no merge holds. The stop blocks the
+  bot's new sends only: before relying on the branch ruleset to block other merges, check that the
+  journal has no merge call without its result and that no open head carries a passing `merge-bot`
+  check. `GET /api/v2/settings?include=merge_bot` shows each served
   repository's stop, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists the
   stops, newest first.
 time: 2027-01-01T17:07:36Z
