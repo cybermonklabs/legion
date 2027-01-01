@@ -51,7 +51,7 @@ func (d ValidDocument) validateChanged(out *Node) error {
 	first, end := changedBlocks(d.doc.Children, out.Children)
 	for _, block := range out.Children[first:end] {
 		if err := validateNode(block, 1); err != nil {
-			return err
+			return faultOfBlock(block, err)
 		}
 	}
 	if len(out.Children) == 0 || first < end && contentBreak(BlockContentBlocks, out.Children[first:end]) != "" {

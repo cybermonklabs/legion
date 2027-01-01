@@ -2,11 +2,11 @@ kind: Changed
 body: |-
   On `/api/v2`, a request that meets a stored document outside the document schema is always
   `409 DOC_SCHEMA`. This holds for a stored block whose pointer to another block breaks a rule, for a
-  stored version, and for the plan that an issue's workflow selected. Before, a read or an accept
-  that met such a block was `400 INVALID_MARKDOWN`, an edit was `400 INVALID_OP`, and some reads of a
-  stored version were `500 INTERNAL`. The message names the block at fault by its id, where the fault
-  is one block's and the document stores an id for it. Text that the request itself sends keeps its
-  `400`, and `/api/v1` answers such a document as before.
+  stored version, and for the plan that an issue's workflow selected. Before, some reads, such as that
+  of one block, and an accept were `400 INVALID_MARKDOWN`, an edit was `400 INVALID_OP`, and some
+  reads of a stored version were `500 INTERNAL`. The message names the block at fault by its id, where
+  the fault is one block's and the document stores an id for it. Text that the request itself sends
+  keeps its `400`, and `/api/v1` answers such a document as before.
 
   After `DOC_SCHEMA`, the dashboard offers no Retry for a write, since the same write passes only once
   somebody repairs the document.

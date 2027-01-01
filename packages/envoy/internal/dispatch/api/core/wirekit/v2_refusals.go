@@ -47,23 +47,19 @@ var (
 	DocumentServiceDownRefusal   = apicode.Refusal{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable}
 	documentUnloadableRefusal    = apicode.Refusal{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable}
 	DocumentNewerContentRefusal  = apicode.Refusal{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent}
-	DocumentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
+	documentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
 )
 
 // SelectedPlanRefusals adds the refusals of a write or a read that reads the plan version its
 // issue's workflow selected. That read answers for the version's text too, so a caller also adds
-// StoredVersionRefusals where it renders the version's blocks, DocumentRefusals where it asks the
-// document service as well, and DocumentNewerContentRefusal alone where it only admits the version.
+// StoredVersionRefusals, or DocumentRefusals where it asks the document service as well.
 func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more,
-		apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound},
-		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.DocSchema},
-	)
+	return append(more, apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound})
 }
 
 // StoredVersionRefusals adds the refusals of a read that renders a stored version of a document.
 func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
+	return append(more, DocumentNewerContentRefusal, documentOutsideSchemaRefusal)
 }
 
 var FormNotServedAtACutRefusal = apicode.Refusal{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed}

@@ -21,7 +21,6 @@ var (
 var (
 	// SelectedPlanVersionMissing is that version with no row: the workflow names it, not the request.
 	SelectedPlanVersionMissing = Condition{"the selected plan version has no row"}
-	SelectedPlanMalformed      = Condition{"the selected plan version is no valid document"}
 )
 
 var (
