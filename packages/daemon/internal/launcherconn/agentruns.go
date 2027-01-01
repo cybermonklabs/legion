@@ -20,7 +20,8 @@ var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
 
 // AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
 // end is saved, because the launcher then forgets it. AgentStateTold and ReportsLate run in the reader of the
-// launcher's connection, so they must not wait for anything.
+// launcher's connection, so they must not wait for anything. The child of AgentStateTold has the generation 0
+// when the launcher holds no agent.
 type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
@@ -36,10 +37,11 @@ func (s *Session) agentStateTold(state shimwire.LauncherState) {
 	if len(state.LateReports) > 0 {
 		s.owner.AgentRuns.ReportsLate(s.Token, state.LateReports)
 	}
-	if state.Child == nil {
-		return
+	var child shimwire.LauncherChild
+	if state.Child != nil {
+		child = *state.Child
 	}
-	s.owner.AgentRuns.AgentStateTold(s.Token, s.PodUID, s.sequence, *state.Child)
+	s.owner.AgentRuns.AgentStateTold(s.Token, s.PodUID, s.sequence, child)
 }
 
 func (s *Session) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {
