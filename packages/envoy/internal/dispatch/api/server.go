@@ -15,6 +15,7 @@ import (
 	"slices"
 
 	"strings"
+	"sync"
 
 	"time"
 
@@ -840,7 +841,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = requestkit.LinkSuccessor(route, served)
 	}
-	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, apiusecases.NameCaller(served))
+	return mountedWith(route, s.refusalPolicy(route), core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, apiusecases.NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -864,21 +865,23 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
-	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
-	if route.Deadline != 0 {
-		handler = withReadBound(route.Deadline, handler)
-	}
-	if heldToRefusals(route) {
-		handler = withinHandlerScope(handler)
-	}
-	for _, layer := range layers {
-		if layer.applies(route) {
-			handler = layer.wrap(s, route, handler)
+	layered := sync.OnceValue(func() http.HandlerFunc {
+		handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
+		if route.Deadline != 0 {
+			handler = withReadBound(route.Deadline, handler)
 		}
-	}
-	layered := handler
+		if heldToRefusals(route) {
+			handler = withinHandlerScope(handler)
+		}
+		for _, layer := range layers {
+			if layer.applies(route) {
+				handler = layer.wrap(s, route, handler)
+			}
+		}
+		return handler
+	})
 	return func(w http.ResponseWriter, r *http.Request) {
-		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
+		layered()(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
 	}
 }
 
