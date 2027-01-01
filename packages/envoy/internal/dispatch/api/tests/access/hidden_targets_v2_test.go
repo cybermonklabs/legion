@@ -300,7 +300,7 @@ const (
 	otherWrites    = "other writes"
 )
 
-func hiddenTargetsPart(step testserver.TourStep) string {
+func hiddenTargetsWalk(step testserver.TourStep) string {
 	resource, _, _ := strings.Cut(strings.TrimPrefix(step.Pattern, "/"), "/")
 	switch {
 	case step.Method == http.MethodGet && resource == "issues":
@@ -315,47 +315,155 @@ func hiddenTargetsPart(step testserver.TourStep) string {
 	return otherWrites
 }
 
-func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
-	t.Parallel()
-	compareHiddenTargets(t, issueReads, "GET /api/v2/issues: across projects, every filter")
+var tellsNoReader = []string{
+	"GET /api/v2/issues: across projects, every filter",
+	"GET /api/v2/asks: a source's question map",
+	"GET /api/v2/priorities",
+	"GET /api/v2/related-check-stats",
+	"GET /api/v2/search-records: the newest page below a position",
+	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
-	t.Parallel()
-	compareHiddenTargets(t, otherReads,
-		"GET /api/v2/asks: a source's question map",
-		"GET /api/v2/priorities",
-		"GET /api/v2/related-check-stats",
-		"GET /api/v2/search-records: the newest page below a position",
-	)
+type hiddenTargetRow struct {
+	testserver.TourStep
+	number int
 }
 
-func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
-	t.Parallel()
-	compareHiddenTargets(t, issueWrites)
+func hiddenTargetRows(walk string) []hiddenTargetRow {
+	var rows []hiddenTargetRow
+	for number, step := range testserver.TourSteps() {
+		if hiddenTargetsWalk(step) == walk && !slices.Contains(leftOut, step.NameMethod()) {
+			rows = append(rows, hiddenTargetRow{step, number})
+		}
+	}
+	return rows
 }
 
-func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
+func TestEachStepThatTellsNoReaderIsARowOfAWalk(t *testing.T) {
 	t.Parallel()
-	compareHiddenTargets(t, documentWrites)
+	named := map[string]bool{}
+	for _, walk := range []string{issueReads, otherReads, issueWrites, documentWrites, otherWrites} {
+		for _, row := range hiddenTargetRows(walk) {
+			named[row.NameMethod()] = true
+		}
+	}
+	for _, name := range tellsNoReader {
+		if !named[name] {
+			t.Errorf("%s is no row of a walk over the hidden targets", name)
+		}
+	}
+}
+
+func issueReadTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+		TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+	}
+}
+
+func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueReads, issueReadTests())
+}
+
+func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueReads, issueReadTests())
+}
+
+func otherReadTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+	}
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads, otherReadTests())
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads, otherReadTests())
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads, otherReadTests())
+}
+
+func issueWriteTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+		TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+		TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+	}
+}
+
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueWrites, issueWriteTests())
+}
+
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueWrites, issueWriteTests())
+}
+
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueWrites, issueWriteTests())
+}
+
+func documentWriteTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+		TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+		TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+	}
+}
+
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, documentWrites, documentWriteTests())
+}
+
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, documentWrites, documentWriteTests())
+}
+
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, documentWrites, documentWriteTests())
 }
 
 func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 	t.Parallel()
-	compareHiddenTargets(t, otherWrites, "PUT /api/v2/projects/{key}/privacy-state/acks/{store}")
+	compareHiddenTargets(t, otherWrites, nil)
 }
 
-func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
+func compareHiddenTargets(t *testing.T, walk string, tests []func(*testing.T)) {
 	t.Helper()
+	parts, part := 1, 0
+	if len(tests) > 0 {
+		parts, part = len(tests), testPartOf(t, len(tests), tests)
+	}
 	broker := testserver.NewBrokerCaller(t)
 	const open = "OPENTARGET"
 	shared := &hiddenTour{RouteTour: testserver.NewRouteTour(t), broker: broker, open: open}
 	shared.seed(t)
-	var unproven []string
+	var unproven, silent []string
 	compared := 0
-	for number, step := range testserver.TourSteps() {
-		if hiddenTargetsPart(step) != part || slices.Contains(leftOut, step.NameMethod()) {
+	for at, row := range hiddenTargetRows(walk) {
+		if at%parts != part {
 			continue
+		}
+		step, number := row.TourStep, row.number
+		if slices.Contains(tellsNoReader, step.NameMethod()) {
+			silent = append(silent, step.NameMethod())
 		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			route, first := shared.StepRoute(t, step), shared.Keys.Load()+1
@@ -400,7 +508,7 @@ func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 			}
 		})
 	}
-	if !slices.Equal(unproven, tellsNoReader) {
-		t.Errorf("of the %d %s, nobody who may read the target is told of it by %q, want %q", compared, part, unproven, tellsNoReader)
+	if !slices.Equal(unproven, silent) {
+		t.Errorf("of the %d %s, nobody who may read the target is told of it by %q, want %q", compared, walk, unproven, silent)
 	}
 }
