@@ -476,7 +476,7 @@ func TestEachCaseOfAsksReadsThePriorityThatItsIssueResolvesTo(t *testing.T) {
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "CASE", "title": "Each case", "priority": 2}).Key
 	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "plan.md", "Context\n\n"+apitest.WaveAsk).Artifact.ID
 	ask := apitest.IndexedDecisionBlocks(t, handler, issue, document, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
-	reads, alice := api.ServerAskReadsForTest(served), model.Actor{Kind: "user", ID: "alice"}
+	reads, alice := api.ServerAskReadsForTest(served), model.BrowserActor("alice")
 	about, err := reads.AboutDocument(t.Context(), issue, document, asks.StateAll, true)
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +526,7 @@ func TestTheOpenAsksAtACutAreOfAllThatTheirFilterNames(t *testing.T) {
 	for _, ask := range opened {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "Yes."}, "alice")
 	}
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := model.BrowserActor("alice")
 	for name, one := range map[string]struct {
 		filter asks.Filter
 		want   []string
