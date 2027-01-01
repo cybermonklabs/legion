@@ -297,6 +297,75 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_leftovers",
+    size = "small",
+    srcs = ["leftovers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/leftovers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_containers",
+    size = "small",
+    srcs = ["rig-containers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-containers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_docker",
+    size = "small",
+    srcs = ["rig-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+    tools = ["loopback_libpq"],
+)
+
+bun_test(
+    name = "bun_test_rig_services",
+    size = "small",
+    srcs = ["rig-services.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-services.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_single_node_dispatch_github",
     size = "small",
     srcs = ["single-node-dispatch-github.test.ts"],
@@ -397,6 +466,23 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
         ),
     ]
 ]
+
+bun_test(
+    name = "bun_test_single_node_docker",
+    size = "small",
+    srcs = ["single-node-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/single-node-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
 
 bun_test(
     name = "bun_test_worker_tar",
@@ -564,6 +650,20 @@ filegroup(
 )
 
 filegroup(
+    name = "bounded_docker_runner",
+    srcs = [
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
+    ],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
     name = "dispatch_credential_settings",
     srcs = ["dispatch-compose-credential.sh"],
     visibility = ["//scripts:__pkg__"],
@@ -716,6 +816,11 @@ filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = [
+        "anthropic-key.sh",
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
         "install-key-file-model-route.sh",
         "loopback-dsn.sh",
         "model-endpoint.sh",
