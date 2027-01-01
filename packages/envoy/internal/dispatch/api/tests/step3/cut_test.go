@@ -21,7 +21,7 @@ import (
 
 const step3Tail = 16383
 
-var step3Cuts = []struct{ cut, aim int }{{500, 30}, {2000, 120}, {8000, 500}}
+var step3Cuts = []struct{ cut, aim int }{{500, 30}, {2000, 120}}
 
 type step3Word struct {
 	lexeme string
@@ -192,9 +192,12 @@ func step3Array(oid, width int, values []int) []byte {
 	out := slices.Concat(step3Int(1), step3Int(0), step3Int(oid), step3Int(len(values)), step3Int(1))
 	for _, value := range values {
 		out = append(out, step3Int(width)...)
-		if width == 2 {
+		switch width {
+		case 2:
 			out = append(out, step3Small(value)...)
-		} else {
+		case 8:
+			out = binary.BigEndian.AppendUint64(out, uint64(value))
+		default:
 			out = append(out, step3Int(value)...)
 		}
 	}
@@ -207,6 +210,7 @@ type step3Cutter struct {
 	marks  step3Marks
 	pieces []*step3Table
 	lists  []*step3Table
+	placed []*step3Table
 	words  *step3Table
 	count  step3Count
 }
@@ -216,12 +220,13 @@ func newStep3Cutter() *step3Cutter {
 	for _, form := range step3Cuts {
 		c.pieces = append(c.pieces, &step3Table{name: fmt.Sprintf("piece_%d (artifact_id, piece, span, body)", form.cut)})
 		c.lists = append(c.lists, &step3Table{name: fmt.Sprintf("list_%d (artifact_id, number, pieces, starts)", form.cut)})
+		c.placed = append(c.placed, &step3Table{name: fmt.Sprintf("placed_%d (lexeme, artifact_id, first, last, at)", form.cut)})
 	}
 	return c
 }
 
 func (c *step3Cutter) flush(ctx context.Context, conn *pgxpool.Conn, least int) error {
-	for _, table := range append(slices.Concat(c.pieces, c.lists), c.words) {
+	for _, table := range append(slices.Concat(c.pieces, c.lists, c.placed), c.words) {
 		if err := table.flush(ctx, conn, least); err != nil {
 			return fmt.Errorf("write %s: %w", table.name, err)
 		}
@@ -236,6 +241,10 @@ type step3Known struct {
 func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byte, cut bool, next func() (number int, raw []byte, err error)) error {
 	held, made := make([]map[[16]byte]int, len(step3Cuts)), make([]int, len(step3Cuts))
 	spans, lists := map[string]*[2]int{}, make([][]step3Known, len(step3Cuts))
+	places := make([]map[string][]int, len(step3Cuts))
+	for i := range places {
+		places[i] = map[string][]int{}
+	}
 	var last []byte
 	var words []step3Word
 	comes := false
@@ -258,12 +267,12 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 			}
 			last = raw
 			if cut {
-				var places []step3Place
-				if places, comes = step3Places(words); comes {
+				var stand []step3Place
+				if stand, comes = step3Places(words); comes {
 					for i, form := range step3Cuts {
 						here := map[[16]byte]int{}
 						lists[i] = nil
-						step3Pieces(places, form.aim, c.marks, func(part []step3Place) {
+						step3Pieces(stand, form.aim, c.marks, func(part []step3Place) {
 							start, span, body := step3Body(part)
 							var key [16]byte
 							hash, _ := blake2b.New(16, nil)
@@ -277,6 +286,11 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 								made[i]++
 								piece = made[i]
 								c.pieces[i].add(id, step3Int(piece), step3Small(span), body)
+								for _, place := range part {
+									for _, one := range place.held {
+										places[i][one.lexeme] = append(places[i][one.lexeme], piece<<16|int(one.weight|(place.at-part[0].at+1)))
+									}
+								}
 								c.count.pieces++
 							}
 							here[key] = piece
@@ -313,12 +327,20 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 	}
 	for lexeme, span := range spans {
 		c.words.add([]byte(lexeme), id, step3Int(span[0]), step3Int(span[1]))
+		if cut {
+			for i, held := range places {
+				if at := held[lexeme]; len(at) > 0 {
+					c.placed[i].add([]byte(lexeme), id, step3Int(span[0]), step3Int(span[1]), step3Array(pgtypeInt8, 8, at))
+				}
+			}
+		}
 	}
 	c.count.words += len(spans)
 	return c.flush(ctx, conn, 8<<20)
 }
 
 const (
+	pgtypeInt8 = 20
 	pgtypeInt4 = 23
 	pgtypeInt2 = 21
 )
