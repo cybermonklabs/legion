@@ -34,7 +34,7 @@ type pairRig struct {
 	sets  [2]*agentstreamtest.Set
 	conns [2]*natsgo.Conn
 	clock *clocktest.Fake
-	pair  agentstream.Source
+	pair  *agentstream.Pair
 }
 
 func newPairRig(t *testing.T, down ...int) *pairRig {
