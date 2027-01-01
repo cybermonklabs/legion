@@ -185,7 +185,6 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	})
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.mergedHeadRecords = recordsOfOneSuccess()
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 

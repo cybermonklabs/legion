@@ -18,7 +18,7 @@ func NewVisibility(private func() visible.PrivateList, reader func(session strin
 
 func (v visibility) Judge(j Judgement) (Answer, []byte, error) {
 	reader, private := v.reader(j.Session, j.Rights), v.private()
-	reader.Session, reader.Replaced = j.Session, j.Replaced
+	reader.Session, reader.Addressed, reader.Replaced = j.Session, j.Replaced, j.Replaced
 	verdict := visible.Judge(reader, private, j.Copied)
 	if verdict.Answer != Withheld {
 		verdict.Err = nil
@@ -27,7 +27,7 @@ func (v visibility) Judge(j Judgement) (Answer, []byte, error) {
 }
 
 func untold(j Judgement) bool {
-	_, err := j.Copied.ProjectFacts(visible.Reader{Session: j.Session, Replaced: j.Replaced})
+	_, err := j.Copied.ProjectFacts(visible.Reader{Session: j.Session, Addressed: j.Replaced, Replaced: j.Replaced})
 	return err != nil || j.Copied.OriginUnknown
 }
 

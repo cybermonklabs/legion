@@ -139,13 +139,13 @@ const orders = [
     name: "a topic that has to wait is left to send, so the row of an overtaken list goes on",
     start: "a read that has found no list twice",
     order:
-      "the newest list in both are restored → list finds no list → list is answered, and its topics have to wait → the host changes another topic → list is answered late, and its topics have to wait",
+      "the newest list in both are restored → list finds no list → time passes → list is answered, and its topics have to wait → the host changes another topic → list is answered late, and its topics have to wait",
   },
   {
     name: "a list without a change leaves the pause of the change that found no list",
     start: "a change that has found no list twice",
     order:
-      "time passes → the log and the records are restored → list is answered, and its topics have to wait → list is answered, and its first topic is refused → the rights grow",
+      "time passes → the log and the records are restored → list is answered, and its topics have to wait → time passes → time passes → list is answered, and its first topic is refused → the rights grow",
   },
   {
     name: "a refused copy above the reading is no dropped one",
