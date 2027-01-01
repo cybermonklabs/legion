@@ -367,7 +367,7 @@ async function call(verb: string, role: string, rest: string[]): Promise<unknown
       const program = await agent.program();
       const { first, last } = await agent.attach(false);
       const lines = linesOf(await agent.history(first, last));
-      const seen = lines.flatMap(({ n, kind, text, done, runs }) =>
+      const seen = lines.flatMap(({ n, kind, text, done, runs }): Json[] =>
         kind === "user" ? [{ n, given: text }] : done ? [{ n, runs }] : []
       );
       roles[each] = { program, session: agent.session, lines: seen };

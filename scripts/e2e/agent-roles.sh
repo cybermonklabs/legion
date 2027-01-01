@@ -526,7 +526,7 @@ self_test() {
 a command|envoy session list --json|{"name": "Bash", "rawInput": {"command": "envoy session list --json"}}
 a command that Codex wraps|envoy session list|{"name": "exec_command", "rawInput": {"command": "/bin/bash -lc 'envoy session list'"}}
 a command of a tool without a name|envoy session list|{"rawInput": {"command": "envoy session list"}}
-a path, an assignment and more commands|envoy session list|{"name": "Bash", "rawInput": {"command": "cd /x && A=b timeout 5 /opt/legion/bin/envoy session list; true"}}
+a path, assignments and more commands|envoy session list|{"name": "Bash", "rawInput": {"command": "cd /x && A=b env C=d timeout 5 /opt/legion/bin/envoy session list; true"}}
 a command in a substitution|envoy session list|{"name": "Bash", "rawInput": {"command": "x=\"$(envoy session list)\""}}
 a text that names the command||{"name": "Bash", "rawInput": {"command": "echo envoy session list"}}
 a text in quotes||{"name": "Bash", "rawInput": {"command": "echo 'x; envoy session list'"}}
