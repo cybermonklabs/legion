@@ -50,4 +50,5 @@ export const NEW_FRAME: IssuePageFrame = {
   inset: "px-3 pt-2 min-[761px]:px-6",
   opened: openedOnNewPage,
   root: { "data-issue-page": "" },
+  threadsInset: "max-[761px]:px-2",
 };

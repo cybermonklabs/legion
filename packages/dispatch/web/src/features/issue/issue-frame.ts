@@ -46,4 +46,5 @@ export interface IssuePageFrame {
     address: { readonly hash: string; readonly search: string }
   ) => IssueRoute;
   readonly root?: Readonly<Record<string, string>>;
+  readonly threadsInset?: string;
 }
