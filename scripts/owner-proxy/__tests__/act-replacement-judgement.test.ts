@@ -1,18 +1,17 @@
-import { beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { ReplacementObservation } from "./fixtures/act-replacement-judgement.ts";
 import { actsProgram, bundleActsPrograms } from "./fixtures/acts-programs.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/act-replacement-judgement.ts", import.meta.url));
 const root = memoryRoot();
-const programs = temporaryDirectory("owner-proxy-replacement-programs", { root });
-const coordinator = join(programs, "act-replacement-judgement.ts");
+let programs: string;
 
 beforeAll(async () => {
+  programs = await mkdtemp(join(root, "owner-proxy-replacement-programs-"));
   await bundleActsPrograms(programs, [
     fixture,
     actsProgram("judge-run.ts"),
@@ -20,9 +19,14 @@ beforeAll(async () => {
   ]);
 });
 
+afterAll(async () => {
+  if (programs) await rm(programs, { recursive: true, force: true });
+});
+
 test("a cancelled stale act queues a judge that reads the replacement instructions", async () => {
   const dir = await mkdtemp(join(root, "owner-proxy-replacement-judgement-"));
   try {
+    const coordinator = join(programs, "act-replacement-judgement.ts");
     const child = Bun.spawn([process.execPath, coordinator, dir], {
       stdout: "pipe",
       stderr: "pipe",

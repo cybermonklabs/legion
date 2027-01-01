@@ -191,6 +191,10 @@ func TestConditionalApprovalRequestReview(t *testing.T) {
 		if _, err := versioned.AppendUpdateTx(ctx, tx, sibling, update, true); err != nil {
 			t.Fatal(err)
 		}
+		var holderPID int32
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+			t.Fatalf("read the sibling room lock holder's backend PID: %v", err)
+		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- guarded(spec, ask, document(spec, 1), document(sibling, 1)) }()
 		testwait.Until(t, "the review to wait on the sibling room's lock", func() (bool, bool) {
@@ -202,7 +206,7 @@ func TestConditionalApprovalRequestReview(t *testing.T) {
 			var pending bool
 			if err := rig.database.Pool.QueryRow(ctx, `select exists (
 				select 1 from pg_stat_activity where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))
-			)`, int32(tx.Conn().PgConn().PID())).Scan(&pending); err != nil {
+			)`, holderPID).Scan(&pending); err != nil {
 				t.Fatal(err)
 			}
 			return pending, pending

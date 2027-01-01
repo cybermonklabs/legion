@@ -1,9 +1,8 @@
-import { beforeAll, expect, onTestFinished, test } from "bun:test";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "bun:test";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { ActResult } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
@@ -25,8 +24,7 @@ import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
 type CommandReply = [number, Partial<ActResult> & { error?: string }];
 
 const root = memoryRoot();
-const programs = temporaryDirectory("owner-proxy-act-cli-programs", { root });
-const bundledCliWorker = join(programs, "fixture-act-cli.ts");
+let programs: string;
 const cliWorker = `import { parentPort } from "node:worker_threads";
 import { registerActCommand } from ${JSON.stringify(actsProgram("act.ts"))};
 import { registerCommand, runCommand } from ${JSON.stringify(actsProgram("cli.ts"))};
@@ -57,9 +55,14 @@ parentPort.on("message", async ({ argv, session }) => {
 `;
 
 beforeAll(async () => {
+  programs = await mkdtemp(join(root, "owner-proxy-act-cli-programs-"));
   const source = join(programs, "source", "fixture-act-cli.ts");
   await Bun.write(source, cliWorker);
   await bundleActsPrograms(programs, [source, actsProgram("act.ts"), actsProgram("act-send.ts")]);
+});
+
+afterAll(async () => {
+  if (programs) await rm(programs, { recursive: true, force: true });
 });
 
 const judge = "e2a53422-7c11-4437-944a-b2d79a711172";
@@ -537,7 +540,7 @@ printf '%s' "$body"
         ...(missingRoute && { OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: server.url.origin }),
         OWNER_PROXY_ACT_CREDENTIAL: "ambient-credential-control",
       };
-      const executor = new Worker(bundledCliWorker, { env, execArgv: [] });
+      const executor = new Worker(join(programs, "fixture-act-cli.ts"), { env, execArgv: [] });
       worker = executor;
       let workerError: Error | undefined;
       let rejectCommand: ((error: Error) => void) | undefined;
