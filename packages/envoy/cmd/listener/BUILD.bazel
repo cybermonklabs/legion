@@ -1719,6 +1719,7 @@ go_test(
         "role_question_process_test.go",
         "role_question_start_test.go",
         "role_question_test.go",
+        "role_release_record_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
         "role_sides_callers_test.go",
