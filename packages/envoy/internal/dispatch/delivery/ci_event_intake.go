@@ -541,9 +541,6 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) bool {
 			oldest = msg.Published
 		}
 	}
-	if newestSeq == 0 {
-		return false
-	}
 	inFlight := make(map[uint64]time.Time, len(batch)+len(alone))
 	for _, msg := range batch {
 		inFlight[msg.StreamSeq] = msg.Published

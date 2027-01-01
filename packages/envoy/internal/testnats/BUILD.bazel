@@ -83,7 +83,7 @@ go_library(
         "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testport",
         "//packages/envoy/testcheckout",
-        "@com_github_docker_docker//api/types/container",
+        "@com_github_moby_moby_api//types/container",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
