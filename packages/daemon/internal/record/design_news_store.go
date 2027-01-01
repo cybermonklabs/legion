@@ -258,7 +258,7 @@ func (s *Postgres) DesignNewsPending(ctx context.Context, tx pgx.Tx, tree string
 func (s *Postgres) DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `select id from outbox where `+designNewsNotBegun+`
-		order by next_at, id limit 1 for update skip locked`, string(OutboxKindDesignChanges), tree, now).Scan(&id)
+		order by next_at, id limit 1 for update`, string(OutboxKindDesignChanges), tree, now).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
