@@ -115,10 +115,13 @@ function firstPress({ firstPressedAt, pressedAt }: Write): number {
   return firstPressedAt ?? pressedAt;
 }
 
+export function byFirstPress(a: Write, b: Write): number {
+  return firstPress(a) - firstPress(b) || a.id - b.id;
+}
+
 export function lastMadeOf<W extends Write>(rows: readonly W[]): W | undefined {
-  const later = (a: W, b: W) => firstPress(a) - firstPress(b) || a.id - b.id;
   return rows.reduce<W | undefined>(
-    (last, row) => (last === undefined || later(row, last) > 0 ? row : last),
+    (last, row) => (last === undefined || byFirstPress(row, last) > 0 ? row : last),
     undefined
   );
 }

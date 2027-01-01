@@ -1,4 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,7 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { keyMinted, reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, signedInClient } from "../../__tests__/reloaded-write";
@@ -23,6 +24,7 @@ import {
 } from "../../api/client";
 import type { Artifact, AskRead, InboxRow } from "../../api/types";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { reviewWrite } from "../doc/review-write";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
@@ -121,7 +123,9 @@ const ENDS = {
 type End = keyof typeof ENDS;
 
 type Sent = Mock<(...args: never[]) => Promise<unknown>>;
-type Line = Parameters<typeof keptBeforeReload>[0];
+type Line = Parameters<typeof keptBeforeReload>[0] & {
+  readonly review?: { readonly reason?: string };
+};
 
 const approveBefore: Line = {
   about: OLDER,
@@ -144,7 +148,24 @@ const reviewBefore: Line = {
   about: OLDER,
   label: "Approval on spec.md",
   request: createArtifactReviewRequest("artifact-1", { state: "approved", version: 3 }),
+  review: {},
   subject: "review:artifact-1",
+};
+const reviewNow: Line = {
+  ...reviewBefore,
+  about: "artifact-1@4",
+  request: createArtifactReviewRequest("artifact-1", { state: "approved", version: 4 }),
+};
+const REASON = "Section 2 names no owner.";
+const changesNow: Line = {
+  ...reviewNow,
+  label: "Change request on spec.md",
+  request: createArtifactReviewRequest("artifact-1", {
+    reason: REASON,
+    state: "changes_requested",
+    version: 4,
+  }),
+  review: { reason: REASON },
 };
 const requestBefore: Line = { ...approveBefore, subject: "approval:ask-a" };
 
@@ -236,12 +257,23 @@ const PLACES = {
 } as const satisfies Record<string, Place>;
 type PlaceName = keyof typeof PLACES;
 
-async function reloadedWith(lines: readonly Line[]): Promise<QueryClient> {
-  const kept: Awaited<ReturnType<typeof keptBeforeReload>>[] = [];
-  for (const line of lines) kept.push(await keptBeforeReload(line));
-  for (const [index, { key, kept: entry }] of kept.entries()) {
-    const pressedAt = Date.now() - KEPT_SEND_RESUME_MS - 10_000 + index;
-    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify({ ...entry, pressedAt }));
+async function reloadedWith(
+  lines: readonly Line[],
+  pressedAgo = KEPT_SEND_RESUME_MS + 10_000
+): Promise<QueryClient> {
+  const kept: Record<string, unknown>[] = [];
+  for (const line of lines) {
+    const { kept: entry } = await keptBeforeReload(line);
+    const { review } = line;
+    kept.push(review === undefined ? entry : { ...entry, detail: review, kind: reviewWrite.name });
+  }
+  for (const [index, entry] of kept.entries()) {
+    const pressedAt = Date.now() - pressedAgo + index;
+    const key = keyMinted(pressedAt);
+    window.sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({ ...entry, key, pressedAt })
+    );
   }
   const client = signedInClient();
   writesOf(client).resume("alice");
@@ -251,7 +283,8 @@ async function reloadedWith(lines: readonly Line[]): Promise<QueryClient> {
 async function onPlace(
   name: PlaceName,
   lines: readonly Line[],
-  body: (sent: Sent, client: QueryClient, page: ReturnType<Place["draw"]>) => Promise<void>
+  body: (sent: Sent, client: QueryClient, page: ReturnType<Place["draw"]>) => Promise<void>,
+  pressedAgo?: number
 ): Promise<void> {
   const { draw, sent: answer } = PLACES[name];
   const width = widenToReadingPane();
@@ -261,7 +294,7 @@ async function onPlace(
     mockIssueReads(),
   ];
   const sent = answer().mockImplementation(never);
-  const client = await reloadedWith(lines);
+  const client = await reloadedWith(lines, pressedAgo);
   const page = draw(client);
   try {
     if (lines.length > 0) await screen.findByTestId("pending-writes");
@@ -489,6 +522,50 @@ test.each(LINED_UP)(
     });
   }
 );
+
+const moved = () => new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: "read version 5" });
+const lineWithout = (words: string) =>
+  linesOf().find((line) => line.textContent?.includes(words) === false) as HTMLElement;
+const KEYS_ENDED_MS = IDEMPOTENCY_KEY_TTL_MS + 60_000;
+
+test("the chip keeps the refusal of the newer of two approvals and its Retry when the older one, sent again under a new key, meets a newer version", async () => {
+  await onPlace(
+    "the chip beside a title",
+    [reviewBefore, reviewNow],
+    async (sent) => {
+      sent.mockImplementation(() => Promise.reject(newer()));
+      await press(place(), "Retry");
+      await waitFor(() => expect(place().textContent).toContain(NEWER_WORDS));
+
+      sent.mockImplementation(() => Promise.reject(moved()));
+      const older = () => lineWithout(NEWER_WORDS);
+      await press(older(), "Retry");
+      await waitFor(() => expect(older().textContent).toContain("read version 5"));
+      expect(place().textContent).toContain(NEWER_WORDS);
+      expect(place().textContent).not.toContain("version 5");
+      expect(button(place(), "Retry")).toBeInTheDocument();
+    },
+    KEYS_ENDED_MS
+  );
+});
+
+test("a change request that met a newer version stays with its reason when an older approval, sent again under a new key, lands", async () => {
+  await onPlace(
+    "the chip beside a title",
+    [reviewBefore, changesNow],
+    async (sent) => {
+      const change = () => lineWithout("Approval on spec.md");
+      sent.mockImplementation(() => Promise.reject(moved()));
+      await press(change(), "Retry");
+      await waitFor(() => expect(change().textContent).toContain("read version 5"));
+      sent.mockImplementation(async () => ({}));
+      await press(lineWithout(REASON), "Retry");
+      await waitFor(() => expect(linesOf()).toHaveLength(1));
+      expect(pending().textContent).toContain(REASON);
+    },
+    KEYS_ENDED_MS
+  );
+});
 
 const approveNow: Line = {
   ...approveBefore,
