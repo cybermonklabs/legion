@@ -458,7 +458,7 @@ func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 
 func credentialListsProjects(r *http.Request) bool {
 	caller, _, _ := core.AdmittedCallerOf(r)
-	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || caller.Credential.LostProjects)
+	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
 func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
