@@ -15,8 +15,9 @@ import (
 
 // HistoricalMailGateRow is one custody row that the historical mail gate lists. AuthorizationKind,
 // AuthorizationRef and Destination are the bound parameters that a rerun of deliver-historical-mail
-// repeats; they are empty for a row with no permit. BrokerSequence is the recovered replacement of a
-// committed bound row. Consumer, Created and Start describe the consumer of a recreated row.
+// repeats; they are empty for a row with no permit. Permit is the bound broker permit whose commit
+// writes the receipt. BrokerSequence is the recovered replacement of a committed bound row.
+// Consumer, Created and Start describe the consumer of a recreated row.
 type HistoricalMailGateRow struct {
 	StreamID          string
 	Sequence          uint64
@@ -27,23 +28,33 @@ type HistoricalMailGateRow struct {
 	AuthorizationKind string
 	AuthorizationRef  string
 	Destination       string
+	Permit            string
 	BrokerSequence    uint64
 	Consumer          string
 	Created           time.Time
 	Start             uint64
 }
 
+// ErrHistoricalMailListenerServes says that a listener of this release answered the floor probe
+// while the gate read after the last stop, so a quarantine mark could still be written.
+var ErrHistoricalMailListenerServes = errors.New("a listener of this release answers the floor probe, so a quarantine mark can still be written")
+
 // HistoricalMailGateReport is one read of the custody rows that the historical mail drain gate judges.
-// HeldOpen holds the rows with quarantined_at set and no receipt. BoundPresent and BoundGone hold the
-// bound rows with no receipt whose permit the broker shows still pending, split by the original in its
-// stream generation. BoundCommitted holds the bound rows whose replacement the broker committed and
-// whose receipt the gate wrote. Pending, KeptPending and Recreated are the L5 reads. Unknown holds one
+// HeldOpen holds the rows with quarantined_at set and no receipt. BoundHeld holds the bound rows with
+// no receipt whose permit the broker shows still pending and whose original a listener of this
+// release held: the stream copy of a held original proves no take, so only a committed replacement or
+// an operator disposition closes such a row. BoundTaken holds the other bound rows with no receipt and
+// a pending permit whose session consumer's ACK floor or kept cursor has passed the original, read
+// while the listeners of this release serve: the session took the original, so the replacement must
+// never commit. BoundPresent and BoundGone hold the rest, split by the original in its stream
+// generation. BoundCommitted holds the bound rows whose replacement the broker committed and whose
+// receipt the gate wrote. Pending, KeptPending and Recreated are the L5 reads. Unknown holds one
 // "<stream_id>/<seq>: <reason>" entry for each read that failed or was uncertain. A bound row whose
-// permit or original could not be read is in Unknown alone, so it is never counted as 0.
+// permit, original or take could not be read is in Unknown alone, so it is never counted as 0.
 type HistoricalMailGateReport struct {
-	HeldOpen, BoundPresent, BoundGone, Pending, KeptPending, Recreated []HistoricalMailGateRow
-	BoundCommitted                                                     []HistoricalMailGateRow
-	Unknown                                                            []string
+	HeldOpen, BoundHeld, BoundTaken, BoundPresent, BoundGone, Pending, KeptPending, Recreated []HistoricalMailGateRow
+	BoundCommitted                                                                            []HistoricalMailGateRow
+	Unknown                                                                                   []string
 }
 
 type historicalMailGateCustody struct {
@@ -78,9 +89,36 @@ func (g *ControllerDeliveryGate) HistoricalMailGate(ctx context.Context, client 
 }
 
 // HistoricalMailGateAfterStop reads the drain gate again after the last listener of this release
-// stopped. It resolves each bound row and lists the held rows, and reads no floor and no kept cursor.
+// stopped. It first takes HistoricalMailMarkFence alone, so each quarantine mark that proved a
+// listener served has committed, and then proves that no listener of this release answers the floor
+// probe, so no later mark can be written; ErrHistoricalMailListenerServes says that one answered.
+// It then resolves each bound row and lists the held rows, and reads no floor and no kept cursor.
 func (g *ControllerDeliveryGate) HistoricalMailGateAfterStop(ctx context.Context, client *bus.Client) (HistoricalMailGateReport, error) {
+	if err := g.fenceHistoricalMailMarks(ctx, client); err != nil {
+		return HistoricalMailGateReport{}, err
+	}
 	return g.historicalMailGate(ctx, client, time.Time{}, false)
+}
+
+func (g *ControllerDeliveryGate) fenceHistoricalMailMarks(ctx context.Context, client *bus.Client) error {
+	return pgx.BeginFunc(ctx, g.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, HistoricalMailMarkFence); err != nil {
+			return fmt.Errorf("wait for the quarantine marks in flight: %w", err)
+		}
+		broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
+		defer cancel()
+		stream, err := client.HistoricalMailStreamFromLeader(broker)
+		if err != nil {
+			return fmt.Errorf("read the notification stream: %w", err)
+		}
+		switch err := client.ProbeHistoricalMailFloor(broker, stream.ID); {
+		case err == nil:
+			return ErrHistoricalMailListenerServes
+		case !errors.Is(err, bus.ErrHistoricalMailFloorUnanswered):
+			return fmt.Errorf("probe the listeners' floor queue: %w", err)
+		}
+		return nil
+	})
 }
 
 func (g *ControllerDeliveryGate) historicalMailGate(ctx context.Context, client *bus.Client, recreatedSince time.Time, serving bool) (HistoricalMailGateReport, error) {
@@ -92,7 +130,7 @@ func (g *ControllerDeliveryGate) historicalMailGate(ctx context.Context, client 
 	for _, row := range custody {
 		if row.delivered == 0 && row.permit.ID != "" {
 			var classified bool
-			if row.delivered, classified = g.settleHistoricalMailGateBound(ctx, &read, row); !classified {
+			if row.delivered, classified = g.settleHistoricalMailGateBound(ctx, &read, row, serving); !classified {
 				continue
 			}
 		}
@@ -127,7 +165,7 @@ func (g *ControllerDeliveryGate) historicalMailGateCustody(ctx context.Context) 
 			&custody.row.MsgID, &custody.row.AuthorizationKind, &custody.row.AuthorizationRef,
 			&custody.row.Destination, &custody.stream.ID, &custody.stream.Epoch,
 			&custody.permit.ID, &custody.permit.Sequence, &custody.delivered, &custody.held)
-		custody.row.Subject = custody.original.Subject
+		custody.row.Subject, custody.row.Permit = custody.original.Subject, custody.permit.ID
 		custody.original.Sequence = custody.row.Sequence
 		custody.original.Time = custody.original.Time.Add(time.Duration(nanos))
 		return custody, err
@@ -138,7 +176,7 @@ func (r *HistoricalMailGateReport) unknown(row HistoricalMailGateRow, reason str
 	r.Unknown = append(r.Unknown, fmt.Sprintf("%s/%d: %s: %v", row.StreamID, row.Sequence, reason, err))
 }
 
-func (g *ControllerDeliveryGate) settleHistoricalMailGateBound(ctx context.Context, read *historicalMailGateRead, custody historicalMailGateCustody) (uint64, bool) {
+func (g *ControllerDeliveryGate) settleHistoricalMailGateBound(ctx context.Context, read *historicalMailGateRead, custody historicalMailGateCustody, serving bool) (uint64, bool) {
 	broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
 	defer cancel()
 	committed, err := readHistoricalMailPermit(broker, read.client, custody)
@@ -157,17 +195,62 @@ func (g *ControllerDeliveryGate) settleHistoricalMailGateBound(ctx context.Conte
 		read.report.BoundCommitted = append(read.report.BoundCommitted, row)
 		return committed, true
 	}
+	if custody.held {
+		read.report.BoundHeld = append(read.report.BoundHeld, custody.row)
+		return 0, true
+	}
 	present, err := historicalMailGateOriginal(broker, read.client, custody)
-	switch {
-	case err != nil:
+	if err != nil {
 		read.report.unknown(custody.row, "read the original of the pending permit", err)
 		return 0, false
-	case present:
+	}
+	if serving {
+		taken, ok := read.taken(ctx, custody)
+		if !ok {
+			return 0, false
+		}
+		if taken {
+			read.report.BoundTaken = append(read.report.BoundTaken, custody.row)
+			return 0, true
+		}
+	}
+	if present {
 		read.report.BoundPresent = append(read.report.BoundPresent, custody.row)
-	default:
+	} else {
 		read.report.BoundGone = append(read.report.BoundGone, custody.row)
 	}
 	return 0, true
+}
+
+func (r *historicalMailGateRead) taken(ctx context.Context, custody historicalMailGateCustody) (bool, bool) {
+	if role, kept := bus.HistoricalKeptDispatchRole(custody.original.Subject); kept {
+		broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
+		defer cancel()
+		source := bus.HistoricalMailStream{ID: custody.row.StreamID, Epoch: custody.epoch}
+		cursor, err := r.client.ReadHistoricalKeptMailCursor(broker, source, custody.original)
+		if err == nil && !cursor.Pending && !cursor.Settled {
+			err = errors.New("a forward or an expiry claim of this copy is open, so the cursor is uncertain")
+		}
+		if err != nil {
+			r.report.unknown(custody.row, "read the take of role "+role, err)
+			return false, false
+		}
+		return cursor.Settled, true
+	}
+	session, direct := bus.HistoricalDirectMailboxSession(custody.original.Subject)
+	if !direct {
+		r.report.unknown(custody.row, "read the take", errors.New("the original names no session mailbox and no kept role"))
+		return false, false
+	}
+	floor, err := r.floor(ctx, session)
+	if err == nil && !floor.Covers(custody.original.Subject, custody.row.Sequence) {
+		err = fmt.Errorf("the consumer of session %s does not cover %s", session, custody.original.Subject)
+	}
+	if err != nil {
+		r.report.unknown(custody.row, "read the take of session "+session, err)
+		return false, false
+	}
+	return floor.AckFloor >= custody.row.Sequence, true
 }
 
 func readHistoricalMailPermit(ctx context.Context, client *bus.Client, custody historicalMailGateCustody) (uint64, error) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -79,9 +80,10 @@ func requireGate(t *testing.T, run historicalMailRun, code int, prefix string) {
 
 // TestTheHistoricalMailGateCountsHeldAndBoundRows holds that historical-mail-gate counts only the
 // open custody rows. An inventory-only row is not open and exits 0. A held row is one L3 line and
-// exits 1. A bound row whose permit is still pending is one L4 line with the authorization and
-// destination to repeat, split by its original: present while the stream holds it, gone once it is
-// deleted. After the delivery both counts are 0, no L4 line is left, and the gate exits 0.
+// exits 1. Once it is bound to a permit that is still pending, it is also one L4 held line with the
+// permit, the authorization and the destination to repeat, both while the stream holds its original
+// and after it is deleted: the stream copy of a held original proves no take. After the delivery both
+// counts are 0, no L4 line is left, and the gate exits 0.
 func TestTheHistoricalMailGateCountsHeldAndBoundRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -99,14 +101,13 @@ func TestTheHistoricalMailGateCountsHeldAndBoundRows(t *testing.T) {
 	permit, err := rig.client.PrepareDeliveryPermit(ctx, "historical-mail-gate-bound")
 	require.NoError(t, err)
 	rig.bindPermit(t, in, permit)
+	held := "L4 held " + row + " permit " + permit.ID + " nats-msg-id original-transport-id" + authorized + " take unproven\n"
 	requireGate(t, rig.run(t, "historical-mail-gate"), 1, "held_open 1\nbound_open 1\n"+
-		"L3 "+row+" "+rig.stored.Subject+authorized+" custody bytes kept\n"+
-		"L4 present "+row+" nats-msg-id original-transport-id"+authorized+"\nL5 recreated UNKNOWN: ")
+		"L3 "+row+" "+rig.stored.Subject+authorized+" custody bytes kept\n"+held+"L5 recreated UNKNOWN: ")
 
 	require.NoError(t, rig.stream.DeleteMsg(ctx, rig.request.Sequence))
 	requireGate(t, rig.run(t, "historical-mail-gate"), 1, "held_open 1\nbound_open 1\n"+
-		"L3 "+row+" "+rig.stored.Subject+authorized+" custody bytes kept\n"+
-		"L4 gone "+row+" nats-msg-id original-transport-id"+authorized+"\nL5 recreated UNKNOWN: ")
+		"L3 "+row+" "+rig.stored.Subject+authorized+" custody bytes kept\n"+held+"L5 recreated UNKNOWN: ")
 
 	result, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, in)
 	require.NoError(t, err)
@@ -241,8 +242,9 @@ func TestTheHistoricalMailGateListsASessionConsumerMadeAfterTheLastStop(t *testi
 }
 
 // TestTheHistoricalMailGateAfterTheStopListsAHeldRowAsLate holds that --after-stop exits 0 with the
-// counts alone for an inventory-only row. After the last floor responder stopped, it lists a held
-// row as one L3 late line, prints no L5 line, and exits 0.
+// counts alone for an inventory-only row once no floor responder serves. While a listener of this
+// release answers the floor probe, it reads nothing, prints one REFUSED line and exits 2. After the
+// last floor responder stopped, it lists a held row as one L3 late line, prints no L5 line, and exits 0.
 func TestTheHistoricalMailGateAfterTheStopListsAHeldRowAsLate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -251,15 +253,91 @@ func TestTheHistoricalMailGateAfterTheStopListsAHeldRowAsLate(t *testing.T) {
 	_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
 	require.NoError(t, err)
 	requireGate(t, rig.run(t, "historical-mail-gate"), 0, "held_open 0\nbound_open 0\n")
+	rig.stopFloor(t)
 	inventory := rig.run(t, "historical-mail-gate", "--after-stop")
 	require.Equal(t, 0, inventory.code, inventory.stderr)
 	require.Equal(t, "held_open 0\nbound_open 0\n", inventory.out)
 
+	stopAgain := serveHistoricalMailFloor(t, rig.url)
+	serving := rig.run(t, "historical-mail-gate", "--after-stop")
+	require.Equal(t, 2, serving.code, "stdout %q, stderr %q", serving.out, serving.stderr)
+	require.Equal(t, "REFUSED: the historical mail gate read nothing after the stop: "+store.ErrHistoricalMailListenerServes.Error()+"\n", serving.out)
+
 	rig.quarantine(t, nil)
-	rig.stopFloor(t)
+	stopAgain(t)
 	late := rig.run(t, "historical-mail-gate", "--after-stop")
 	require.Equal(t, 0, late.code, "stdout %q, stderr %q", late.out, late.stderr)
 	require.Equal(t, "held_open 1\nbound_open 0\nL3 late "+row+" "+rig.stored.Subject+" custody bytes kept\n", late.out)
+}
+
+// TestTheHistoricalMailGateAfterTheStopWaitsForAQuarantineMarkInFlight holds that --after-stop reads
+// no row while a quarantine mark holds store.HistoricalMailMarkFence, as a mark that proved a listener
+// served and then paused before its commit does, even after the last floor responder stopped. It
+// stays blocked past the probe's bound, and once the mark commits it lists the row as L3 late.
+func TestTheHistoricalMailGateAfterTheStopWaitsForAQuarantineMarkInFlight(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	row, _ := rig.gateRow()
+	_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+	require.NoError(t, err)
+	rig.stopFloor(t)
+	mark, err := rig.database.Pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mark.Rollback(context.Background()) })
+	_, err = mark.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.HistoricalMailMarkFence)
+	require.NoError(t, err)
+	_, err = mark.Exec(ctx, `update historical_dispatch_mail set quarantined_at = now() where stream_id = $1 and stream_sequence = $2`,
+		rig.request.StreamID, rig.request.Sequence)
+	require.NoError(t, err)
+
+	done := make(chan historicalMailRun, 1)
+	go func() { done <- rig.run(t, "historical-mail-gate", "--after-stop") }()
+	select {
+	case early := <-done:
+		t.Fatalf("the gate read after the stop while a quarantine mark was in flight: exit %d, stdout %q, stderr %q", early.code, early.out, early.stderr)
+	case <-time.After(2*bus.PublishBound + 2*time.Second):
+	}
+	require.NoError(t, mark.Commit(ctx))
+	late := <-done
+	require.Equal(t, 0, late.code, "stdout %q, stderr %q", late.out, late.stderr)
+	require.Equal(t, "held_open 1\nbound_open 0\nL3 late "+row+" "+rig.stored.Subject+" custody bytes kept\n", late.out)
+}
+
+// TestTheHistoricalMailGateListsABoundOriginalTheSessionTookAsTaken holds that a bound row that no
+// listener of this release held, with its permit pending, is L4 present while its session consumer
+// has not acknowledged the original, and one L4 taken line with its permit once the ACK floor passes
+// it, so the gate still exits 1 and the row is never delivered again. --after-stop reads no floor, so
+// it keeps the row as L4 present.
+func TestTheHistoricalMailGateListsABoundOriginalTheSessionTookAsTaken(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	in := rig.delivery()
+	row, authorized := rig.gateRow()
+	_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+	require.NoError(t, err)
+	permit, err := rig.client.PrepareDeliveryPermit(ctx, "historical-mail-gate-taken")
+	require.NoError(t, err)
+	rig.bindPermit(t, in, permit)
+	present := "L4 present " + row + " nats-msg-id original-transport-id" + authorized + "\n"
+	requireGate(t, rig.run(t, "historical-mail-gate"), 1, "held_open 0\nbound_open 1\n"+present)
+
+	original, err := rig.consumer.Next(jetstream.FetchMaxWait(time.Second))
+	require.NoError(t, err)
+	metadata, err := original.Metadata()
+	require.NoError(t, err)
+	require.Equal(t, rig.request.Sequence, metadata.Sequence.Stream)
+	require.NoError(t, original.DoubleAck(ctx))
+	taken := rig.run(t, "historical-mail-gate")
+	requireGate(t, taken, 1, "held_open 0\nbound_open 1\nL4 taken "+row+" permit "+permit.ID+
+		" nats-msg-id original-transport-id"+authorized+" do not deliver again\n")
+	require.NotContains(t, taken.out, "L4 present")
+
+	rig.stopFloor(t)
+	stopped := rig.run(t, "historical-mail-gate", "--after-stop")
+	require.Equal(t, 0, stopped.code, "stdout %q, stderr %q", stopped.out, stopped.stderr)
+	require.Equal(t, "held_open 0\nbound_open 1\n"+present, stopped.out)
 }
 
 // TestTheHistoricalMailGateNeverCountsAnUnreadBoundRowAsZero holds that a bound row whose broker

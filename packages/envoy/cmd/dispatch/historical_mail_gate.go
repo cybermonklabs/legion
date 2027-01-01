@@ -14,17 +14,24 @@ import (
 const historicalMailGateUsage = `usage: envoy-dispatch historical-mail-gate [--recreated-since RFC3339 | --after-stop]
 Run with the Dispatch worker's database and broker access, while the listeners of this release serve.
 It prints held_open and bound_open, then one line per row. For each bound row it first reads the
-broker permit: a committed one gets its receipt written (L4 committed); only one that did not commit
-is split by its original (L4 present|gone). Each delivered original that its session or kept lane can
-still receive is an L5 line. Rerun deliver-historical-mail for an L3 or L4 row with the authorization
-and destination that its line prints.
+broker permit: a committed one gets its receipt written (L4 committed). A bound row whose permit did
+not commit and whose original a listener of this release held is L4 held: its stream copy proves no
+take, so only L4 committed or an operator disposition closes it. Any other bound row is split by its
+original: L4 taken when its session consumer's ACK floor or its kept cursor has passed the original
+(a take; never rerun deliver-historical-mail for it, close it by an operator disposition), else
+L4 present or L4 gone. Each delivered original that its session or kept lane can still receive is
+an L5 line. Rerun deliver-historical-mail for an L3, L4 held, L4 present or L4 gone row with the
+authorization and destination that its line prints.
 --recreated-since also lists each held or delivered direct row whose session consumer was created
 after that time at or below the row (L5 recreated). Give the time of the last stop of a listener of
 this release.
---after-stop reads the rows again after the last listener of this release stopped. It reads no floor
-and no kept cursor, and lists each held row as L3 late.
+--after-stop reads the rows again after the last listener of this release stopped. It first waits
+for each quarantine mark in flight and proves that no listener of this release answers the floor
+probe, so no mark can be written after the read. It reads no floor and no kept cursor, lists each
+held row as L3 late, and splits no bound row as taken.
 Exit 0: held_open and bound_open are 0 and every read answered; with --after-stop, every held and
 bound row is classified and every read answered. Exit 1: held_open or bound_open is above 0.
+Exit 2: with --after-stop, a listener of this release still answers the floor probe; nothing was read.
 Exit 3: a read is UNKNOWN. Exit 64: invalid arguments or no DATABASE_URL.
 `
 
@@ -73,13 +80,17 @@ func historicalMailGate(ctx context.Context, args []string, env settingValues, o
 	} else {
 		report, err = gate.HistoricalMailGate(ctx, client, recreatedSince)
 	}
+	if errors.Is(err, store.ErrHistoricalMailListenerServes) {
+		fmt.Fprintf(out, "REFUSED: the historical mail gate read nothing after the stop: %v\n", err)
+		return 2
+	}
 	if err != nil {
 		fmt.Fprintf(out, "UNKNOWN: the historical mail gate could not read custody: %v\n", err)
 		return 3
 	}
 	writeHistoricalMailGate(out, report, afterStop, since != "")
 	switch {
-	case !afterStop && len(report.HeldOpen)+len(report.BoundPresent)+len(report.BoundGone) > 0:
+	case !afterStop && len(report.HeldOpen)+historicalMailGateBoundOpen(report) > 0:
 		return 1
 	case len(report.Unknown) > 0:
 		return 3
@@ -89,7 +100,7 @@ func historicalMailGate(ctx context.Context, args []string, env settingValues, o
 
 func writeHistoricalMailGate(out io.Writer, report store.HistoricalMailGateReport, afterStop, recreatedRead bool) {
 	fmt.Fprintf(out, "held_open %d\n", len(report.HeldOpen))
-	fmt.Fprintf(out, "bound_open %d\n", len(report.BoundPresent)+len(report.BoundGone))
+	fmt.Fprintf(out, "bound_open %d\n", historicalMailGateBoundOpen(report))
 	held := "L3"
 	if afterStop {
 		held = "L3 late"
@@ -99,6 +110,12 @@ func writeHistoricalMailGate(out io.Writer, report store.HistoricalMailGateRepor
 	}
 	for _, row := range report.BoundCommitted {
 		fmt.Fprintf(out, "L4 committed %s/%d at broker sequence %d receipt written%s\n", row.StreamID, row.Sequence, row.BrokerSequence, historicalMailGateAuthorization(row))
+	}
+	for _, row := range report.BoundHeld {
+		fmt.Fprintf(out, "L4 held %s/%d permit %s nats-msg-id %s%s take unproven\n", row.StreamID, row.Sequence, row.Permit, historicalMailGateMsgID(row), historicalMailGateAuthorization(row))
+	}
+	for _, row := range report.BoundTaken {
+		fmt.Fprintf(out, "L4 taken %s/%d permit %s nats-msg-id %s%s do not deliver again\n", row.StreamID, row.Sequence, row.Permit, historicalMailGateMsgID(row), historicalMailGateAuthorization(row))
 	}
 	for _, bound := range []struct {
 		state string
@@ -128,6 +145,10 @@ func writeHistoricalMailGate(out io.Writer, report store.HistoricalMailGateRepor
 	for _, entry := range report.Unknown {
 		fmt.Fprintln(out, "UNKNOWN "+entry)
 	}
+}
+
+func historicalMailGateBoundOpen(report store.HistoricalMailGateReport) int {
+	return len(report.BoundHeld) + len(report.BoundTaken) + len(report.BoundPresent) + len(report.BoundGone)
 }
 
 func historicalMailGateAuthorization(row store.HistoricalMailGateRow) string {

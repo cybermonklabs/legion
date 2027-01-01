@@ -288,6 +288,38 @@ func TestHistoricalDispatchKeptMailOperator(t *testing.T) {
 	}
 }
 
+// TestAKeptQuarantineMarkWithNoListenerOfThisReleaseIsNotWritten holds that Dispatch writes no
+// quarantine mark for a kept role copy while no listener of this release answers the floor probe,
+// although the kept cursor proves the original pending without any floor: the answer is recorded and
+// not quarantined, and quarantined_at stays null. Once a listener answers again, the same request
+// writes the mark.
+func TestAKeptQuarantineMarkWithNoListenerOfThisReleaseIsNotWritten(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	req := historicalKeptOriginal(t, rig)
+	req.Quarantined = true
+	rig.stopFloor(t)
+	held := func() bool {
+		t.Helper()
+		var held bool
+		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select quarantined_at is not null from historical_dispatch_mail where stream_sequence = $1`, req.Sequence).Scan(&held))
+		return held
+	}
+
+	unserved, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, req)
+	require.NoError(t, err)
+	require.True(t, unserved.Recorded)
+	require.False(t, unserved.Quarantined, "with no listener of this release, the mark must not be written")
+	require.False(t, held(), "with no listener of this release, quarantined_at must stay null")
+
+	serveHistoricalMailFloor(t, rig.url)
+	served, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, req)
+	require.NoError(t, err)
+	require.True(t, served.Quarantined, "with a listener of this release serving, the mark must be written")
+	require.True(t, held())
+}
+
 // TestAKeptCustodyCopyWithNoFloorResponderExitsThree holds that deliver-historical-mail, for a kept
 // role copy in custody that is inventory-only or held, exits 3 while no listener of this release
 // answers the floor probe. Its line names no listener and the unanswered probe, it publishes
