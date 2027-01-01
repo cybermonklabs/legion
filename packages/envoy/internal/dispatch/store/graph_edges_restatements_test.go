@@ -58,7 +58,7 @@ const (
 func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	upgraded := openTestStore(t)
+	upgraded := openMigratedTestStore(t, migrationBefore(t, deliveryColumnsGoneVersion))
 	takeGraphBeforeStoreClass(t, upgraded)
 	fresh := openTestStore(t)
 	const readKind = "select kind from component_depends limit 0"
