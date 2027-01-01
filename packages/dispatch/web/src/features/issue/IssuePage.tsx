@@ -20,7 +20,7 @@ import {
 
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
+import { useReadFailure } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -526,7 +526,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
   const issueRead = issueQuery(route.key);
-  const failedIssue = useFailedRead(issueRead.queryKey);
+  const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery({
     ...issueRead,
     select: documentAddressesOf,
@@ -544,7 +544,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={failedIssue?.error ?? issue.error ?? state.error}
+        error={issueFailure?.error ?? state.error}
         issueKey={route.key}
         onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}

@@ -14,6 +14,7 @@ import {
   type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
+  type QueryObserverBaseResult,
   type QueryObserverOptions,
   type QueryState,
   type RefetchOptions,
@@ -497,6 +498,15 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
     [client, queryHash]
   );
   return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+}
+
+export function useReadFailure(
+  queryKey: QueryKey,
+  read: Pick<QueryObserverBaseResult, "data" | "error" | "errorUpdateCount" | "isError">
+): { readonly error: Error | null } | undefined {
+  const failed = useFailedRead(queryKey);
+  if (!read.isError && (read.data !== undefined || read.errorUpdateCount === 0)) return undefined;
+  return { error: failed?.error ?? read.error };
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();

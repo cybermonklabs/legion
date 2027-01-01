@@ -2439,11 +2439,15 @@ test("after the connection is lost, an open Finished page keeps the project, say
 
 function heldFinishedPage(
   earlier: readonly (string | null)[] = ["Export invoices"],
-  later: string | null = "Export invoices again"
+  later: string | null = "Export invoices again",
+  failure: { readonly code: string; readonly status: number } = {
+    code: "UNAUTHORIZED",
+    status: 401,
+  }
 ) {
   let reads = 0;
   const again = Promise.withResolvers<void>();
-  const failed = () => Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
+  const failed = () => Response.json({ code: failure.code }, { status: failure.status });
   answerRequests(
     http.get("/api/v2/projects/CORE/plans", async () => {
       const answer = earlier[reads];
@@ -2524,6 +2528,17 @@ test("after the connection is lost, an open Finished page gives its heading the 
     await act(async () => finished.again.resolve());
     await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
     expect(document.activeElement).toBe(document.body);
+  } finally {
+    finished.restore();
+  }
+});
+
+test("a Finished page whose read Dispatch refuses says so and offers no Retry", async () => {
+  const finished = heldFinishedPage([null], null, { code: "BAD_REQUEST", status: 400 });
+  try {
+    const tab = await screen.findByRole("tabpanel", { name: "Finished" });
+    expect(await within(tab).findByRole("alert")).not.toBeEmptyDOMElement();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
     finished.restore();
   }

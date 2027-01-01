@@ -11,7 +11,7 @@ import {
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
+import { useReadFailure } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import {
   armAcceptedPress,
@@ -44,7 +44,6 @@ import {
   parseProjectPath,
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -185,10 +184,10 @@ function ProjectPageContent({
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
-  const sourcesFailed = standsFailed(sources) || sources.isError;
-  const sourcesError =
-    useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
-    sources.error;
+  const sourcesFailure = useReadFailure(
+    projectArchitectureSourcesQuery(projectKey ?? "").queryKey,
+    sources
+  );
   const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
@@ -230,7 +229,7 @@ function ProjectPageContent({
   }
   const sourceError = (
     <QueryError
-      error={sourcesError}
+      error={sourcesFailure?.error}
       message="Could not load this project's architecture sources."
       onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
@@ -252,7 +251,7 @@ function ProjectPageContent({
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
-    if (sourcesFailed) {
+    if (sourcesFailure !== undefined) {
       return sourceError;
     }
     if (sources.isPending) {
@@ -271,7 +270,7 @@ function ProjectPageContent({
     );
   }
   if (route.kind === "architecture") {
-    if (sourcesFailed) {
+    if (sourcesFailure !== undefined) {
       return sourceError;
     }
     if (sources.isPending) {
@@ -319,9 +318,9 @@ function ProjectPageContent({
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
           {}
-          {sources.data !== undefined ? null : sourcesFailed ? (
+          {sources.data !== undefined ? null : sourcesFailure !== undefined ? (
             <QueryError
-              error={sourcesError}
+              error={sourcesFailure?.error}
               message="Could not check for an architecture."
               onRetry={() => sources.refetch()}
               retrying={sources.isFetching}
