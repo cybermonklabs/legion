@@ -369,14 +369,13 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 				result = batchResult{outcome: batchGone}
 				return fenced.Rollback(ctx)
 			}
-			if result, err = write(ctx, withLedger(withWholeVersionBound(ctx), ledger), fenced, owner, s.batchSize(artifactID)); err != nil {
+			result, err = write(ctx, withLedger(withWholeVersionBound(ctx), ledger), fenced, owner, s.batchSize(artifactID))
+			result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
+			if err != nil {
 				return err
 			}
 			if !result.wrote() {
 				return fenced.Rollback(ctx)
-			}
-			if err := s.blockIndexSeams.afterWrite(artifactID, result.writes, result.outcome == batchLast); err != nil {
-				return err
 			}
 			return fenced.Commit(ctx)
 		},
@@ -393,7 +392,6 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	if result.event.ID != 0 {
 		s.events.Publish(result.event)
 	}
-	last := result.outcome == batchLast
 	if !result.owedSince.IsZero() {
 		s.blockIndexMetered.observeOwed(result.owedSince)
 	}
@@ -406,15 +404,12 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 		s.log().Warn("dispatch: a document holds so many blocks that the issue tree lists that a change of all of them would hold up writes",
 			"artifact", artifactID, "listed_blocks", result.listed)
 	}
-	if last {
+	if result.outcome == batchLast {
 		s.blockPasses.forget(artifactID)
 	} else {
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.batches++ })
 	}
-	if err := s.blockIndexSeams.afterBatch(artifactID, last); err != nil {
-		return batchResult{}, err
-	}
-	return result, nil
+	return s.blockIndexSeams.afterBatch(artifactID, result)
 }
 
 // writeBlockBatch writes the next batch of pass in tx, which holds the owner's lock: at most most
