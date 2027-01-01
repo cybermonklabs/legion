@@ -73,6 +73,7 @@ go_library(
         "phase_rows.go",
         "plan.go",
         "plan_tasks.go",
+        "pod_failures.go",
         "priority.go",
         "processed_under.go",
         "project.go",
@@ -391,6 +392,7 @@ go_test(
     ],
     embed = [":record"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",

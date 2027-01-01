@@ -32,25 +32,25 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 		for index := range nodes {
 			id := fmt.Sprintf("%s#b%05d", document, index)
 			nodes[index] = Node{
-				Kind: "block", ID: id, Supertag: "block",
+				Type: TypeBlock, ID: id,
 				Visibility: VisibilityProject, State: StateLive,
 				MadeAt: at, MadeBy: who, SourceEvent: event, Restates: true,
 			}
 			relations[index] = Tuple{
-				FromKind: "block", FromID: id, Kind: "in_document", ToKind: "artifact", ToID: document,
+				FromKind: "block", FromID: id, Kind: LinkInDocument, ToKind: "artifact", ToID: document,
 				At: at, Who: who, SourceEvent: event, Asserted: true,
 			}
 		}
 		values := []Tuple{
-			{FromKind: "artifact", FromID: document, Kind: "title", ToKind: KindValue, ToID: "first", At: at, Who: who, SourceEvent: event, Asserted: true},
-			{FromKind: "artifact", FromID: document, Kind: "title", ToKind: KindValue, ToID: "second", At: at, Who: who, SourceEvent: event, Asserted: true},
+			{FromKind: "artifact", FromID: document, Attribute: "title", ToKind: KindValue, ToID: "first", At: at, Who: who, SourceEvent: event, Asserted: true},
+			{FromKind: "artifact", FromID: document, Attribute: "title", ToKind: KindValue, ToID: "second", At: at, Who: who, SourceEvent: event, Asserted: true},
 		}
 		return nodes, relations, values
 	}
 	stated := func(tuples []Tuple) []string {
 		rows := make([]string, len(tuples))
 		for index, tuple := range tuples {
-			rows[index] = tuple.FromID + " " + tuple.Kind + " " + tuple.ToID
+			rows[index] = tuple.FromID + " " + tuple.Name() + " " + tuple.ToID
 		}
 		return rows
 	}
