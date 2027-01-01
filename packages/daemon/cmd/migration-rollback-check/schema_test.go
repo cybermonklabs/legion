@@ -346,25 +346,79 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // previous release's. So it refuses with its finding, which a record can accept after an audit. The
 // controls pass: a table and a view of a new name, a table that names public, a temporary table, a
 // table of a name that the previous release dropped, and one of a name it renamed a table from.
+// For each other statement kind that previousNames reads, a name that it leaves in public refuses, and
+// the control passes: the same kind in another schema, the old name of a rename, a name moved out of
+// public, and a dropped type or domain. A DROP of a type or domain in another schema keeps the one in
+// public.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
 		"create table retired (id integer);\n" +
 		"drop table retired;\n" +
 		"create table first_name (id integer);\n" +
-		"alter table first_name rename to second_name;\n"
+		"alter table first_name rename to second_name;\n" +
+		"create schema side;\n" +
+		"create view claim_view as select token from claims;\n" +
+		"create view side.side_view as select 1 as id;\n" +
+		"create materialized view claim_totals as select count(*) as n from claims;\n" +
+		"create materialized view side.side_totals as select 1 as n;\n" +
+		"create table claim_copy as select token from claims;\n" +
+		"create table side.side_copy as select 1 as id;\n" +
+		"create sequence claim_numbers;\n" +
+		"create sequence side.side_numbers;\n" +
+		"create index claims_by_token on claims (token);\n" +
+		"create table side.side_host (id integer);\n" +
+		"create index side_by_id on side.side_host (id);\n" +
+		"create domain token_text as text;\n" +
+		"create domain side.side_text as text;\n" +
+		"create type claim_span as range (subtype = int4);\n" +
+		"create type side.side_span as range (subtype = int4);\n" +
+		"create foreign table claim_remote (token text) server probe_server;\n" +
+		"create foreign table side.side_remote (token text) server probe_server;\n" +
+		"create table side.arrival (id integer);\n" +
+		"alter table side.arrival set schema public;\n" +
+		"create table departure (id integer);\n" +
+		"alter table departure set schema side;\n" +
+		"create type side.arrival_state as enum ('a');\n" +
+		"alter type side.arrival_state set schema public;\n" +
+		"create type departure_state as enum ('a');\n" +
+		"alter type departure_state set schema side;\n" +
+		"create index old_by_token on claims (token);\n" +
+		"alter index old_by_token rename to new_by_token;\n" +
+		"create view old_view as select 1 as id;\n" +
+		"alter view old_view rename to new_view;\n" +
+		"create type old_state as enum ('a');\n" +
+		"alter type old_state rename to new_state;\n" +
+		"create domain old_text as text;\n" +
+		"alter domain old_text rename to new_text;\n" +
+		"create type dropped_state as enum ('a');\n" +
+		"drop type dropped_state;\n" +
+		"create type kept_state as enum ('a');\n" +
+		"create type side.kept_state as enum ('a');\n" +
+		"drop type side.kept_state;\n" +
+		"create domain dropped_text as text;\n" +
+		"drop domain dropped_text;\n" +
+		"create domain kept_text as text;\n" +
+		"create domain side.kept_text as text;\n" +
+		"drop domain side.kept_text;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
 	const enum = "create type claim_state as enum ('open');"
 	const composite = "create type claims as (token text);"
 	const renamed = "create table if not exists second_name (id integer);"
-	for _, tc := range []struct {
+	type unqualified struct {
 		name, sql string
 		// listed holds the kind and the text of the statement whose finding a record lists.
 		listed  [][2]string
 		refused []refusal
-	}{
+	}
+	// refuses gives the case of a statement that refuses with its finding of the kind kind, since it
+	// creates name.
+	refuses := func(title, kind, name, sql string) unqualified {
+		return unqualified{title, sql, nil, []refusal{{kind, sql, takesName(name)}}}
+	}
+	for _, tc := range []unqualified{
 		{"a view that takes the name claims", view, nil, []refusal{{"VIEW", view, takesName("claims")}}},
 		{"a table created only if it does not exist that takes the name claims", table, nil, []refusal{{"CREATE", table, takesName("claims")}}},
 		{"a table that takes the name claims", plain, nil, []refusal{{"CREATE", plain, takesName("claims")}}},
@@ -378,6 +432,38 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a temporary table", "create temp table claims (token text);", nil, nil},
 		{"control: a table of a name the previous release dropped", "create table retired (id integer);", nil, nil},
 		{"control: a table of the name a table was renamed from", "create table first_name (id integer);", nil, nil},
+		refuses("a table that takes the name of a view", "CREATE", "claim_view", "create table if not exists claim_view (id integer);"),
+		{"control: a table of the name of a view in another schema", "create table side_view (id integer);", nil, nil},
+		refuses("a table that takes the name of a materialized view", "CREATE", "claim_totals", "create table claim_totals (id integer);"),
+		{"control: a table of the name of a materialized view in another schema", "create table side_totals (id integer);", nil, nil},
+		refuses("a table that takes the name of a table created as a query", "CREATE", "claim_copy", "create table claim_copy (id integer);"),
+		{"control: a table of the name of a table created as a query in another schema", "create table side_copy (id integer);", nil, nil},
+		refuses("a table that takes the name of a sequence", "CREATE", "claim_numbers", "create table claim_numbers (id integer);"),
+		{"control: a table of the name of a sequence in another schema", "create table side_numbers (id integer);", nil, nil},
+		refuses("a table that takes the name of an index", "CREATE", "claims_by_token", "create table claims_by_token (id integer);"),
+		{"control: a table of the name of an index in another schema", "create table side_by_id (id integer);", nil, nil},
+		refuses("an enum that takes the name of a domain", "CREATE ENUM", "token_text", "create type token_text as enum ('x');"),
+		{"control: an enum of the name of a domain in another schema", "create type side_text as enum ('x');", nil, nil},
+		refuses("a table that takes the name of a range type", "CREATE", "claim_span", "create table claim_span (id integer);"),
+		{"control: a table of the name of a range type in another schema", "create table side_span (id integer);", nil, nil},
+		refuses("a table that takes the name of a foreign table", "CREATE", "claim_remote", "create table claim_remote (id integer);"),
+		{"control: a table of the name of a foreign table in another schema", "create table side_remote (id integer);", nil, nil},
+		refuses("a table that takes the name of a table moved into public", "CREATE", "arrival", "create table arrival (id integer);"),
+		{"control: a table of the name of a table moved out of public", "create table departure (id integer);", nil, nil},
+		refuses("an enum that takes the name of a type moved into public", "CREATE ENUM", "arrival_state", "create type arrival_state as enum ('a');"),
+		{"control: an enum of the name of a type moved out of public", "create type departure_state as enum ('a');", nil, nil},
+		refuses("a table that takes the name an index was renamed to", "CREATE", "new_by_token", "create table new_by_token (id integer);"),
+		{"control: a table of the name an index was renamed from", "create table old_by_token (id integer);", nil, nil},
+		refuses("a view that takes the name a view was renamed to", "VIEW", "new_view", "create view new_view as select 1 as id;"),
+		{"control: a view of the name a view was renamed from", "create view old_view as select 1 as id;", nil, nil},
+		refuses("an enum that takes the name a type was renamed to", "CREATE ENUM", "new_state", "create type new_state as enum ('a');"),
+		{"control: an enum of the name a type was renamed from", "create type old_state as enum ('a');", nil, nil},
+		refuses("an enum that takes the name a domain was renamed to", "CREATE ENUM", "new_text", "create type new_text as enum ('a');"),
+		{"control: an enum of the name a domain was renamed from", "create type old_text as enum ('a');", nil, nil},
+		refuses("an enum that takes the name of a type dropped only in another schema", "CREATE ENUM", "kept_state", "create type kept_state as enum ('a');"),
+		{"control: an enum of the name of a dropped type", "create type dropped_state as enum ('a');", nil, nil},
+		refuses("an enum that takes the name of a domain dropped only in another schema", "CREATE ENUM", "kept_text", "create type kept_text as enum ('a');"),
+		{"control: an enum of the name of a dropped domain", "create type dropped_text as enum ('a');", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
