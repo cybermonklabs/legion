@@ -415,12 +415,7 @@ func (c AtCommitCase) Check(t *testing.T, row recipientstest.Row) {
 	for index, write := range c.Writes {
 		ids[index] = write.Event
 	}
-	if _, err := w.Database.Pool.Exec(ctx, `delete from event_recipients_written where event_id = any($1)`, ids); err != nil {
-		t.Fatalf("delete the marks of events %v: %v", ids, err)
-	}
-	if _, err := w.Database.Pool.Exec(ctx, `delete from event_recipients where event_id = any($1)`, ids); err != nil {
-		t.Fatalf("delete the event_recipients rows of events %v: %v", ids, err)
-	}
+	storetest.ForgetRecipients(t, w.Database, ids...)
 	chosen, err := outbox.SelectWriteDestinations(ctx, t.Context, outbox.Deps{
 		Store: w.Database, RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 	}, ids)
