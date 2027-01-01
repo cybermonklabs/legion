@@ -2441,11 +2441,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_dispatch_role_route_test",
+    size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
+    deadline = 60,
     services = [],
     shared = True,
 )

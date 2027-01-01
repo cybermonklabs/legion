@@ -587,7 +587,6 @@
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	medium	moderate	120
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	medium	moderate	120
-//packages/envoy/cmd/listener:listener_dispatch_role_route_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_23
 //packages/envoy/cmd/listener:listener_dispatch_store_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_24
 //packages/envoy/cmd/listener:listener_expiry_runs_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_group1_test	medium	moderate	270
@@ -660,6 +659,7 @@
 //packages/envoy/internal/dispatch/api/tests/access:access_cases_test	medium	long	900	//packages/envoy/internal/dispatch/api:api_access_cases_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_3	medium	moderate	300	//packages/envoy/cmd/listener:listener_dispatch_role_route_test
 //packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test	medium	moderate	300	//packages/envoy/internal/dispatch/platform/routing:routing_test
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_4
