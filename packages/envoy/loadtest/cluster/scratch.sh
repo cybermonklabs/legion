@@ -1600,8 +1600,13 @@ neighbour_seed() {
 
 sql_pod_read() { sql_pod_psql 600 "$1" -c "$2"; }
 
+# scratch_written LOG: the bytes of tables and indexes and of log that the copy's server has written so far.
+scratch_written() {
+  sql_pod_psql 600 dispatch -c "select (select coalesce(sum(write_bytes), 0)::bigint from pg_stat_io where object = 'relation') || ' ' || (pg_current_wal_insert_lsn() - '0/0')::bigint" 2>>"$1"
+}
+
 scratch_freeze() {
-  local started log=$RUN_DIR/logs/$CMD-freeze.log rc=0 sql
+  local started log=$RUN_DIR/logs/$CMD-freeze.log rc=0 sql began before after
   sql_pod_up "$CMD: the freeze"
   (upkeep_counted_check sql_pod_read dispatch "") || {
     restore_delete
@@ -1609,13 +1614,21 @@ scratch_freeze() {
   }
   for sql in 'VACUUM (FREEZE, ANALYZE)' CHECKPOINT; do
     note "$CMD: $sql on database dispatch in the SQL pod $RESTORE_POD; log $log"
-    started=$(utc_ms)
+    before=$(scratch_written "$log") || before=""
+    started=$(utc_ms) began=$(now)
     sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -c "$sql" >>"$log" 2>&1 || rc=$?
     ((rc == 0)) || {
       restore_delete
       die "$CMD: $sql on database dispatch ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
     }
     if [ "$sql" = CHECKPOINT ]; then scratch_step checkpoint "$started"; else scratch_step vacuum "$started"; fi
+    began=$(($(now) - began))
+    after=$(scratch_written "$log") || after=""
+    if [ -n "$before" ] && [ -n "$after" ]; then
+      note "$CMD: $sql took $began s, in which the server wrote $(awk -v a="$before" -v b="$after" 'BEGIN { split(a, x); split(b, y); printf "%.1f GiB of tables and indexes and %.1f GiB of log", (y[1] - x[1]) / 2 ^ 30, (y[2] - x[2]) / 2 ^ 30 }')"
+    else
+      note "$CMD: $sql took $began s; what the server wrote could not be read"
+    fi
   done
   SCRATCH_FROZEN_AT=$(sql_pod_psql 600 dispatch -c "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" 2>>"$log") || rc=$?
   ((rc == 0)) && [[ $SCRATCH_FROZEN_AT =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]] || {
