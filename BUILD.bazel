@@ -829,6 +829,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/actions/worker-notice-sources/action.yml",
     ".github/envoy-infra-targets.json",
     ".github/go-release-targets.json",
+    ".github/legion-cli.json",
     ".github/release-version-args.json",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-bump.sh",

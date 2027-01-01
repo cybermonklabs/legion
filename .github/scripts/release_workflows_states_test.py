@@ -107,9 +107,8 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                                       [("cli-carry", plugin, "88.9.10", built) for plugin in plugins or ()])
                 self.assertEqual(run.ledger("cli-check"), [("cli-check", "pi-envoy", "88.9.10")] if plugins else [])
                 self.assertEqual(run.ledger("cli-sums"), [])
-                self.assertCountEqual(run.ledger("cli-ship"), [
-                    ("cli-ship", runner, target, "88.9.10") for target, runner in CLI_TARGETS.items()
-                ] if plugins is not None else [])
+                self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
+                                      [(target, "88.9.10") for target in CLI_TARGETS] if plugins is not None else [])
                 self.assertEqual(run.ledger("cli-notes"), [("cli-notes", "assets")] if plugins is not None else [])
                 if plugins is not None:
                     notes = json.loads(run.results["legion_cli_build"]["outputs"]["notes"])
@@ -256,10 +255,8 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                     self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
                 else:
                     self.assertEqual(run.job_results["legion_cli_build/ship_check"]["result"], "failure")
-                    self.assertCountEqual(run.ledger("cli-ship"), [
-                        ("cli-ship", runner, target, "88.9.10")
-                        for target, runner in CLI_TARGETS.items() if target != "darwin/arm64"
-                    ])
+                    self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
+                                          [(target, "88.9.10") for target in CLI_TARGETS if target != "darwin/arm64"])
 
     def test_cli_publisher_refuses_assets_that_differ_from_the_build_sums(self):
         swapped = {}
@@ -310,9 +307,8 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, world, workflow_name="release-legion-cli.yaml",
                                   event="pull_request", draft=draft)
                 run.assert_published()
-                self.assertCountEqual(run.ledger("cli-ship"), [
-                    ("cli-ship", runner, target, "0.0.0-ci") for target, runner in CLI_TARGETS.items()
-                ] if name == "listed" else [])
+                self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
+                                      [(target, "0.0.0-ci") for target in CLI_TARGETS] if name == "listed" else [])
                 self.assertEqual(set(run.artifacts.get("legion-cli-ship-tools", {})),
                                  {target.replace("/", "-") + "/legion-cli-release" for target in CLI_TARGETS}
                                  if name == "listed" else set())

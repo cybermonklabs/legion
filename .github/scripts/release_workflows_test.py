@@ -30,11 +30,20 @@ FAMILIES = {
     "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
 CLI_FAMILY = ("legion-cli-v", "88.9.10", "87.8.9", True, True)
-CLI_TARGETS = {
-    "linux/amd64": "ubuntu-24.04",
-    "linux/arm64": "ubuntu-24.04-arm",
-    "darwin/amd64": "macos-15-intel",
-    "darwin/arm64": "macos-15",
+# The checked-in list: each simulated checkout holds it, with only `binaries` set for the case.
+CLI_LIST = SCRIPTS.parent / "legion-cli.json"
+CLI_TARGETS = json.loads(CLI_LIST.read_text())["targets"]
+# The Go target of each GitHub-hosted runner label, from GitHub's table of its runner images
+# (https://github.com/actions/runner-images, README "Available Images", read 2027-01-01): the
+# simulated runner a job's runs-on names. The ship-check fake refuses a runner whose target is not
+# the one it checks, as ship.go does with the runner's own uname.
+RUNNER_TARGETS = {
+    "ubuntu-24.04": "linux/amd64",
+    "ubuntu-24.04-arm": "linux/arm64",
+    "macos-15-intel": "darwin/amd64",
+    "macos-15-large": "darwin/amd64",
+    "macos-15": "darwin/arm64",
+    "macos-15-xlarge": "darwin/arm64",
 }
 CLI_PUBLISHED_SUMS = "".join(f"{'a' * 64}  legion-cli-{target.replace('/', '-')}.tar.gz\n" for target in CLI_TARGETS)
 ENVOY_PLUGINS = ("pi-envoy", "claude-envoy", "codex-envoy")
@@ -617,20 +626,19 @@ case $program in
         [[ $# = 4 && $1 = --version && $3 = --out ]]
         event cli-build "$2"
         mkdir -p "$4/assets"
-        for os in linux darwin; do
-          for cpu in amd64 arm64; do
-            name=legion-cli-$os-${cpu/amd64/x64}
-            package=$(mktemp -d "$RUNNER_TEMP/cli-fixture.XXXXXXXX")
-            mkdir -p "$package/package" "$package/legion-cli/bin"
-            printf '{"name":"@sjawhar/%s","version":"%s"}\n' "$name" "$2" > "$package/package/package.json"
-            tar -czf "$4/assets/sjawhar-$name-$2.tgz" -C "$package" package
-            printf 'notices\n' > "$package/legion-cli/THIRD_PARTY_NOTICES"
-            for binary in $(jq -r '.binaries | keys[]' "$repo/.github/legion-cli.json"); do
-              printf '%s\n' "$binary" > "$package/legion-cli/bin/$binary"
-              chmod 755 "$package/legion-cli/bin/$binary"
-            done
-            tar -czf "$4/assets/legion-cli-$os-$cpu.tar.gz" -C "$package" legion-cli
+        for target in $(jq -er '.targets | keys[]' "$repo/.github/legion-cli.json"); do
+          os=${target%/*} cpu=${target#*/}
+          name=legion-cli-$os-${cpu/amd64/x64}
+          package=$(mktemp -d "$RUNNER_TEMP/cli-fixture.XXXXXXXX")
+          mkdir -p "$package/package" "$package/legion-cli/bin"
+          printf '{"name":"@sjawhar/%s","version":"%s"}\n' "$name" "$2" > "$package/package/package.json"
+          tar -czf "$4/assets/sjawhar-$name-$2.tgz" -C "$package" package
+          printf 'notices\n' > "$package/legion-cli/THIRD_PARTY_NOTICES"
+          for binary in $(jq -r '.binaries | keys[]' "$repo/.github/legion-cli.json"); do
+            printf '%s\n' "$binary" > "$package/legion-cli/bin/$binary"
+            chmod 755 "$package/legion-cli/bin/$binary"
           done
+          tar -czf "$4/assets/legion-cli-$os-$cpu.tar.gz" -C "$package" legion-cli
         done
         (cd "$4/assets" && sha256sum -- *.tgz *.tar.gz > SHA256SUMS) ;;
       notes)
@@ -639,6 +647,9 @@ case $program in
         exec "$REAL_LEGION_CLI_RELEASE" "${args[@]}" ;;
       ship-check)
         [[ $# = 4 && $1 = --target && $2 = "$FIXTURE_TOOL_TARGET" && -s $3/SHA256SUMS ]]
+        # ship.go's first check: the runner's own target must be the one to check.
+        runner_target=$(jq -er --arg runner "$FIXTURE_RUNNER" '.[$runner]' <<< "$FIXTURE_RUNNER_TARGETS")
+        if [ "$runner_target" != "$2" ]; then echo "runner is $runner_target, expected $2" >&2; exit 1; fi
         event cli-ship "$FIXTURE_RUNNER" "$2" "$4" ;;
       check-packed)
         [[ $# = 2 && -f $2 ]]
@@ -1297,6 +1308,7 @@ class WorkflowRun:
             "FIXTURE_MISSING_NPM": missing_npm,
             "FIXTURE_CLI_PUBLISHED_SUMS": CLI_PUBLISHED_SUMS,
             "FIXTURE_CLI_ATTESTATIONS": json.dumps(cli_attestations or {"*": [cli_attestation()]}),
+            "FIXTURE_RUNNER_TARGETS": json.dumps(RUNNER_TARGETS),
             "FIXTURE_JUDGE_FAILURE": judge_failure,
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": GITHUB_REPOSITORY, "GITHUB_SERVER_URL": GITHUB_SERVER,
@@ -1539,7 +1551,7 @@ class WorkflowRun:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(self.world.seed / "repo" / path, destination)
         if sparse_match(".github/legion-cli.json", patterns, cone) and ".github/legion-cli.json" not in self.world.missing.get(revision, ()):
-            config = {"binaries": {}, "targets": CLI_TARGETS}
+            config = json.loads(CLI_LIST.read_text()) | {"binaries": {}}
             if self.world.cli is not None:
                 config["binaries"]["envoy"] = {"package": "packages/envoy/cmd/cipher", "stamp": "main.version",
                                                "plugins": self.world.cli, "image": True, "floating": False}
