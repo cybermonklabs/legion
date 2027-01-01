@@ -15,6 +15,18 @@ To go back past it, stop every Legion daemon, then delete every row of `legion_f
 A daemon that still runs can raise its fence again, and that brings the refusal back.
 Without those rows, every daemon is unfenced until it raises its fence again.
 
+The database does not refuse a roll back past the later release that repaired the fence, and the rows of `legion_fences` can stay.
+The notes of that release, a `legion-envoy-v*` release on GitHub, hold the entry "A comment, an ask or a named version no longer keeps the id of a block that Dispatch never stored."
+It brings these faults back.
+A write that a daemon makes with a token borrowed from another session is not checked against the fence.
+Callers who share an architecture sync all get the `409 STALE_EPOCH` of the daemon that started it.
+A comment, an ask or a named version that waited behind a write whose commit failed, such as a refused close, can keep the id of a block that Dispatch never stored.
+The close of an issue can store a version with text that Dispatch never saved.
+A refused close of an issue moves the next settlement of a document at its item limit by ten minutes.
+A close that the fence refuses in one of its steps can answer `409 ISSUE_CHANGED`, a `503`, or `200` for an issue that the new leader closed, in place of `409 STALE_EPOCH`.
+A Rewrite of a decision can keep words that its document lost because its save failed.
+So stop every Legion daemon that names an epoch before such a roll back.
+
 Finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)) before this release's migrations first run, as that section requires.
 Once a fence stands it is too late: `legion-envoy-v51.1.1`, which runs the fills, cannot start then.
 
@@ -31,11 +43,18 @@ Take the lock of the process's own `server_processes` row before both, so that a
 
 ## A daemon's write
 
-A write whose token proves the session `legion-daemon:<PROJECT>` is decided by that project's fence, also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
-Such a write can name its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and a new leader raises the fence with `PUT /api/v1/projects/{key}/legion/fence`.
+A write of the daemon is a request to any route but a read's, with a token that proves the session `legion-daemon:<PROJECT>`, or that the broker traded for another session's and that names that daemon in `act`.
+The fence of the daemon's project decides it, also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
+Such a write can name its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and a new leader raises the fence with `PUT /api/v2/projects/{key}/legion/fence`.
 The Legion daemon does neither yet, so the fence of its project stays 0.
 While the fence is 0, a write with no header passes, so that a daemon from before the fence keeps working until a leader raises it.
-Dispatch ignores the header on a write of any other credential, and only counts it, because nothing but the daemon's own token proves whose epoch it is.
+Dispatch ignores the header on a write of any other credential, and only counts it, because no other credential proves whose epoch it is.
+
+A write with a borrowed token also records the session's use, and then whose session the token proves, which can change who may read that session.
+Dispatch stores the two after the first check, each in a transaction that checks the fence again, so a write that the first check refuses leaves neither.
+A raise that lands after one of them has committed leaves that one, and refuses the rest of the write.
+A read, and a write with the session's own token, store both whatever the fence is.
+A write with the daemon's own token stores the use of the daemon's session whatever the fence is.
 
 Open each transaction of a daemon's write through the store's pool, at read committed.
 The check in front of the handler cannot see a raise that lands while the write runs, so only the check before each `COMMIT` refuses the rest of that write; what committed before the raise stays.

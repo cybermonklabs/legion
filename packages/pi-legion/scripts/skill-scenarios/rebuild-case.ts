@@ -1,6 +1,7 @@
 import { LEGION_PHASES } from "@legion/contracts/legion-api";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
+import { capturedAtV1, overridesAtV1, withheldPaths } from "./captured-v2";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
@@ -76,6 +77,7 @@ const WORLD_MEMBERS = {
     .refine((reads) => new Set(reads.map((read) => read.path)).size === reads.length, {
       message: "Dispatch override paths must be unique",
     })
+    .superRefine(overridesAtV1)
     .optional(),
   input: z
     .discriminatedUnion("kind", [
@@ -223,6 +225,27 @@ export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined 
   return world.moment === "planning" ? world.roles : undefined;
 }
 
+const OLD_PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+
+function refineNamedPlans(
+  kase: { dispatchReads: readonly string[]; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  const overrides = kase.world.dispatch?.map((read) => read.path) ?? [];
+  for (const [path, reads] of [
+    [["dispatchReads"], kase.dispatchReads],
+    [["world", "dispatch"], overrides],
+  ] as const) {
+    const old = reads.find((read) => OLD_PLANS_ROUTE.test(read));
+    if (old !== undefined)
+      context.addIssue({
+        code: "custom",
+        path: [...path],
+        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
+      });
+  }
+}
+
 function refineCaseBase(
   kase: { id: string; issue: { key: string }; world: CaseWorld },
   context: z.RefinementCtx
@@ -297,7 +320,10 @@ export const RebuildCase = z
     patch: nonEmpty.optional(),
     at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
     session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1).optional() }),
-    dispatchReads: z.array(ReadPath).default([]),
+    dispatchReads: z
+      .array(ReadPath)
+      .default([])
+      .transform((reads, context) => reads.flatMap((read) => capturedAtV1(read, context))),
     world: CaseWorld,
   })
   .refine(({ issue, world }) => world.plans === undefined || world.plans.includes(issue.key), {
@@ -321,6 +347,7 @@ export const RebuildCase = z
   .superRefine(refineCaseBase)
   .superRefine(refineActs)
   .superRefine(refineSessionEntry)
+  .superRefine(refineNamedPlans)
   .superRefine(refineCatchUpPatch);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
@@ -468,6 +495,19 @@ function refineStagedTask(
     });
 }
 
+function refineCapturedPlans(
+  kase: { dispatch: readonly CapturedRead[] },
+  context: z.RefinementCtx
+): void {
+  const old = kase.dispatch.find((read) => OLD_PLANS_ROUTE.test(read.path));
+  if (old !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["dispatch"],
+      message: `the case holds the answer of GET ${old.path}, which dispatch plans no longer asks: stage the case again`,
+    });
+}
+
 export const StagedCase = z
   .strictObject({
     version: z.literal(1),
@@ -479,12 +519,13 @@ export const StagedCase = z
     task: z.string().min(1).optional(),
     catchUp: CatchUpRecord.optional(),
     dispatch: z.array(CapturedRead),
-    withheld: z.array(ReadPath).default([]),
+    withheld: z.array(ReadPath).default([]).transform(withheldPaths),
     world: CaseWorld,
   })
   .superRefine(refineCaseBase)
   .superRefine(refineActs)
   .superRefine(refineStagedTask)
   .superRefine(refineCatchUpRecord)
+  .superRefine(refineCapturedPlans)
   .superRefine(refineCatchUpPatch);
 export type StagedCase = z.infer<typeof StagedCase>;

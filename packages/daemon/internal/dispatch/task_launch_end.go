@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -21,11 +20,11 @@ func (c *HTTPClient) EndTaskCheckoutMismatch(ctx context.Context, launch claim.T
 	var retired report.Retirement
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?result=" + checkoutMismatchResult
 	headers := http.Header{"X-Dispatch-Task-Binding": {proof.BindingID}}
-	body, err := c.callWithHeaders(ctx, c.httpClient, http.MethodDelete, path, "", nil, true, headers)
+	body, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodDelete, path, "", nil, true, headers)
 	if err != nil {
 		return report.Retirement{}, err
 	}
-	if err := json.Unmarshal(body, &retired); err != nil {
+	if err := c.decode(body, &retired); err != nil {
 		return report.Retirement{}, err
 	}
 	receipt := retired.Receipt

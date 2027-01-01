@@ -86,7 +86,7 @@ func call[T any](ctx context.Context, s *Server, method string, begin func() err
 	}
 	if begin != nil {
 		if err := begin(); err != nil {
-			return zero, err
+			return zero, grpcError(err)
 		}
 	}
 	if g := f.gate; g != nil {
@@ -112,5 +112,5 @@ func call[T any](ctx context.Context, s *Server, method string, begin func() err
 			return zero, status.Errorf(codes.Unavailable, "injected lost %s reply after commit", method)
 		}
 	}
-	return result, err
+	return result, grpcError(err)
 }

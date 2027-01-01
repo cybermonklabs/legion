@@ -22,11 +22,11 @@ func TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice(t *testing.T)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.notices()
+	notices := rig.stallNotices()
 	if len(notices) != 1 {
-		t.Fatalf("at the bound the controller was told %d times of a replacement that failed, want once", len(notices))
+		t.Fatalf("at the bound the issue's architect was told %d times of a replacement that failed, want once", len(notices))
 	}
-	reason := notices[0].Reason
+	reason := notices[0]
 	if lines := strings.Split(reason, "\n"); len(lines) != 1 {
 		t.Fatalf("the update-stalled notice's reason is %d lines, want one: the runtime's error is data, and no line of it stands as a line of the notice:\n%s",
 			len(lines), reason)

@@ -1,0 +1,18 @@
+# nats-visible-limited-member-gets-events-by-topic: an event of GitHub, Slack, a team or a meeting that only its topic shows counts as the session's own mail.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-github-topic-on-own-subject
+# must fail: TestJudge/limited-github-topic-on-own-subject-of-an-own-project
+# must fail: TestJudge/limited-slack-topic-on-own-subject
+# must fail: TestJudge/limited-meeting-topic-on-own-subject
+# must fail: TestJudge/limited-team-topic-on-own-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -479,7 +479,7 @@
+ 		kind == contracts.SlackEvents && c.text.Source == "slack" ||
+ 		kind == contracts.ChannelEvents && c.text.Source == "ghostwispr"
+ 	return source || contracts.VisibilityEventFamily(c.frame.Subject()) == kind ||
+-		contracts.VisibilityEventFamily(c.origin) == kind || contracts.VisibilityEventFamily(c.text.Topic) == kind
++		contracts.VisibilityEventFamily(c.origin) == kind
+ }
+ 
+ func (c Copy) isInputTo(sessions []string) bool {

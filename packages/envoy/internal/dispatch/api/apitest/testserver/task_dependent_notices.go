@@ -5,19 +5,19 @@ package testserver
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func WriteTaskNoticeBatch(ctx context.Context, database *store.Store, broker *events.Broker, issue *string, cause int64, notices []api.TaskNoticeMessageForTest) ([]model.Event, error) {
+func WriteTaskNoticeBatch(ctx context.Context, database *store.Store, broker *events.Broker, issue *string, cause int64, notices []legionkit.TaskNoticeMessageForTest) ([]model.Event, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	appended, err := api.AppendTaskNoticeMessagesForTest(ctx, tx, broker, issue, cause, notices)
+	appended, err := legionkit.AppendTaskNoticeMessagesForTest(ctx, tx, broker, issue, cause, notices)
 	if err != nil {
 		return nil, err
 	}

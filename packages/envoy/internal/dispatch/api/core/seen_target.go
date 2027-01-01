@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"net/http"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -35,6 +33,7 @@ func ScanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
-func MarkHidden(r *http.Request, ids, issues []string) *http.Request {
-	return r.WithContext(access.Hide(r.Context(), ids, issues))
+// NoThreadText is what a mark's route says of a thread that is not there for its caller.
+func NoThreadText(id string) string {
+	return "no ask, root comment or root message has the id " + id
 }

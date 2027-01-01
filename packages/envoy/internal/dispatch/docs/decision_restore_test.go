@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -22,6 +23,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// kept for one release: decisions-step
+func TestADecisionThatTheStepWritesAgainKeepsAFieldThatThisBuildDoesNotCreate(t *testing.T) {
+	t.Parallel()
+	const task = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
+	if _, _, _, err := pmdoc.ParseWritten(task, nil); err == nil {
+		t.Fatal("this build creates a task's role, so the decision below proves nothing")
+	}
+	held := "::::decision{#d1 replaced=\"false\"}\nWe build it.\n\n" + task + "::::\n"
+	tree, err := pmdoc.Parse(held)
+	if err != nil {
+		t.Fatalf("read the decision: %v", err)
+	}
+	written, err := parsedTypedBlock(tree.Children[0])
+	if err != nil {
+		t.Fatalf("write the decision again: %v", err)
+	}
+	if text, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{written}}); err != nil || text != held {
+		t.Errorf("the decision written again reads %q (%v), want %q", text, err, held)
+	}
+}
 
 func TestTheSectionReaderCutsADecisionsDocumentIntoItsSections(t *testing.T) {
 	t.Parallel()
@@ -67,6 +89,7 @@ type restoreIssue struct {
 	service  *Service
 	key      string
 	spec     string
+	logger   *slog.Logger
 }
 
 func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
@@ -209,7 +232,7 @@ func (issue *restoreIssue) answer(document, blockID, text string) string {
 func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	t := issue.t
 	t.Helper()
-	step := NewDecisionStep(issue.database, "", nil)
+	step := NewDecisionStep(issue.database, "", issue.logger)
 	step.UseDocuments(issue.service)
 	pass, err := step.RestoreAndConvert(context.Background(), "DOC", convert, false)
 	done, failed := pass.Done, pass.Failed
@@ -1181,7 +1204,9 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 	t.Helper()
 	step := NewDecisionStep(issue.database, "", nil)
 	step.UseDocuments(issue.service)
-	result, err := step.restoreIssue(context.Background(), "DOC-1", work, convert, false)
+	result, err := step.restoreIssueSnapshot(context.Background(), "DOC-1", &decisionRestoreWork{
+		service: step, schema: pmdoc.ServedSchema(), work: work, byIssue: map[string][]graphcensus.RestoreWork{"DOC-1": work},
+	}, convert, false)
 	if err != nil {
 		t.Fatalf("the third phase on DOC-1 answered %v", err)
 	}

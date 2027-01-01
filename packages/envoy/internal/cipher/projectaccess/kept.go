@@ -39,7 +39,7 @@ type Keeper interface {
 	KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error
 	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
 	PersonStanding(ctx context.Context, person string) (standing store.Standing, found bool, err error)
-	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding) error
+	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding, counts accesscount.Counts) error
 	KeptProjectStanding(ctx context.Context, person, project string) (standing store.ProjectStanding, found bool, err error)
 }
 
@@ -127,8 +127,26 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
+type keptKindWithinKey struct{}
+
+// KeptKindWithin is ctx for a caller of Client.MemberKind that has no more time than whole: the question
+// to Dispatch ends with ctx, and the kept kind is read until whole ends. Without it that read begins at
+// the end of ctx and takes up to a second of its own, which its caller has to keep free (ReadContext).
+func KeptKindWithin(ctx, whole context.Context) context.Context {
+	return context.WithValue(ctx, keptKindWithinKey{}, whole)
+}
+
+func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
+		return whole, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+}
+
+// keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
+// where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	readCtx, cancel := keptKindContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -144,6 +162,9 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 		kept = keptNone
 	default:
 		kept = keptLabel(member.Kind)
+	}
+	if kept != keptRestricted && !Unanswered(cause) {
+		return "", cause
 	}
 	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
 		kept = keptStale
@@ -275,10 +296,15 @@ func deadline(answer cachedPerson) *time.Time {
 }
 
 // settleLocked remembers what an answer refuses where err says that it is not stored. An err of
-// accesscount.ErrMoved says that only what it allows was left out, which is remembered no more.
+// accesscount.ErrMoved says that only what it allows was left out, which is remembered no more. An
+// answer without a known kind leaves a remembered restricted, as store.KeepPersonAnswer does.
 func (k *keeping) settleLocked(person string, answer cachedPerson, err error) {
 	overtaken := errors.Is(err, accesscount.ErrMoved)
 	switch remembered, ok := k.unkept[person]; {
+	case ok && remembered.kind == MemberRestricted && !knownKind(answer.kind):
+		if answer.asOf.After(remembered.asOf) {
+			k.unkept[person] = unkeptKind{kind: MemberRestricted, asOf: answer.asOf}
+		}
 	case err == nil && ok && !remembered.asOf.After(answer.asOf):
 		delete(k.unkept, person)
 	case err != nil && answer.kind != MemberFull && (!ok || answer.asOf.After(remembered.asOf)):
@@ -364,7 +390,7 @@ func orKept(ctx context.Context) bool {
 	return marked
 }
 
-func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, missing bool, asked time.Time) {
+func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, missing bool, asked time.Time, counts accesscount.Counts) {
 	if c.kept == nil {
 		return
 	}
@@ -377,8 +403,12 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 		write = ctx
 	}
 	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
-	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing)
+	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts)
 	cancel()
+	if errors.Is(err, accesscount.ErrMoved) {
+		// The unkept notes are for an answer that still counts and could not be stored.
+		return
+	}
 	c.mu.Lock()
 	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
 	switch remembered, ok := c.kept.unkeptProjects[key]; {

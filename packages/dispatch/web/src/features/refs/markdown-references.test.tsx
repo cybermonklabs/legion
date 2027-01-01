@@ -18,6 +18,7 @@ import { readTextReferences, type TextSource } from "./text-references";
 const origin = "https://dispatch.test";
 
 const source = {
+  authorKind: undefined,
   document: undefined,
   id: "message-1",
   issue: "CORE-1",

@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -26,8 +27,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  publishAgentStreamFrame,
-  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
@@ -53,9 +52,12 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { commentField, refPicker } from "./ref-picker";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
+import { recordTabReloads, tabReloads } from "./shell";
+import { answerAgentStream } from "./stack-bus";
 import {
   type Browser,
   type BrowserContext,
@@ -76,6 +78,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -112,6 +115,13 @@ test.beforeAll(() => {
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
+});
+
+let stopAgentStream: (() => Promise<void>) | undefined;
+
+test.afterEach(async () => {
+  await stopAgentStream?.();
+  stopAgentStream = undefined;
 });
 
 const machine = "two-builds-host";
@@ -178,6 +188,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
   readonly treePost: string;
@@ -277,6 +288,11 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -293,10 +309,17 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
-  await publishAgentStreamFrame(
-    session.session_id,
-    {
+  stopAgentStream = await answerAgentStream(session.session_id, {
+    history: {
+      "picture-1": {
+        frames: [],
+        image: { data: PNG_RED },
+        kind: "history",
+        session_id: session.session_id,
+        v: 1,
+      },
+    },
+    replay: {
       frames: [
         {
           kind: "message",
@@ -348,8 +371,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
       session_id: session.session_id,
       v: 1,
     },
-    "replay"
-  );
+  });
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
   if (hasChunk(dist, "DeliveryPage")) {
@@ -371,6 +393,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
   };
@@ -435,6 +458,8 @@ const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
 
+const accountActionsChunk = /^\/assets\/AccountActions-[A-Za-z0-9_-]+\.js$/;
+
 function hasChunk(dist: Dist, name: string): boolean {
   return [...dist.files.keys()].some(
     (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
@@ -450,6 +475,8 @@ const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
 const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js$/;
 
 const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
+
+const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
 
 function treeRow(page: Page, row: string): Locator {
   return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
@@ -487,20 +514,33 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
+  const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
   const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
+  const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   return [
     {
       after: async (page) => {
+        if (accountActions) {
+          const trigger = page.getByRole("button", { exact: true, name: "Dispatch" });
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          const menu = page.getByRole("menu", { name: "Account" });
+          await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(menu).toBeHidden();
+          await expect(trigger).toBeFocused();
+        }
         if (!tooltipPopup) return;
         const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
         const words = `P1, from ${seed.issue}`;
@@ -655,6 +695,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/spec`,
     },
     {
+      after: async (page) => {
+        if (!drawsDatePicker) return;
+        const field = commentField(page);
+        await field.pressSequentially("@date");
+        await refPicker(page).getByRole("option", { exact: true, name: "Date" }).click();
+        const dialog = page.getByRole("dialog", { exact: true, name: "Pick a date" });
+        await expect(dialog).toBeVisible();
+        await dialog.getByLabel("Date", { exact: true }).press("Escape");
+        await expect(dialog).toBeHidden();
+        await field.clear();
+      },
       loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -748,8 +799,19 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
-      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -808,6 +870,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .or(heading(page, "Page not found")),
       ],
       url: "/projects/CORE/access",
+    },
+    {
+      addsNoAsset: true,
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
     },
     {
       addsNoAsset: true,
@@ -966,6 +1037,115 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
+interface VisitReads {
+  readonly ended: { readonly route: string; readonly said: string }[];
+  readonly refused: string[];
+  readonly unanswered: Set<Request>;
+}
+
+function watchReads(page: Page, dist: Dist) {
+  const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
+  const visitOf = new WeakMap<Request, VisitReads>();
+  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  let visit = nextVisit();
+  let leaving = false;
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame() || !leaving) return;
+    leaving = false;
+    visit = nextVisit();
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== dashboardOrigin || !url.pathname.startsWith("/api/")) return;
+    visitOf.set(request, visit);
+    visit.unanswered.add(request);
+  });
+  page.on("requestfailed", (request) => {
+    const reads = visitOf.get(request);
+    const failure = request.failure()?.errorText;
+    if (failure !== "net::ERR_ABORTED") {
+      reads?.refused.push(
+        `${request.method()} ${new URL(request.url()).pathname} failed: ${failure}`
+      );
+    }
+    reads?.unanswered.delete(request);
+  });
+  page.on("response", async (response) => {
+    const request = response.request();
+    const reads = visitOf.get(request);
+    if (reads === undefined) return;
+    if (response.status() >= 400) {
+      const { pathname } = new URL(request.url());
+      const route = `${request.method()} ${pathname}`;
+      const body: { readonly code?: string; readonly error?: string } | null = await response
+        .json()
+        .catch(() => null);
+      if (
+        releasePage &&
+        response.status() === 410 &&
+        body?.code === "API_V1_ENDED" &&
+        pathname.startsWith("/api/v1/")
+      ) {
+        reads.ended.push({ route, said: body.error ?? "" });
+      } else {
+        reads.refused.push(
+          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
+        );
+      }
+    }
+    reads.unanswered.delete(request);
+  });
+  return {
+    leave: () => {
+      leaving = true;
+    },
+    visit: () => visit,
+  };
+}
+
+async function unlessEnded(
+  { ended }: VisitReads,
+  step: () => Promise<void> | undefined
+): Promise<void> {
+  try {
+    if (ended.length === 0) await step();
+  } catch (error) {
+    if (ended.length === 0) throw error;
+  }
+}
+
+function uncaughtBeside({ ended }: VisitReads, uncaught: readonly Error[]): string[] {
+  return uncaught
+    .filter((error) => !ended.some(({ said }) => said === error.message))
+    .map((error) => `uncaught ${error.name}: ${error.message}`);
+}
+
+async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly string[]> {
+  if (reads.ended.length === 0) return [];
+  await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
+  await expect(page.locator("#root")).not.toBeEmpty();
+  await expect(page.getByTestId("error-boundary")).toHaveCount(0);
+  return reads.refused;
+}
+
+interface ExcusedVisit {
+  readonly url: string;
+  readonly routes: readonly string[];
+}
+
+function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
+  return { routes: [...new Set(ended.map(({ route }) => route))], url };
+}
+
+function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
+  const said = [
+    `${where}: ${excused.length} visits excused for a route that answered 410 API_V1_ENDED`,
+    ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
+  ].join("\n");
+  test.info().annotations.push({ description: said, type: "excused visits" });
+  console.log(said);
+}
+
 const rumForwardPath = "/api/v2/rum/forward";
 
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
@@ -1093,6 +1273,7 @@ async function walk(
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
   const page = await context.newPage();
+  const watched = watchReads(page, dist);
 
   const answers = new Map<string, number[]>();
   const trails = new Map<string, { requests: number; readonly events: string[] }>();
@@ -1108,6 +1289,7 @@ async function walk(
   let documents = 0;
   let awaitingCommit = false;
   let problems: string[] = [];
+  let uncaught: Error[] = [];
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !awaitingCommit) return;
     awaitingCommit = false;
@@ -1148,17 +1330,28 @@ async function walk(
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => problems.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
+  const unloaded = () =>
+    [...dist.files.keys()].filter(
+      (file) =>
+        /\.(js|css)$/.test(file) &&
+        !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
+        !answers.get(file)?.includes(200)
+    );
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+  const excused: ExcusedVisit[] = [];
   try {
     for (const [index, visit] of planned.entries()) {
       visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
+      uncaught = [];
+      let reads = watched.visit();
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
+        watched.leave();
         if (visit === planned[0]) {
           await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
             page.goto(visit.url)
@@ -1166,23 +1359,29 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
-        await pressFor(page, visit);
-        await expect
-          .poll(
-            async () => {
-              if (problems.length > 0) return true;
-              for (const locator of shows) if (!(await locator.isVisible())) return false;
-              return true;
-            },
-            { intervals: [20, 50, 100] }
-          )
-          .toBe(true);
-        if (problems.length === 0) {
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (problems.length + ended.length > 0) return true;
+                if (uncaught.length > 0) return reads.unanswered.size === 0;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+        });
+        if (problems.length + uncaughtBeside(reads, uncaught).length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          await unlessEnded(reads, () => visit.after?.(page));
+          problems.push(...(await refusedBeside(page, reads)));
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1191,12 +1390,26 @@ async function walk(
         }
         problems.push(String(error));
       }
+      problems.push(...uncaughtBeside(reads, uncaught));
       if (problems.length > 0) failures.push({ problems, url: visit.url });
+      else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    if (excused.length > 0 && part === "the visits that load every asset") {
+      const files = unloaded();
+      visitAt = "the fetch of the files that no visit loaded";
+      await page.evaluate(async (paths) => {
+        for (const path of paths) await fetch(path, { cache: "no-store" });
+      }, files);
+      console.log(
+        `${files.length} files that no visit loaded, fetched from ${assetsFrom}: ` +
+          (files.join(", ") || "none")
+      );
     }
   } finally {
     await context.close();
   }
 
+  sayExcused(`${part}, page from Dispatch ${pageProcess.toUpperCase()}`, excused);
   expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   expect
     .soft(
@@ -1206,12 +1419,7 @@ async function walk(
     )
     .toEqual([]);
   if (part === "the visits that add no asset") return;
-  const missed = [...dist.files.keys()].filter(
-    (file) =>
-      /\.(js|css)$/.test(file) &&
-      !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
-      !answers.get(file)?.includes(200)
-  );
+  const missed = unloaded();
   if (missed.length > 0) {
     const forwarded = await proxied();
     const lines = missed.slice(0, missedReported).map((file) => {
@@ -1257,16 +1465,76 @@ for (const [pageProcess, assetProcess] of [
   }
 }
 
+test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+  await createProject({ key: "CLOSED", name: "Closed work" });
+  const issue = await createIssue({
+    project: "CLOSED",
+    title: "An issue from the shared database",
+  });
+  await patchIssue(issue.key, { status: "done" });
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const attribution = responseAttributionHeader.toLowerCase();
+    for (const process of ["a", "b"] as const) {
+      await page.route(plans, (route) =>
+        route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
+      );
+      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const document = await page.goto("/projects/CLOSED/finished");
+      expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
+      const response = await answered;
+      expect(response.status()).toBe(200);
+      expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      const payload = (await response.json()) as { items: Record<string, unknown>[] };
+      expect(payload.items).toHaveLength(1);
+      const record = payload.items[0];
+      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
+      if (process === "a" || record?.attempts !== undefined) {
+        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
+        console.log(`Finished plans from ${process}: current fields`);
+      } else {
+        expect(record).not.toHaveProperty("attempts");
+        expect(record).not.toHaveProperty("failures");
+        expect(record).not.toHaveProperty("plans");
+        console.log(`Finished plans from ${process}: legacy fields`);
+      }
+      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+      await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
+      await page.unroute(plans);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+function buildsAnswer(path: string, serving: string, live: readonly string[]): unknown {
+  if (path === "/api/v1/dashboard/builds") return { live, serving };
+  return {
+    items: live.map((entry) => ({ entry, serving: entry === serving })),
+    limit: 50,
+    offset: 0,
+    total: live.length,
+  } satisfies PageOfDashboardBuildV2;
+}
+
 async function focusedTab(
   browser: Browser,
-  process: DispatchProcess
-): Promise<{ readonly page: Page; readonly builds: unknown }> {
+  process: DispatchProcess,
+  live: readonly string[]
+): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, "alice");
   const page = await context.newPage();
-  const answered = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/v1/dashboard/builds"
+  const answered = page.waitForResponse((response) =>
+    ["/api/v1/dashboard/builds", "/api/v2/dashboard-builds"].includes(
+      new URL(response.url()).pathname
+    )
   );
   await measuredLoad(page, given.dists[process], process, process, "focused tab", () =>
     page.goto("/")
@@ -1275,7 +1543,9 @@ async function focusedTab(
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const response = await answered;
   expect(response.status()).toBe(200);
-  const builds: unknown = await response.json();
+  expect(await response.json(), "the builds that the page itself was told of").toEqual(
+    buildsAnswer(new URL(response.url()).pathname, given.dists[process].entry, live)
+  );
   await response.finished();
   await page.evaluate(async () => {
     for (let frame = 0; frame < 3; frame++) {
@@ -1284,18 +1554,15 @@ async function focusedTab(
       await promise;
     }
   });
-  return { builds, page };
+  return page;
 }
 
 test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
   browser,
 }) => {
-  const { builds: answer, page } = await focusedTab(browser, "a");
+  const { a, b } = given.dists;
+  const page = await focusedTab(browser, "a", [...new Set([a.entry, b.entry])].sort());
   try {
-    expect(answer).toEqual({
-      live: [...new Set([given.dists.a.entry, given.dists.b.entry])].sort(),
-      serving: given.dists.a.entry,
-    });
     await expect(heading(page, "Inbox")).toBeVisible();
     expect(await page.getByRole("status", { name: "A new version is available" }).count()).toBe(0);
   } finally {
@@ -1323,9 +1590,7 @@ test("a tab of build B focused once only build A is live shows the new-version n
   let page: Page | undefined;
   try {
     expect(moved, "B's registry row").not.toEqual([]);
-    const tab = await focusedTab(browser, "b");
-    page = tab.page;
-    expect(tab.builds).toEqual({ live: [a.entry], serving: b.entry });
+    page = await focusedTab(browser, "b", [a.entry]);
     const notice = page.getByRole("status", { name: "A new version is available" });
     if (given.verdict.verdict === "one build") {
       await expect(heading(page, "Inbox")).toBeVisible();
@@ -1400,14 +1665,32 @@ async function roll(
   await withAnswerCard(context, "alice");
   await asAdministrator(context);
   const page = await context.newPage();
+  const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
+  const stale = from.name === "A" ? await context.newPage() : undefined;
+  const tips = stale ? [await context.newPage(), await context.newPage()] : [];
+  let accountRequests = 0;
+  const gone = { status: 404, contentType: "text/plain", body: "not found" };
+  for (const tab of tips) {
+    await tab.route(
+      (url) => tooltipPopupChunk.test(url.pathname),
+      (route) => route.fulfill(gone)
+    );
+  }
+  await stale?.route(
+    (url) => accountActionsChunk.test(url.pathname),
+    async (route) => {
+      accountRequests++;
+      await route.fulfill(gone);
+    }
+  );
 
   let stopped = false;
   let walking = false;
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
   const pending = new Set<Request>();
   const refused: string[] = [];
-  const uncaught: string[] = [];
+  const uncaught: Error[] = [];
   let documents = 0;
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
@@ -1430,7 +1713,7 @@ async function roll(
       refused.push(`${url.pathname} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
   try {
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
@@ -1441,6 +1724,22 @@ async function roll(
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
     await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
 
+    if (stale) {
+      for (const tab of tips) {
+        await tab.goto("/");
+        await expect(heading(tab, "Inbox")).toBeVisible();
+        await expect(tab.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+          "src",
+          from.dist.entry
+        );
+      }
+      await stale.goto("/");
+      await expect(heading(stale, "Inbox")).toBeVisible();
+      await expect(stale.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
+        "src",
+        from.dist.entry
+      );
+    }
     const registry = { timeout: 2 * liveWindowSeconds * 1000 };
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
@@ -1521,29 +1820,37 @@ async function roll(
 
     walking = true;
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+    const excused: ExcusedVisit[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
       const shows = visit.shows(page);
       const problems: string[] = [];
+      let reads = watched.visit();
       try {
         if (visit.outline) {
           await page.evaluate(() =>
             window.localStorage.setItem("dispatch.issue.page:alice", "outline")
           );
         }
+        watched.leave();
         await navigateInApp(page, visit.url);
-        await pressFor(page, visit);
-        await expect
-          .poll(
-            async () => {
-              if (refused.length > before.refused) return true;
-              for (const locator of shows) if (!(await locator.isVisible())) return false;
-              return true;
-            },
-            { intervals: [20, 50, 100] }
-          )
-          .toBe(true);
-        if (refused.length === before.refused) await visit.after?.(page);
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (refused.length > before.refused || ended.length > 0) return true;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+          if (refused.length === before.refused) await visit.after?.(page);
+        });
+        problems.push(...(await refusedBeside(page, reads)));
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
@@ -1551,12 +1858,21 @@ async function roll(
         problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
-      if (problems.length > 0) {
-        failures.push({
-          problems: [...problems, ...uncaught.slice(before.uncaught)],
-          url: visit.url,
-        });
-      }
+      const thrown = uncaughtBeside(reads, uncaught.slice(before.uncaught));
+      if (problems.length > 0 || (reads.ended.length > 0 && thrown.length > 0)) {
+        failures.push({ problems: [...problems, ...thrown], url: visit.url });
+      } else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    sayExcused(`${direction}, page of ${from.name}`, excused);
+    if (excused[0] !== undefined) {
+      await navigateInApp(page, excused[0].url);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect
+        .soft(
+          page.getByRole("status", { name: "A new version is available" }),
+          "a page whose route has ended offers the newer build"
+        )
+        .toBeVisible();
     }
     expect
       .soft(failures, `every visit renders in the tab of ${from.name} after the roll to ${to.name}`)
@@ -1574,6 +1890,60 @@ async function roll(
       `${lazy.filter((file) => loaded.inTheWalk.has(file)).length} of them lazy files of ${from.name}`;
     test.info().annotations.push({ description: walked, type: `${direction} walk` });
     console.log(walked);
+    if (stale) {
+      const outcomes = await Promise.allSettled(
+        tips.map(async (tab, index) => {
+          const input = index === 0 ? "keyboard" : "pointer";
+          const reloads = await recordTabReloads(tab, [3, 2, 1]);
+          const failed = tab.waitForResponse((res) =>
+            tooltipPopupChunk.test(new URL(res.url()).pathname)
+          );
+          const search = tab.getByRole("button", { name: "Search", exact: true });
+          if (input === "keyboard") {
+            await tab.getByRole("button", { name: "Dispatch", exact: true }).press("Tab");
+          } else {
+            await search.hover();
+          }
+          const response = await failed;
+          expect(response.status()).toBe(404);
+          await tab.evaluate(async (url) => {
+            await import(url).catch(() => undefined);
+            await new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done()))
+            );
+          }, response.url());
+          await expect.soft(search, `${input} keeps Search available`).toBeVisible();
+          if (!(await search.isVisible())) return;
+          if (input === "keyboard") await expect.soft(search).toBeFocused();
+          await expect(tab.getByRole("tooltip")).toHaveCount(0);
+          expect(await search.getAttribute("aria-describedby")).toBeNull();
+          await tab.keyboard.press("Escape");
+          await expect(heading(tab, "Inbox")).toBeVisible();
+          expect(await tabReloads(tab)).toEqual(reloads);
+          await tab
+            .getByRole("navigation", { name: "Navigation" })
+            .getByRole("link", { name: /^Agents/ })
+            .click();
+          await expect(tab).toHaveURL(/\/agents$/);
+        })
+      );
+      expect.soft(outcomes.filter((result) => result.status === "rejected")).toEqual([]);
+      const spent = await recordTabReloads(stale, [3, 2, 1]);
+      expect(accountRequests, "the menu's code asked for before its first press").toBe(0);
+      const missing = stale.waitForResponse((response) =>
+        accountActionsChunk.test(new URL(response.url()).pathname)
+      );
+      await stale.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+      expect((await missing).status()).toBe(404);
+      const signOut = stale.getByRole("button", { name: "Sign out", exact: true });
+      await expect(signOut).toBeVisible();
+      await expect(stale.getByRole("link", { name: "alice", exact: true })).toBeFocused();
+      await expect(heading(stale, "Inbox")).toBeVisible();
+      expect(await tabReloads(stale)).toEqual(spent);
+      expect(accountRequests).toBe(1);
+      await signOut.press("Enter");
+      await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    }
   } finally {
     await context.close();
   }

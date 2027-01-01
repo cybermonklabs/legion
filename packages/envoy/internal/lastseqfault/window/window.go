@@ -28,6 +28,17 @@
 // the run of its wrapper shows no pass of a test it runs or counts (CheckPassed) and, for a trial's
 // target, where that run left no report of exactly the trials it selects, each on that build, its
 // planted controls showing the harm they state (CheckReport).
+//
+// forced-order.sh reads the copy's base release from VERSION in its server/const.go and applies
+// one hook set of internal/testnats/testdata/hooked/v<base>/: the stock set at the directory's top,
+// or a ported set in a subdirectory named for the change it ports (v2.15.4/loadlastseq-fix/). A set
+// whose server.patch hooks lastSeqLocked fits only a copy whose lastSeqLocked is, byte for byte,
+// the one its zz_measure_write.go holds between /*lastSeqLocked and lastSeqLocked*/, and any set
+// fits only a copy its server.patch applies to with --fuzz=0; a copy that no set fits, or two do,
+// is refused, and none runs unhooked. v2.15.4/loadlastseq-fix.patch is the change that upstream's
+// ef851475debdb9aebf6add5f7d19ef495331d60a makes to server/filestore.go, at v2.15.4's line
+// numbers; that commit's other file, server/filestore_test.go, is left out, since its hunk does
+// not apply to v2.15.4 and no build here compiles it.
 package window
 
 import (

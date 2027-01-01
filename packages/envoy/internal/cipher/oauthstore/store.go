@@ -1033,13 +1033,15 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	return int(tag.RowsAffected()), nil
 }
 
-func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
+// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
+// reused when it comes again, and revokes the login.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
 	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
 		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `with named as materialized (select signature from oauth_access_tokens where credential_id = $1 order by signature for update)
-		delete from oauth_access_tokens t using named where t.signature = named.signature`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
+		return fmt.Errorf("end the credential's access tokens: %w", err)
 	}
 	return nil
 }

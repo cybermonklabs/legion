@@ -54,6 +54,7 @@ func TestReadPaneLookup(t *testing.T) {
 		{"no server behind the socket", "%1533", result{stderr: "no server running on /tmp/tmux-1000/legion-omp", exitCode: 1}, paneLookup{status: paneAbsent}},
 		{"a socket never created", "%1533", result{stderr: "error connecting to /tmp/tmux-1000/legion-omp (No such file or directory)", exitCode: 1}, paneLookup{status: paneAbsent}},
 		{"the server exited under the client", "%1533", result{stderr: "server exited unexpectedly", exitCode: 1}, paneLookup{status: paneAbsent}},
+		{"a server that has lost its last session", "%1533", result{stderr: "no current target", exitCode: 1}, paneLookup{status: paneAbsent}},
 		{
 			"any other exit proves nothing", "%1533",
 			result{stderr: "server not responding", exitCode: 1},
