@@ -534,7 +534,7 @@ const InboxCardRow = memo(function InboxCardRow({
 }): ReactNode {
   const gate = rowApprovalGate(row);
   const [near, nearRef] = useNearScreen();
-  const requestDocuments = useRequestDocuments(ask.approval, near && ask.state === "open");
+  const requestDocuments = useRequestDocuments(ask, near && ask.state === "open");
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
   return (

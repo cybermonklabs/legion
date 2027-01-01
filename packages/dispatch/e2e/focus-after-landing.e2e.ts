@@ -520,26 +520,26 @@ for (const held of ["list read", "write's answer"] as const) {
     const answer = card.getByRole("button", { exact: true, name: "Answer" });
     const pressed = await captureControl(answer, "before the write");
     const gate = Promise.withResolvers<void>();
-    let heldCount = 0;
+    const handled: Promise<void>[] = [];
     const url =
       held === "list read"
         ? /\/api\/v2\/me\/inbox(?:\?|$)/
         : new RegExp(`/api/v1/asks/${ask.id}/answer$`);
-    const hold = async (route: Route) => {
+    const hold = (route: Route) => {
       const request = route.request();
-      if (held === "list read") {
-        if (request.method() !== "GET" || !inboxRead(new URL(request.url()))) {
-          return route.fallback();
-        }
-        heldCount += 1;
+      const holds =
+        held === "list read"
+          ? request.method() === "GET" && inboxRead(new URL(request.url()))
+          : request.method() === "POST";
+      if (!holds) return route.fallback();
+      const answered = held === "list read" ? undefined : route.fetch();
+      const done = (async () => {
+        const response = await answered;
         await gate.promise;
-        return route.fallback();
-      }
-      if (request.method() !== "POST") return route.fallback();
-      const response = await route.fetch();
-      heldCount += 1;
-      await gate.promise;
-      return route.fulfill({ response });
+        await (response === undefined ? route.fallback() : route.fulfill({ response }));
+      })();
+      handled.push(done);
+      return done;
     };
     await page.route(url, hold);
     await untilRoutesSeeRequests(page);
@@ -549,12 +549,15 @@ for (const held of ["list read", "write's answer"] as const) {
       await expect(answer).toBeFocused();
       await page.keyboard.press("Enter");
       await approved;
-      await expect.poll(() => heldCount, { message: `the ${held} is held` }).toBeGreaterThan(0);
+      await expect
+        .poll(() => handled.length, { message: `the ${held} is held` })
+        .toBeGreaterThan(0);
       await afterPress(page);
       await expect(card, `the card stays while its ${held} is held`).toHaveCount(1);
       await expectRetainedFocus(pressed, `once its document reads approved before the ${held}`);
     } finally {
       gate.resolve();
+      await Promise.all(handled);
       await page.unroute(url, hold);
     }
     await expect(card, "the approval leaves the drawer").toHaveCount(0);
