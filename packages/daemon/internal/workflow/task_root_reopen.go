@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,10 +36,11 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 }
 
 type Request struct {
-	Requester claim.Role
-	Text      string
-	Person    string
-	Recorded  bool
+	Requester      claim.Role
+	Text           string
+	Person         string
+	Recorded       bool
+	retainedChecks []int64
 }
 
 func RequestOf(fact intake.DispatchIssue) Request {
@@ -75,13 +77,14 @@ func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.pendingVersion(ctx, tx, issue)
 }
 
-// StartRequestedChange starts the next generation of a root that Dispatch reopened after a verified close.
+// StartRequestedChange starts the next generation of an issue that Dispatch reopened after its verified close: a root,
+// or a child that keeps its parent and tree.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) (*record.Issue, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
@@ -99,23 +102,25 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	}
 	now, next := e.now(), issue.Generation+1
 	ids := make([]int64, 0, len(open)+1)
-	keptRequest := false
+	hasReason := false
 	for _, defect := range open {
 		switch defect.Kind {
 		case record.DefectKindRequest:
 			ids = append(ids, defect.ID)
 			if (defect.Role == request.Requester && defect.Text == request.Text) || (request.Recorded && defect.CarriedBy == 0) {
-				keptRequest = true
+				hasReason = true
 			}
 		case record.DefectKindDefect:
 			ids = append(ids, defect.ID)
 		case record.DefectKindCheck:
 			if retainedClosedCheck(*issue, defect) {
 				ids = append(ids, defect.ID)
+				// A proved failed check already gives this reopening a reason.
+				hasReason = hasReason || slices.Contains(request.retainedChecks, defect.ID)
 			}
 		}
 	}
-	if !keptRequest {
+	if !hasReason {
 		id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: key, Generation: issue.Generation, Kind: record.DefectKindRequest,
 			Text: request.Text, Role: request.Requester, Person: request.Person, ReportedAt: now})
 		if err != nil {

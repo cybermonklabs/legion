@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -31,8 +33,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/approval-review-corrections", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
-		IDs: v2AskIDs(),
+		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
+		HidesRow: func(id string) error { return askroutes.NoAsk(id) },
+		IDs:      &core.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound},
 		Description: "Correct an answered approval request as the person who gave its current answer. " +
 			"Give its expected_answer_at and expected_edited_at, using null for a request that was never edited. " +
 			"Name every document exactly once with its artifact_id, settled version and the ID of its current review in expected_review_id. " +
@@ -45,7 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: approvalReviewCorrectionResponse{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}}},
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
-			core.ActingSessionMismatchRefusal, core.ValuePastBoundRefusal, reviewInvalidRefusal, core.ReasonMissingRefusal, core.SpecFormBrokenRefusal,
+			core.ActingSessionMismatchRefusal, core.ValuePastBoundRefusal, core.ReasonMissingRefusal, documentkit.SpecFormBrokenRefusal,
+			apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
 			apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.AskRevisionRequired},
@@ -153,22 +157,23 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer.Selected, answer.Replaces, answer.Text, answer.ApproveOnly = selected, input.ExpectedAnswerAt, reason, credential.ApproveOnly
-	var reviews core.ApprovalReviews
+	var reviews documentkit.ApprovalReviews
+	conversations := conversationkit.Of(s.Server)
 	correction := asking.ApprovalCorrection{
 		Check: func(ctx context.Context, tx pgx.Tx, ask asks.Ask) error {
 			return lockCorrectionDocuments(ctx, tx, ask, expected)
 		},
 		Review: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask asks.Ask) ([]*model.Event, error) {
-			artifact, document, err := s.RequestedDocument(ctx, tx, ask)
+			artifact, document, err := conversations.RequestedDocument(ctx, tx, ask)
 			if err != nil {
 				return nil, err
 			}
-			reviews, err = s.QueueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, document, state, actor, reason, &ask.ID)
+			reviews, err = documentkit.Of(s.Server).QueueApprovalReviewReceipts(ctx, tx, ledger, artifact, ask.Approval, document, state, actor, reason, &ask.ID)
 			return reviews.Events, err
 		},
 	}
 	ctx := r.Context()
-	written, err := s.AskUses().CorrectApproval(ctx, id, answer, actor, correction)
+	written, err := conversations.AskUses().CorrectApproval(ctx, id, answer, actor, correction)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

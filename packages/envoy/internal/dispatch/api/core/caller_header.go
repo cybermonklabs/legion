@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type heldCallerKey struct{}
+type HeldCallerKey struct{}
 
 // HeldCaller keeps the caller that a request's credential resolved to, for the answer to name.
 type HeldCaller struct {
@@ -17,14 +17,9 @@ type HeldCaller struct {
 	human    bool
 }
 
-// WithHeldCaller is ctx with held as the place its resolved caller is kept, or none where held is nil.
-func WithHeldCaller(ctx context.Context, held *HeldCaller) context.Context {
-	return context.WithValue(ctx, heldCallerKey{}, held)
-}
-
 // HeldCallerOf is the place ctx keeps its resolved caller, or nil.
 func HeldCallerOf(ctx context.Context) *HeldCaller {
-	held, _ := ctx.Value(heldCallerKey{}).(*HeldCaller)
+	held, _ := ctx.Value(HeldCallerKey{}).(*HeldCaller)
 	return held
 }
 
@@ -51,6 +46,9 @@ func ForgetCaller(ctx context.Context) {
 		held.resolved, held.actor, held.human = false, model.Actor{}, false
 		held.guard.Unlock()
 	}
+	if noted, ok := ctx.Value(RefusalScopeKey{}).(*RefusalScope); ok {
+		noted.Caller, noted.Known = ResolvedCaller{}, false
+	}
 }
 
 // Caller is the caller held kept, and whether it kept one.
@@ -61,5 +59,5 @@ func (held *HeldCaller) Caller() (actor model.Actor, human, resolved bool) {
 }
 
 func signedInPerson(login string) model.Actor {
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
+	return model.Actor{Kind: "user", ID: login, Credential: PersonCredential, Proven: true}
 }

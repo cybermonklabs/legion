@@ -65,6 +65,14 @@ type stepRecordsRig struct {
 	clock            supervise.Clock
 	environ          []string
 	tune             func(*overrides)
+	waitBound        time.Duration
+}
+
+func (r *stepRecordsRig) stepWait() time.Duration {
+	if r.waitBound == 0 {
+		return stepRecordsWait
+	}
+	return testwait.Bounded(r.t, r.waitBound, testwait.Margin())
 }
 
 type taskConfirmations struct {
@@ -132,12 +140,20 @@ type createdIssue struct {
 
 func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 	r.t.Helper()
+	return r.approvedIssueIn(title, "")
+}
+
+func (r *stepRecordsRig) approvedIssueIn(title, parent string) (createdIssue, string) {
+	r.t.Helper()
 	var created struct {
 		createdIssue
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
-		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
+	body := map[string]string{"project": r.cfg.Project, "title": title, "spec": "The issue's change, as its owner states it.\n"}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &created)
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
 	}
@@ -1176,7 +1192,13 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Unlock()
 			if begin {
-				go c.beginAtArrival(f)
+				sh.serving.Add(1)
+				go func() {
+					defer sh.serving.Done()
+					if !sh.ending() {
+						c.beginAtArrival(f)
+					}
+				}()
 			}
 			select {
 			case c.prompts <- f:
@@ -1357,12 +1379,13 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	bound := c.r.stepWait()
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
 		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
 		return applied > before || c.tookTaskLaunch(prompt.DeliveryID)
 	}) {
 		c.r.t.Fatalf("the daemon applied no fact and stored no task launch confirmation that %s took delivery %s within %s of the turn's start",
-			c.token, prompt.DeliveryID, stepRecordsWait)
+			c.token, prompt.DeliveryID, bound)
 	}
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
@@ -1456,11 +1479,12 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
 	var served api.OperatorClaim
 	var stored supervise.ClaimState
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	bound := c.r.stepWait()
+	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
 		served, stored = c.r.d.claim(c.token), storedClaimState(c.r.t, c.r.st.Pool(), c.token)
 		return claimHeldIn(served, state, func() supervise.ClaimState { return stored })
 	}) {
-		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both", c.token, served.State, served.InTurn, stored, state)
+		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both within %s", c.token, served.State, served.InTurn, stored, state, bound)
 	}
 }
 

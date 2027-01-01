@@ -15,8 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -212,6 +216,17 @@ func TestASendersRoleOutsideItsReadersProjectsIsLeftOut(t *testing.T) {
 	}
 }
 
+func resolveHandOff(t *testing.T, d *listenerDeps, sessionID, words string) {
+	t.Helper()
+	item := contracts.AgentSendEnvelope(sessionID, "", contracts.Message{Source: "dispatch", SourceSession: privOwner, Text: words})
+	item.Payload = messageTo(t, "PUB-7", sessionID, words)
+	request := endpointRequest(t, id.New(), resolveRequest(item, sessionID))
+	answer := serveDispatchEndpoint(testwait.Context(t), d, logging.New("test"), newEndpointCall(native.DispatchEndpointSendsResolve, request), request)
+	if answer.outcome != listenerwire.DispatchOutcomeHandedOff {
+		t.Fatalf("Dispatch's send to %s is answered %s (%s), want %s", sessionID, answer.outcome, answer.failure, listenerwire.DispatchOutcomeHandedOff)
+	}
+}
+
 func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -219,8 +234,14 @@ func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 	inProject := legionAgentEntry("ses_mail_stopped_priv", "PRIV-31", "implementer")
 	inProject.LegionProject, inProject.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-31", "implementer")
 	elsewhere := legionAgentEntry("ses_mail_stopped_pub", "PUB-31", "implementer")
+	recordedInProject := legionAgentEntry("ses_mail_recorded_priv", "PRIV-32", "implementer")
+	recordedInProject.LegionProject, recordedInProject.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-32", "implementer")
+	recordedElsewhere := legionAgentEntry("ses_mail_recorded_pub", "PUB-32", "implementer")
 	agents := withLegionAgent(t, rig.deps, inProject)
 	putLegionAgent(t, agents, elsewhere)
+	putLegionAgent(t, agents, recordedInProject)
+	putLegionAgent(t, agents, recordedElsewhere)
+	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, recordedInProject.SessionID, recordedElsewhere.SessionID)
 	stateAnswering(t, agents, inProject.LegionProject, true)
 	rig.rebuildRoutes()
 	rig.makePrivate(t, "PRIV")
@@ -230,6 +251,8 @@ func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 	}{
 		{inProject.SessionID, inProject.LegionProject, inProject.RoleToken, storedSender(privRole)},
 		{elsewhere.SessionID, elsewhere.LegionProject, elsewhere.RoleToken, &contracts.EnvelopeSender{SessionID: privOwner}},
+		{recordedInProject.SessionID, recordedInProject.LegionProject, recordedInProject.RoleToken, storedSender(privRole)},
+		{recordedElsewhere.SessionID, recordedElsewhere.LegionProject, recordedElsewhere.RoleToken, &contracts.EnvelopeSender{SessionID: privOwner}},
 	} {
 		for _, send := range []struct {
 			words  string
@@ -240,8 +263,13 @@ func TestAHandOffSaysOfItsSenderWhatItsDaemonsProjectMaySee(t *testing.T) {
 			{"to a stopped agent's role", func(method, path, body string) *httptest.ResponseRecorder {
 				return rig.callDispatch(t, method, path, body)
 			}, map[string]any{"target_session": row.session, "role": row.role}},
+			{"through Dispatch's endpoint", nil, nil},
 		} {
-			postMail(t, send.call, sendRoute, send.words, send.fields)
+			if send.call == nil {
+				resolveHandOff(t, rig.deps, row.session, send.words)
+			} else {
+				postMail(t, send.call, sendRoute, send.words, send.fields)
+			}
 			last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, listenerwire.LegionHandoffSubject(row.project, row.session))
 			if err != nil {
 				t.Fatalf("read what the daemon of %s gets %s: %v", row.project, send.words, err)
@@ -359,7 +387,7 @@ func TestAnEdgeWithoutAPrivateListStoresAndDeliversOnlyTheSendersID(t *testing.T
 	const reader, infraRole = "ses_mail_edge_reader", "legion-infra-infra-7-architect"
 	projects := []string{"INFRA", "PRIV"}
 	rig := newEdgeRigServing(t, projects)
-	rig.deps.privateProjects = privateProjectsFor(config.Service{EdgeProjects: projects}, rig.harness.client, rig.harness.config.logger, nil)
+	rig.deps.privateProjects = privateProjectsFor(config.Service{EdgeProjects: projects}, false, rig.harness.client, rig.harness.config.logger, nil)
 	if rig.deps.privateProjects != nil {
 		t.Fatal("an edge listener constructed a private-project list")
 	}

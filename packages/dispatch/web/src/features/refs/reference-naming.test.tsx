@@ -755,7 +755,13 @@ test("a role neither the registry nor the record's issue's collaborators record 
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ document: null, id: "message-2", issue: undefined, kind: "message" }}
+          source={{
+            authorKind: undefined,
+            document: null,
+            id: "message-2",
+            issue: undefined,
+            kind: "message",
+          }}
         />
       </div>
     </>,

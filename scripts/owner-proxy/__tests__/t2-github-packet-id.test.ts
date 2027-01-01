@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   privateJudgeEnvironment,
   runInPrivateJudgeWorker,
@@ -134,6 +136,95 @@ parentPort.postMessage({
     expect(request.item).toEqual(item);
     expect(facts).not.toHaveProperty("revision_arrived");
     expect(facts).not.toHaveProperty("request_seq");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a GitHub resume reads the native replacement packet when its saved packet is missing", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-github-resume-"));
+  try {
+    const ledger = join(directory, "ledger.md");
+    const configPath = join(directory, "owner-proxy.yaml");
+    const session = crypto.randomUUID();
+    const jobDir = join(directory, "state", "legion", "owner-proxy", "judges", session);
+    const packetDir = join(directory, "native-packet");
+    const binding = { kind: "code_owner_reviews", item: pull, project: "WIRE", revision, arrived };
+    const work = { ...binding, mode: "shadow", entry_id: null, free_at: null };
+    const facts = {
+      item: { ...binding, repository },
+      facts: {
+        subject: "Review pull request 24",
+        evidence: [{ link: pull, text: "Native evidence" }],
+      },
+      withheld: [],
+    };
+    await Promise.all([mkdir(jobDir, { recursive: true }), mkdir(packetDir)]);
+    await Promise.all([
+      writeFile(
+        configPath,
+        JSON.stringify({
+          owner: { email: "owner@example.test", github: "fixture" },
+          ledger,
+          report_to: `file:${join(directory, "reports.jsonl")}`,
+          model: "fixture-model",
+          kinds: {
+            approvals: "off",
+            questions: "off",
+            code_owner_reviews: "shadow",
+            deployments: "off",
+          },
+        })
+      ),
+      writeFile(
+        join(jobDir, "job.json"),
+        JSON.stringify({
+          work,
+          session,
+          ledger,
+          configPath,
+          checkout: directory,
+          started: arrived,
+          standalone: false,
+        })
+      ),
+      writeFile(join(packetDir, "facts.json"), JSON.stringify(facts)),
+      writeFile(
+        join(packetDir, "argument.json"),
+        JSON.stringify({ binding, argument: "", entries: [] })
+      ),
+      openLedger(ledger).append(
+        newEntry({
+          ...work,
+          type: "judging",
+          state: "judging",
+          judge_session: session,
+          session,
+          actor: session,
+          started: arrived,
+          at: arrived,
+        })
+      ),
+    ]);
+    const cli = new URL("../owner-proxy.ts", modules).pathname;
+    const child = Bun.spawn(
+      [process.execPath, cli, "judge", "--config", configPath, "--work-json", "-"],
+      {
+        cwd: directory,
+        env: privateJudgeEnvironment(directory),
+        stdin: new Blob([JSON.stringify({ ...work, reason: "resume", packetDir })]),
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(status, `${stdout}\n${stderr}`).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ session });
+    expect(await Bun.file(join(jobDir, "packet", "facts.json")).json()).toEqual(facts);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

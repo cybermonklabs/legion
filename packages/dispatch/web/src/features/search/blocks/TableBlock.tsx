@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import {
@@ -9,16 +10,17 @@ import {
   TableShell,
 } from "../../../components/TableShell";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
-import { borderDefault, linkHoverText, linkText } from "../../../theme/shell-classes";
+import { borderDefault } from "../../../theme/shell-classes";
 import { PriorityValue } from "../../going/PriorityValue";
 import { issuePriorityOf } from "../../issue/issue-priority";
 import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyPattern } from "../../refs/page-routes";
 import { buildReferencePath } from "../../refs/routes";
 import { type BlockOf, cellText, columnText, columnWords } from "./block-cells";
 
 export const TABLE_ROWS = 8;
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$/u;
+const ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "u");
 
 function issueKeyOf(value: unknown): string | undefined {
   return typeof value === "string" && ISSUE_KEY.test(value) ? value : undefined;
@@ -102,14 +104,13 @@ export function TableBlock({
         </div>
       </div>
       {all ? null : (
-        <button
-          className={`text-xs ${linkText} ${linkHoverText}`}
+        <Button
           data-testid="going-block-show-all"
           onClick={() => (onShowAll === undefined ? setOpen(true) : onShowAll())}
-          type="button"
+          variant="link"
         >
-          Show all {block.rows.length} ›
-        </button>
+          {`Show all ${block.rows.length} ›`}
+        </Button>
       )}
     </div>
   );

@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI},
+		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOwnForAPI,
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +
@@ -20,9 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).disconnectGitHubAccount,
 		GoingExempt: "only the signed-in person ends their own GitHub account link",
 		Resource:    "github-account", Kind: core.KindSingletonForAPI,
-		Scope:       core.ScopeSessionForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Scope:    core.ScopeSessionForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
 	}
 })

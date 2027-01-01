@@ -62,6 +62,27 @@ function fixture(mode: "project" | "document") {
   return { docs, deps, ledger, slug, name, ref };
 }
 
+test.each(["project", "document"] as const)(
+  "Dispatch %s ledger reads equal-time appends in write order despite their IDs",
+  async (mode) => {
+    const { ledger, deps, ref } = fixture(mode);
+    const first = newEntry({
+      type: "wake",
+      kind: "proxy",
+      id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+      session: "parent-1",
+      actor: "proxy-writer",
+      at: `${day}T23:59:59.000Z`,
+    });
+    const second = newEntry({ ...first, id: "01ARZ3NDEKTSV4RRFFQ69G5FA0" });
+    expect(second.at).toBe(first.at);
+    expect(second.id.localeCompare(first.id)).toBeLessThan(0);
+    await ledger.append(first);
+    await ledger.append(second);
+    expect(await openLedger(ref, { dispatch: deps }).readDays()).toEqual([first, second]);
+  }
+);
+
 for (const mode of ["project", "document"] as const) {
   test(`${mode} retries an entire conditional batch after a competing revision and commits one version`, async () => {
     const { docs, deps, ref, slug } = fixture(mode);
@@ -355,3 +376,40 @@ test("a missing project day is created without overwriting a day opened by the g
   expect(docs.markdown("REC", tomorrowSlug)).toContain(graph.trim());
   expect(docs.version("REC", tomorrowSlug)).toBe(2);
 });
+
+test.each([
+  {
+    status: 401,
+    stdout: "ARTIFACT_NOT_FOUND: document not found\n",
+    stderr: "dispatch: status: 401\n",
+  },
+  {
+    status: 500,
+    stdout: "",
+    stderr:
+      "ARTIFACT_NOT_FOUND: document not found\ndispatch: status: 404\nwarning: transport stopped before response\n",
+  },
+])(
+  "a project ledger read with status $status cannot create a day",
+  async ({ status, stdout, stderr }) => {
+    const { deps, ledger } = fixture("project");
+    const get = deps.get;
+    deps.get = async (path) =>
+      path.endsWith(`/artifacts/${daySlug}`) ? dispatchApiAnswer(1, stdout, stderr) : get(path);
+    let creates = 0;
+    deps.create = async () => {
+      creates += 1;
+      throw new Error("The fixture did not authorize a create");
+    };
+
+    const wake = newEntry({
+      type: "wake",
+      kind: "proxy",
+      actor: "proxy-writer",
+      session: "parent-1",
+      at: `${day}T00:01:00Z`,
+    });
+    await expect(ledger.append(wake)).rejects.toThrow(`answered ${status}`);
+    expect(creates).toBe(0);
+  }
+);

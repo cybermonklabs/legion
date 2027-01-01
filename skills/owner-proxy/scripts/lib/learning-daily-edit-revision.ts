@@ -65,7 +65,6 @@ export async function prepareDailyEditRevision(
       throw new VersionTextMismatch(`Dispatch did not return a write precondition for ${root}`);
     return { ...text, token: text.token, deleteCount: text.deleteCount };
   });
-  if (ownerHasRecentSpecEdit(metadata?.versions, current.version, owner)) return;
   if (
     (revert && !guardedDraftReversal(revert, current)) ||
     current.version === null ||
@@ -79,6 +78,31 @@ export async function prepareDailyEditRevision(
       current.markdown.indexOf(edit.old) !== current.markdown.lastIndexOf(edit.old))
   )
     return "stale";
+  const baseVersion = revert?.version ?? edit.baseVersion;
+  if (edit.block !== null && baseVersion !== undefined) {
+    if (current.version < baseVersion) return "stale";
+    for (let version = baseVersion + 1; version < current.version; version++) {
+      const immutable = await read(`${root}/versions/${version}`, (body) => {
+        const point = asObject(body);
+        if (
+          point?.number !== version ||
+          typeof point.created_at !== "string" ||
+          !Number.isFinite(Date.parse(point.created_at)) ||
+          typeof point.markdown !== "string"
+        )
+          throw new VersionTextMismatch(
+            `Dispatch did not return immutable version ${version} at ${root}`
+          );
+        return { ...point, created_at: point.created_at };
+      });
+      const path = `${root}/text?blocks=true&as_of=${encodeURIComponent(immutable.created_at)}`;
+      const snapshot = await read(path, (body) =>
+        readSpecText(edit.artifact, version, immutable, async () => body)
+      );
+      if (snapshot.paragraphs.get(edit.block) !== edit.old) return "stale";
+    }
+  }
+  if (ownerHasRecentSpecEdit(metadata?.versions, current.version, owner)) return;
   const markdown =
     (revert || edit.revert !== undefined) && edit.text === "" && edit.old
       ? removeParagraph(current.markdown, edit.old)

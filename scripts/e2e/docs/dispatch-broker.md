@@ -10,7 +10,6 @@
   With a token of another project (project Q, where the first is project P) each write on project P's objects is accepted too, but for the daemon script's step record, its rating, its experiment, its commits, its plan and its attestation, refused 403 `STEP_WRITER`, and its role holders, refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token's session is no daemon's.
   Its clear of project P's controller is refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token is neither that project's daemon's nor a person's.
   Its four replies are refused 403 `ACTOR_SESSION_MISMATCH`, since they name the daemon's session and that token proves another.
-  `WriteHandoff` is refused 403 `HANDOFF_FORBIDDEN`: only the issue's own-project daemon with its broker token writes its step handoff.
   `OutageJoin` and `OutageEnd` are refused 403 `PROJECT_SCOPE`: that project's outage endpoint takes that project's token.
   Its `PostNoticeComment`, whose text ends in the marker of an outbox row and which names an artifact refusal, is refused 403 `NOTICE_DAEMON_REQUIRED`, since that token's session is no daemon's.
   Task custody, launch execution, task waits, prepared-pull checks, run reports and workflow imports reject the control with 403 `RUN_REPORT_FORBIDDEN`.

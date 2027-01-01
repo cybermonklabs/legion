@@ -58,7 +58,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 - `bun run test:web:late-reads` is `test:web` with `web/src/__tests__/hold-read-answers.ts` added last to its preloads.
   That file wraps the `queryFn` of every TanStack query, so each read's answer reaches its cache one turn of the real event loop after its request has answered, while what a page draws without a read comes at once.
   A row that waits for what the page draws at once, then reads what a read brings without waiting for it, fails there under every seed, where under `test:web` it fails only on a runner loaded enough to split the two commits:
-  a row of `settings.test.tsx` read the sidebar's Settings link after the page's heading, and the sidebar draws its links only once its inbox, pinned issues and projects have answered.
+  the sidebar draws its Settings link at once, but a project's link only once the projects have answered, so a row that waits for Settings and then reads a project's link without waiting fails there.
   The wait is the real `setImmediate`, which a fake clock does not hold, and a cache a row seeds, a mutation and a write of the page's store run no `queryFn`, so none of them is held.
   A row that fails there and passes under `test:web` reads before it waits.
   Waiting fixes none of three other kinds of failure, which the head of `hold-read-answers.ts` names:
@@ -83,8 +83,8 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 
 - A row that reads a Markdown body or a lazily loaded part in the commit that mounts it first waits for it (`warmMarkdownRenderer()` from `web/src/features/refs/markdown-engine.ts`, or a `findBy*` query), because the earlier row that loaded it may run after it.
   A lazily loaded part is anything that renders from a module that `import()` or `lazy()` loads, not the Markdown engine alone.
-  The parts of the panels (`web/src/components/panel-parts.ts`) are the exception: `web/src/__tests__/setup.ts` loads them before the first row, so a row reads a panel in the commit that opens it.
-  A row about the time before they come takes them out first (`resetPanelParts`, as `WaitingPanel.test.tsx` does) and loads them again after.
+  The parts of the panels (`web/src/components/panel-parts.ts`) and the dialog for a new issue, the search palette and the list of shortcuts (`web/src/features/shell/dialog-parts.ts`) are the exception: `web/src/__tests__/setup.ts` loads them before the first row, so a row reads a panel or one of these dialogs in the commit that opens it.
+  A row about the time before they come takes them out first (`resetPanelParts`, as `WaitingPanel.test.tsx` does, or `resetDialogParts`, as `ShellDialogs.test.tsx` does) and loads them again after.
   A row whose wait can end before such a load does warms the module before it mounts:
   a `waitFor` or `findBy*` on a held clock (`jest.useFakeTimers()`) spends its budget in fake time, and a load can outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`).
   The web-cold lane holds each lazy load 1 s, and the engine's loads come one after another, 2 to 3 s in all:

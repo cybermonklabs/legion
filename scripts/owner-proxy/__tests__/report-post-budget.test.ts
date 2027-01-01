@@ -1,24 +1,32 @@
-import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, spyOn, test } from "bun:test";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { deadlineFor, markRow } from "@legion/test-fixtures/deadline";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { captureKeyedDispatchCreate } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
+const dir = temporaryDirectory("owner-proxy-visible-write");
+
 test("attested keyed Dispatch commands have no shared five-minute report counter", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-visible-write-"));
+  markRow();
+  const started = performance.now();
+  using _now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-02-01T12:00:01.000Z"));
+  const restore = captureEnvironment(["XDG_STATE_HOME"]);
+  process.env.XDG_STATE_HOME = dir;
   const calls = join(dir, "calls.jsonl");
   const path = "/api/v1/issues/PROBE-1/comments";
   try {
     await writeFile(
       join(dir, "dispatch"),
-      `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-const args = Bun.argv.slice(2);
-const key = args[args.indexOf("--idempotency-key") + 1];
-const body = JSON.parse(await Bun.stdin.text());
-appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({ key, body }) + "\\n");
-console.log(JSON.stringify({ status: "created", receipt: { id: key } }));
+      `#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != --idempotency-key ]; do shift; done
+[ "$#" -gt 1 ] || exit 2
+key=$2
+IFS= read -r body || [ -n "$body" ] || exit 2
+printf '{"key":"%s","body":%s}\\n' "$key" "$body" >> "$FIXTURE_CALLS"
+printf '{"status":"created","receipt":{"id":"%s"}}\\n' "$key"
 `,
       { mode: 0o700 }
     );
@@ -28,13 +36,17 @@ console.log(JSON.stringify({ status: "created", receipt: { id: key } }));
       FIXTURE_CALLS: calls,
       ...attestDispatchFixture(dir, "http://127.0.0.1:32111"),
     };
+    const timeLeft = () => {
+      const { at } = deadlineFor(started, "the keyed Dispatch create");
+      return Math.max(1, Math.floor(at - performance.now()));
+    };
     const refused = await captureKeyedDispatchCreate(
       path,
       "unattested",
       { body: "refused" },
       {
         env: { ...env, OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined },
-        timeoutMs: 10_000,
+        timeoutMs: timeLeft(),
         keyedOutcome: true,
       }
     );
@@ -47,7 +59,7 @@ console.log(JSON.stringify({ status: "created", receipt: { id: key } }));
     for (const { key, body } of requests) {
       const result = await captureKeyedDispatchCreate(path, key, body, {
         env,
-        timeoutMs: 10_000,
+        timeoutMs: timeLeft(),
         keyedOutcome: true,
       });
       expect(result.code, result.stderr).toBe(0);
@@ -58,6 +70,6 @@ console.log(JSON.stringify({ status: "created", receipt: { id: key } }));
       .map((line) => JSON.parse(line));
     expect(observed).toEqual(requests);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    restore();
   }
-}, 60_000);
+});

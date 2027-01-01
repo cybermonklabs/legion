@@ -563,6 +563,44 @@ test("daily learning leaves a stale approved paragraph alone and applies an inde
   });
 });
 
+test("daily learning rejects an approved edit after the owner restores its original wording", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    const proposed = await fixture.run();
+    expect(proposed.exitCode, proposed.stderr).toBe(0);
+    const original = "Restore from backup after switching traffic.";
+    const sibling = "Keep the last healthy replica.";
+    const authors = [{ kind: "user", id: "owner@example.test", proven: true }];
+    await fixture.update({
+      paragraphs: [original, sibling],
+      versions: [
+        {
+          number: 2,
+          markdown: `The owner revised the cutover order.\n\n${sibling}\n`,
+          created_at: "2026-12-30T01:00:00.000Z",
+          authors,
+        },
+        {
+          number: 3,
+          markdown: `${original}\n\n${sibling}\n`,
+          created_at: "2026-12-30T01:05:00.000Z",
+          authors,
+        },
+      ],
+    });
+    await fixture.answer(["Edit 1"], "Apply the first edit.");
+    const result = await fixture.run("2026-12-31", "restored-wording", "2026-12-31T01:10:00.000Z");
+    expect(result.exitCode, result.stderr).toBe(0);
+    const state = await fixture.read();
+    expect(state.calls.some((call) => call.startsWith("POST ") && call.endsWith("/edits"))).toBe(
+      false
+    );
+    expect(state.paragraphs).toEqual([original, sibling]);
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({ type: "learning_edit", state: "stale" })
+    );
+  });
+});
+
 test("daily learning opens a second ask for the ninth edit", async () => {
   await withDailyLearningFixture(async (fixture) => {
     await fixture.update({
@@ -942,21 +980,22 @@ test("daily learning leaves its pending own ask with the owner after restart whi
 
 test("daily learning offers to keep or revert a draft edit that landed after approval", async () => {
   await withDailyLearningFixture(async (fixture) => {
-    const original = "Restore from backup after switching traffic.";
-    const learned = "Restore from backup before switching traffic.";
-    await fixture.update({ draft: true, approveOnEdit: true, paragraphs: [original] });
+    const firstLearned = "Restore from backup before switching traffic.";
+    const original = "Keep the last healthy replica.";
+    const learned = "Wait for a replica restore before deleting it.";
+    await fixture.update({ draft: true, approveOnEdit: 2 });
     const first = await fixture.run();
     expect(first.exitCode, first.stderr).toBe(0);
     const changed = await fixture.read();
-    expect(changed.paragraphs).toEqual([learned]);
+    expect(changed.paragraphs).toEqual([firstLearned, learned]);
     expect(changed.asks).toEqual([]);
     expect(changed.approvalRequests ?? []).toEqual([]);
     expect(await fixture.rows()).toContainEqual(
       expect.objectContaining({
         type: "learning_edit",
         state: "landed_after_approval",
-        version: 2,
-        base_version: 1,
+        version: 3,
+        base_version: 2,
       })
     );
 
@@ -965,12 +1004,13 @@ test("daily learning offers to keep or revert a draft edit that landed after app
     const next = await fixture.read();
     expect(next.asks).toHaveLength(1);
     expect(next.asks[0]?.options[0]?.description).toContain("Select to keep this edit.");
-    expect(next.paragraphs).toEqual([learned]);
+    expect(next.paragraphs).toEqual([firstLearned, learned]);
     await fixture.answer([], "Revert it.");
-    await fixture.run("2026-12-31", "revert-raced-draft");
+    const result = await fixture.run("2026-12-31", "revert-raced-draft");
+    expect(result.exitCode, result.stderr).toBe(0);
     const reverted = await fixture.read();
-    expect(reverted.paragraphs).toEqual([original]);
-    expect(reverted.edits).toHaveLength(2);
+    expect(reverted.paragraphs).toEqual([firstLearned, original]);
+    expect(reverted.edits).toHaveLength(3);
     expect(reverted.approvalRequests, JSON.stringify(await fixture.reports())).toHaveLength(1);
     expect(await fixture.rows()).toContainEqual(
       expect.objectContaining({

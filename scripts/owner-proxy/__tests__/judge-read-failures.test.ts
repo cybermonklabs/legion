@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import {
   JudgeReadHttpFailure,
   requireDispatchReadAnswer,
 } from "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts";
+import { runInPrivateJudgeWorker } from "./fixtures/private-judge-environment.ts";
 
 test("exposes the HTTP status before a required read reaches its retry limit", () => {
   const path = "/api/v1/asks/fixture";
@@ -34,9 +36,8 @@ import {
   UnreadableJudgeFact,
   withJudgeRead,
 } from ${JSON.stringify(modulePath)};
-const [path, outcomes] = Bun.argv.slice(1);
 const localLimit = new Error("Synthetic aggregate deadline");
-async function runAttempt({ minute, read, sequence, fail, local, status, missing }, entered = () => {}) {
+async function runAttempt(path, { minute, read, sequence, fail, local, status, missing }, entered = () => {}) {
   const now = new Date(Date.UTC(2026, 0, 2, 0, minute));
   return withJudgeRead(
     { path, owner: { email: "fixture@example.test", github: "fixture" } },
@@ -70,22 +71,24 @@ async function runAttempt({ minute, read, sequence, fail, local, status, missing
         }
   );
 }
-for (const step of JSON.parse(outcomes)) {
-  if (Array.isArray(step)) {
-    const started = Promise.withResolvers();
-    const first = runAttempt(step[0], started.resolve);
-    await started.promise;
-    for (const result of await Promise.all([first, runAttempt(step[1])])) {
-      console.log(JSON.stringify(result));
+async function runAttempts({ path, attempts }) {
+  const results = [];
+  for (const step of attempts) {
+    if (Array.isArray(step)) {
+      const started = Promise.withResolvers();
+      const first = runAttempt(path, step[0], started.resolve);
+      await Promise.race([started.promise, first]);
+      results.push(...await Promise.all([first, runAttempt(path, step[1])]));
+    } else {
+      results.push(await runAttempt(path, step));
     }
-  } else {
-    console.log(JSON.stringify(await runAttempt(step)));
   }
+  return results;
 }
 `;
 
 test("measures persistent failed reads across processes and clears only the answered exact read", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-judge-reads-"));
+  const directory = await mkdtemp(join(memoryRoot(), "owner-proxy-judge-reads-"));
   const failed = { outcome: "failed", message: "Synthetic read failure" };
   const facts = "/api/v1/issues/FIXTURE-1?as_of=fixture";
   const comments = "/api/v1/issues/FIXTURE-1/comments?as_of=fixture";
@@ -105,20 +108,25 @@ test("measures persistent failed reads across processes and clears only the answ
     sequence,
     fail,
   });
-  async function run(...attempts: (Attempt | Attempt[])[]) {
+  const path = join(directory, "config.yaml");
+  const env = { ...bunCacheOff, PATH: process.env.PATH, XDG_STATE_HOME: directory };
+  function run(...attempts: (Attempt | Attempt[])[]) {
+    return runInPrivateJudgeWorker<unknown[]>(
+      `${driver}\nparentPort.postMessage(await runAttempts(workerData));`,
+      env,
+      { path, attempts }
+    );
+  }
+  async function seed(...attempts: Attempt[]) {
     const child = Bun.spawn(
       [
         process.execPath,
+        "--no-env-file",
         "--eval",
-        driver,
-        join(directory, "config.yaml"),
-        JSON.stringify(attempts),
+        `${driver}\nconsole.log(JSON.stringify(await runAttempts(JSON.parse(Bun.argv[1]))));`,
+        JSON.stringify({ path, attempts }),
       ],
-      {
-        env: { PATH: process.env.PATH, XDG_STATE_HOME: directory },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
+      { env, stdout: "pipe", stderr: "pipe" }
     );
     const [exit, out, error] = await Promise.all([
       child.exited,
@@ -126,13 +134,10 @@ test("measures persistent failed reads across processes and clears only the answ
       new Response(child.stderr).text(),
     ]);
     expect(exit, error).toBe(0);
-    return out
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as unknown);
+    return JSON.parse(out) as unknown[];
   }
   try {
-    expect(await run(attempt(1), attempt(6, comments))).toEqual([failed, failed]);
+    expect(await seed(attempt(1), attempt(6, comments))).toEqual([failed, failed]);
     expect(await run(attempt(30), attempt(31, facts, 3), attempt(31, comments))).toEqual([
       failed,
       failed,
@@ -151,21 +156,15 @@ test("measures persistent failed reads across processes and clears only the answ
       { outcome: "persistent", read: facts, first: at(37), last: at(67) },
     ]);
     const unrelated = "/api/v1/asks/other";
-    expect(await run({ ...attempt(1, unrelated), local: true }, attempt(40, unrelated))).toEqual([
-      { outcome: "failed", message: "Synthetic aggregate deadline" },
-      failed,
-    ]);
     const overlapping = "/api/v1/asks/overlap";
-    expect(
-      await run(
-        [attempt(1, overlapping), attempt(2, overlapping, 2, false)],
-        attempt(31, overlapping)
-      )
-    ).toEqual([failed, { outcome: "answered", value: [] }, failed]);
     const unavailable = "/api/v1/asks/gone";
     const answeredWithoutFact = "/api/v1/asks/no-wording";
-    expect(
-      await run(
+    const denied = "/api/v1/asks/denied";
+    const deniedStatuses = [400, 401, 403, 408, 409, 422, 429, 502];
+    const results = await Promise.allSettled([
+      run({ ...attempt(1, unrelated), local: true }, attempt(40, unrelated)),
+      run([attempt(1, overlapping), attempt(2, overlapping, 2, false)], attempt(31, overlapping)),
+      run(
         attempt(1, unavailable),
         { ...attempt(31, unavailable), status: 404 },
         { ...attempt(32, unavailable), status: 410 },
@@ -173,8 +172,22 @@ test("measures persistent failed reads across processes and clears only the answ
         attempt(1, answeredWithoutFact),
         { ...attempt(31, answeredWithoutFact), status: 200, missing: true },
         attempt(32, answeredWithoutFact)
-      )
-    ).toEqual([
+      ),
+      run(...deniedStatuses.map((status, index) => ({ ...attempt(1 + index, denied), status })), {
+        ...attempt(31, denied),
+        status: 422,
+      }),
+    ]);
+    const [localResult, overlapResult, unavailableResult, deniedResult] = results.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+    expect(localResult).toEqual([
+      { outcome: "failed", message: "Synthetic aggregate deadline" },
+      failed,
+    ]);
+    expect(overlapResult).toEqual([failed, { outcome: "answered", value: [] }, failed]);
+    expect(unavailableResult).toEqual([
       failed,
       {
         outcome: "missing",
@@ -193,21 +206,12 @@ test("measures persistent failed reads across processes and clears only the answ
       { outcome: "missing", message: "Synthetic answered read without a fact" },
       failed,
     ]);
-    const denied = "/api/v1/asks/denied";
     const rejected = (status: number) => ({
       outcome: "failed",
       message: `Dispatch answered ${status} for ${denied}`,
     });
-    expect(
-      await run(
-        ...[400, 401, 403, 408, 409, 422, 429, 502].map((status, index) => ({
-          ...attempt(1 + index, denied),
-          status,
-        })),
-        { ...attempt(31, denied), status: 422 }
-      )
-    ).toEqual([
-      ...[400, 401, 403, 408, 409, 422, 429, 502].map(rejected),
+    expect(deniedResult).toEqual([
+      ...deniedStatuses.map(rejected),
       {
         outcome: "persistent",
         read: denied,
@@ -220,4 +224,4 @@ test("measures persistent failed reads across processes and clears only the answ
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-}, 30_000);
+});

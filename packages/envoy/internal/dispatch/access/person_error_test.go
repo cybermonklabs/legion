@@ -31,6 +31,8 @@ type failAtTx struct {
 	failAt, seen int
 }
 
+func (tx *failAtTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *failAtTx) fails() bool {
 	tx.seen++
 	return tx.seen == tx.failAt
@@ -189,15 +191,10 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, broker, "crew", by); return err }},
-		// The person's machine-login approval lock, the record of a revocation of their machine
-		// logins and an approval's hold of their lock, which a removal and an approve reach and
-		// whose errors the handler's error line writes.
+		// The person's machine-login approval lock and the record of a revocation of their machine
+		// logins, which a removal reaches and whose errors the handler's error line writes.
 		{"store.LockMachineLoginApprovals", func(tx pgx.Tx) error { return store.LockMachineLoginApprovals(ctx, tx, hiddenEmail) }},
 		{"store.RecordMachineLoginRevocation", func(tx pgx.Tx) error { return store.RecordMachineLoginRevocation(ctx, tx, hiddenEmail) }},
-		{"store.HoldMachineLoginApprovals", func(tx pgx.Tx) error {
-			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
-			return err
-		}},
 		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
 		// A change of the person's kind to restricted, which reads every project they see as a full
 		// member, holds their row and records what they lost, and back to full.

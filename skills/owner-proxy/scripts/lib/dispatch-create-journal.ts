@@ -32,7 +32,11 @@ export type CreateObservation =
 
 type AttemptRow = AttemptIdentity &
   (
-    | { type: "dispatch_create_attempt"; session: string; body: Record<string, unknown> }
+    | {
+        type: "dispatch_create_attempt" | "dispatch_create_replanned";
+        session: string;
+        body: Record<string, unknown>;
+      }
     | { type: "dispatch_create_started"; at: number; endpoint?: string }
     | CreateObservation
   );
@@ -52,7 +56,7 @@ async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
       throw new Error("Invalid saved Dispatch create identity");
     }
     const identity = { origin, path, key };
-    if (type === "dispatch_create_attempt") {
+    if (type === "dispatch_create_attempt" || type === "dispatch_create_replanned") {
       const body = asObject(row.body);
       if (typeof row.session === "string" && row.session && body && createBodyKind(body)) {
         return { ...identity, type, session: row.session, body };
@@ -99,6 +103,17 @@ export async function attemptsByKey(file: FileHandle, origin: string, path: stri
     if (row.origin !== origin || row.path !== path) continue;
     const state = attempts.get(row.key) ?? {};
     if (row.type === "dispatch_create_attempt") state.request ??= row;
+    if (row.type === "dispatch_create_replanned") {
+      if (
+        state.firstPostAt !== undefined ||
+        !state.request ||
+        state.request.session !== row.session ||
+        createBodyKind(state.request.body) !== "comment" ||
+        createBodyKind(row.body) !== "comment"
+      )
+        throw new Error("Invalid replanned Dispatch comment");
+      state.request = row;
+    }
     if (row.type === "dispatch_create_started" && state.firstPostAt === undefined) {
       state.firstPostAt = row.at;
       state.endpoint = row.endpoint;

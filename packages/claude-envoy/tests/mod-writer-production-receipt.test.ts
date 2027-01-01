@@ -352,6 +352,9 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
     async rowStands() {
       return undefined
     },
+    async placeOf() {
+      return undefined
+    },
     async storeGet(key) {
       return store.get(key)
     },
@@ -413,6 +416,9 @@ test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight ded
     async rowStands() {
       return undefined
     },
+    async placeOf() {
+      return undefined
+    },
     async storeGet(key) {
       return store.get(key)
     },
@@ -463,6 +469,9 @@ test("writeOnce with serverVerifiedAbsent does not clear entry written by prior 
       return { text: "" }
     },
     async rowStands() {
+      return undefined
+    },
+    async placeOf() {
       return undefined
     },
     async storeGet(key) {
@@ -612,6 +621,9 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
       return { text: "" }
     },
     async rowStands() {
+      return undefined
+    },
+    async placeOf() {
       return undefined
     },
     async storeGet(key) {

@@ -141,8 +141,8 @@ type State = {
   proposals?: Proposal[];
   issueEventGap?: number;
   draft?: boolean;
-  approveOnEdit?: boolean;
-  racedApproval?: boolean;
+  approveOnEdit?: number;
+  racedApproval?: number;
   truncateStore?: boolean;
   omitStoreProject?: string;
   approvalRequests?: { summary: string; ask: NativeAsk }[];
@@ -514,7 +514,7 @@ if (method === 'POST') {
       return pending('in_flight');
     }
     const directDraft = state.draft && !state.racedApproval;
-    const reversing = state.racedApproval && state.edits.length === 1 &&
+    const reversing = state.racedApproval && state.edits.length === state.approveOnEdit &&
       state.asks.some((ask) => ask.options.some(({ label, description }) =>
         description.startsWith('Select to keep this edit.') &&
         state.answers?.[ask.id] && !state.answers[ask.id].answer.selected.includes(label)));
@@ -548,10 +548,11 @@ if (method === 'POST') {
           description.includes('dispatch://' + issue + '/artifact/' + slug + '@v1')) &&
         markdown.includes(change));
     })));
-    if (directDraft && state.approveOnEdit) state.racedApproval = true;
     state.baselineMarkdown ??= markdownNow();
     state.baselineParagraphIds ??= [...ids];
     const previousNumber = versions().at(-1).number;
+    if (directDraft && state.edits.length + 1 === state.approveOnEdit)
+      state.racedApproval = previousNumber;
     if (operation.op === 'insert') {
       state.nextBlock ??= ids.length;
       ids.push(blockId(state.nextBlock++));
@@ -802,7 +803,7 @@ if (method === 'POST') {
 } else if (specArtifact && route === root + '/reviews') {
   params();
   respond(state.draft && !state.racedApproval ? [] : [
-    { artifact_id: artifact, version: 1, state: 'approved', kind: 'person', carries_version: null, actor: user() },
+    { artifact_id: artifact, version: state.racedApproval ?? 1, state: 'approved', kind: 'person', carries_version: null, actor: user() },
   ]);
 } else if (specArtifact && route === root + '/events' || issue && route === issueRoot + '/events') {
   const cut = params('ids after before order limit as_of exclude_types');
@@ -881,12 +882,12 @@ if (method === 'POST') {
     { id: 111, seq: 1, type: 'artifact.created', artifact_id: artifact, actor, created_at: documentAt,
       payload: { artifact: { ...document(artifactProject, artifact), versions: [versionPoint(versions()[0])] } } },
     ...(state.racedApproval ? [{
-      id: 112, seq: 2, type: 'artifact.approved', artifact_id: artifact, actor,
-      created_at: '2026-12-31T01:00:00.999999Z',
-      payload: { artifact_id: artifact, version: 1, kind: 'person', carries_version: null, actor },
+      id: 112, seq: state.approveOnEdit + 1, type: 'artifact.approved', artifact_id: artifact, actor,
+      created_at: state.approveOnEdit === 1 ? '2026-12-31T01:00:00.999999Z' : '2026-12-31T01:02:00.000001Z',
+      payload: { artifact_id: artifact, version: state.racedApproval, kind: 'person', carries_version: null, actor },
     }] : []),
     ...(state.versions ?? []).filter(({ number }) => number > 1).map((version, i) => ({
-      id: 113 + i, seq: 2 + i + Number(!!state.racedApproval), type: 'artifact.version',
+      id: 113 + i, seq: 2 + i + Number(version.number > (state.racedApproval ?? Infinity)), type: 'artifact.version',
       artifact_id: artifact, actor: version.authors?.[0] ?? actor, created_at: version.created_at,
       payload: { artifact_id: artifact, version: versionPoint(version) },
     })),

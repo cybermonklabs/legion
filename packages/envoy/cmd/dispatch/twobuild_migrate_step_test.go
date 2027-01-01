@@ -293,7 +293,7 @@ func (b *twoBuilds) awaitSchemaRead(t *testing.T, what string) {
 		t.Fatal(err)
 	}
 	migrateSQL(t, b.database, `select pg_notify($1, '')`, schemanodes.Channel)
-	testwait.Eventually(t, what, func() bool {
+	testwait.Eventually(t, what+": the "+b.previousName()+"'s select of the highest attributes->>'version' of the block types, waiting for graph_nodes (schemanodes.Read at that release; where it reads them by another statement, this wait looks for the wrong one)", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (
 			select from pg_locks held join pg_stat_activity reader on reader.pid = held.pid
 			where held.relation = 'public.graph_nodes'::regclass and not held.granted
@@ -311,7 +311,7 @@ func servedSchemaMembers(t *testing.T, p *dispatchProcess) map[string]string {
 		Marks   any `json:"marks"`
 		Types   any `json:"types"`
 	}
-	getJSON(t, p, "/api/v1/schema/blocks", &schema)
+	getJSON(t, p, "/api/v2/block-schema", &schema)
 	members := map[string]string{}
 	var add func(path string, value any)
 	add = func(path string, value any) {
@@ -366,6 +366,7 @@ func changedMembers(before, after map[string]string) []string {
 func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBuild(t *testing.T) {
 	t.Parallel()
 	b := unmigratedPair(t, openPreviousBuild(t))
+	b.heartbeat = quickFleetHeartbeat
 	dispatchSlots.reserve(t, 3)
 	old := [2]*dispatchProcess{b.startPrevious(t, nil), b.startPrevious(t, nil)}
 	project := uniqueProjectKey(t, "OPEN")
@@ -404,7 +405,7 @@ func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBu
 	typed("after the migrations")
 
 	b.startCurrent(t, nil)
-	time.Sleep(admissionRecheck())
+	awaitAdmissionRecheck(t, old[:]...)
 	typed("beside a server of this build")
 }
 

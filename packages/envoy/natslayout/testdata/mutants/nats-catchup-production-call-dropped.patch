@@ -1,0 +1,14 @@
+# nats-catchup-production-call-dropped: the production input omits the storage grant's first call.
+# package: ./natslayout/
+# must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -892,7 +892,7 @@
+ }
+ 
+ func topologyInputs(readers []topology.FixedReader, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+-	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish)
++	in, err := catchupStorageInputs(natsgrant.CatchupStore().Publish[1:])
+ 	if err != nil {
+ 		return Inputs{}, err
+ 	}

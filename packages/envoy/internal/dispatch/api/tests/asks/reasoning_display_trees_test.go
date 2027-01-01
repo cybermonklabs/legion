@@ -11,17 +11,24 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn)
+}
+
+func aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	asked := []apitest.WrittenText{
 		{Field: "heading", Markdown: "The **migration** locks the table."},
@@ -35,7 +42,7 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
 	lens := map[string]any{"lens": premortem.Address}
-	riskRoute := "/api/v1/issues/" + rig.Issue + "/risks"
+	riskRoute := routes.Under(rig.Issue, "/risks")
 
 	written := apitest.PostTrees(t, rig.Handler, riskRoute, bodyOf(lens, asked), true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the risk's 201 answer", written, "", asked, nil)
@@ -71,7 +78,13 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn)
+}
+
+func aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	verdict := "Keep **one** region, as [the spec](" + linked + "/spec) says."
 	findings := []string{"A second region *doubles* the cost.", "Failover takes minutes, as " + linked + " found."}
@@ -82,13 +95,13 @@ func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}, true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the lens's 201 answer", invoked, "", []apitest.WrittenText{{Field: "verdict", Markdown: verdict}}, nil)
 	requireListTrees(t, "the lens's 201 answer", invoked, "findings.", findingTexts(findings...))
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	unaskedVerdict := "Measure *first*."
 	apitest.RequireNoTrees(t, "the second lens's 201 answer", apitest.PostTrees(t, rig.Handler, lensRoute, map[string]any{
 		"on": rig.Spec, "kind": "botec", "verdict": unaskedVerdict, "findings": []string{"The **p99** is unknown."},
 	}, false, http.StatusCreated))
 
-	findingRoute := "/api/v1/issues/" + rig.Issue + apitest.NodePath("lens/"+lens.ID, "findings")
+	findingRoute := routes.Under(rig.Issue, apitest.NodePath("lens/"+lens.ID, "findings"))
 	added := []string{"The bill **doubles** too.", "And the *on-call* load, as " + linked + " says."}
 	apitest.RequireTextTrees(t, "the finding's 201 answer", apitest.PostTrees(t, rig.Handler, findingRoute, map[string]any{"text": added[0]}, true, http.StatusCreated),
 		"", []apitest.WrittenText{{Field: "text", Markdown: added[0]}}, nil)
@@ -123,14 +136,14 @@ func findingTexts(texts ...string) [][]apitest.WrittenText {
 func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
-	parsed, err := api.ParsePremortemForTest(rig.Capture.Document.Markdown)
+	parsed, err := documents.ParsePremortemForTest(rig.Capture.Document.Markdown)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
-	verdict := []apitest.WrittenText{{Field: "verdict", Markdown: core.PremortemLensVerdictForTest(parsed)}}
-	risks := make([][]apitest.WrittenText, len(core.PremortemRisksForTest(&parsed)))
-	for index, risk := range core.PremortemRisksForTest(&parsed) {
-		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: core.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: core.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: core.PremortemRiskPreventionForTest(&risk)}}
+	verdict := []apitest.WrittenText{{Field: "verdict", Markdown: documents.PremortemLensVerdictForTest(parsed)}}
+	risks := make([][]apitest.WrittenText, len(documents.PremortemRisksForTest(&parsed)))
+	for index, risk := range documents.PremortemRisksForTest(&parsed) {
+		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: documents.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: documents.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: documents.PremortemRiskPreventionForTest(&risk)}}
 	}
 	written := slices.Concat(verdict, slices.Concat(risks...))
 	unasked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem-unasked.md", rig.Capture.Document.Markdown)
@@ -158,7 +171,7 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	converted := convert(rig.Slug, false, true)
 	apitest.RequireTextTrees(t, "the conversion's report", converted, "lens.", verdict, nil)
 	requireListTrees(t, "the conversion's report", converted, "risks.", risks)
-	lens := apitest.DecodeBody[api.PremortemReport](t, converted).Lens.Address
+	lens := apitest.DecodeBody[documents.PremortemReport](t, converted).Lens.Address
 	if lens == nil {
 		t.Fatalf("the conversion names no lens: %s", converted.Body.String())
 	}
@@ -172,7 +185,13 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 // If this test fails because it is brittle, delete it.
 func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aConstraintsTextsCarryTheirTreesOnlyUnderTheHeaderOn)
+}
+
+func aConstraintsTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	standard := []apitest.WrittenText{
 		{Field: "standard", Markdown: "RFC **9110**"},
@@ -183,7 +202,7 @@ func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		{Field: "value", Markdown: "**41** ms"},
 		{Field: "taken_where", Markdown: "staging, in the run " + linked + " names"},
 	}
-	target := "/api/v1/issues/" + rig.Issue + "/constraints"
+	target := routes.Constraints(rig.Issue)
 
 	written := apitest.PostTrees(t, rig.Handler, target, bodyOf(nil, standard), true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the standard's 201 answer", written, "", standard, fieldsOf(measurement))
@@ -192,15 +211,19 @@ func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		testserver.RequireStoredTree(t, rig.Database, "a constraint's "+text.Field, text.Markdown)
 	}
 
+	version, items := core.ApiV1ForTest, "constraints."
+	if routes.Version == "v2" {
+		version, items = core.ApiV2ForTest, "items."
+	}
 	listed := apitest.TreesRequest(t, rig.Handler, target, true)
-	apitest.RequireTextTrees(t, "GET "+target, listed, "constraints.0.", standard, fieldsOf(measurement))
-	apitest.RequireTextTrees(t, "GET "+target, listed, "constraints.1.", measurement, fieldsOf(standard))
+	apitest.RequireTextTrees(t, "GET "+target, listed, items+"0.", standard, fieldsOf(measurement))
+	apitest.RequireTextTrees(t, "GET "+target, listed, items+"1.", measurement, fieldsOf(standard))
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITreeOf(t, version)
 	document, _ := node.(map[string]any)
 	for _, text := range slices.Concat(standard, measurement) {
-		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/constraints", "constraints.0."+text.Field+"_tree")
+		apitest.RequireTreeInAnswerSchema(t, document, routes.Constraints("{key}"), items+"0."+text.Field+"_tree")
 	}
 }
 

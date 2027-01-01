@@ -7,20 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func mentionedPeople(out *[]string) func([]string, *string) error {
-	return func(people []string, unknown *string) error {
-		if err := personMentionRefusal(unknown); err != nil {
-			return err
-		}
-		*out = people
-		return nil
-	}
-}
-
-func personMentionRefusal(unknown *string) error {
+func PersonMentionRefusal(unknown *string) error {
 	if unknown != nil {
 		return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
 	}
@@ -52,18 +41,4 @@ func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, 
 		}
 	}
 	return slices.DeleteFunc(people, func(login string) bool { return !isVisible(login) }), nil
-}
-
-func queuePersonMentions(ctx context.Context, q Queryer, queue WriteQueue, write threads.Write, people, explicit []string, out *[]string) error {
-	people, err := VisiblePersonMentions(ctx, q, write, people, explicit)
-	if err != nil {
-		return err
-	}
-	if len(people) == 0 {
-		return nil
-	}
-	return queue.Queue(func(b *store.WriteBatch) error {
-		threads.Record(b, write, people, explicit, mentionedPeople(out))
-		return nil
-	})
 }

@@ -171,7 +171,10 @@ _SHARDS = {
         "t7-daily-learning": ["daily learning refuses an unproved owner selection with changed answer choices"],
     },
     "daily_stale": {
-        "t7-daily-learning": ["daily learning leaves a stale approved paragraph alone and applies an independent tick"],
+        "t7-daily-learning": [
+            "daily learning leaves a stale approved paragraph alone and applies an independent tick",
+            "daily learning rejects an approved edit after the owner restores its original wording",
+        ],
     },
     "daily_stale_reoffer": {
         "t7-daily-learning": ["daily learning asks again for a stale approved paragraph and keeps an unselected edit rejected"],

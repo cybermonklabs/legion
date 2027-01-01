@@ -228,6 +228,32 @@ func caCertificates(bundle []byte) ([]string, error) {
 	return slices.Compact(digests), nil
 }
 
+func (k *kubectlSource) Volumes(ctx context.Context) ([]string, error) {
+	out, err := k.kubectl(ctx, "get", "statefulset", k.StatefulSet, "--output", "json")
+	if err != nil {
+		return nil, err
+	}
+	var sts struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Volumes []struct {
+						Name string `json:"name"`
+					} `json:"volumes"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(out, &sts); err != nil {
+		return nil, fmt.Errorf("decode the StatefulSet %s: %w", k.StatefulSet, err)
+	}
+	var names []string
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		names = append(names, volume.Name)
+	}
+	return names, nil
+}
+
 func (k *kubectlSource) Pods(ctx context.Context) ([]Pod, error) {
 	out, err := k.kubectl(ctx, "get", "statefulset", k.StatefulSet, "--output", "json")
 	if err != nil {

@@ -20,6 +20,26 @@ filegroup(
 )
 
 bun_test(
+    name = "staging_stop_resume_check_test",
+    size = "small",
+    srcs = [
+        "staging-stop-resume-check.test.ts",
+        "staging-stop-resume-evidence.test.ts",
+    ],
+    bun_args = [
+        "scripts/e2e/lib/staging-stop-resume-check.test.ts",
+        "scripts/e2e/lib/staging-stop-resume-evidence.test.ts",
+    ],
+    data = [
+        "staging-stop-resume-check.ts",
+        "staging-stop-resume-evidence.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_module_reader_overlays",
     size = "small",
     srcs = ["module-reader-overlays.test.ts"],
@@ -119,21 +139,21 @@ tool_harness_test(
 )
 
 harness_test(
-    name = "parent_waits_junit_test",
+    name = "driver_junit_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
-        "parent_waits_junit_test",
+        "driver_junit_test",
     ],
     data = [
-        "parent-waits-junit.py",
-        "parent_waits_junit_test.py",
+        "driver-junit.py",
+        "driver_junit_test.py",
     ],
 )
 
 exports_files(
-    ["parent-waits-junit.py"],
+    ["driver-junit.py"],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -142,7 +162,10 @@ bun_test(
     size = "small",
     srcs = ["dispatch-request-line.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-request-line.test.ts"],
-    data = ["dispatch-request-line.ts"],
+    data = [
+        "dispatch-log-line.ts",
+        "dispatch-request-line.ts",
+    ],
     directory = "",
     install = False,
     script = None,
@@ -154,6 +177,7 @@ bun_test(
     srcs = ["dispatch-access-consumers.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
     data = glob(["live-conversation*.ts"]) + [
+        "delivery-mode.ts",
         "dispatch-log-line.ts",
         "dispatch-request-line.ts",
         "live-socket.ts",
@@ -485,6 +509,7 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     data = glob(["**"]) + [
+        "//packages/claude-envoy:owner_client",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -492,6 +517,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:owner_client",
         "//packages/pi-legion:package.json",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
@@ -571,6 +597,20 @@ filegroup(
 )
 
 filegroup(
+    name = "sign_in_files",
+    testonly = True,
+    srcs = [
+        "dispatch-read.sh",
+        "model-endpoint.sh",
+        "operator-dispatch.sh",
+        "role-namespaces.sh",
+        "tmux-deployment.sh",
+        "tmux-proof.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "callout_helpers",
     srcs = [
         "codex-host.sh",
@@ -619,6 +659,15 @@ filegroup(
         "proof-wait.sh",
     ],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
+filegroup(
+    name = "reads_composed_upgrade",
+    srcs = glob(["two-tree-seed*.go.txt"]) + [
+        "two-tree-completion.sh",
+        ":target_go",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -718,6 +767,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
+        "operator-dispatch.sh",
         "pack-plugin.sh",
         "plugin_pack.bzl",
         "step-models-check.ts",
@@ -727,11 +777,20 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
 exports_files(
     ["dispatch-time.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "kind-broker.sh",
+        "kind-sandbox.sh",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -751,7 +810,10 @@ exports_files(
 # keep
 exports_files(
     ["dispatch-log-line.ts"],
-    visibility = ["//packages/envoy-client:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # keep

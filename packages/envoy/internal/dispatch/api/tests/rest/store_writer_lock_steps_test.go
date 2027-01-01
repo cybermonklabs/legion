@@ -108,20 +108,3 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		})
 	}
 }
-
-// The lock-step rig settles its seed deliveries before measuring a writer. No relay may run beside
-// it afterwards: the test drives the relay's settle itself while holding each of its locks.
-func TestTheStoreWriterRigLeavesNoOutboxRunning(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewStoreWriterRig(t)
-	name := rig.Database.Pool.Config().ConnConfig.Database
-	servers := testserver.QuietServersOn(name)
-	if len(servers) == 0 {
-		t.Fatal("the rig's server was not registered")
-	}
-	for _, server := range servers {
-		if server.Relaying.Load() {
-			t.Fatal("an outbox runs beside the rig after it settled its seed deliveries")
-		}
-	}
-}

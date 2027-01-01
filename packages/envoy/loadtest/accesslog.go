@@ -7,12 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -82,64 +84,58 @@ func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) 
 
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-func jsonFields(line string) (map[string]string, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(line), &members); err != nil {
-		return nil, fmt.Errorf("the line is no JSON object: %w", err)
-	}
-	fields := make(map[string]string, len(members)+1)
-	for key, raw := range members {
-		var text string
-		if json.Unmarshal(raw, &text) != nil {
-			text = string(raw)
+func jsonFields(line, message string) (map[string]string, error) {
+	read, err := dispatchlog.CloudLineOrPayload(line)
+	if err != nil {
+		if older, olderErr := dispatchlog.SlogJSONLine(line); olderErr == nil {
+			return fieldsOf(older), nil
 		}
-		fields[key] = text
+		if whole := read.Raw != ""; !whole || read.Message == message {
+			return nil, err
+		}
 	}
-	if message, ok := fields["message"]; ok {
-		fields["msg"] = message
+	return fieldsOf(read), nil
+}
+
+func fieldsOf(read dispatchlog.Line) map[string]string {
+	fields := make(map[string]string, len(read.Attrs)+1)
+	for name := range read.Attrs {
+		fields[name], _ = read.Field(name)
+	}
+	if read.Message != "" {
+		fields["msg"] = read.Message
+	}
+	return fields
+}
+
+func looseLineFields(line string) (map[string]string, error) {
+	if isJSONLine(line) {
+		return jsonFields(strings.TrimSpace(line), accesslog.Message)
+	}
+	fields := openDocsParseLogfmt(line)
+	if fields["msg"] != accesslog.Message && dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return nil, errors.New("a request line that lost its front, or that lies behind another writer's text")
 	}
 	return fields, nil
 }
 
-func lineFields(line string) (map[string]string, error) {
+func lineFields(line, message string) (map[string]string, error) {
+	line = strings.TrimSpace(line)
 	if isJSONLine(line) {
-		return jsonFields(line)
+		return jsonFields(line, message)
 	}
-	fields := map[string]string{}
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if eq <= 0 || strings.ContainsAny(rest[:eq], " \"") {
-			return nil, fmt.Errorf("no key=value at %q", trunc([]byte(rest)))
-		}
-		key := rest[:eq]
-		rest = rest[eq+1:]
-		var value string
-		if strings.HasPrefix(rest, `"`) {
-			quoted, err := strconv.QuotedPrefix(rest)
-			if err != nil {
-				return nil, fmt.Errorf("the value of %s is an unclosed quote", key)
-			}
-			if value, err = strconv.Unquote(quoted); err != nil {
-				return nil, fmt.Errorf("the value of %s: %w", key, err)
-			}
-			rest = rest[len(quoted):]
-		} else if end := strings.IndexByte(rest, ' '); end >= 0 {
-			value, rest = rest[:end], rest[end:]
-		} else {
-			value, rest = rest, ""
-		}
-		fields[key] = value
-		rest = strings.TrimLeft(rest, " ")
+	read, err := dispatchlog.TextLine(line)
+	if err != nil {
+		return nil, err
 	}
-	return fields, nil
+	return fieldsOf(read), nil
 }
 
 func parseAccessLine(line string) (accessLine, bool, error) {
 	if !strings.Contains(line, `"`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
-	fields, err := lineFields(line)
+	fields, err := lineFields(line, accesslog.Message)
 	if err != nil {
 		return accessLine{}, false, err
 	}
@@ -220,7 +216,7 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
 			continue
 		}
-		fields, err := lineFields(scanner.Text())
+		fields, err := lineFields(scanner.Text(), accesslog.RolesMessage)
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: %w", logPath, n, err)
 		}
@@ -458,6 +454,21 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 	return rows
 }
 
+func unreadRoutes(lines []accessLine, rows []routeReport) string {
+	counts := map[string]int{}
+	for _, l := range lines {
+		counts[l.routeKey()]++
+	}
+	for _, r := range rows {
+		delete(counts, r.Route)
+	}
+	var unread []string
+	for _, route := range slices.Sorted(maps.Keys(counts)) {
+		unread = append(unread, fmt.Sprintf("`%s` %d", route, counts[route]))
+	}
+	return strings.Join(unread, ", ")
+}
+
 func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	head := []string{"route", "offered", "completed", "p50 ms", "p95 ms", "p99 ms", "≥ 1 s", "5xx", "4xx", "499"}
 	rule := []string{"---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"}
@@ -527,7 +538,7 @@ func runAccessLog(args []string) error {
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's jsonPayload or textPayload lines, one to a line (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC 3339 (a step's meta.json window_start); default: the log's first line")
 	toFlag := fs.String("to", "", "the window's end, RFC 3339 (a step's meta.json window_end); default: the log's last line")
-	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
+	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once, with the log's other routes named and counted under it (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
 	summaryPath := fs.String("summary", "", "the step's summary.json, whose requests.routes.<route name>.count, every request the generator sent on a line of the mix in the window, is what that line offered its Dispatch route and, in the issue list's report, its form, its filter, the list of one priority and the size classes of its form's answers; with -v2-forms, its requests.routes.<route name>.cursor is what each form's answers did to its pager over the window (default: offers and pagers not known)")
 	samplesPath := fs.String("samples", "", "the step's samples.json, whose in-window CPU ticks of Postgres give the issue list's report the stack's Postgres cores: their mean over the window and their highest mean over a whole minute (default: not known); the issue list's report and the -v1-forms report alone read it")
 	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
@@ -671,6 +682,9 @@ func runAccessLog(args []string) error {
 	fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
 	if err := writeAccessReport(os.Stdout, rows, *judge); err != nil {
 		return err
+	}
+	if unread := unreadRoutes(lines, rows); unread != "" {
+		fmt.Printf("\nNot read, as no line of the mix names the route: %s\n", unread)
 	}
 	if !*judge {
 		return nil

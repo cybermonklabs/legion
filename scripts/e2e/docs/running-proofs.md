@@ -11,7 +11,6 @@ TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
 ```
 
 The `ci` job on GitHub pull requests runs affected small Bazel tests.
-Separately, the merge bot runs `bazel test //...` and publishes `legion/full-suite` for the exact tree it tested.
 See [which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md) for its results.
 
 ## Proof scripts

@@ -3,8 +3,8 @@ body: |-
   `envoy_subscribe` and `envoy_unsubscribe` answer within three seconds while the session's records
   cannot be saved, and at once after a Stop. The change counts in the session and at the listener,
   and the answer says that it is not saved yet, so a restart can undo it. Before, the agent's turn
-  stood still until the records could be saved again. A second change of the same kind to the same
-  topic first waits for the one before it, also after a Stop, so its answer can take longer.
+  stood still until the records could be saved again. A second change of the same topic can first wait
+  for the one before it, so its answer can take longer. A Stop ends that wait, and nothing changes.
 time: 2026-12-30T06:00:00Z
 custom:
   Issue: INFRA-8612

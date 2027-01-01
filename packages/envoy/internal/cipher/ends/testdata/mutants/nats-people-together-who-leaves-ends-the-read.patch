@@ -1,0 +1,13 @@
+# nats-people-together-who-leaves-ends-the-read: the first question whose time is over ends the read of the others.
+# package: ./internal/cipher/logindb/
+# must fail: TestAQuestionWhoseTimeIsOverLeavesTheReadToTheOthers
+--- a/packages/envoy/internal/cipher/logindb/together.go
++++ b/packages/envoy/internal/cipher/logindb/together.go
+@@ -93,6 +93,7 @@
+ 	defer t.mu.Unlock()
+ 	b, open := mine.in, mine.in == t.next
+ 	b.left--
++	b.end()
+ 	switch {
+ 	case b.left == 0:
+ 		b.end()

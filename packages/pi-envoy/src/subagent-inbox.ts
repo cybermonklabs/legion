@@ -12,16 +12,9 @@ import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
-import {
-  CHILD_HAD_MAIL_TWICE,
-  CHILD_STOPPED_UNANSWERED,
-  ChildHoldsMailError,
-  subagentMailKey,
-} from "./ended-subagent-mail";
+import { ChildRefusedError, MOST_COPIES, subagentMailKey } from "./ended-subagent-mail";
 import { cardIdentity } from "./host-records";
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
-
-const MOST_COPIES = 2;
 
 function messageOf(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "message" in entry ? entry.message : entry;
@@ -122,10 +115,10 @@ export class SubagentInbox {
   async deliver(
     identity: HandledIdentity,
     content: string | readonly ContentBlock[],
-    mayBeRepeat?: boolean
+    direct?: { readonly mayBeRepeat: boolean }
   ): Promise<void> {
     const key = subagentMailKey(identity);
-    if (this.#pending.has(key)) throw new ChildHoldsMailError();
+    if (this.#pending.has(key)) throw new ChildRefusedError("at-work");
     if (this.#handled.some((previous) => repeats(heldAs(previous, STILL_HELD), identity, 0)))
       return;
     const context = this.#host.context();
@@ -138,7 +131,7 @@ export class SubagentInbox {
       ended: new AbortController(),
       handed: false,
       saved: false,
-      needsAnswer: mayBeRepeat !== undefined,
+      needsAnswer: direct !== undefined,
     };
     void pending.settled.promise.catch(() => undefined);
     this.#pending.set(key, pending);
@@ -162,9 +155,9 @@ export class SubagentInbox {
         pending.needsAnswer = false;
         this.#savePending(pending);
       } else if (pending.needsAnswer && copies >= MOST_COPIES) {
-        pending.settled.reject(new Error(CHILD_HAD_MAIL_TWICE));
+        pending.settled.reject(new ChildRefusedError("had-twice"));
       } else {
-        const repeat = mayBeRepeat === true || copies > 0;
+        const repeat = direct?.mayBeRepeat === true || copies > 0;
         const words = repeat ? withRepeatNote(content) : content;
         pending.handed = true;
         const sending = this.#host.send(words, {
@@ -232,8 +225,8 @@ export class SubagentInbox {
           }
           pending.settled.resolve();
         } catch (error) {
-          const words = copies >= MOST_COPIES ? CHILD_HAD_MAIL_TWICE : CHILD_STOPPED_UNANSWERED;
-          pending.settled.reject(new Error(words, { cause: error }));
+          const refusal = copies >= MOST_COPIES ? "had-twice" : "stopped-unanswered";
+          pending.settled.reject(new ChildRefusedError(refusal, undefined, { cause: error }));
         }
       })
     );
