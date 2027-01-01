@@ -27,11 +27,31 @@ func renderStep(a Authorization, in natslayout.Inputs) (string, error) {
 			return "", InputErrorf(layoutInput, "accountLayout %q: %s is a static clickHouse user, which no layout step places: in the callout's account its subscription of every reply inbox would receive every other client's replies, so the event store's reader connects through the auth service, which places it", a.Layout, u.label(i))
 		}
 	}
+	if a.Layout == natslayout.StepNative {
+		if err := a.refuseForNewServers(); err != nil {
+			return "", err
+		}
+	}
 	l, err := natslayout.Declared(a.Layout, in)
 	if err != nil {
 		return "", InputErrorf(layoutInput, "accountLayout %q: %w", a.Layout, err)
 	}
 	return renderLayout(a, l)
+}
+
+func (a Authorization) refuseForNewServers() error {
+	if len(a.EdgeMachines) > 0 {
+		return InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with accountLayout %q, where no edge listener has a place", a.Layout)
+	}
+	if err := a.refuseWiderService(layoutInput); err != nil {
+		return err
+	}
+	for i, u := range a.Users {
+		if u.Name != a.Callout.ServiceUser {
+			return InputErrorf(layoutInput, "accountLayout %q: %s %q is a user of the file, and there every client connects through the auth service, so callout.serviceUser %q is the only user", a.Layout, u.label(i), u.Name, a.Callout.ServiceUser)
+		}
+	}
+	return nil
 }
 
 func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
@@ -79,6 +99,9 @@ func staticKinds(a Authorization) map[string]string {
 			kinds[u.Name] = kind
 		}
 	}
+	if a.Callout != nil {
+		kinds[a.Callout.ServiceUser] = verify.StaticAuthService
+	}
 	return kinds
 }
 
@@ -110,7 +133,11 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 			exports = append(exports, Object{{"stream", e.Subject}, {"accounts", e.To}})
 		}
 		for _, i := range account.ServiceImports {
-			imports = append(imports, Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}})
+			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
+			if i.Share {
+				imported = append(imported, Field{"share", true})
+			}
+			imports = append(imports, imported)
 		}
 		for _, i := range account.StreamImports {
 			imported := Object{{"stream", Object{{"account", i.From}, {"subject", i.Subject}}}}
@@ -127,7 +154,13 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 		b.WriteString("  }\n")
 	}
 	block, tail, timeout := a.calloutParts()
-	b.WriteString("}\nauthorization {\n" + block + timeout + "}\n")
+	b.WriteString("}\nauthorization {\n")
+	if l.CalloutAccount == natslayout.GlobalAccount {
+		b.WriteString("  users: [\n")
+		a.writeUsers(&b, "    ")
+		b.WriteString("  ]\n")
+	}
+	b.WriteString(block + timeout + "}\n")
 	a.writeFallback(&b)
 	b.WriteString(tail)
 	return b.String()
@@ -182,7 +215,7 @@ func deliveryInputs(in verify.Input) checkInputs {
 	c := checkInputs{
 		Step:     in.Layout.Step,
 		Captures: map[string][]string{},
-		Families: reviewed.Families(),
+		Families: reviewed.FamiliesAt(string(in.Layout.Step)),
 	}
 	for _, a := range in.Layout.Accounts {
 		if a.JetStream == nil {
