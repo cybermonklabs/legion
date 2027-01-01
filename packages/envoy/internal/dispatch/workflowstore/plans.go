@@ -136,7 +136,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	var other *nodeOfAnotherIssue
 	switch {
 	case errors.As(err, &other):
-		return Plan{}, nil, fmt.Errorf("%w: plan %s is part of %s, and this write names %s", ErrPlanOtherIssue, id, other.issue, write.Issue)
+		return Plan{}, nil, &OtherIssueError{refusal: ErrPlanOtherIssue, record: "plan " + id, Issue: other.issue, named: write.Issue}
 	case err != nil:
 		return Plan{}, nil, err
 	}
