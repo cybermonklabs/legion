@@ -4,7 +4,7 @@
 # must fail: TestASlowDatabaseHoldsAListForOneBoundInAll/the_grant_list
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -3073,7 +3073,7 @@
+@@ -3101,7 +3101,7 @@
  	}
  	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
  	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
