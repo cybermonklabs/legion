@@ -79,6 +79,37 @@ func TestWithdrawalWaitsForBothIndexMarks(t *testing.T) {
 	}
 }
 
+// A withdraw run has no chain until the scheduler finds the index that holds its generation,
+// and the scheduler starts no run without a chain. A list run covers every source and has none.
+func TestSchedulerStartsNoRunWithoutAChain(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	f.ports.publish(t, f.latest())
+	f.tick()
+	const generation = "8e38ed3c-89e4-49d0-9dd8-136b13c6ea31"
+	var runID string
+	requireOK(t, f.db.QueryRow(f.ctx, `insert into codegraph_runs (test, work_key, kind, request, created_at, next_attempt_at)
+		values (true, $1, 'withdraw', $2, $3, $3) returning run_id::text`,
+		"withdraw:"+generation, JobRequest{Kind: KindWithdraw, Test: true, Generation: generation}, f.now).Scan(&runID))
+	var errs []error
+	for range 3 {
+		f.now = f.now.Add(10 * time.Minute)
+		errs = append(errs, f.scheduler().Tick(f.ctx))
+	}
+	var attempts int
+	var state string
+	requireOK(t, f.db.QueryRow(f.ctx, `select (select count(*) from codegraph_attempts where run_id = $1), state
+		from codegraph_runs where run_id = $1`, runID).Scan(&attempts, &state))
+	if withdrawals := jobsOf(f.ports, KindWithdraw, ""); attempts != 0 || state != "open" || len(withdrawals) != 0 {
+		t.Fatalf("the scheduler started the withdraw run that has no chain: attempts=%d state=%s Jobs=%+v ticks=%v",
+			attempts, state, withdrawals, errors.Join(errs...))
+	}
+	if lists := jobsOf(f.ports, KindList, ""); len(lists) == 0 {
+		t.Fatal("the scheduler started no list run, which has no chain")
+	}
+}
+
 func TestRetirementWaitsForEveryBuildBeforeDailyCollection(t *testing.T) {
 	f := setup(t)
 	f.add(false, engineA, engineB)

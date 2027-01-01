@@ -199,10 +199,12 @@ func (s *Scheduler) openAttempts(ctx context.Context) ([]attemptRow, error) {
 	})
 }
 
+// A run other than a list starts only with a chain: a withdraw run gets its chain when the
+// scheduler finds the index that holds its generation.
 func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemptRow, error) {
 	rows, err := s.db.Query(ctx, `
 		select r.run_id::text, r.request from codegraph_runs r where r.state = 'open' and r.next_attempt_at <= $1
-		and (not $2 or r.test)
+		and (not $2 or r.test) and (r.chain_id is not null or r.kind = 'list')
 		and not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null)
 		order by r.created_at, r.run_id`, now, s.testOnly)
 	if err != nil {
