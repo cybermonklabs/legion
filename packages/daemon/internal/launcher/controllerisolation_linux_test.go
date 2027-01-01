@@ -3,10 +3,12 @@
 package launcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -413,44 +415,105 @@ func TestControllerLaunchIsolationGVisor(t *testing.T) {
 		}
 		requireAlive(t, "the auxiliary", auxiliary)
 	})
+	// A deployed launcher of one role is the first process of its container's PID namespace: Run makes it
+	// reap orphans, so the end of each generation drains what the shim left. The case runs as such a
+	// first process, in a PID namespace of its own.
 	t.Run("replace-after-drain", func(t *testing.T) {
 		t.Parallel()
+		t.Logf("%s", runAsPIDOne(t, "TestControllerReplaceAfterDrainGVisorPIDOneHelper"))
+	})
+	// A launcher that is not the container's first process has no drain of its PID namespace by Run's
+	// rule, so it starts no reporting controller: no shim runs, and it holds no namespace.
+	t.Run("not-first-process", func(t *testing.T) {
+		t.Parallel()
 		r := newIsolationRig(t, false, true)
-		auxiliary := startAuxiliary(t, r.m)
-		active, _, probe := r.launch(1, probeExitEnv+"=1", probeDescendantEnv+"=detach")
-		if probe.DescendantErr != "" {
-			t.Fatalf("the shim's detached descendant: %s", probe.DescendantErr)
+		r.m.cfg.containerInit = func() bool { return false }
+		result := r.start(r.agentCommand(1))
+		if result.OK || !strings.Contains(result.Error, "only the container's first process starts a reporting controller") {
+			t.Fatalf("a reporting start in a launcher that is not the container's first process: %+v, want it refused", result)
 		}
-		descendant, slot := watchProcess(t, probe.Descendant), watchProcess(t, probe.Slot)
-		testwait.Receive(t, "the end of generation 1 after its shim exits", active.done)
-		if exit := r.lastExit(); exit == nil || exit.Generation != 1 || exit.Code != 0 || exit.Signal != "" {
-			t.Fatalf("the launcher's last exit is %+v, want generation 1's own exit 0", exit)
+		if running := r.running(); running != nil {
+			t.Fatalf("the launcher runs %+v after a refused start", running)
+		}
+		if probes := readProbes(t, r.probes, 0); len(probes) != 0 {
+			t.Fatalf("a shim ran for the refused start: %+v", probes)
 		}
 		r.requireClosed(1)
-		r.m.mu.Lock()
-		signer := active.signer
-		r.m.mu.Unlock()
-		if signer != nil {
-			t.Errorf("the launcher still holds generation 1's signer namespace after its end")
-		}
-		drained := os.Getpid() == 1
-		if drained {
-			requireGone(t, "the shim's detached descendant", descendant)
-			requireGone(t, "the shim's slot", slot)
-		}
-		requireAlive(t, "the auxiliary", auxiliary)
-		next, _, nextProbe := r.launch(2)
-		r.requireIsolated(next, nextProbe, auxiliary)
-		if nextProbe.UserNS == probe.UserNS {
-			t.Errorf("generation 2 runs in generation 1's user namespace %d", probe.UserNS)
-		}
-		if result := r.stopWith(2, 5*time.Second); !result.OK {
-			t.Fatalf("stop generation 2: %+v", result)
-		}
-		if !drained {
-			t.Skipf("BLOCKED: the launcher is process %d, not the first process of its PID namespace, so no drain ran; "+
-				"the shim's detached descendant %d alive: %t. The rest of the case passed.", os.Getpid(), descendant.pid, descendant.alive())
-		}
+	})
+}
+
+// TestControllerReplaceAfterDrainGVisorPIDOneHelper is the replace-after-drain case of a gVisor
+// controller as the first process of a PID namespace. The rig reaps orphans by Run's rule and runs
+// Run's reaper, so the end of generation 1 ends the descendant that left its shim, and the slot, before
+// generation 2 starts in a user namespace of its own.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestControllerReplaceAfterDrainGVisorPIDOneHelper(t *testing.T) {
+	if os.Getenv(pidOneHelperEnv) != "1" {
+		return
+	}
+	if os.Getpid() != 1 {
+		t.Fatal("the replace-after-drain helper is not PID 1")
+	}
+	r := newIsolationRig(t, false, true)
+	r.m.cfg.ReapOrphans = r.m.cfg.reapsOrphans()
+	if !r.m.cfg.ReapOrphans {
+		t.Fatalf("a launcher of one role (roles directory %q) that is PID 1 does not reap orphans", r.m.cfg.RolesDir)
+	}
+	reapLikeRun(t, r.m)
+	auxiliary := startAuxiliary(t, r.m)
+	// The shim exits once the case watches its descendant and its slot: the drain can end them as soon
+	// as the shim is gone.
+	gate := filepath.Join(t.TempDir(), "exit")
+	active, _, probe := r.launch(1, probeExitEnv+"="+gate, probeDescendantEnv+"=detach")
+	if probe.DescendantErr != "" {
+		t.Fatalf("the shim's detached descendant: %s", probe.DescendantErr)
+	}
+	descendant, slot := watchProcess(t, probe.Descendant), watchProcess(t, probe.Slot)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the end of generation 1 after its shim exits", active.done)
+	if exit := r.lastExit(); exit == nil || exit.Generation != 1 || exit.Code != 0 || exit.Signal != "" {
+		t.Fatalf("the launcher's last exit is %+v, want generation 1's own exit 0", exit)
+	}
+	r.requireClosed(1)
+	r.m.mu.Lock()
+	signer := active.signer
+	r.m.mu.Unlock()
+	if signer != nil {
+		t.Errorf("the launcher still holds generation 1's signer namespace after its end")
+	}
+	requireGone(t, "the shim's detached descendant", descendant)
+	requireGone(t, "the shim's slot", slot)
+	requireAlive(t, "the auxiliary", auxiliary)
+	next, _, nextProbe := r.launch(2)
+	r.requireIsolated(next, nextProbe, auxiliary)
+	if nextProbe.UserNS == probe.UserNS {
+		t.Errorf("generation 2 runs in generation 1's user namespace %d", probe.UserNS)
+	}
+	if result := r.stopWith(2, 5*time.Second); !result.OK {
+		t.Fatalf("stop generation 2: %+v", result)
+	}
+	requireAlive(t, "the auxiliary", auxiliary)
+}
+
+// reapLikeRun does for m what Run does for a launcher that reaps orphans: the test binary becomes the
+// child subreaper of what it starts and takes dead orphans away at each SIGCHLD, until the case ends.
+func reapLikeRun(t *testing.T, m *manager) {
+	t.Helper()
+	if err := adoptOrphans(); err != nil {
+		t.Fatal(err)
+	}
+	exits := make(chan os.Signal, 1)
+	signal.Notify(exits, syscall.SIGCHLD)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { reapOrphans(ctx, exits, []*manager{m}, m.guard); close(done) }()
+	t.Cleanup(func() {
+		signal.Stop(exits)
+		cancel()
+		testwait.Receive(t, "the reaper's return after the case", done)
 	})
 }
 

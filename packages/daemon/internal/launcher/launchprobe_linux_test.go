@@ -43,7 +43,8 @@ const (
 	// probeDescendantEnv makes the probe start one more process: "detach" starts it in a POSIX session
 	// of its own, and a number starts it in that process group.
 	probeDescendantEnv = "LEGION_LAUNCHER_TEST_PROBE_DESCENDANT"
-	// probeExitEnv makes the probe exit 0 once it has written its record.
+	// probeExitEnv makes the probe exit 0 once it has written its record: at once for "1", and
+	// otherwise once the file its value names exists.
 	probeExitEnv = "LEGION_LAUNCHER_TEST_PROBE_EXIT"
 	// probeSubjectEnv makes the probe non-dumpable, start a non-dumpable subject beside it in its own
 	// namespaces and answer the case's asks to read another process's memory.
@@ -243,7 +244,8 @@ func reportProbeMain() {
 	if err := os.WriteFile(name+".tmp", raw, 0o600); err == nil {
 		_ = os.Rename(name+".tmp", name)
 	}
-	if os.Getenv(probeExitEnv) != "" {
+	if gate := os.Getenv(probeExitEnv); gate != "" {
+		waitForGate(gate)
 		os.Exit(0)
 	}
 	if subject {
@@ -254,6 +256,16 @@ func reportProbeMain() {
 	}
 	for {
 		time.Sleep(time.Hour)
+	}
+}
+
+// waitForGate returns at once for "1", and otherwise once the file that gate names exists.
+func waitForGate(gate string) {
+	for gate != "1" {
+		if _, err := os.Stat(gate); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

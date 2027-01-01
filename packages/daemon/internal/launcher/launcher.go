@@ -192,6 +192,13 @@ type redialClock interface {
 	After(d time.Duration) <-chan time.Time
 }
 
+// reapsOrphans says that the launcher adopts and ends every orphan of what it starts: it was told to,
+// or it serves one role as the first process of its PID namespace, which is their parent already.
+// Outside a microVM only the first process starts an isolated controller (isolateShim), and a launcher
+// of one role that is the first process reaps orphans, so the end of each of its generations drains
+// what the shim left (endScope).
+func (c Config) reapsOrphans() bool { return c.ReapOrphans || c.RolesDir == "" && os.Getpid() == 1 }
+
 func Run(ctx context.Context, cfg Config) error {
 	if cfg.StopGrace == 0 {
 		cfg.StopGrace = 30 * time.Second
@@ -276,7 +283,7 @@ func Run(ctx context.Context, cfg Config) error {
 			cfg.Roles = link.adoptedRoles()
 		}
 	}
-	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
+	cfg.ReapOrphans = cfg.reapsOrphans()
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
