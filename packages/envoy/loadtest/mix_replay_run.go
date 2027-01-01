@@ -161,6 +161,9 @@ func (st *step) prepareMix(ctx context.Context) error {
 			return fmt.Errorf("mix pools: %w", err)
 		}
 	}
+	s.listed = func(name string, rows int, took time.Duration) {
+		st.lg.Printf("mix: read the list of %s: %d rows in %.1f s", name, rows, took.Seconds())
+	}
 	pools, err := loadMixPools(ctx, st.cfg.ep.pg, s)
 	if err != nil {
 		return err

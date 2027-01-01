@@ -27,6 +27,7 @@ type mixTargetSpec struct {
 	hole           string
 	owns           string
 	what           string
+	writeKind      string
 	byKind         bool
 	once           bool
 	noRefusal      bool
@@ -68,11 +69,11 @@ const (
 
 var (
 	mixSharedTokenViewer    = access.ResolveArgumentSQL("'" + sharedTokenCredential + "'")
-	mixSharedTokenIssue     = access.ProjectClause("i.project_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("i.project_key")
-	mixSharedTokenAsk       = access.ItemOwnerClause("k.issue_key", "k.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("k")
-	mixSharedTokenComment   = access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("c")
-	mixSharedTokenResult    = access.IssueProjectClause("r.issue_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer) + `)`
-	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null and ` + access.DocumentClause("a", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("a.project_key")
+	mixSharedTokenIssue     = `i.project_key in ` + mixReadable + ` and ` + outsideProbeProjects("i.project_key")
+	mixSharedTokenAsk       = mixSharedTokenItem("k")
+	mixSharedTokenComment   = mixSharedTokenItem("c")
+	mixSharedTokenResult    = mixIssueReadable("r.issue_key") + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + mixIssueReadable("r.check_issue_key") + `)`
+	mixLiveDocument         = mixVisibleDocument("a")
 	mixNodesOpenIssue       = mixLookUp("issues", "i", `i.key = n.attributes->>'issue' and i.closed_at is null and `+mixSharedTokenIssue)
 	mixPlanDocument         = mixRoleDocument("plan")
 	mixVerificationDocument = mixRoleDocument("verification")
@@ -513,6 +514,7 @@ const (
 )
 
 func loadMixSpecs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+	done := s.listing("the issues' specs")
 	form, err := versionForm(ctx, conn)
 	if err != nil {
 		return err
@@ -534,5 +536,9 @@ func loadMixSpecs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup)
 		return nil
 	})
 	p.specNext, p.lineSpecNext = new(atomic.Uint64), new(atomic.Uint64)
-	return err
+	if err != nil {
+		return err
+	}
+	done(len(p.specs))
+	return nil
 }

@@ -173,11 +173,11 @@ func (s *mixSetup) entryProject(e *mixEntry) string {
 
 type mixBoardIssues struct{ open, neighbours []string }
 
-func loadMixBoardIssues(ctx context.Context, conn *pgx.Conn, project string) (mixBoardIssues, error) {
+func loadMixBoardIssues(ctx context.Context, conn *pgx.Conn, listText mixListText, project string) (mixBoardIssues, error) {
 	var b mixBoardIssues
-	rows, err := conn.Query(ctx, `select i.key, not exists (select 1 from public.issues o where o.rank = i.rank
+	rows, err := conn.Query(ctx, listText.of(`select i.key, not exists (select 1 from public.issues o where o.rank = i.rank
 			and (o.created_at, o.key collate "C") < (i.created_at, i.key collate "C"))
-		from public.issues i where i.project_key = $1 and i.closed_at is null and `+mixSharedTokenIssue+` order by md5(i.key)`, project)
+		from public.issues i where i.project_key = $1 and i.closed_at is null and `+mixSharedTokenIssue+` order by md5(i.key)`), project)
 	if err != nil {
 		return b, err
 	}
