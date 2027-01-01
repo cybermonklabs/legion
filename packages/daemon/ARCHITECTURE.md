@@ -920,12 +920,13 @@ A daemon built with the Go build tag `legion_stagefault` is a staging candidate,
 `OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged and reports it in progress.
 The reader's oldest unacknowledged message then ages, as a staging check of the wake-lag alert needs.
 The daemon acknowledges the held wake once the line is gone.
-If the daemon closes the intake during a hold, it stops the reports in progress and does not acknowledge the held wake, and JetStream then delivers the wake again after `AckWait`.
+If the daemon closes the intake during a hold, it stops the reports in progress and does not acknowledge the held wake, unless it already started to acknowledge the wake after the line went.
+Without an acknowledgement, JetStream delivers the wake again after `AckWait`.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
 An older wake, or the same one, can be a delivery again of a message whose acknowledgement is sent or on its way.
 JetStream counts an acknowledgement or a report in progress by the message's stream sequence, whichever delivery sends it.
 If a hold took an older wake or the same one, the earlier acknowledgement would settle it after the hold starts, and JetStream would ignore the hold's reports in progress.
-The count by stream sequence also lets the daemon ignore a delivery again of the held wake: the hold's reports in progress and its acknowledgement, sent on the first delivery, count for every delivery.
+The count by stream sequence also lets the daemon ignore a delivery again of the held wake: the hold's reports in progress and its acknowledgement, sent on the delivery that the hold took, count for every delivery.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
