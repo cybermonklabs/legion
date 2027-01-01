@@ -302,7 +302,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
-	"POST /api/v1/issues/{key}/lenses":                                     noObject,
 	"POST /api/v1/issues/{key}/risks":                                      noObject,
 	"POST /api/v1/issues/{key}/constraints":                                noObject,
 	"POST /api/v1/issues/{key}/nodes/{id}/findings":                        noObject,

@@ -98,7 +98,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 		"lens": premortem.Address, "heading": "A job runs twice.", "early_warning": "Two drainers.", "prevention": "One drainer.",
 	})
 	ownConstraint := asAgent(http.MethodPost, routes.Under(rig.Issue, "/constraints"), map[string]any{"standard": "RFC 9111", "reference": "section 4"})
-	ownLens := asAgent(http.MethodPost, routes.Under(rig.Issue, "/lenses"), map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []string{"The agent's own finding."}})
+	ownLens := asAgent(http.MethodPost, routes.Lenses(rig.Issue), map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []string{"The agent's own finding."}})
 	if ownLens.Code != http.StatusCreated {
 		t.Fatalf("the agent invokes its own lens: status=%d body=%s", ownLens.Code, ownLens.Body.String())
 	}
@@ -360,7 +360,7 @@ func aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn(t *testing.T, routes apite
 	states := apitest.StateTupleCount(t, rig.Database)
 	requireRefusedAsGone("after D's removal", d)
 	requireGoneNamed("after D's removal, a lens alice invokes on D",
-		rig.Post("/lenses", map[string]any{"on": d.address, "kind": "trade-off"}, "alice"), d.address)
+		rig.PostLens(map[string]any{"on": d.address, "kind": "trade-off"}, "alice"), d.address)
 	requireRefusedAsGone("after E's removal as the release before this one removes it", e)
 	if nodes, tuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != partOfs {
 		t.Errorf("the refused writes moved the lenses from %d to %d and the part_of tuples from %d to %d", lenses, nodes, partOfs, tuples)

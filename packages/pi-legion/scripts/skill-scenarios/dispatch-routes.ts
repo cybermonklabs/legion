@@ -83,7 +83,6 @@ const BOTH_API_TEXT_FIELDS = [
     "/issues/{key}/constraints",
     ["measurement", "reference", "standard", "taken_where", "value"],
   ],
-  ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
   ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
   ["POST", "/issues/{key}/result-carries", ["reason"]],
@@ -124,6 +123,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["PUT", "/api/v2/asks/{id}/rewrite", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
   ["PUT", "/api/v2/issues/{key}/check-in", "none", ["prompt"]],
+  ["POST", "/api/v2/issues/{key}/lenses", "none", ["findings.[]", "verdict"]],
   [
     "PUT",
     "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
