@@ -60,6 +60,16 @@ func showField(field string) string {
 	return field
 }
 
+// Stands says whether the hub holds the stream of store, whatever its configuration.
+func Stands(ctx context.Context, conn Requester, store topology.Store) (bool, error) {
+	_, found, code, err := readConfig(ctx, conn, streamInfoSubject(store.Name()), errCodeStreamNotFound)
+	eventline.APIErrorCode("Stands", "STREAM.INFO", code)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", named(store.Name(), ""), err)
+	}
+	return found, nil
+}
+
 // Check compares each stream of stores and each declared consumer with what the hub holds, and changes
 // nothing. A store the hub lacks that waits for the hub's accounts (Options.AwaitsAccounts) it returns
 // with Owed, and each of its declared consumers.

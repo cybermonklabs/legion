@@ -25,22 +25,24 @@ The mail needs five more stores, and each has to carry its `envoy_stream_id`:
 | `envoy_private_projects` | Reads which projects are private |
 
 The listener gives the log its identity.
-`envoy-infra topology apply` gives `envoy_session_records` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+`envoy-infra topology apply` gives `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `envoy_session_records` and `envoy_fanout` out.
+With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_fanout`, or gives one of them an identity.
+Nothing in this release makes `ENVOY_MAILBOXES` or gives it an identity.
 
 While a store that a call needs is missing or cannot be read, `list` is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 
 ## The first start on a stack
 
-The topology Jobs of a release make `envoy_session_records` before the accounts have their login level.
-Until then the keys of the store are not closed to other logins, and the service trusts what it finds there.
+`envoy-infra topology apply` makes `envoy_session_records` with `--set native` or `--set one`, and it does not look whether the accounts have their login level.
+Until they have it, the keys of the store are not closed to other logins, and the service trusts what it finds there.
 So keep this order on each stack:
 
 1. Give the accounts [the login level](../../infra/docs/nats-hub.md#the-login-level) that closes the keys of `envoy_session_records` to other logins.
 
 2. Look that the store is empty: `state.last_seq` in the stream info of `KV_envoy_session_records` is 0.
-   If it is not, delete the stream and make it again with `envoy-infra topology apply`.
+   If it is not, delete the stream and make it again with `envoy-infra topology apply`, with the same `--set` as the Job.
 
 3. Start the service for the first time.
    It writes keys of its own as soon as it runs, so a later look does not show whether the store was empty.

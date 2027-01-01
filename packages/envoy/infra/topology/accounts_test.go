@@ -43,10 +43,16 @@ func onStream(line string, streams []string) bool {
 	return slices.ContainsFunc(streams, func(stream string) bool { return strings.HasSuffix(line, "stream "+stream) })
 }
 
+func everyLine() []string { return append(madeUnder(0, defaultRows()), readerLines()...) }
+
+func rowsBut(streams []string) []topology.Store {
+	return slices.DeleteFunc(defaultRows(), func(row topology.Store) bool { return slices.Contains(streams, row.Name()) })
+}
+
 // linesOf is line of each stream of streams and of each consumer that apply makes on it, in apply's order.
 func linesOf(line func(row string) string, streams ...string) []string {
 	var got []string
-	for _, made := range madeLines() {
+	for _, made := range everyLine() {
 		if onStream(made, streams) {
 			got = append(got, line(strings.TrimPrefix(made, "made ")))
 		}
@@ -55,7 +61,7 @@ func linesOf(line func(row string) string, streams ...string) []string {
 }
 
 func madeLinesInGlobal() []string {
-	got := madeLines()
+	got := everyLine()
 	for i, made := range got {
 		if onStream(made, waitingStreams) {
 			got[i] = leftRow(strings.TrimPrefix(made, "made "))
@@ -83,31 +89,31 @@ func TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
 	watch := h.watchWrites(t)
 	t.Setenv(newStoresInGlobal, "")
-	requireRun(t, h.args("apply"), madeLinesInGlobal())
+	requireRun(t, h.args("apply", "--set", "one"), madeLinesInGlobal())
 	created, owed := watch.take(t), linesOf(owedRow, waitingStreams...)
-	require.Len(t, created, len(madeLines())-len(owed))
+	require.Len(t, created, len(everyLine())-len(owed))
 	for _, stream := range waitingStreams {
 		require.NotContains(t, created, "$JS.API.STREAM.CREATE."+stream)
 		_, err := h.admin.StreamInfo(stream, nats.Context(testwait.Context(t)))
 		require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	}
-	h.settle(t, append([]string{webhookHandledStream}, waitingStreams...)...)
-	requireRun(t, h.args("check"), owed)
+	h.settle(t, rowsBut(waitingStreams)...)
+	requireRun(t, h.args("check", "--set", "one"), owed)
 
 	gone := topology.FanoutLogReaders()[0]
 	require.NoError(t, h.admin.DeleteConsumer(gone.Stream, gone.Consumer.Config.Durable, nats.Context(testwait.Context(t))))
 	reader := "consumer " + gone.Consumer.Config.Durable + " on stream " + gone.Stream
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check", "--set", "one"), &stdout, &stderr), stderr.String())
 	require.Equal(t, append(owed, reader+" is missing"), lines(stdout.String()))
 
 	still := waitingStreams[1:]
 	t.Setenv(newStoresInGlobal, topology.MeasureStream+","+waitingStream)
-	requireRun(t, h.args("apply"), slices.Concat([]string{madeWaiting}, linesOf(leftRow, still...), []string{madeRow(reader)}))
-	h.settle(t, append([]string{webhookHandledStream}, still...)...)
+	requireRun(t, h.args("apply", "--set", "one"), slices.Concat([]string{madeWaiting}, linesOf(leftRow, still...), []string{madeRow(reader)}))
+	h.settle(t, rowsBut(still)...)
 	t.Setenv(newStoresInGlobal, "")
-	requireRun(t, h.args("check"), linesOf(owedRow, still...))
-	requireRun(t, h.args("apply"), linesOf(leftRow, still...))
+	requireRun(t, h.args("check", "--set", "one"), linesOf(owedRow, still...))
+	requireRun(t, h.args("apply", "--set", "one"), linesOf(leftRow, still...))
 }
 
 // On a hub whose login is in an account of its own, apply makes every store with the setting unset. A
@@ -138,16 +144,16 @@ func TestTopologyApplyMakesEveryStoreInAnAccountOfTheHub(t *testing.T) {
 	}{{"apply", madeLinesInGlobal()}, {"check", linesOf(owedRow, waitingStreams...)}} {
 		withheld := silent.Withhold(natsgrant.LoginSubject, "")
 		var stdout, stderr bytes.Buffer
-		code := command.Command(testwait.Context(t), []string{run.word, "--servers", silent.URL(), "--seed-file", seedFile}, &stdout, &stderr)
+		code := command.Command(testwait.Context(t), []string{run.word, "--set", "one", "--servers", silent.URL(), "--seed-file", seedFile}, &stdout, &stderr)
 		withheld.Release()
 		require.Equal(t, 0, code, stderr.String())
 		require.Equal(t, run.want, lines(stdout.String()))
 		require.Len(t, lines(stderr.String()), 1)
 		require.Contains(t, stderr.String(), natsgrant.LoginSubject)
 		require.Contains(t, stderr.String(), "treats this account as $G")
-		h.settle(t, append([]string{webhookHandledStream}, waitingStreams...)...)
+		h.settle(t, rowsBut(waitingStreams)...)
 	}
-	requireRun(t, []string{"apply", "--servers", url, "--seed-file", seedFile}, linesOf(madeRow, waitingStreams...))
+	requireRun(t, []string{"apply", "--set", "one", "--servers", url, "--seed-file", seedFile}, linesOf(madeRow, waitingStreams...))
 }
 
 // A grant that refuses the question about the account is no server that stays silent: apply names the
@@ -158,7 +164,7 @@ func TestTopologyApplyWaitsForTheGrantOfItsQuestion(t *testing.T) {
 	full := natsgrant.Topology()
 	h, file := startGrantHub(t, calloutBinary(t), withoutOwnLogin(full))
 	t.Setenv(newStoresInGlobal, "")
-	r := applyWithin(t, h.args("apply"), time.Minute, 0, func(string) {
+	r := applyWithin(t, h.args("apply", "--set", "one"), time.Minute, 0, func(string) {
 		if err := file.write(full); err != nil {
 			t.Errorf("widen the grant: %v", err)
 		}

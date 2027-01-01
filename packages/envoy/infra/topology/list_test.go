@@ -67,9 +67,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &keys))
 	require.NotContains(t, keys, "version")
 	require.NotContains(t, keys, "inputsDigest")
-	declared := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
-		return store.Name() == webhookHandledStream
-	})
+	declared := rowsOn(t, topology.LogServers)
 	require.Equal(t, reportedFileStore(listed.Stores), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
@@ -209,7 +207,7 @@ func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "NONE"}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
-	})
+	}, nil)
 	require.NoError(t, err)
 	var listed struct {
 		Stores []struct {

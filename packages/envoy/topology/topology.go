@@ -103,6 +103,9 @@ type Store struct {
 	Source    string
 	Limit     *ByteLimit
 	Global    Global
+	// MaxBytesCap is a run's cap on this store's byte limit, 0 for none. The table sets none. A store made
+	// under a cap below its declared limit gets the cap, and one that stands between the two is as declared.
+	MaxBytesCap int64
 }
 
 // Global is the store's place in $G, the one account of a hub that has no accounts of its own yet.

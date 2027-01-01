@@ -23,6 +23,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
+  Pass `--set one` where the deployment has a single set of NATS servers. Without it, a run leaves out the stores that belong on the native servers of a deployment with two sets.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - [`envoy-infra accounts-compare`](docs/nats-hub.md#the-comparison-in-a-deploy): compare the accounts that each server of a clustered hub runs with those of the hub's file, in the Job that a deploy starts.
@@ -85,7 +86,7 @@ Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.t
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
 With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
-The topology grant covers the stores listed by `envoy-infra topology list --json`.
+The topology grant covers the stores listed by `envoy-infra topology list --json --set one`.
 Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
@@ -225,7 +226,7 @@ So find these readers before you roll out a server build with the rule.
 | The line begins with | Meaning |
 | --- | --- |
 | `found, now:` | A store takes the subject now. |
-| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: the notification stream or a store of `envoy-infra topology list --json`. |
+| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: the notification stream or a store of `envoy-infra topology list --json --set one`. |
 
 Each line gives the account, the store, the subject, the reader, the stream that it reads and a server that knows it.
 A reader's name and its subject can hold the name of a project or a session, so keep the output out of public places.

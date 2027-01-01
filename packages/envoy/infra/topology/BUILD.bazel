@@ -20,6 +20,7 @@ go_library(
         "list.go",
         "pod.go",
         "selection.go",
+        "server_sets.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
@@ -59,6 +60,7 @@ go_test(
         "grant_wait_test.go",
         "list_test.go",
         "selected_stores_test.go",
+        "server_sets_test.go",
     ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep

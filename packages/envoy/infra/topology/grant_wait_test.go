@@ -123,7 +123,7 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	declared := topology.Declared()
+	declared := rowsOn(t, topology.LogServers)
 	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
 	c.short = withoutOwnLogin(lacking(c.full, c.last))
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
@@ -196,7 +196,7 @@ func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	require.Equal(t, madeLines(), lines(previous.stdout))
 	require.Empty(t, previous.refused)
 	require.Empty(t, previous.waits)
-	h.settle(t, webhookHandledStream)
+	h.settle(t)
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())

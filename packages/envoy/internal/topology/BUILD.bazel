@@ -55,6 +55,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "accounts_test.go",
+        "byte_cap_test.go",
         "create_test.go",
         "export_test.go",
         "identity_test.go",
