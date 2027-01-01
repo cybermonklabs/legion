@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -215,6 +216,47 @@ func TestAQueryOfWordsNoTextHoldsScoresEachCandidateFromItsCounts(t *testing.T) 
 	explaintest.RequireControlFails(t, "the counts score that lets a word with no idf pass", "the control",
 		"a counts score that stops at an unsolved word from one that leaves the word out", nil,
 		func(tb testing.TB) { requireFromText(tb, "the control", laxScores) })
+}
+
+// TestAFileNameThatNoTextHoldsReadsNoTextOnTheOneKeywordList searches for a file name with
+// DISPATCH_SEARCH_KEYWORD_LIST=one. Four documents have its words in their names, and no text holds the
+// name itself. Each document stands in the list of the names, and its score, 0, comes from its stored
+// word counts, so the read parses none of the long texts. The read takes a text at more than one place,
+// and PostgreSQL numbers the names of such places in its plan, so the count goes over each of them.
+//
+// Control: a score that asks for a mean length of the texts also where no text holds a word reads all four.
+func TestAFileNameThatNoTextHoldsReadsNoTextOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	const documents = 4
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(oneList))
+	home := apitest.CreateInteractionIssue(t, handler, "TERMNAME", "Desk work", "The plan for the desk.").Key
+	for n := range documents {
+		testserver.CreateIssueDocument(t, handler, home, fmt.Sprintf("kestrel-lease-ledger-%d.md", n), "# Lease\n\n"+bm25Padding(600+n))
+	}
+	ctx := t.Context()
+	apitest.DrainSearchItems(t, ctx, database)
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "kestrel-lease-ledger.md", Limit: core.SearchDefaultLimitForTest,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: oneList})
+	read, path := testserver.Bm25ReadOf(t, database, parameters)
+	answer := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
+	if lists := core.SearchBM25ReadListsForTest(&answer); len(lists) != documents || slices.ContainsFunc(lists, func(list string) bool { return list != core.SearchListTitleForTest }) {
+		t.Fatalf("the read lists %q, want the %d documents by their names alone", lists, documents)
+	}
+	texts := func(read string) (loops float64) {
+		for _, node := range explaintest.Nodes(t, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
+			if node.Relation == "search_items" && strings.HasPrefix(node.Alias, "candidate_text") {
+				loops += node.Loops
+			}
+		}
+		return loops
+	}
+	if got := texts(read); got != 0 {
+		t.Errorf("the read parses %v texts, want none", got)
+	}
+	asks := strings.ReplaceAll(read, "(probe_known.idf = 0 or probe_known.avgdl is not null)", "probe_known.avgdl is not null")
+	if got := texts(asks); got != documents {
+		t.Errorf("control: the score that asks for a mean length parses %v texts, want %d", got, documents)
+	}
 }
 
 // No candidate is scored from stored counts while the bm25 index scores texts under another
