@@ -551,11 +551,11 @@ func workerOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) corev1.Container
 
 func configuredWorkerOverlays(t *testing.T, raw string, generation uint64) string {
 	t.Helper()
-	files := strings.Split(raw, ":")
-	if last := files[len(files)-1]; filepath.Dir(last) != generationDir(generation) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want the last overlay in the private generation directory", raw)
+	settings, configured, _ := strings.Cut(raw, ":")
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile; settings != want {
+		t.Fatalf("PI_CONFIG_FILES = %q, want %s first: a file after it wins over it", raw, want)
 	}
-	return strings.Join(files[:len(files)-1], ":")
+	return configured
 }
 
 func envOf(container corev1.Container) map[string]string {
@@ -1878,7 +1878,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			}
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
-				if tc.name == "root" || tc.name == "worker" {
+				if tc.name != "probe" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
 				if !slices.ContainsFunc(agent.VolumeMounts, func(m corev1.VolumeMount) bool { return reflect.DeepEqual(m, want) }) {
@@ -1886,7 +1886,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 				}
 			}
 			got := envOf(agent)["PI_CONFIG_FILES"]
-			if tc.name == "root" || tc.name == "worker" {
+			if tc.name != "probe" {
 				got = configuredWorkerOverlays(t, got, 1)
 			}
 			if want := opts.Pod.Env["PI_CONFIG_FILES"]; got != want {
@@ -2132,7 +2132,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					volumes[name] = true
 				}
 			}
-			mounts[TestPGLogFile] = true
+			for _, bound := range []string{TestPGLogFile, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+				mounts[bound] = true
+			}
 			exchange := agentSecrets.ExchangeAudience != ""
 			for _, list := range []struct {
 				name    string
@@ -2425,7 +2427,7 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 		for _, mount := range c.VolumeMounts {
-			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir || mount.MountPath == ControllerWorkloadIdentityDir {
+			if mount.Name == workloadIdentityTokenVolume || mount.MountPath == WorkloadIdentityDir {
 				t.Errorf("%s mounts %+v", c.Name, mount)
 			}
 		}
@@ -3053,7 +3055,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 						t.Errorf("the controller's launcher runs %q, want %s %s", c.Command, flag, value)
 					}
 				}
-				const tokenDir = "/var/run/legion/workload-identity"
+				const tokenDir = "/var/run/legion/roles/workload-identity"
 				tokenFile := tokenDir + "/" + launcher.WorkloadIdentityTokenFile
 				if mount := mountHolding(c, tokenFile); mount == nil || mount.Name != workloadIdentityTokenVolume || !mount.ReadOnly || mount.MountPath != tokenDir {
 					t.Errorf("the controller's token file %s is held by %+v, want the read-only mount of %s at %s", tokenFile, mount, workloadIdentityTokenVolume, tokenDir)

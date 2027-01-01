@@ -132,6 +132,7 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/components/list-pane",
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
@@ -275,6 +276,19 @@ bun_test(
     data = [
         "e2e/tools/check-slow-rows.ts",
         "web/src/__tests__/strip-comments.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "bundle_budget_test",
+    size = "small",
+    srcs = ["scripts/bundle-budget.test.ts"],
+    bun_args = ["scripts/bundle-budget.test.ts"],
+    data = [
+        "web/scripts/bundle-budget.ts",
+        "web/scripts/route-chunks.ts",
+        "web/src/route-data.ts",
     ],
     script = "test:harness",
 )
@@ -486,6 +500,24 @@ tool_harness_test(
     data = [
         "e2e/acceptance/dispatch-lines.jq",
         "e2e/acceptance/lib.sh",
+    ],
+    tools = ["jq"],
+)
+
+tool_harness_test(
+    name = "acceptance_sign_in_files_test",
+    size = "small",
+    src = "e2e/acceptance/sign-in-files.test.sh",
+    data = glob(
+        ["e2e/acceptance/*.sh"],
+        exclude = ["e2e/acceptance/*.test.sh"],
+    ) + glob([
+        "e2e/acceptance/*.jq",
+        "e2e/fixtures/file-kinds/**",
+    ]) + [
+        "e2e/fixtures/acme-1098-premortem.json",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
     ],
     tools = ["jq"],
 )

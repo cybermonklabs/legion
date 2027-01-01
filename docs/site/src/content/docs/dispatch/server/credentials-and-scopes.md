@@ -52,9 +52,14 @@ A poll every N seconds of an issue whose read makes R charged reads costs R × 3
 Use the measured per-poll request count when caches or issue state change it.
 Repeated results reads can exhaust that budget and hold its other callers off GitHub.
 The undo is to end the poll, or to end the read-only token, by its kind.
-The person whose token, sign-in or login it is has to send each of the first three revokes:
+The person whose token, sign-in or login it is has to send each of the first three revokes, but an administrator can revoke any personal token:
 
-- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`.
+- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`, or, as a person `DISPATCH_ADMINS` names, anyone's with `DELETE /api/v2/agent-tokens/{id}`.
+  That second route refuses a credential that lists projects, an administrator's own included.
+  The token's owner then sees in Settings who revoked it and when.
+  The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
+  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
