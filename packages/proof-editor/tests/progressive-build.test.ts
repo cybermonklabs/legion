@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -227,6 +227,69 @@ async function build(
 function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
 }
+
+async function sizesOfTheBatches(
+  costOf: (blocks: number, batch: number, built: number) => number
+): Promise<number[]> {
+  const sizes: number[] = [];
+  let built = 0;
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    await buildInBatches(
+      paragraphs(BLOCKS),
+      {
+        onBatch: (_, { length }) => {
+          clock += costOf(length, sizes.length, built);
+          built += length;
+          sizes.push(length);
+          return undefined;
+        },
+      },
+      () => undefined
+    );
+  } finally {
+    now.mockRestore();
+  }
+  return sizes;
+}
+
+describe("the size of each batch", () => {
+  test("grows where the whole document's work is what costs", async () => {
+    expect(await sizesOfTheBatches(() => 500)).toEqual([8, 2, 8, 32, 110]);
+    expect(await sizesOfTheBatches((blocks) => 125 + blocks)).toEqual([8, 4, 16, 64, 68]);
+  });
+
+  test("grows again after a first batch that cost the most", async () => {
+    const sizes = await sizesOfTheBatches((blocks, batch) => (batch === 0 ? 800 : 199 + blocks));
+
+    expect(sizes).toEqual([8, 2, 1, 4, 16, 64, 65]);
+  });
+
+  test("keeps dear blocks within the budget", async () => {
+    const even = await sizesOfTheBatches((blocks) => 40 * blocks);
+    expect(even.slice(0, 11)).toEqual([8, 3, 3, 3, 3, 3, 3, 3, 3, 1, 3]);
+    expect(Math.max(...even.slice(1))).toBe(3);
+
+    const dearer = await sizesOfTheBatches((blocks, _, built) => (built === 0 ? 40 : 120) * blocks);
+    expect(dearer.slice(0, 4)).toEqual([8, 3, 1, 1]);
+    expect(Math.max(...dearer.slice(1))).toBe(3);
+  });
+
+  test("gives the blocks as long as the whole document's work", async () => {
+    const sizes = await sizesOfTheBatches((blocks) => 200 + 40 * blocks);
+
+    expect(sizes.slice(0, 11)).toEqual([8, 2, 5, 5, 5, 5, 5, 5, 5, 5, 2]);
+    expect(Math.max(...sizes.slice(1))).toBe(5);
+  });
+
+  test("shrinks as the whole document's work grows", async () => {
+    const sizes = await sizesOfTheBatches((blocks, batch) => 10 * blocks + 4 * batch);
+
+    expect(sizes.slice(0, 11)).toEqual([8, 4, 12, 11, 11, 10, 10, 10, 9, 9, 4]);
+    expect(Math.max(...sizes)).toBe(12);
+  });
+});
 
 describe("a document built in batches", () => {
   test("ends with every one of its blocks in the DOM, having held part of it on the way", async () => {
