@@ -113,6 +113,7 @@ go_library(
         "document_socket_heartbeat.go",
         "document_socket_private.go",
         "duplicates.go",
+        "eager_templates.go",
         "event_stream_relay.go",
         "events_identity.go",
         "every_document_route_admitted.go",
