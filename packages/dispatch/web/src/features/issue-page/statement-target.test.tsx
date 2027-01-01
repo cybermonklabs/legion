@@ -60,7 +60,7 @@ function PageBody({
   hand,
   root,
 }: {
-  hand: (writer: OutlineWriter) => void;
+  hand: (writer: OutlineWriter | undefined) => void;
   root: TreeNode;
 }): ReactNode {
   const writer = useOutlineWriter();

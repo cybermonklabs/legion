@@ -195,7 +195,7 @@ export function drawAtBrowserEntry(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderAtBrowserEntry(
     address,
-    <ProvidedStage {...stage} client={client} held={{}} issue={issue} />
+    <ProvidedStage {...stage} client={client} hand={() => undefined} issue={issue} />
   );
 }
 

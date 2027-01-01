@@ -250,7 +250,7 @@ function Page({
   place,
   root,
 }: {
-  hand: (writer: OutlineWriter) => void;
+  hand: (writer: OutlineWriter | undefined) => void;
   place: Place;
   root: BoxTree;
 }): ReactNode {
