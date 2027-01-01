@@ -193,7 +193,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	c.client, c.clientKey = client, key
 	now := client.Client.Now()
 	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key, log: c.cfg.Log}
-	cache, err := lockSessionCache(waits, lookup, true)
+	cache, err := lockSessionCache(ctx, lookup, true)
 	if err != nil {
 		return nil, attemptWaitError(ctx, err, "another process's trade of this session's broker token, which holds the session cache lock")
 	}
