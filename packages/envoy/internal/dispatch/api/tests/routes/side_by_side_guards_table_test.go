@@ -401,6 +401,7 @@ var sideBySideUnguarding = map[string]string{
 	"POST /agents/{session_id}/artifacts precondition.blocks": uploadedBlocks,
 
 	"PUT /api/v1/issues/{key}/plans/{id} previous_version": "none is held: this version of the API refuses an edit of a plan's text, 400 PLAN_INPUT, whichever version the edit names",
+	"PUT /issues/{key}/plans/{id} passes_over_version":     "none is held: only the project's proven daemon passes over an owner's plan, by the version it read; from any other caller it changes nothing",
 
 	"PUT /issues/{key}/steps/{id} generation":            stepGeneration,
 	"PUT /issues/{key}/steps/{id}/rating generation":     stepGeneration,
