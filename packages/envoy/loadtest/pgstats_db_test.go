@@ -216,10 +216,11 @@ func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testin
 	at := time.Date(2026, 12, 20, 7, 0, 0, 0, time.UTC)
 	for i, when := range []time.Time{at.Add(-time.Second), at, at.Add(time.Hour)} {
 		if _, err := database.Pool.Exec(ctx, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters,
-			keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, embed_us, status, http_status, pipeline_version)
+			keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, embed_us, status, http_status, pipeline_version,
+			degraded, degraded_cause)
 			values (gen_random_uuid(), $1, '/api/v1/search', 'user', 'secret-caller', 'secret-client', 'secret words', false, '{"q": "secret filter"}',
 			false, 20, 0, false, 'words', '{issue}', '{secret-hit}', '[{"name": "embed", "us": 42000, "outcome": "ok", "calls": [{"deployment": "secret-deployment"}]}, {"name": "bm25_read", "us": 9000, "outcome": "ok"}, {"name": "statement_helpers", "us": 66678, "outcome": "ok", "helpers": {"asked": 4, "opened": 3}}]',
-			$2, 42000, 'ok', 200, 'v1')`, when, 81000+i); err != nil {
+			$2, 42000, 'ok', 200, 'v1', 'meaning_partial', 'graph_cold')`, when, 81000+i); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,13 +229,23 @@ func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testin
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	var got [][]string
-	if err := (&pgxStatsDB{conn: conn.Conn()}).searchRecords(ctx, at, at.Add(time.Hour), func(r []string) error { got = append(got, r); return nil }); err != nil {
+	want := []string{"2026-12-20T07:00:00Z", "/api/v1/search", "words", "ok", "200", "", "81001", "42000", "embed 42000 ok;bm25_read 9000 ok;statement_helpers 66678 ok asked=4 opened=3", "ok", "", "", "false", "meaning_partial", "graph_cold"}
+	check := func(schema string) {
+		t.Helper()
+		var got [][]string
+		if err := (&pgxStatsDB{conn: conn.Conn()}).searchRecords(ctx, at, at.Add(time.Hour), func(r []string) error { got = append(got, r); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !slices.Equal(got[0], want) {
+			t.Errorf("the window's search records are %q on %s, want one, %q", got, schema, want)
+		}
+	}
+	check("the present schema")
+	if _, err := database.Pool.Exec(ctx, "alter table search_records drop column degraded_cause, drop column degraded"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"2026-12-20T07:00:00Z", "/api/v1/search", "words", "ok", "200", "", "81001", "42000", "embed 42000 ok;bm25_read 9000 ok;statement_helpers 66678 ok asked=4 opened=3", "ok", "", "", "false"}; len(got) != 1 || !slices.Equal(got[0], want) {
-		t.Errorf("the window's search records are %q, want one, %q", got, want)
-	}
+	want[len(want)-2], want[len(want)-1] = "", ""
+	check("the schema of a base build that keeps no mark")
 }
 
 // TestTheQueueCountPostsASecondAsMissedWhileTheCountBeforeRuns: the test holds

@@ -27,7 +27,7 @@ const serverLogTestRun = "i0001-7"
 
 var serverLogTestStart = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
-var searchExtractLine = regexp.MustCompile(`^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z level=INFO msg="dispatch: request" extract=request/1 run=i[0-9]{4}-[0-9]{1,6} start=[0-9]{10} seq=[0-9]{1,12} (method=GET route=(/api/v1/projects/[{]key[}]/related|/api/v1/search|/api/v2/search-results|/api/v1/search/results)|method=POST route=(/api/v1/projects/[{]key[}]/related|/api/v2/projects/[{]key[}]/related-searches)) status=[1-5][0-9]{2} elapsed_ms=[0-9]{1,9}( search_degraded=(""|embedder_unavailable|meaning_timeout|indexes_building|meaning_partial))?( search_meaning_partial=(graph_missing|graph_cold|reach_failed|graph_held|filter_budget))?( search_shape=(none|keyword(-degraded|-busy)?|meaning-(every|scoped|joined|as-of|as-of-scoped)([+]vectors)?))?( search_fallback=(keyword|keyword-cancelled))?$`)
+var searchExtractLine = regexp.MustCompile(`^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z level=INFO msg="dispatch: request" extract=request/2 run=i[0-9]{4}-[0-9]{1,6} start=[0-9]{10} seq=[0-9]{1,12} (method=GET route=(/api/v1/projects/[{]key[}]/related|/api/v1/search|/api/v2/search-results|/api/v1/search/results)|method=POST route=(/api/v1/projects/[{]key[}]/related|/api/v2/projects/[{]key[}]/related-searches)) status=[1-5][0-9]{2} elapsed_ms=[0-9]{1,9} search_degraded=(""|embedder_unavailable|meaning_timeout|indexes_building|meaning_partial|unlisted|unmarked)( search_meaning_partial=(graph_missing|graph_cold|reach_failed|graph_held|filter_budget|unlisted))?( search_shape=(none|issue-key|unlisted|keyword(-degraded|-busy)?|meaning-(every|scoped|joined|as-of|as-of-scoped)([+]vectors)?))?( search_fallback=(keyword|keyword-cancelled|unlisted))?$`)
 
 var serverLogPlanted = []string{"example-document-name", "example-login", "Example Title Of A Page", "zyxgloop", "example-branch"}
 
@@ -146,20 +146,38 @@ func TestServerLogPrintsOneBuiltLineForEachSearchAnswerAndKeepsEveryLine(t *test
 	}
 }
 
-func TestServerLogNamesTheFieldOfAValueOnNoListAndKeepsTheAnswersNumber(t *testing.T) {
+func TestServerLogGivesEachAnswerALineThatSaysWhetherItWasDegradedAndHidesAValueOnNoList(t *testing.T) {
 	t.Parallel()
 	line := func(marks string) string {
 		return `time=2026-12-21T10:00:00Z level=INFO msg="dispatch: request" method=GET route=/api/v1/search status=200 elapsed_ms=5` + marks + "\n"
 	}
-	_, output, _, err := serverLogOf(t, line(" search_shape=zyxgloop")+line(" search_shape=zyxgloop")+line(" search_fallback=zyxgloop")+line(" search_shape=keyword"), nil)
+	answers := []struct{ marks, want string }{
+		{" search_shape=zyxgloop search_fallback=zyxgloop", ` search_degraded="" search_shape=unlisted search_fallback=unlisted`},
+		{" search_shape=zyxgloop", ` search_degraded="" search_shape=unlisted`},
+		{" search_degraded=zyxgloop", " search_degraded=unlisted"},
+		{" search_degraded=meaning_timeout search_shape=keyword", " search_degraded=meaning_timeout search_shape=keyword"},
+		{" search_shape=keyword-busy", " search_degraded=unmarked search_shape=keyword-busy"},
+		{" search_shape=issue-key", ` search_degraded="" search_shape=issue-key`},
+	}
+	var input strings.Builder
+	for _, answer := range answers {
+		input.WriteString(line(answer.marks))
+	}
+	_, output, _, err := serverLogOf(t, input.String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := extractsOf(output)
-	if len(got) != 1 || !strings.Contains(got[0], " seq=4 ") {
-		t.Errorf("the lines of answers are %q, want the fourth answer's alone, with its number", got)
+	if len(got) != len(answers) {
+		t.Fatalf("the output holds %d lines of answers, want %d:\n%s", len(got), len(answers), output)
 	}
-	for _, field := range []string{searchShapeField, searchFallbackField} {
+	for i, answer := range answers {
+		want := fmt.Sprintf(" seq=%d method=GET route=/api/v1/search status=200 elapsed_ms=5%s", i+1, answer.want)
+		if !searchExtractLine.MatchString(got[i]) || !strings.HasSuffix(got[i], want) {
+			t.Errorf("the line of%s is %q, want the form and the end %q", answer.marks, got[i], want)
+		}
+	}
+	for _, field := range []string{searchDegradedField, searchShapeField, searchFallbackField} {
 		if n := strings.Count(output, "a search answer's "+field+" is on no list"); n != 1 {
 			t.Errorf("the output names %s %d times, want once:\n%s", field, n, output)
 		}
@@ -484,8 +502,9 @@ func TestServerLogReadFollowsToTheServersEnd(t *testing.T) {
 	}
 	select {
 	case got := <-read:
-		if got.err != nil || got.text != want.String()+"final without an end" {
-			t.Errorf("the follow gave %d bytes and %v, want all %d to the last", len(got.text), got.err, want.Len()+20)
+		var with exitStatusError
+		if !errors.As(got.err, &with) || with.status != 5 || got.text != want.String()+"final without an end" {
+			t.Errorf("the follow gave %d bytes and %v, want all %d to the last and the status 5 that cluster.sh takes for the server's end", len(got.text), got.err, want.Len()+20)
 		}
 	default:
 		t.Error("the filter ended before its reader had printed the last line")

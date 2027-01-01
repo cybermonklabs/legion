@@ -13,14 +13,26 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-func serverWords(t *testing.T, file, prefix string, except ...string) []string {
+func serverWords(t *testing.T, source, prefix string, except ...string) []string {
 	t.Helper()
-	parsed, err := gosource.ParseFile(token.NewFileSet(), filepath.Join("..", filepath.FromSlash(file)), nil)
+	path := filepath.Join("..", filepath.FromSlash(source))
+	var files []*ast.File
+	var err error
+	if strings.HasSuffix(path, ".go") {
+		files = make([]*ast.File, 1)
+		files[0], err = gosource.ParseFile(token.NewFileSet(), path, nil)
+	} else {
+		files, err = gosource.ParseDir(token.NewFileSet(), path, gosource.BuildSelected)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	var decls []ast.Decl
+	for _, file := range files {
+		decls = append(decls, file.Decls...)
+	}
 	values := map[string]ast.Expr{}
-	for _, decl := range parsed.Decls {
+	for _, decl := range decls {
 		group, ok := decl.(*ast.GenDecl)
 		if !ok || group.Tok != token.CONST {
 			continue
@@ -36,7 +48,7 @@ func serverWords(t *testing.T, file, prefix string, except ...string) []string {
 	}
 	var words []string
 	for name, value := range values {
-		if !strings.HasPrefix(name, prefix) || slices.Contains(except, name) {
+		if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) || slices.Contains(except, name) {
 			continue
 		}
 		if other, ok := value.(*ast.Ident); ok {
@@ -44,7 +56,7 @@ func serverWords(t *testing.T, file, prefix string, except ...string) []string {
 		}
 		literal, ok := value.(*ast.BasicLit)
 		if !ok {
-			t.Fatalf("%s's %s is no word of its own", file, name)
+			t.Fatalf("%s's %s is no word of its own", source, name)
 		}
 		word, err := strconv.Unquote(literal.Value)
 		if err != nil {
@@ -53,7 +65,7 @@ func serverWords(t *testing.T, file, prefix string, except ...string) []string {
 		words = append(words, word)
 	}
 	if len(words) == 0 {
-		t.Fatalf("%s holds no constant %s...", file, prefix)
+		t.Fatalf("%s holds no constant %s...", source, prefix)
 	}
 	return words
 }
@@ -78,8 +90,9 @@ func wordsApart(server map[string][]string, listed map[string][]string) []string
 // TestSearchExtractListsHoldEachWordOfTheServersSource: the control takes each word out of its list in turn.
 func TestSearchExtractListsHoldEachWordOfTheServersSource(t *testing.T) {
 	t.Parallel()
-	const search, record = "internal/dispatch/api/core/search.go", "internal/dispatch/api/core/search_record.go"
-	shapes := serverWords(t, search, "searchShape", "searchShapeVectors")
+	const core = "internal/dispatch/api/core"
+	const search, record = core + "/search.go", core + "/search_record.go"
+	shapes := serverWords(t, core, "searchShape", "searchShapeVectors")
 	vectors := serverWords(t, search, "searchShapeVectors")[0]
 	for _, shape := range slices.Clone(shapes) {
 		if strings.HasPrefix(shape, "meaning-") {
