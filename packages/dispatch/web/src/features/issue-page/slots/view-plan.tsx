@@ -1,4 +1,4 @@
-import { DisclosureButton } from "@legion/design/ui";
+import { CONTROL_GAP, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -218,7 +218,7 @@ export function ViewPlanSlot({
             const showOther = addressedOther || (address.filter === "" && otherTasks.length > 0);
             if (cards.length === 0 && !showOther) return null;
             return (
-              <div className="mt-2 min-w-0 space-y-2">
+              <div className={`mt-2 flex min-w-0 flex-col ${CONTROL_GAP}`}>
                 {cards}
                 {showOther ? (
                   <RunDetails

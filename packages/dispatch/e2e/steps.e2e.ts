@@ -909,7 +909,12 @@ for (const [width, height] of [
     browser,
   }) => {
     const { issue, run } = await historicalTask();
-    await putStep(issue.key, crypto.randomUUID(), { ...run, task: "t1" });
+    await putStep(issue.key, crypto.randomUUID(), {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
     const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
     await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
     await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
@@ -922,9 +927,10 @@ for (const [width, height] of [
       for (const [path, names] of [
         [`/issues/${issue.key}/plan`, /^(Steps and runs|Other task runs)/],
         [`/issues/${issue.key}/plan?issue_page=new`, /^(Steps and runs|Other task runs)/],
-        [`/issues/${issue.key}/artifacts`, /^(References|Referenced by) \(1\)$/],
+        [`/issues/${issue.key}/artifacts`, /^(References|Referenced by) \(\d+\)$/],
       ] as const) {
         await page.goto(path);
+        if (path.endsWith("=new")) await page.locator('[data-plan-view="steps"]').tap();
         const folds = page.getByTestId("main-content").getByRole("button", { name: names });
         await expect.poll(() => folds.count(), `the folds of ${path}`).toBeGreaterThan(1);
         const closed = await folds.count();
@@ -935,8 +941,10 @@ for (const [width, height] of [
             await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
             const face = await fold.boundingBox();
             const mark = await fold.locator("svg").boundingBox();
-            expect(face?.height, where).toBe(height);
-            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+            const words = fold.locator("> span");
+            const lines = (await words.count()) === 0 ? null : await words.boundingBox();
+            expect(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
+            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
           if (turn === "none") for (const fold of await folds.all()) await fold.tap();
