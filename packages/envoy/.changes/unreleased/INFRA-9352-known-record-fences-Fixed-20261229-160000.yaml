@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A registration keeps key continuity over a chunked known-session record whose checksum-valid body this build cannot decode: the readable manifest's principal, key and proof hash still decide who may install a new key, and no unverified topic, expiry evidence or newer field is kept.
+  A registration whose record write was uncertain answers `200` only when a newer ordinary write fences older writers; a revision that only expiry-only writes moved is no such fence, so the registration answers the retryable `503`.
+  An admission whose chunk read followed a newer head reads that head again before it judges the expiry-write origin, so a later expiry-only write no longer refuses the registration.
+  After clearing a damaged record's principal, a registration retried over an expiry-only write preserves unread-mail coverage and current expiry state without restoring a confirmed damage notice.
+time: 2026-12-29T16:00:00Z
+custom:
+  Issue: INFRA-9352

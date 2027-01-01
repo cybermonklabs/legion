@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -346,11 +347,11 @@ func TestARepairLeavesASessionThatTheListenerDoesNotServe(t *testing.T) {
 		"ses_repair_damaged": func(id string) { records.damage(t, id) },
 	} {
 		rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-		if _, found, err := rig.deps.consumers.registeredTarget(testwait.Context(t), rig.deps, session, 0, "a test"); err != nil || found != registeredTargetBuilt {
+		if _, found, err := rig.deps.consumers.registeredTarget(testwait.Context(t), rig.deps, session, repairFloor{}, "a test"); err != nil || found != registeredTargetBuilt {
 			t.Fatalf("%s before its move: finding %d, %v; want a target", session, found, err)
 		}
 		write(session)
-		if _, found, err := rig.deps.consumers.registeredTarget(testwait.Context(t), rig.deps, session, 0, "a test"); err != nil || found != registeredReadFailed {
+		if _, found, err := rig.deps.consumers.registeredTarget(testwait.Context(t), rig.deps, session, repairFloor{}, "a test"); err != nil || found != registeredReadFailed {
 			t.Fatalf("%s: finding %d, %v; want no target", session, found, err)
 		}
 	}
@@ -445,6 +446,39 @@ func TestARelayStopsForAMoveAndStartsAgainAfterTheWayBack(t *testing.T) {
 	delivery.paths.Ask(testwait.Context(t), session, nil)
 	delivery.pathMoved(session)
 	standIn.noneBefore(t, second)
+}
+
+func TestASessionBackFromAnotherPathCountsNoRestartOfItsConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_back_uncounted"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	met := metrics.New()
+	delivery := rig.deps.consumers
+	delivery.consumerCounts = newSessionConsumerCounts(met)
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	standIn.next(t, first)
+	if !delivery.looks.remembers(session) {
+		t.Fatal("the listener remembers no consumer of the session before the move")
+	}
+
+	records.put(t, session, moveDeletes)
+	delivery.askSide(testwait.Context(t), session, nil)
+	delivery.handedOver.work.Wait()
+	rig.requireNoConsumer(t, session)
+
+	records.put(t, session, moveEnded(native.SideLegacy, true))
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	standIn.next(t, second)
+	for labels, counted := range seriesOf(t, chainMetrics(met)(t), consumerRestartsMetric) {
+		if counted != 0 {
+			t.Errorf("%s{%s} counted %v of a session that came back from another path, want none", consumerRestartsMetric, labels, counted)
+		}
+	}
 }
 
 func whileTheSideIsNotKnown(t *testing.T, run func(t *testing.T, begin func(records *moveRecords, sessionID string))) {
@@ -585,7 +619,7 @@ func TestARepairMakesNoConsumerWhileTheSideIsNotKnown(t *testing.T) {
 		if deleted, _, err := delivery.consumers.DeleteAnswered(testwait.Context(t), session, nil); err != nil || !deleted.Deleted || !rig.noted(t, session) {
 			t.Fatalf("the delete = %+v, %v; want the consumer deleted and its place noted", deleted, err)
 		}
-		if repair := delivery.repairRegistered(testwait.Context(t), rig.deps, session, 0, repairAfterDelete); repair.created || repair.confirmed {
+		if repair := delivery.repairRegistered(testwait.Context(t), rig.deps, session, repairFloor{}, repairAfterDelete); repair.created || repair.confirmed {
 			t.Fatalf("the repair = %+v, want no consumer made", repair)
 		}
 		rig.requireNoConsumer(t, session)
@@ -603,7 +637,7 @@ func TestARepairLeavesASessionWithoutAPlaceToItsNextRegistration(t *testing.T) {
 	records.put(t, session, moveEnded(native.SideLegacy, false))
 	delivery := rig.deps.consumers
 	repair := func() repairResult {
-		return delivery.repairRegistered(testwait.Context(t), rig.deps, session, 0, repairAfterDelete)
+		return delivery.repairRegistered(testwait.Context(t), rig.deps, session, repairFloor{}, repairAfterDelete)
 	}
 	if made := repair(); !made.confirmed || made.created {
 		t.Fatalf("the repair of a consumer that stands = %+v, want it confirmed", made)
@@ -618,6 +652,37 @@ func TestARepairLeavesASessionWithoutAPlaceToItsNextRegistration(t *testing.T) {
 	answer := rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap || answer.Delivery.ConsumerStart != 1 {
 		t.Fatalf("answer %s, want a gap and the consumer at the stream's first message", answer.raw)
+	}
+}
+
+func TestARepairOfASessionWithoutAPlaceCountsOnlyTheFloorOfItsConsumer(t *testing.T) {
+	t.Parallel()
+	const session, recordStart, floor = "ses_floor_without_place", uint64(9), uint64(6)
+	rig := newSessionConsumerRig(t)
+	records := followMoves(t, rig)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	entry := rig.entry(t, session)
+	entry.ConsumerStart = recordStart
+	if err := rig.harness.sessions.Put(session, entry); err != nil {
+		t.Fatal(err)
+	}
+	records.put(t, session, moveEnded(native.SideLegacy, false))
+	for _, row := range []struct {
+		name    string
+		read    time.Time
+		start   uint64
+		noPlace bool
+	}{
+		{"the floor of the consumer that the record names", entry.ConsumerCreatedAt, floor + 1, false},
+		{"the floor of another consumer", entry.ConsumerCreatedAt.Add(-time.Nanosecond), recordStart, true},
+	} {
+		target, found, err := rig.deps.consumers.registeredTarget(testwait.Context(t), rig.deps, session, repairFloor{seq: floor, created: row.read}, repairAfterDelete)
+		if err != nil || found != registeredTargetBuilt {
+			t.Fatalf("%s: the repair's target = %v, %v; want it built", row.name, found, err)
+		}
+		if target.start != row.start || target.noPlace != row.noPlace {
+			t.Errorf("%s: start %d, without a place %t; want %d and %t", row.name, target.start, target.noPlace, row.start, row.noPlace)
+		}
 	}
 }
 
@@ -1161,7 +1226,7 @@ func TestWhatATokenSaysOfTheSessionsPathCountsForItsSessionAlone(t *testing.T) {
 	if refusal := asked.refusal("ses_own", errServedElsewhere); refusal.status != http.StatusConflict || refusal.Error != caller.PathInstall {
 		t.Fatalf("a program that is too old hears %d %q, want 409 and the line to install", refusal.status, refusal.Error)
 	}
-	if refusal := asked.refusal("ses_own", &sideNotKnownError{lack: sessionpath.LacksPath}); refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedPathUnknown {
-		t.Fatalf("at a side that is not known: %d %s, want 503 %s", refusal.status, refusal.Reason, refusedPathUnknown)
+	if refused := asked.refusal("ses_own", &sideNotKnownError{lack: sessionpath.LacksPath}); refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.PathUnknown {
+		t.Fatalf("at a side that is not known: %d %s, want 503 %s", refused.status, refused.Reason, refusal.PathUnknown)
 	}
 }

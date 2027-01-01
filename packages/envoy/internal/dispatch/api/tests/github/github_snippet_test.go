@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -185,7 +185,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.Github.Mu.Lock()
 	rig.Github.Branches[apitest.SnippetRepository+"@main"] = apitest.SnippetCommit
 	rig.Github.Mu.Unlock()
-	clock.Add(int64(store.GitHubSnippetBranchFresh - time.Second))
+	clock.Add(int64(dispatchgithub.SnippetBranchFresh - time.Second))
 	sent := rig.Github.Sent()
 	answer, _ = rig.Snippet(t, "alice", apitest.SnippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, apitest.SnippetBranchHead, 1, 2)
@@ -338,6 +338,8 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			requireLines(t, answer, apitest.SnippetTagHead, 1, 1)
 
 			hold := make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			testcleanup.Add(t, release)
 			rig.Github.Mu.Lock()
 			rig.Github.Hold = hold
 			rig.Github.Mu.Unlock()
@@ -367,7 +369,7 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 					return ""
 				})
 			}
-			close(hold)
+			release()
 			for range 20 {
 				got := testwait.Receive(t, "a snippet's answer", answers)
 				answer, _ := testserver.SnippetAnswer(t, got.response)
@@ -377,6 +379,48 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			}
 			requireQueries(t, rig.Github, sent, 2, "the twenty requests")
 		})
+	}
+}
+
+func TestTwoReadsOfOneSnippetFileShareOneFetch(t *testing.T) {
+	t.Parallel()
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	testcleanup.Add(t, release)
+	want := core.GitHubSnippetFile{Commit: apitest.SnippetCommit, Path: "main.go", Content: apitest.SnippetLines(1)}
+	files := &core.GitHubSnippetFiles{Exit: t.Context()}
+	var fetches atomic.Int32
+	type answered struct {
+		file core.GitHubSnippetFile
+		err  error
+	}
+	readers, answers := make(chan uint64, 2), make(chan answered, 2)
+	for range 2 {
+		go func() {
+			readers <- goroutinetest.ID()
+			file, err := files.Shared(t.Context(), "main.go",
+				func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil },
+				func(core.GitHubSnippetFile, error) {},
+				func(context.Context) (core.GitHubSnippetFile, error) {
+					fetches.Add(1)
+					<-hold
+					return want, nil
+				})
+			answers <- answered{file: file, err: err}
+		}()
+	}
+	for range 2 {
+		reader := testwait.Receive(t, "a read to start", readers)
+		apitest.AwaitParked(t, "a read", reader, "select", "(*GitHubSnippetFiles).Shared", func() string { return "" })
+	}
+	release()
+	for range 2 {
+		if got := testwait.Receive(t, "a read's answer", answers); got.err != nil || got.file != want {
+			t.Errorf("a read answered %+v, %v; want the file that the one fetch gave", got.file, got.err)
+		}
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Errorf("two reads of one file at once fetched it %d times, want 1", n)
 	}
 }
 
@@ -426,7 +470,8 @@ func TestASnippetReadThatBeginsAfterAnotherKeptItsFileFetchesNothing(t *testing.
 		fetches.Add(1)
 		return want, nil
 	}
-	file, err := new(core.GitHubSnippetFiles).Shared(t.Context(), "main.go", kept, func(core.GitHubSnippetFile, error) {}, fetch)
+	files := &core.GitHubSnippetFiles{Exit: t.Context()}
+	file, err := files.Shared(t.Context(), "main.go", kept, func(core.GitHubSnippetFile, error) {}, fetch)
 	if err != nil || file != want {
 		t.Errorf("the late reader read %+v, %v; want the kept %+v", file, err, want)
 	}

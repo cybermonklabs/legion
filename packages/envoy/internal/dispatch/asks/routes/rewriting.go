@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
@@ -87,9 +88,15 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 		return
 	}
 	run.HasModel = hasModel
+	worker, err := h.Kit.ReserveRewrite()
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	defer worker.Release()
 	requested, err := h.Asks.StartRun(r.Context(), run, person)
 	if requested.Found {
-		h.Kit.RunRewrite(r.Context(), person, route, requested, with)
+		h.Kit.RunRewrite(r.Context(), worker, person, route, requested, with)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -191,7 +198,7 @@ func instructionsOf(input AskRewriteInput, body []byte, undeclared []string) (st
 }
 
 // StreamRewrite streams what a model wrote so far of the words of an ask.
-func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
+func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector *string) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -204,9 +211,19 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person, _ := apiform.PersonLogin(caller.Actor)
+	var started *time.Time
+	var invalid bool
+	if selector != nil {
+		at, err := time.Parse(time.RFC3339Nano, *selector)
+		started = &at
+		invalid = err != nil
+	}
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
 	r, source := h.Kit.Stream(r, func(ctx context.Context) (json.RawMessage, bool, error) {
-		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person)
+		if invalid {
+			return nil, true, nil
+		}
+		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person, started)
 		if err != nil || draft == nil {
 			return nil, err == nil && !running, err
 		}

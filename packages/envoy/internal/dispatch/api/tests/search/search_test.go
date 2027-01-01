@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -520,7 +522,7 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = core.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+		if nodes[index], err = conversationkit.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
 			t.Fatalf("plan the node of message %s: %v", id, err)
 		}
 	}
@@ -742,7 +744,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 
 func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	t.Parallel()
-	snippet := core.MarkSnippetForTest("<script>alert(1)</script> "+apitest.MarkStart+"astrolabe"+apitest.MarkEnd+" <mark>x</mark>", apitest.MarkStart, apitest.MarkEnd)
+	snippet := searchkit.MarkSnippetForTest("<script>alert(1)</script> "+apitest.MarkStart+"astrolabe"+apitest.MarkEnd+" <mark>x</mark>", apitest.MarkStart, apitest.MarkEnd)
 	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
 		t.Fatalf("snippet %q did not escape user markup", snippet)
 	}

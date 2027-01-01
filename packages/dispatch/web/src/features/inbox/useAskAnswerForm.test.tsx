@@ -6,7 +6,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import {
+  pressEachControlAtItsOwnPlace,
+  waitOutTheSecondOfANewVersion,
+} from "../../__tests__/press-places";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -1764,6 +1767,154 @@ function editedCard(open: Ask, edited: Ask, client: QueryClient) {
   );
 }
 
+const EDITED_AT = "2026-10-09T00:00:00Z";
+const ANSWER_SPOT = { clientX: 300, clientY: 200 };
+
+for (const cause of ["Dispatch refused it", "a read alone brought it"] as const) {
+  test.each([
+    "a click like an earlier press within a second",
+    "a click held down across the edit",
+    "a click held down from the older version until more than a second after the edit is drawn",
+    "an Enter like an earlier press within a second",
+    "a click more than 24 px from the earlier press at 300 ms",
+    "a click more than 24 px away after a press elsewhere at 300 ms",
+    "a click more than 24 px away after another key at 300 ms",
+    "a click more than 24 px away after typing at 300 ms",
+  ] as const)(
+    `Answer: %s, after the question's edit is drawn because ${cause}, sends nothing, and a second later answers the edit once`,
+    async (kind) => {
+      jest.useFakeTimers();
+      const refused = cause === "Dispatch refused it";
+      const open = answeredAsk({ answer: null, state: "open" });
+      const edited: Ask = {
+        ...open,
+        edited_at: EDITED_AT,
+        options: [{ label: "Ship" }, { label: "Hold" }, { label: "Later" }],
+      };
+      const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+      if (refused) {
+        answerAsk.mockRejectedValueOnce(
+          new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+        );
+      }
+      const editRead = Promise.withResolvers<void>();
+      const client = signedInClient();
+      const drawn = (ask: Ask) => (
+        <AskCard
+          ask={ask}
+          getAskThread={async () => {
+            if (refused) await editRead.promise;
+            return thread(edited, []);
+          }}
+          initialThread={thread(open, [])}
+        />
+      );
+      const { rerender, view } = renderCard(drawn(open), client);
+      const card = within(view.container);
+      const user = userOnFakeClock();
+      const answer = () => card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+      const enter = kind === "an Enter like an earlier press within a second";
+      const far = kind.includes("more than 24 px");
+      const farSpot = { ...ANSWER_SPOT, clientX: ANSWER_SPOT.clientX + 60 };
+      const whole = async (target = answer()) => {
+        if (enter) {
+          act(() => target.focus());
+          await user.keyboard("{Enter}");
+        } else {
+          await user.pointer([
+            { coords: far ? farSpot : ANSWER_SPOT, keys: "[MouseLeft]", target },
+          ]);
+        }
+        await tick(50);
+      };
+      const earlier = async () => {
+        if (!far) return whole();
+        await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft]", target: answer() }]);
+        await tick(50);
+      };
+      const heldLong = kind.startsWith("a click held down from");
+      const held = heldLong || kind === "a click held down across the edit";
+      const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+      try {
+        await user.pointer([
+          {
+            coords: { ...ANSWER_SPOT, clientX: 100 },
+            keys: "[MouseLeft]",
+            target: await card.findByRole("radio", { name: "Ship" }),
+          },
+        ]);
+        const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+        act(() => box.focus());
+        await user.keyboard("Ship it today.");
+        if (refused) {
+          await earlier();
+          expect(sends()).toEqual([null]);
+        } else if (enter) {
+          await user.keyboard("{Shift>}{Enter}{/Shift}");
+        } else if (!held) {
+          await user.pointer([
+            {
+              coords: { ...ANSWER_SPOT, clientX: 310 },
+              keys: "[MouseLeft]",
+              target: view.container,
+            },
+          ]);
+        }
+        if (held) {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft>]", target: answer() }]);
+        }
+        expect(card.queryByRole("radio", { name: /^Later/ })).toBeNull();
+        if (refused) await act(async () => editRead.resolve());
+        else rerender(drawn(edited));
+        expect(await card.findByRole("radio", { name: /^Later/ })).toBeInTheDocument();
+        const words = box instanceof HTMLTextAreaElement ? box.value : "";
+        expect(words.trim()).toBe("Ship it today.");
+        if (far) {
+          await tick(100);
+          if (kind.includes("after a press elsewhere")) {
+            await user.pointer([
+              {
+                coords: { ...ANSWER_SPOT, clientX: 900 },
+                keys: "[MouseLeft]",
+                target: view.container,
+              },
+            ]);
+          } else if (kind.includes("after another key") || kind.includes("after typing")) {
+            act(() => box.focus());
+            await user.keyboard(kind.includes("after typing") ? "x{Backspace}" : "{ArrowLeft}");
+          }
+          await tick(200);
+        } else {
+          await tick(heldLong ? 1_500 : 100);
+        }
+        if (held) {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[/MouseLeft]", target: answer() }]);
+          await tick(50);
+        } else {
+          await whole();
+        }
+        const before = refused ? [null] : [];
+        expect(sends()).toEqual(before);
+
+        await tick(far ? 750 : 1_000);
+        const pressed = answer();
+        await whole(pressed);
+        await whole(pressed);
+        expect(sends()).toEqual([...before, EDITED_AT]);
+        expect(answerAsk.mock.calls.at(-1)?.[1]).toEqual({
+          expected_edited_at: EDITED_AT,
+          selected: ["Ship"],
+          text: words,
+        });
+      } finally {
+        writesOf(client).clear();
+        view.unmount();
+        realClock();
+      }
+    }
+  );
+}
+
 test("an answer refused because the question changed keeps the pick the edit still offers, and the action answers with it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1784,6 +1935,7 @@ test("an answer refused because the question changed keeps the pick the edit sti
     expect(await card.findByRole("radio", { name: /^Later/ })).not.toBeChecked();
     expect(card.getByRole("radio", { name: "Ship" })).toBeChecked();
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
+    await waitOutTheSecondOfANewVersion();
     await userEvent.setup().click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
@@ -1825,6 +1977,7 @@ test("an answer refused because the question dropped its pick holds the action u
 
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
     await user.click(card.getByRole("radio", { name: /^Ship now/ }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
@@ -1993,6 +2146,7 @@ test("an answer in words refused because the question gained options holds the a
 
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
     await user.click(card.getByRole("radio", { name: "Ship" }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
