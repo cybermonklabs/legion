@@ -3,8 +3,7 @@ import { createContext, type ReactNode, useContext, useMemo } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
-import { AgentName, actorLabelText, useAgentText } from "../refs/AgentName";
-import { agentRoleWord } from "./agent-role";
+import { AgentName } from "../refs/AgentName";
 import type { ConversationNode } from "./conversation-wire";
 
 const TreeTitles = createContext<ReadonlyMap<string, string>>(new Map());
@@ -67,15 +66,4 @@ export function NodeActor({
 }): ReactNode {
   const named = namedBy(actor, useContext(TreeTitles));
   return <AgentName actor={named} className={className} kind="static" />;
-}
-
-export function useActorName(actor: Actor | undefined): string | undefined {
-  const titles = useContext(TreeTitles);
-  const named = actor === undefined ? undefined : namedBy(actor, titles);
-  const text = useAgentText(named?.id, named?.origin?.session_title);
-  if (named === undefined) return undefined;
-  const name = text.author(named);
-  if (named.kind !== "session") return name;
-  const untitled = actorLabelText({ ...named, origin: { ...named.origin, session_title: "" } });
-  return name === untitled ? name : agentRoleWord(name);
 }
