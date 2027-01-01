@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -51,6 +52,7 @@ type Server struct {
 	held         map[string]bool
 	until        map[string]time.Time
 	asOf         time.Time
+	on           map[string]func()
 }
 
 type rawAnswer struct {
@@ -83,6 +85,7 @@ func newServer(t testing.TB, rows map[string]Row, people map[string]string, rele
 	s := &Server{
 		Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), released: released,
 		rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{},
+		on: map[string]func(){},
 	}
 	for key, row := range rows {
 		row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
@@ -149,6 +152,26 @@ func (s *Server) SetStall(d time.Duration) {
 	s.stall = d
 }
 
+// WhileOnItsWay has run called once, when the stand-in has made its next answer about about, a project's
+// key or a person's address, and before it sends it.
+func (s *Server) WhileOnItsWay(about string, run func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.on[about] = run
+}
+
+func (s *Server) takeOnItsWay(r *http.Request) func() {
+	about := r.URL.Query().Get("person")
+	if key, project := strings.CutPrefix(r.URL.Path, membershipPrefix); project {
+		about = strings.TrimSuffix(key, membershipSuffix)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.on[about]
+	delete(s.on, about)
+	return run
+}
+
 func (s *Server) SetHeld(person string, held bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,6 +211,20 @@ func (s *Server) SetRow(key string, row Row) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	run := s.takeOnItsWay(r)
+	if run == nil {
+		s.answerTo(w, r)
+		return
+	}
+	made := httptest.NewRecorder()
+	s.answerTo(made, r)
+	run()
+	maps.Copy(w.Header(), made.Header())
+	w.WriteHeader(made.Code)
+	_, _ = made.Body.WriteTo(w)
+}
+
+func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if key, old := strings.CutPrefix(path, releasedProjectPrefix); old && s.released {
 		path = membershipPrefix + key + membershipSuffix

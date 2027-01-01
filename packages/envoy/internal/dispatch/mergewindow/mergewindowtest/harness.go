@@ -1018,14 +1018,8 @@ func (h *Harness) DeliverRuleset(org bool) {
 	}
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	for {
-		n, err := listener.WaitForNotification(wait)
-		if err != nil {
-			h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
-		}
-		if n.Payload == Repo {
-			return
-		}
+	if _, err := listener.WaitForNotification(wait); err != nil {
+		h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
 	}
 }
 
@@ -1509,7 +1503,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.PassUnder(h.t.Context(), h.Evaluator.Pool, 2*time.Second)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.

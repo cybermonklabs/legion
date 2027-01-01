@@ -39,12 +39,12 @@ func (r Reader) knowsSession(id string) bool {
 	return r.is(id) || r.seesListed != nil && r.seesListed(id)
 }
 
-// HideSessions takes out of the payload of an event that a list shows what it says of a session that seesSession refuses, and reports
-// whether that changed it. It takes what Cut takes for a session that reads the event live, with these differences for the readers of
-// a list: a hidden session is blank where Cut leaves the member out, a list of sessions keeps those that seesSession takes, a delivery
-// keeps the ids of its session and its envelope and loses its title and its errors alone. One to a role that names no session loses its
-// title, which can be that of any session that holds the role, and keeps its errors unless the role is of a project that sees refuses.
-// The authors of the event are not its to judge.
+// HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's
+// event lists or of a page's live socket, and reports whether that changed it. It takes what Cut takes for a session that reads the
+// event from the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps
+// those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone. One
+// to a role that names no session loses its title, which can be that of any session that holds the role, and keeps its errors unless
+// the role is of a project that sees refuses. The authors of the event are not its to judge.
 func HideSessions(kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool) (bool, error) {
 	reader := Reader{Sees: sees, seesListed: seesSession}
 	sessionsHidden, err := reader.hideSessions(kind, payload)
@@ -124,7 +124,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	followerEvent := slices.Contains(followerEventTypes, kind)
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
-		reader.SeesUnknownQuote, reader.SeesCutReferences, reader.seesUnplaced)
+		reader.SeesUnknownQuote, reader.SeesCutReferences, func(contracts.DispatchReference) bool { return reader.seesUnplaced() })
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -400,7 +400,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 	return true, nil
 }
 
-const hiddenDeliveryErrorJSON = `"the delivery failed"`
+const hiddenDeliveryErrorJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 var errListEntry = errors.New("an entry of a list is no object")
 

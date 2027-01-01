@@ -150,18 +150,17 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 			}
 		}()
 	}
-	gate := &duty.HeldLease{Leases: leases}
 	duty.RunWoken(ctx, duty.WokenLoop{Logger: e.Log, Wake: wake, MinGap: 2 * time.Second, Clock: e.Clock,
 		Pass: func(ctx context.Context) time.Time {
-			next := e.clock().Now().Add(duty.Jittered(2 * time.Second))
-			e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
-			return next
+			return e.PassUnder(ctx, leases, duty.Jittered(2*time.Second))
 		}})
 }
 
-func (e *Evaluator) Pass(ctx context.Context) time.Time {
-	next := e.clock().Now().Add(2 * time.Second)
-	gate := &duty.HeldLease{Leases: e.Pool}
+// PassUnder runs one pass under the window's lease, which it takes on a connection of leases, and
+// answers when the next is due: retry from now where another process holds the lease.
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
 	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
 	return next
 }

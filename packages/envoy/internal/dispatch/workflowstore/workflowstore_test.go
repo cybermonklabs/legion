@@ -556,7 +556,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- second.Conn().PgConn().PID()
+		backend <- store.BackendPID(second)
 		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
@@ -761,14 +761,14 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 			return err
 		}
 		defer old.Pool.Close()
-		return old.MigrateThrough(ctx, previous)
+		return storetest.MigrateThrough(ctx, old, previous)
 	})
 	pool := db.Pool
 	late := implementer("00000000-0000-4000-8000-000000000002")
 	first := implementer("00000000-0000-4000-8000-000000000001")
 	first.Task = new("other")
 	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
-	if err := db.MigrateThrough(ctx, orderVersion); err != nil {
+	if err := storetest.MigrateThrough(ctx, db, orderVersion); err != nil {
 		t.Fatal(err)
 	}
 	put(t, pool, startOf(first, minute(1)), minute(1))
@@ -787,7 +787,7 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		}
 	}
 	want(2, late.ID)
-	if err := db.MigrateThrough(ctx, aggregateViewsVersion); err != nil {
+	if err := storetest.MigrateThrough(ctx, db, aggregateViewsVersion); err != nil {
 		t.Fatal(err)
 	}
 	want(2, late.ID)
@@ -816,7 +816,7 @@ func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
 			return err
 		}
 		defer old.Pool.Close()
-		return old.MigrateThrough(ctx, previous)
+		return storetest.MigrateThrough(ctx, old, previous)
 	})
 	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
 	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
@@ -830,7 +830,7 @@ func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
 	if err := db.FillWorkflowStepOrder(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.MigrateThrough(ctx, writerProjects); err != nil {
+	if err := storetest.MigrateThrough(ctx, db, writerProjects); err != nil {
 		t.Fatal(err)
 	}
 

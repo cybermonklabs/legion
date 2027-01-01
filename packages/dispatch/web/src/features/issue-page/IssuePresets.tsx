@@ -13,7 +13,12 @@ import {
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
-import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
+import { DetailsControl } from "./DetailsControl";
+import {
+  DETAILS_IN_VIEW_ROW_QUERY,
+  FILTER_ROW_ATTRIBUTE,
+  HEADER_SCROLLS_QUERY,
+} from "./identity-block";
 import { presetPath } from "./issue-address";
 import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
@@ -49,6 +54,7 @@ export function IssuePresets({
   const openKeys = useShortcutHelpOpener();
   const menu = useMediaQuery(ONE_CONTROL_QUERY) || asMenu;
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const detailsHere = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
   const ids = useId();
@@ -110,11 +116,11 @@ export function IssuePresets({
       if (preset !== undefined) press(preset);
     };
     return (
-      <div className="flex min-w-0 items-center gap-2 py-2" {...filterRow}>
+      <div className="flex min-w-0 items-center gap-2 py-2 max-[480px]:flex-wrap" {...filterRow}>
         {}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
-          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
+          className="relative flex min-w-0 max-[761px]:flex-1 max-[480px]:flex-auto min-[761px]:shrink"
           data-testid="issue-presets"
           onMouseDown={keepFocusOnPress}
         >
@@ -152,6 +158,7 @@ export function IssuePresets({
         </div>
         {}
         {children}
+        {detailsHere ? <DetailsControl variant="secondary" /> : null}
         {phone ? null : (
           <>
             <span className="flex-1" />

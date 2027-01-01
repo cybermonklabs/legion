@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { hexId } from "../../test/native/hex-id";
-import { Bench, copy, ID, NOW, page, read } from "../../test/native/session-judge/cases";
+import { Bench, copy, ID, NOW, page, read, receipt } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import { nameOf } from "../../test/native/session-judge/host";
 import type { SessionItem } from "../../test/native/session-judge/types";
@@ -184,5 +184,60 @@ test("a put-off copy that another program of the host has handled holds what sta
     expect(rests(b)).toEqual(isHere ? [late] : []);
     b.now += 5_000;
     expect(rests(b)).toEqual([late]);
+  }
+});
+
+test("a put-off gap keeps a live copy from going on, and one that the save of a list has told does not", () => {
+  const beyond = "calls: beyond_reading (receipt)";
+  for (const isTold of [false, true]) {
+    const b = begins(1);
+    gives(b, item(1));
+    says(b, item(1), "done");
+    b.answer(b.send(read), { ...page([copy(1)]), gaps: [gap] });
+    gives(b, lost);
+    if (isTold)
+      b.judge.saved({ answered: [], refused: [], takenOff: [], takenOn: [], gap }, b.host, b.host);
+    says(b, lost, "not-now");
+    b.judge.liveCopy({ mailbox_id: "mailbox-1", copy: copy(2) }, true, b.seen);
+    b.send(receipt(2));
+    expect(b.judge.faults.filter((fault) => fault === beyond)).toEqual(isTold ? [] : [beyond]);
+  }
+});
+
+test("while a read from the start is owed, the page of a read from before a second put-off copy may be dropped, and the next read asks once more which mailbox stands", () => {
+  const unasked = "calls: a read asks which mailbox stands, and no other one has been named";
+  for (const isPutOff of [false, true]) {
+    const b = begins();
+    b.store = "mailbox-2";
+    b.judge.live("mailbox-2", 1n, ID(1));
+    b.read([copy(1)]);
+    gives(b, item(1));
+    b.judge.connects(b.now);
+    b.read([copy(1), copy(2)]);
+    gives(b, item(2));
+    says(b, item(1), "not-now");
+    b.judge.live("mailbox-1", 1n, ID(9));
+    const asks = b.send(read);
+    if (isPutOff) says(b, item(2), "not-now");
+    b.answer(asks, page([copy(1), copy(2)], b.store));
+    b.send(read);
+    const faults = () => b.judge.faults.filter((fault) => fault === unasked);
+    expect(faults()).toEqual(isPutOff ? [] : [unasked]);
+    b.answer(b.call, page([copy(1), copy(2)], b.store));
+    b.send(read);
+    expect(faults()).toContain(unasked);
+  }
+});
+
+test("a put-off copy that another program of the host has handled comes again, unless the host takes its mode no more", () => {
+  for (const modes of [["steer"], ["btw"]]) {
+    const b = begins(1);
+    gives(b, item(1));
+    says(b, item(1), "not-now");
+    b.host = { ...b.host, handled: new Set([ID(1)]), modes };
+    b.now += 5_000;
+    const own = b.judge.copy();
+    own.rests({ ...b.seen, copies: b.seen.copies.map((one) => ({ ...one, mode: "steer" })) });
+    expect(own.faults).toEqual(modes.includes("steer") ? [late] : []);
   }
 });

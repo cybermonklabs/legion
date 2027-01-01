@@ -95,10 +95,13 @@ A force push whose event Dispatch received but could not record within its deliv
 Each pass and each refresh tries that when it starts, for every repository of the window that owes one, before it reads GitHub, so a failed read, or a pass whose time ends before a repository's turn, does not keep it owed.
 A pass tries again at each repository's turn, before the queue read and, where the queue read and comparison succeed, after them.
 A try records each owed branch on its own, so a branch whose record fails stays owed and keeps no other branch owed.
-A try waits at most two seconds for the repository's base lock, so a lock that another session holds keeps no other repository from its reads.
+A try waits at most two seconds for the repository's base lock and for each owed branch's row, which the intake holds for a moment while it owes that branch a newer force push; a row held longer keeps only its own branch owed.
+Where the comparison finds that the tip does not contain the stored one, the record of that also waits at most two seconds for the base lock; where it gives up, the read fails and keeps the stored tip, so the next pass asks again.
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would: an ordinary push records no invalidation.
-Where its fields name no `forced` flag, or another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
+Where its fields name no `forced` flag and the push deletes no branch, or name another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
+Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
+During a roll, a replica of an earlier release still records every parked move as uncertain.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
@@ -142,7 +145,9 @@ A partial read that leaves more pull requests owed than one pass reads, or that 
 If another bounded pass could finish after `read_at` expires, the reconciler reads the repository completely before it tries another bounded pass.
 A repair read that fails brings no complete read forward.
 A read ends a repair owed before it began only for a pull request it read whole: GitHub's answer and the head row are written, and for an approved pull request Dispatch answered its CI record of the head (a head with no record yet counts; a failed read of the record does not).
-A repair owed again during the read, one of a pull request that the read passed over (one that GitHub reports as needing a review or with changes requested, where the merge bot is off), and one of a pull request that the read left part unread stay owed.
+Where the merge bot is off, the complete read passes over a pull request that GitHub reports as needing a review or with changes requested, but it reads whole such a pull request that owes a repair, as a repair pass reads it.
+It still passes over one that the same pass reads directly (a queue place, an unread queue place, or a head that GitHub's review decision admits), and one whose `event_at`, the latest GitHub update time that an event or a read gave, is later than the list's update time or where the list gives none, so that the list's older answer replaces nothing that an event wrote.
+A repair owed again during the read, one of a pull request that the read passed over, and one of a pull request that the read left part unread stay owed.
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
 The window uses a conflict result only at the pull request’s current head and base commit, with one exception.
 After a push to the default branch, the last result of a pull request into it counts, with the checks of its test merge, until a newer read replaces it.
@@ -271,7 +276,7 @@ After a failed read of an issue's results or design gate the pass is due again b
 Where the bot's facts as a whole cannot be read, the pass does not complete, and it is due again after the same waits.
 No other unread fact sets a retry of its own, though the retry of another issue's read reads it again too.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
-It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow`'s `window.evaluate`), and posts changed verdicts.
 GitHub drops its conflict result (`mergeable`) for many pull requests at each push to the default branch, and computes it again only once it is asked, so the next read can answer `UNKNOWN`.
 Until it answers again, a pull request holds another one, or keeps it Not judged, only where some answer would let it: the window judges the facts that GitHub did give with the best answer to the one it owes.
 So a pull request whose required check failed or has no run at its head holds nothing meanwhile, and where the merge bot is on, neither does one that its own CI, its design gate or its issue's results keep out.

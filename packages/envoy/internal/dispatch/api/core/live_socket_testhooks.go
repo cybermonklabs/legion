@@ -28,7 +28,19 @@ func (shut *LiveSocketShut) shutWith(code int, reason string) {
 
 func (shut *LiveSocketShut) asked() <-chan struct{} { return shut.ch }
 
-func (shut *LiveSocketShut) codeAndReason() (int, string) { return shut.code, shut.reason }
+func (shut *LiveSocketShut) afterAsked(socket *LiveSocket) { socket.close(shut.code, shut.reason) }
+
+// LiveSocketHooks holds what a test runs before a socket's writer picks its next frame. BeforePick
+// may be nil.
+type LiveSocketHooks struct {
+	BeforePick func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
+}
+
+func (h LiveSocketHooks) beforePick(socket *LiveSocket, takesStream bool) {
+	if h.BeforePick != nil {
+		h.BeforePick(socket, takesStream)
+	}
+}
 
 type openSocketsTestHooks struct {
 	mu   sync.Mutex
@@ -51,10 +63,10 @@ func (h *openSocketsTestHooks) afterClose(socket *LiveSocket) {
 }
 
 func (set *LiveSocketSet) all() []*LiveSocket {
-	set.mu.Lock()
-	defer set.mu.Unlock()
-	sockets := make([]*LiveSocket, 0, len(set.open))
-	for socket := range set.open {
+	set.hooks.mu.Lock()
+	defer set.hooks.mu.Unlock()
+	sockets := make([]*LiveSocket, 0, len(set.hooks.open))
+	for socket := range set.hooks.open {
 		sockets = append(sockets, socket)
 	}
 	return sockets

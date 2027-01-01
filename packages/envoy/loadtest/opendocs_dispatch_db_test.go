@@ -132,7 +132,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	const project = "MARK"
 	writer := askSeedWriter{api: newAPI(urls[0], agentToken, 1)}
 	t.Cleanup(writer.api.client.CloseIdleConnections)
-	if err := writer.request(t.Context(), "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": project, "name": "Markers"}, nil); err != nil {
+	if err := writer.request(t.Context(), "POST", "/api/v2/projects", who{person: seedPerson}, map[string]any{"key": project, "name": "Markers"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

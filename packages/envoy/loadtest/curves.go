@@ -82,8 +82,6 @@ var passCriteria = []struct{ id, csv, text, when string }{
 	{"h", "pass_h_cloudsql_cpu", "the Cloud SQL instance's cores mean < 0.9 × its vCPUs, from cloudsql-cpu.json", "n/a without cloudsql-cpu.json, which a step on a database that is not Cloud SQL has none of"},
 }
 
-const dispatchRoleName = "dispatch"
-
 const cpuLimitShare = 0.9
 
 const generatorStarved = 0.7
@@ -296,7 +294,7 @@ func (s *curveStep) judge() {
 	v[critFailed] = check(s.sampledDispatch())
 }
 
-func (s *curveStep) sampledDispatch() bool { return s.role(dispatchRoleName) != nil }
+func (s *curveStep) sampledDispatch() bool { return s.role("dispatch") != nil }
 
 func (s *curveStep) markVoid() error {
 	if !s.se.voidsStarved || s.failed {

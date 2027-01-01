@@ -175,7 +175,10 @@ func taskCustodyRefusal(err error) bool {
 
 const launchPullIdentityUnavailable = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
 
-type taskLaunchRefusal struct{ error }
+type taskLaunchRefusal struct {
+	error
+	launch claim.TaskLaunch
+}
 
 func (r taskLaunchRefusal) Unwrap() error { return r.error }
 
@@ -183,7 +186,7 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, 
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 	var answer *dispatch.Error
 	if taskCustodyRefusal(err) || errors.As(err, &answer) && answer.Code == launchPullIdentityUnavailable {
-		err = taskLaunchRefusal{err}
+		err = taskLaunchRefusal{error: err, launch: launch}
 	}
 	return confirmed, err
 }
@@ -623,6 +626,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	var retired uint64
 	if found && launch.EndedAt != nil {
 		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
 			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
@@ -636,14 +640,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		retirement, err := w.retireSelectedTaskLaunch(ctx, launch)
-		if err != nil && (launch.ProcessGeneration == 0 || !dispatch.Missing(err)) {
+		retirement, err := w.retireSelectedTaskLaunch(ctx, attempt, launch)
+		switch {
+		case err == nil:
+			retired = launch.Launch
+		case !dispatch.ReportMissing(err):
 			return err
 		}
-		if retirement.Receipt != nil {
-			if w.life != nil {
-				go w.wakeTaskObservation(w.life, snapshot.Issue)
-			}
+		if w.reportStands(snapshot.Issue, retirement) {
 			return nil
 		}
 	}
@@ -662,7 +666,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
 		// repeats the old failure.
 		if exists && newAttempt {
-			if err := m.TakeNewTaskAttempt(ctx); err != nil {
+			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if err := m.TakeNewTaskAttempt(ctx, position); err != nil {
 				return err
 			}
 		}
@@ -677,6 +685,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			held = append(held, launch)
 		} else if launch, err = w.bootStore.ReserveTaskLaunch(ctx, next, attempt.TeamRun, worker); err != nil {
+			return err
+		}
+	}
+	retree := exists && !outsideTask && m.View().Claim.RunsNothing()
+	if !outsideTask && (!exists || retree) {
+		recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
+		if err != nil {
+			return err
+		}
+		tree = cmp.Or(recorded, tree)
+	}
+	if retree {
+		if err := m.Retree(ctx, tree); err != nil {
 			return err
 		}
 	}
@@ -904,10 +925,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
-	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
+	passed, err := w.endPassedTaskLaunches(ctx, attempt, launch, retired)
+	if w.reportStands(snapshot.Issue, passed) {
+		return nil
+	}
+	var confirmed report.Confirmation
+	if err == nil {
+		confirmed, err = confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
+	}
 	var refusal taskLaunchRefusal
 	if errors.As(err, &refusal) {
-		w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
+		w.custodyRefusals.note(w.log, refusal.launch, err)
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if err != nil {
@@ -1152,10 +1180,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
 		return err
 	}
-	retired, err := w.endTaskCheckoutMismatch(ctx, launch)
-	if retired.Receipt != nil && w.life != nil {
-		go w.wakeTaskObservation(w.life, snapshot.Issue)
-	}
+	retirement, err := w.endTaskCheckoutMismatch(ctx, launch)
+	w.reportStands(snapshot.Issue, retirement)
 	return err
 }
 
@@ -1943,6 +1969,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 
 func (w *workflowRuntime) releaseTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team, releaseID string) error {
 	if slot.ClosedAt == nil {
+		if slot.Cancelled {
+			return nil
+		}
 		closed, err := client.CloseTaskRelease(ctx, snapshot.Issue, slot.Key, dispatch.TaskReleaseClose{
 			TeamRun: team, Attempt: slot.Attempt, ReleaseID: releaseID,
 		})

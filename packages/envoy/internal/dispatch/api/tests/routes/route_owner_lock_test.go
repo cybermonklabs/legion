@@ -47,9 +47,9 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)", ready: readyRoleHolders},
 	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee},
 	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps},
-	{name: "the project proven sessions on route", route: "PUT /api/v1/projects/{key}/proven-sessions (putProjectProvenSessions)", ready: readyProjectProvenSessionsOn},
-	{name: "the project proven sessions off route", route: "DELETE /api/v1/projects/{key}/proven-sessions (deleteProjectProvenSessions)", ready: readyProjectProvenSessionsOff},
-	{name: "the project default repository route", route: "PUT /api/v1/projects/{key}/default-repository (putProjectDefaultRepository)", ready: readyProjectDefaultRepository},
+	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn},
+	{name: "the project proven sessions off route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOff},
+	{name: "the project default repository route", route: "PATCH /api/v2/projects/{key} of default_repository (patchProjectV2)", ready: readyProjectDefaultRepository},
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow},
 	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow},
@@ -495,7 +495,7 @@ func readyProjectProvenSessionsOn(t *testing.T, base testserver.RouteFixture) ap
 	fixture := base.Issue(t, "Proven sessions on")
 	write := fixture.RouteWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/LOCK", map[string]any{"proven_sessions": true}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
@@ -513,12 +513,12 @@ func readyProjectProvenSessionsOn(t *testing.T, base testserver.RouteFixture) ap
 func readyProjectProvenSessionsOff(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Proven sessions off")
-	if on := apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
+	if on := apitest.DispatchRequest(t, fixture.Handler, http.MethodPatch, "/api/v2/projects/LOCK", map[string]any{"proven_sessions": true}, "alice"); on.Code != http.StatusOK {
 		t.Fatalf("turn the project's setting on: status=%d body=%s", on.Code, on.Body.String())
 	}
 	write := fixture.RouteWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/LOCK", map[string]any{"proven_sessions": false}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
@@ -538,8 +538,8 @@ func readyProjectDefaultRepository(t *testing.T, base testserver.RouteFixture) a
 	fixture := base.Issue(t, "Default repository")
 	write := fixture.RouteWrite(t, "the project's default repository",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/default-repository",
-				map[string]any{"repo": "acme/widgets"}, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/LOCK",
+				map[string]any{"default_repository": "acme/widgets"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {

@@ -175,13 +175,20 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
-func UpdateTask(round, reasons string, endsAt time.Time) string {
+// UpdateTask is the update round's ask to a role. endsWithPod says that the daemon read the
+// issue's disk as one that ends with the pod the round replaces; otherwise the ask says what a
+// replacement keeps only as a condition, as it does where the daemon could not read the disk.
+func UpdateTask(round, reasons string, endsAt time.Time, endsWithPod bool) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
+	disk := "If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume."
+	if endsWithPod {
+		disk = "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
+	}
 	return "The daemon must replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
 
-The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
+The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. %[3]s
 
 If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
 
@@ -201,7 +208,7 @@ If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 a
 
 Replacing the pod ends the running turn, subagents, background jobs and named services. A new volume also starts without the old volume's test database and caches.
 
-The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends)
+The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends, disk)
 }
 
 type PodUpdateEnded struct {
@@ -2400,12 +2407,12 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
+	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
+	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
+	m.wantPodRound()
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
-	// the claim, so it asks for that walk now rather than at its next sweep.
-	m.wantPodRound()
 	return m.sendPending(ctx)
 }
 
@@ -2539,11 +2546,8 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
 	m.wantPodRound()
-	return nil
+	return m.persist(ctx)
 }
 
 func foreignRoundRefusal(c Claim, answered string) error {

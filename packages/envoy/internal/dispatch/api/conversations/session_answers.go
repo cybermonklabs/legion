@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -27,8 +28,8 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
-	"Every other session answers every caller, also where an agent reads its own with a personal token, and a session of a private project that nothing places there yet, " +
-	"such as one just started, is one of them: an answer, a decline or a comment on a conversation's file " +
+	"While a project is private, so does a session of which Dispatch has no record, to every caller that names a person, but for a personal token. " +
+	"Every other session answers every caller, also where an agent reads its own with a personal token: an answer, a decline or a comment on a conversation's file " +
 	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
 	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
@@ -41,8 +42,7 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // written to the session, which a credential without the person scope reads only as a session of
 // its own person. A refusal says that the session exists and works for somebody else, so where the
 // session is out of the caller's sight it answers hidden in its place, and the read lists nothing.
-// A credential that is neither refused nor recorded gets no hidden for such a session: the list
-// itself leaves everything out.
+// A session that reads its own answers is neither refused nor hidden.
 //
 // The owner is read before the sight, because a broker's request commits the place of its session
 // before the session's owner: a session whose owner stands is judged with its place. An owner that
@@ -50,23 +50,33 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // Dispatch does not know fail alike.
 //
 // A personal token is told of a hidden session whether or not it is refused, since a read that lists
-// nothing for that reason is no use of the session (recordAnswersRead).
+// nothing for that reason is no use of the session (recordAnswersRead). It keeps the list of a session
+// without a record. Every other caller that names a person finds such a session as it finds a hidden one
+// (sessionanswers.Unfound).
 func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
-	var refusal error
-	if !caller.Credential.Holds(model.ScopePerson) {
-		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
-		if refusal != nil && !core.RefusesAnotherPerson(refusal) {
-			return false, refusal
-		}
-	}
-	if refusal == nil && !core.HoldsPersonalToken(caller) {
+	if core.CredentialProvesSession(caller) && caller.ID == session {
 		return false, nil
 	}
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
+	holdsPerson, personal := caller.Credential.Holds(model.ScopePerson), core.HoldsPersonalToken(caller)
+	var refusal error
+	if !holdsPerson || personal && !access.SeesEveryRow(viewer) {
+		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+		if refusal != nil && !core.RefusesAnotherPerson(refusal) {
+			return false, refusal
+		}
+	}
+	if holdsPerson {
+		refusal = nil
+	}
+	judge := sessionanswers.OutOfSight
+	if refusal == nil && !personal {
+		judge = sessionanswers.Unfound
+	}
+	if hidden, err = judge(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
 	return false, refusal
@@ -74,12 +84,15 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 
 // recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
 // query and have not read the list: a refused query is no use, and a list read before the record is
-// judged without it, while its cursor passes over what it left out.
+// judged without it, while its cursor passes over what it left out. So where the record fails, the
+// read goes on only if the caller finds the session without it.
 func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, session string, hidden bool) bool {
 	if hidden {
 		return true
 	}
-	if err := s.ReadThroughSession(r, session); err != nil {
+	if err := s.ReadThroughSession(r, session, func(ctx context.Context) (bool, error) {
+		return s.ReadsRow(ctx, core.ProjectPathSessionForAPI, core.StepPath{"session_id": session})
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}

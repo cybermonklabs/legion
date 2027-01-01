@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -176,13 +177,13 @@ func (h *ciTrimHead) truth() cirecord.State {
 	return st
 }
 
-func (h *ciTrimHead) Recorded() (cirecord.State, core.CiRecordedHeadForTest) {
+func (h *ciTrimHead) Recorded() (cirecord.State, checkkit.CiRecordedHeadForTest) {
 	h.t.Helper()
 	state, held, err := h.rig.Reader.Head(testnats.Context(h.t), ciTrimOwner, ciTrimRepo, strconv.Itoa(ciTrimNumber), ciTrimSHA)
 	if err != nil || !held {
 		h.t.Fatalf("read the listener's record: held %t, %v", held, err)
 	}
-	return state, core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciTrimNumber, State: state, Held: true})})
+	return state, checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciTrimNumber, State: state, Held: true})})
 }
 
 func ciTrimAnswer(answer cichecks.Answer) string {
@@ -198,7 +199,7 @@ func ciTrimAnswer(answer cichecks.Answer) string {
 func (h *ciTrimHead) Compare(step string) (held, all int) {
 	h.t.Helper()
 	state, recorded := h.Recorded()
-	truth := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciTrimNumber, State: h.truth(), Held: true})})
+	truth := checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciTrimNumber, State: h.truth(), Held: true})})
 	if state.Overflowed || !recorded.RunsWhole || !state.HoldsEverySuite() {
 		h.t.Fatalf("%s: the record is overflowed %t, holds every run %t and the facts of every suite %t, want none overflowed and both",
 			step, state.Overflowed, recorded.RunsWhole, state.HoldsEverySuite())
@@ -206,7 +207,7 @@ func (h *ciTrimHead) Compare(step string) (held, all int) {
 	if !reflect.DeepEqual(recorded.Suites, truth.Suites) {
 		h.t.Fatalf("%s: the record gives the suites %+v, want %+v", step, recorded.Suites, truth.Suites)
 	}
-	if core.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
+	if checkkit.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
 		h.t.Fatalf("%s: the record holds the suites %v, short of a suite of GitHub's runs %+v, so each results read asks a whole read", step, recorded.HeldSuites, truth.HeldSuites)
 	}
 	platform := map[string]string{}
@@ -221,8 +222,8 @@ func (h *ciTrimHead) Compare(step string) (held, all int) {
 		{Workflows: map[string]string{"lint": ciTrimCI, contracts.CIOKJob: ciTrimCI}, Checks: map[string][]string{"verify": {"build", "test", "report"}}},
 	} {
 		for _, current := range []bool{true, false} {
-			got, _ := core.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
-			want, _ := core.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
+			got, _ := checkkit.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
+			want, _ := checkkit.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
 			gotAnswers, wantAnswers := cichecks.Select(got, names), cichecks.Select(want, names)
 			for _, name := range names {
 				if g, w := ciTrimAnswer(gotAnswers[name]), ciTrimAnswer(wantAnswers[name]); g != w {
@@ -255,14 +256,14 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 				Path: ciTrimCI, Event: "push", Attempts: []cirecord.Attempt{{Number: 1}},
 			}},
 		}
-		stored := []core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{State: st, Held: true})}
-		if got := core.CiRecordedHeadOfForTest(stored); !got.HeldSuites[10] {
+		stored := []checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{State: st, Held: true})}
+		if got := checkkit.CiRecordedHeadOfForTest(stored); !got.HeldSuites[10] {
 			t.Fatal("trimmed attempt 1 should count as held")
 		}
 		st.SuiteFacts[suite] = cirecord.SuiteFacts{
 			Path: ciTrimCI, Event: "push", Attempts: []cirecord.Attempt{{Number: 1}, {Number: 2}},
 		}
-		if got := core.CiRecordedHeadOfForTest(stored); got.HeldSuites[10] {
+		if got := checkkit.CiRecordedHeadOfForTest(stored); got.HeldSuites[10] {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
 		}
 	})
@@ -338,7 +339,7 @@ func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	}
 	head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
 	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciTrimPlatform}}
-	answers, _ := core.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
+	answers, _ := checkkit.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
 	if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
 		t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
 	}
@@ -349,7 +350,7 @@ func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
 	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
 	_, recorded := h.Recorded()
-	answers, _ = core.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
+	answers, _ = checkkit.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
 	if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
 		t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
 	}

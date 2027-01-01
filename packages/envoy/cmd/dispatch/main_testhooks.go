@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -42,7 +43,7 @@ func testHookAgentPublisher() core.AgentPublisher {
 		return nil
 	}
 	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	return api.NewAgentPublishRecorder()
+	return conversations.NewAgentPublishRecorder()
 }
 
 const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"

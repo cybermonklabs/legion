@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button, Chip, CLEARANCE_FOR_28, PaletteScope, type StatedTone } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -15,7 +16,6 @@ import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -26,24 +26,16 @@ import {
   backdrop40,
   pageFailedText,
   pageHairBorder,
-  pageHeaderControl,
-  pageInkBorder,
   pagePaperBg,
-  primaryButtonDisabled,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   card,
   dangerText,
-  focusVisibleRing,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -106,13 +98,19 @@ const ON_PAGE = {
   dialog: `${pageHairBorder} ${pagePaperBg}`,
   dismiss: pageQuietText,
   failure: pageFailedText,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
   pending: pageQuietText,
   reason: pageMutedText,
   refusal: pageQuietText,
   review: pageInkText,
 } as const;
+
+const TONES: Readonly<Record<Exclude<ArtifactApproval["state"], "draft">, StatedTone>> = {
+  approved: "success",
+  awaiting: "waiting",
+  changes_requested: "refused",
+  stale: "waiting",
+};
 
 export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
@@ -572,18 +570,20 @@ export function ApprovalChip({
     return null;
   }
 
+  const changedSince =
+    tooltips && approval.state === "stale"
+      ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+      : undefined;
   const shownVersion = documentVersion(approval, artifact.id);
   const awaitsReview = approval.state === "awaiting" || approval.version !== shownVersion;
   const oldVersion =
     pageVersion === undefined || pageVersion === shownVersion
       ? undefined
       : `This page shows version ${pageVersion}. Open the current version to review it.`;
-  const refusedPress =
-    oldVersion === undefined
-      ? {}
-      : { "aria-describedby": oldVersionId, title: tooltips ? oldVersion : undefined };
+  const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
+  const buttonSize = size === "compact" ? "compact" : undefined;
   const isChangeRequest = review.variables?.input.state === "changes_requested";
   const changeRequestRefused = isChangeRequest && review.isError;
   const answeredSince = review.error instanceof SendStoppedError && answeredRefusal !== undefined;
@@ -602,7 +602,7 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending || oldVersion !== undefined, () => {
+  const requestChangesPress = heldPress(pending, () => {
     settledAction.current = null;
     sentWatch.take();
     if (page === null || isReviewVersionMoved(review.error)) clearChangeRequestRefusal();
@@ -669,83 +669,80 @@ export function ApprovalChip({
 
   return (
     <div
-      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
+      className={
+        layout === "contents"
+          ? "contents"
+          : `inline-flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
+      }
       ref={chipRef}
     >
-      <button
-        aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
-        data-approval-artifact={page === null ? undefined : artifact.id}
-        onClick={(event) => {
-          event.currentTarget.focus();
-          setReviewsOpen(true);
-        }}
-        ref={chipButton}
-        title={
-          tooltips && approval.state === "stale"
-            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : undefined
-        }
-        type="button"
-      >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
-      </button>
-      {variant === "header" && showActions ? (
-        <ActionsGroup together={keepActionsTogether}>
-          {!approve || approval.state === "approved" ? null : (
-            <button
-              aria-label={actionNames?.approve}
-              className={
-                size === "compact"
-                  ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
-                  : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
-              }
-              {...refusedPress}
-              {...heldPress(pending || oldVersion !== undefined, () =>
-                submitGuard.guard(() => {
-                  settledAction.current = null;
-                  setKeptRefusal(null);
-                  setFormRefusal(formRefusalKey, undefined);
-                  if (page !== null) sendWatched("approved");
-                  const chip = chipRef.current;
-                  review.mutate({
-                    artifact,
-                    at: pressOn(
-                      refusalSurface,
-                      formRefusalVersions,
-                      (node) => chip?.contains(node) === true
-                    ),
-                    input: { state: "approved", version: shownVersion },
-                    refusalKey: formRefusalKey,
-                  });
-                })
-              )}
-              ref={approveButton}
-              type="button"
+      <PaletteScope name={page === null ? null : "page"}>
+        <Chip
+          aria-description={changedSince}
+          aria-haspopup="dialog"
+          data-approval-artifact={page === null ? undefined : artifact.id}
+          label={approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            setReviewsOpen(true);
+          }}
+          ref={chipButton}
+          size="page"
+          title={changedSince}
+          tone={TONES[approval.state]}
+          wrap
+        />
+        {variant === "header" && showActions ? (
+          <ActionsGroup together={keepActionsTogether}>
+            {!approve || approval.state === "approved" ? null : (
+              <Button
+                aria-label={actionNames?.approve}
+                onClick={
+                  heldPress(pending, () =>
+                    submitGuard.guard(() => {
+                      settledAction.current = null;
+                      setKeptRefusal(null);
+                      setFormRefusal(formRefusalKey, undefined);
+                      if (page !== null) sendWatched("approved");
+                      const chip = chipRef.current;
+                      review.mutate({
+                        artifact,
+                        at: pressOn(
+                          refusalSurface,
+                          formRefusalVersions,
+                          (node) => chip?.contains(node) === true
+                        ),
+                        input: { state: "approved", version: shownVersion },
+                        refusalKey: formRefusalKey,
+                      });
+                    })
+                  ).onClick
+                }
+                pending={pending}
+                ref={approveButton}
+                refused={refused}
+                size={buttonSize}
+                variant="primary"
+              >
+                {approveLabel}
+              </Button>
+            )}
+            <Button
+              aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
+              onClick={(event) => {
+                if (event.detail > 0) event.currentTarget.focus();
+                requestChangesPress.onClick(event);
+              }}
+              pending={pending}
+              ref={requestChangesButton}
+              refused={refused}
+              size={buttonSize}
             >
-              {approveLabel}
-            </button>
-          )}
-          <button
-            aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
-            className={
-              size === "compact"
-                ? pageHeaderControl
-                : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
-            }
-            {...refusedPress}
-            aria-disabled={requestChangesPress["aria-disabled"]}
-            onClick={(event) => {
-              if (event.detail > 0 && !pending) event.currentTarget.focus();
-              requestChangesPress.onClick(event);
-            }}
-            ref={requestChangesButton}
-            type="button"
-          >
-            {requestChangesLabel}
-          </button>
-        </ActionsGroup>
-      ) : null}
+              {requestChangesLabel}
+            </Button>
+          </ActionsGroup>
+        ) : null}
+      </PaletteScope>
       {}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
