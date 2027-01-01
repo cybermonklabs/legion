@@ -78,6 +78,15 @@ func (p *planner) file() (*agentwire.PlanProposal, error) {
 	if written.Spec != "" {
 		arguments["spec"] = written.Spec
 	}
+	if parent, held := arguments["parent"].(string); held {
+		known, err := p.knownChild(map[string][]Issue{}, parent, written.Title)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.noteKnown(known, parent, written.Title); err != nil {
+			return nil, err
+		}
+	}
 	if err := p.call(http.MethodPost, issuesPath, arguments); err != nil {
 		return nil, err
 	}
