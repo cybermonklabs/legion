@@ -1,9 +1,13 @@
 /** @stack real the live agent composer displays the refusal from a Send press, and draws Stop for
  *  the running turn that the live relay carries. */
 import { type FakeSession, setLiveSessions } from "./agents";
-import { publishAgentStreamFrame } from "./api";
+import { acceptAgentDelivery, createAgentMessage, publishAgentStreamFrame } from "./api";
+import { PICTURE_LINE } from "./ask-card";
+import { LARGE_FONT, setDefaultFont } from "./default-font";
+import { nextFrames } from "./frames";
 import { frontLiveView } from "./live-views";
-import { readPresses } from "./press-areas";
+import { expectClearPresses, readPresses } from "./press-areas";
+import { holdPosts } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -70,6 +74,17 @@ function livePath(sessionID: string): string {
   return `/agents/${sessionID}/live`;
 }
 
+async function publishRunningTurn(): Promise<void> {
+  const replay = replayOf(HINT_ID);
+  const running = { kind: "turn", running: true, seq: 5, stoppable: true, turnId: "turn-1", v: 1 };
+  await setLiveSessions([session(HINT_ID, "Scribe")]);
+  await publishAgentStreamFrame(
+    HINT_ID,
+    { ...replay, frames: [...replay.frames, running] },
+    "replay"
+  );
+}
+
 // SLOW(>=2s): a live view opened on the session's replay before the box is pressed and read.
 // If this test fails because it is brittle, delete it.
 test("the line under the box reads nothing at rest and carries a refused press's reason", async ({
@@ -105,14 +120,7 @@ test("the line under the box reads nothing at rest and carries a refused press's
 test("Attach file, Send and Stop stand in the middle of the box's last line, and by touch each takes a 44 px press that reaches over no neighbour", async ({
   browser,
 }) => {
-  const replay = replayOf(HINT_ID);
-  const running = { kind: "turn", running: true, seq: 5, stoppable: true, turnId: "turn-1", v: 1 };
-  await setLiveSessions([session(HINT_ID, "Scribe")]);
-  await publishAgentStreamFrame(
-    HINT_ID,
-    { ...replay, frames: [...replay.frames, running] },
-    "replay"
-  );
+  await publishRunningTurn();
   const names = ["Attach file", "Send", "Stop"];
 
   const mouse = await asUser(browser, "alice");
@@ -121,14 +129,21 @@ test("Attach file, Send and Stop stand in the middle of the box's last line, and
     await page.goto(livePath(HINT_ID));
     const composer = frontLiveView(page).getByTestId("agent-composer");
     await expect(composer.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
-    const box = await composer.locator("textarea").boundingBox();
-    for (const name of names) {
-      const face = await composer.getByRole("button", { exact: true, name }).boundingBox();
-      if (box === null || face === null) throw new Error(`"${name}" or the box is not drawn`);
-      expect.soft(face.height, `the height of "${name}"`).toBe(28);
-      expect
-        .soft(face.y + face.height / 2, `the middle of "${name}"`)
-        .toBeCloseTo(box.y + box.height / 2, 0);
+    const field = composer.locator("textarea");
+    const lineHeight = (await field.boundingBox())?.height ?? 0;
+    for (const words of ["", "Read the notes.\nThen the plan.\nThen write."]) {
+      await field.fill(words);
+      const where = words === "" ? "beside one line" : "beside three lines";
+      const box = await field.boundingBox();
+      if (words !== "") expect(box?.height, where).toBeGreaterThan(lineHeight);
+      for (const name of names) {
+        const face = await composer.getByRole("button", { exact: true, name }).boundingBox();
+        if (box === null || face === null) throw new Error(`"${name}" or the box is not drawn`);
+        expect.soft(face.height, `the height of "${name}" ${where}`).toBe(28);
+        expect
+          .soft(face.y + face.height / 2, `the middle of "${name}" ${where}`)
+          .toBeCloseTo(box.y + box.height - lineHeight / 2, 0);
+      }
     }
   } finally {
     await mouse.close();
@@ -137,11 +152,12 @@ test("Attach file, Send and Stop stand in the middle of the box's last line, and
   const touch = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await touch.newPage();
+    await page.goto(livePath(HINT_ID));
+    const composer = frontLiveView(page).getByTestId("agent-composer");
+    await expect(composer.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
     for (const width of [390, 820, 1024, 1280]) {
       await page.setViewportSize({ height: 900, width });
-      await page.goto(livePath(HINT_ID));
-      const composer = frontLiveView(page).getByTestId("agent-composer");
-      await expect(composer.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+      await nextFrames(page);
       const read = await readPresses(composer.getByRole("button"));
       expect(read.map(({ name }) => name)).toEqual(names);
       for (const { faults, name, press } of read) {
@@ -154,5 +170,111 @@ test("Attach file, Send and Stop stand in the middle of the box's last line, and
     }
   } finally {
     await touch.close();
+  }
+});
+
+// SLOW(>=2s): a live view with a running turn and an upload held open, read at three widths with two
+// fonts.
+test("while a file uploads in a running turn, every button beside the message box stays inside it on a narrow phone, with large letters too", async ({
+  browser,
+}) => {
+  await publishRunningTurn();
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const upload = await holdPosts(page, `**/api/v1/agents/${HINT_ID}/artifacts`);
+    try {
+      await page.goto(livePath(HINT_ID));
+      const composer = frontLiveView(page).getByTestId("agent-composer");
+      const buttons = composer.getByRole("button");
+      const field = composer.locator("textarea");
+      await expect(composer.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+      await field.fill("Read the notes I attach.");
+      await composer.locator('input[type="file"]').setInputFiles({
+        buffer: Buffer.from("Notes for the designer.\n"),
+        mimeType: "text/plain",
+        name: "notes.txt",
+      });
+      await expect.poll(upload.posts).toBe(1);
+      await expect(
+        composer.getByRole("button", { exact: true, name: "Uploading file…" })
+      ).toBeVisible();
+      await field.blur();
+      for (const font of [16, LARGE_FONT]) {
+        await setDefaultFont(page, font);
+        for (const width of [390, 360, 320]) {
+          await page.setViewportSize({ height: 844, width });
+          await nextFrames(page);
+          const where = `at ${width} px with a font of ${font} px`;
+          const room = await composer.boundingBox();
+          if (room === null) throw new Error("the composer is not drawn");
+          const outside = await buttons.evaluateAll(
+            (all, right) =>
+              all
+                .map((button) => ({
+                  name: button.getAttribute("aria-label") ?? button.textContent,
+                  px: Math.round(button.getBoundingClientRect().right - right),
+                }))
+                .filter(({ px }) => px > 0),
+            room.x + room.width
+          );
+          expect.soft(outside, `the buttons outside the composer ${where}`).toEqual([]);
+          expect
+            .soft((await field.boundingBox())?.width ?? 0, `the width of the box ${where}`)
+            .toBeGreaterThanOrEqual(3 * font);
+          await expectClearPresses(buttons, where);
+        }
+      }
+    } finally {
+      upload.release();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a Send that its session took before it left the live list, drawn at two widths by touch.
+test("by touch the press of Send again stays off the picture that ends the message", async ({
+  browser,
+}) => {
+  const conversation = { id: `session:${HINT_ID}`, kind: "conversation", seq: 0, v: 1 };
+  await setLiveSessions([session(HINT_ID, "Scribe")]);
+  await publishAgentStreamFrame(HINT_ID, { ...replayOf(HINT_ID), conversation }, "replay");
+  const stored = await createAgentMessage(
+    HINT_ID,
+    { body: `The page after the fix:\n\n${PICTURE_LINE}`, delivery: "steer" },
+    { login: "alice" }
+  );
+  await acceptAgentDelivery(stored.id, 1, { id: HINT_ID, kind: "session" });
+  await setLiveSessions([]);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(livePath(HINT_ID));
+    const message = frontLiveView(page)
+      .getByTestId("agent-thread")
+      .locator("[data-message-id]")
+      .filter({ hasText: "The page after the fix:" });
+    const sendAgain = message.getByRole("button", { exact: true, name: "Send again" });
+    await expect(sendAgain).toBeVisible();
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await nextFrames(page);
+      const where = `at ${width} px`;
+      const [read] = await readPresses(sendAgain);
+      const face = await sendAgain.boundingBox();
+      const picture = await message.getByRole("img").boundingBox();
+      if (read === undefined || face === null || picture === null) {
+        throw new Error("Send again or the picture is not drawn");
+      }
+      expect.soft(read.press.height, `the press of Send again ${where}`).toBeGreaterThanOrEqual(44);
+      expect.soft(read.faults, `what the press of Send again lies over ${where}`).toEqual([]);
+      expect
+        .soft(face.y + face.height / 2 - read.press.height / 2, `the top of the press ${where}`)
+        .toBeGreaterThanOrEqual(Math.floor(picture.y + picture.height));
+    }
+  } finally {
+    await context.close();
   }
 });

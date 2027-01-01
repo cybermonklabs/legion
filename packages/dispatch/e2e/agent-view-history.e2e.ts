@@ -326,8 +326,9 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
       "replay"
     );
     await publishAgentStreamHistory(sessionId, fresh, earlierPage(15, 24));
-    await retry.click();
+    await retry.press("Enter");
     await expect(gap).toHaveCount(0);
+    expect.soft(await page.evaluate(() => { const a = document.activeElement; return `${a?.tagName} role=${a?.getAttribute("role")} testid=${a?.getAttribute("data-testid")} label=${a?.getAttribute("aria-label")} pane=${a?.getAttribute("data-pane")} text=${(a?.textContent ?? "").slice(0, 60)}`; }), "LANDING gap").toBe("?");
     await expect
       .poll(() =>
         turns.evaluateAll((elements) =>
@@ -335,12 +336,14 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
         )
       )
       .toEqual(Array.from({ length: 28 }, (_, index) => `turn-${index + 8}`));
-    await load.click();
+    await load.press("Enter");
     await expect(turns).toHaveCount(32);
     await expect(turns.first()).toHaveAttribute("data-message-id", "turn-4");
     await expect(load).toHaveCount(0);
+    expect.soft(await page.evaluate(() => { const a = document.activeElement; return `${a?.tagName} role=${a?.getAttribute("role")} testid=${a?.getAttribute("data-testid")} label=${a?.getAttribute("aria-label")} pane=${a?.getAttribute("data-pane")} text=${(a?.textContent ?? "").slice(0, 60)}`; }), "LANDING earlier").toBe("?");
     expect(requested).toEqual([initial, bridge, retryCursor, retryCursor, fresh, top]);
   } finally {
+    releaseEarlier.resolve();
     releaseFirstPage.resolve();
     await context.close();
   }
