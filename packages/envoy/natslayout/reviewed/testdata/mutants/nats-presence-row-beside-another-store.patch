@@ -13,4 +13,4 @@
 +    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
    },
    {
-     "pattern": "$KV.envoy_waiting_items.>",
+     "pattern": "$KV.envoy_session_records.>",

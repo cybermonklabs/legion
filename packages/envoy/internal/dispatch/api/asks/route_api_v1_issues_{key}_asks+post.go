@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var RoutePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/asks",
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},

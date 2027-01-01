@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -420,13 +419,13 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 			searchkit.SearchTraceNoteDegradedForTest(trace, row.reason, row.cause)
 			searchkit.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
 			err := searchkit.ServerInsertSearchRecordForTest(served.Server, t.Context(), trace, "marks-test")
-			var refusal *pgconn.PgError
+			refusal := store.ReadSQLState(err)
 			switch {
 			case row.refusedBy == "" && err != nil:
 				t.Fatalf("the record of %s/%s was refused: %v", row.reason, row.cause, err)
 			case row.refusedBy == "":
 				oneSearchRecord(t, database, "id = $1::uuid", trace.RecordID())
-			case !errors.As(err, &refusal) || refusal.Code != pgerrcode.CheckViolation || refusal.ConstraintName != row.refusedBy:
+			case !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != row.refusedBy:
 				t.Fatalf("the record of %s/%s answered %v, want SQLSTATE %s from %s", row.reason, row.cause, err, pgerrcode.CheckViolation, row.refusedBy)
 			}
 		})

@@ -88,6 +88,7 @@ type RouteRow struct {
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
 	Versions     routing.Versions
+	Internal     InternalAddress
 	Undecoded    bool
 
 	Resource     string
@@ -181,6 +182,7 @@ type ApiRoute struct {
 	TestHook      TestHookMark
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
+	OfRow         RowAddress `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }

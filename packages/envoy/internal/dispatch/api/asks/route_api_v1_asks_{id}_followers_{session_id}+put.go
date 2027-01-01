@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var RoutePutV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      routing.Caller{Kind: routing.CallerFollower},

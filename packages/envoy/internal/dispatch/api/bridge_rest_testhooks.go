@@ -46,7 +46,7 @@ type AskKitFieldsForTest struct {
 
 var BoundedTransactionForTest = core.BoundedTransaction
 
-var EncodeOpenAPISpecForTest = encodeOpenAPISpec
+var EncodeOpenAPIForTest = encodeOpenAPI
 
 var LiveSocketPathForTest = liveSocketPath
 

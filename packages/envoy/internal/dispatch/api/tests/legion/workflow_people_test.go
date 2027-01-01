@@ -188,6 +188,7 @@ func requireWaitPayloads(t *testing.T, tour *testserver.RouteTour, issue, wait s
 }
 
 func TestWorkflowPeopleKeepsAnOwedNoticeAcrossAnUnrelatedAck(t *testing.T) {
+	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	first := tour.TargetedMessage(t, issue)
@@ -485,8 +486,10 @@ func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
 }
 
 func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"resolved", "retracted", "comment"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			f := newPeopleReviewFixture(t)
 			ask, wait := f.Wait(t)
 			var source apitest.PeopleTestSource
@@ -539,6 +542,7 @@ func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
 }
 
 func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
+	t.Parallel()
 	f := newPeopleReviewFixture(t)
 	contract, waitRoute := testserver.NewTourContract(t), f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}")
 	ackRoute := f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}/acknowledgement")
@@ -614,8 +618,10 @@ func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
 }
 
 func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) {
+	t.Parallel()
 	for _, route := range []string{"role", "successor"} {
 		t.Run(route, func(t *testing.T) {
+			t.Parallel()
 			listener := apitest.NewRoleRouteListener(t)
 			var authorityReads atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
