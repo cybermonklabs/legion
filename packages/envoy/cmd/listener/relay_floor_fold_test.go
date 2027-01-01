@@ -123,7 +123,7 @@ func TestACopyBelowTheLearnedFloorCountsNothingAgain(t *testing.T) {
 		{"answered done alone", false, plain, answersWith(bus.RelayReplyDone),
 			outcomeCounts{sentOutcome: 1, receivedOutcome: 1, doneOutcome: 1}},
 		{"refused by an edge", true, plain, answersAsAnEdge,
-			outcomeCounts{sentOutcome: 1, refusedOutcome: 1, refusalSeries(withheldProjectNotHeld): 1}},
+			outcomeCounts{sentOutcome: 1, refusedOutcome: 1, refusalSeries(withheldProjectNotHeld): 1, awaitingReceiptMetric: 1}},
 		{"too large, and its notice answered done", false, func(t *testing.T, rig *relayRig, sessionID string) uint64 {
 			t.Helper()
 			_, seq := storeSized(t, rig, contracts.LegacyAgentSubject(sessionID), int(rig.harness.client.Conn.MaxPayload()))
@@ -212,6 +212,34 @@ func TestACopyBelowTheLearnedFloorCountsNothingAgainPastTheKeptBound(t *testing.
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created.Add(time.Hour), LastSeq: last})
 	rig.complete(floorStream, seqs...)
 	requireCounts(t, rig.met, outcomeCounts{sentOutcome: 2 * count, receivedOutcome: count, doneOutcome: count, redeliveredOutcome: count, handoverReceiptsMetric: 0})
+}
+
+func TestARoleMessageRefusedBelowTheLearnedFloorStillSendsItsReceipt(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_outcome_folded_role", "folded-receipt", "legion-outbox:34"
+	rig := newEdgeOutcomeRig(t)
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, holder, nil)
+	rig.register(t, holder)
+	rig.awaitStarted(t, holder)
+	item, header, receipt := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	answersAsAnEdge(t, standIn, standIn.next(t, item))
+	awaitAcked(t, rig.consumers, holder, seq)
+	rig.restartedView(t, standIn, holder, consumerRegistration(holder, "epoch-2"))
+	rig.requireFloorPast(t, holder, seq)
+	before := rig.foldCounts(t)
+
+	rig.loseSessionConsumer(t, holder)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-3"))
+	standIn.reply(standIn.next(t, item), bus.RelayReplyDone)
+	passed := standIn.receive(t, 1)[0]
+	standIn.reply(passed, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, holder, passed.seq)
+	requireReceipt(t, rig.relayRig, item, receipt, key, holder, role)
+	want := before.plus(outcomeCounts{sentOutcome: 2, redeliveredOutcome: 2})
+	awaitCounts(t, rig.met, want.of(sentOutcome))
+	requireCounts(t, rig.met, want)
 }
 
 func TestAFirstSendOnANewTopicBelowTheFloorCounts(t *testing.T) {

@@ -53,6 +53,7 @@ type relayRecord struct {
 	pending       relayConsumerFloor
 	floorStream   string
 	floor         uint64
+	sentFrom      relaySentFrom
 	floorReadAt   time.Time
 	endFloorRead  context.CancelFunc
 	open          int
@@ -121,6 +122,10 @@ type relayConsumer struct {
 	name     string
 	created  time.Time
 	streamID string
+}
+
+func (f *relayFrame) key() relayIdentityKey {
+	return relayIdentityKey{streamID: f.streamID, seq: f.streamSeq}
 }
 
 func (f *relayFrame) counted() countedDelivery {
@@ -302,6 +307,8 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 	record.consumer, record.pending = relayConsumer{name: start.Name, created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)
+		record.endLostLocked(start)
+		record.sentFrom.follows(run.filter)
 		record.floorLearned(start.StreamID, start.AckFloor)
 	}
 	m.streamStartedLocked(start.StreamID)
@@ -438,7 +445,7 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 
 func (r *relayRecord) floorLearned(streamID string, floor uint64) {
 	if streamID != r.floorStream {
-		r.floorStream, r.floor = streamID, 0
+		r.floorStream, r.floor, r.sentFrom.lowest = streamID, 0, nil
 	}
 	r.floor = max(r.floor, floor)
 }
@@ -483,15 +490,12 @@ func (r *relayRecord) stillFramesLocked(streamID string) bool {
 	return streamID == r.stream && !r.owner.returned
 }
 
-func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey) *relayIdentity {
+func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey, subject string) *relayIdentity {
 	m.floorPassedLocked(record, key)
 	if identity, ok := record.identities[key]; ok {
 		return identity
 	}
-	if done := record.done[key.streamID]; done != nil && done.all.contains(key.seq) {
-		return nil
-	}
-	if record.receipting[key] != nil {
+	if record.settledBeforeLocked(key) || record.passedBeforeLocked(key, subject) {
 		return nil
 	}
 	if record.identities == nil {
@@ -536,15 +540,11 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if record == nil || record.ended {
 		return
 	}
-	key := relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq}
-	identity := m.identityLocked(record, key)
+	key := frame.key()
+	identity := m.identityLocked(record, key, msg.Subject)
+	frame.afterNak = record.takeNakLocked(key, identity)
 	if identity == nil {
-		frame.folded, frame.afterNak = true, record.unacked[key]
-		if frame.afterNak {
-			record.unacked[key] = false
-		} else {
-			frame.whole.again = true
-		}
+		frame.folded, frame.whole.again = record.settledBeforeLocked(key), !frame.afterNak
 		return
 	}
 	if identity.storedAt.IsZero() {
@@ -553,12 +553,8 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if frame.receipt != nil && identity.roleReceipt == nil {
 		identity.roleReceipt = frame.receipt
 	}
-	switch {
-	case identity.nakPending:
-		identity.nakPending, frame.afterNak = false, true
-	case identity.sends > 0 || msg.Delivered > 1 || frame.streamSeq <= record.positions[frame.streamID].priorDelivered:
-		frame.whole.again = true
-	}
+	frame.whole.again = !frame.afterNak &&
+		(identity.sends > 0 || msg.Delivered > 1 || frame.streamSeq <= record.positions[frame.streamID].priorDelivered)
 	frame.identity = identity
 }
 
@@ -592,6 +588,7 @@ func (m *sessionRelays) sentLocked(token *relayToken, record *relayRecord, ident
 		if identity.phase == relayPhaseUnsent {
 			identity.phase = relayPhaseSent
 		}
+		record.notePassedLocked(identity.key, token.copied.subject)
 	}
 	m.outcomes().sent(token.copied, token.again)
 }
@@ -656,7 +653,7 @@ func (m *sessionRelays) nextFollowsNakLocked(frame *relayFrame) {
 	if frame.relay == nil {
 		return
 	}
-	key := relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq}
+	key := frame.key()
 	if _, dropped := frame.relay.unacked[key]; dropped {
 		frame.relay.unacked[key] = true
 		return
@@ -773,7 +770,7 @@ func (m *sessionRelays) messageIdentityLocked(run *relayRun, streamID string, ms
 	if record == nil || record.ended {
 		return nil, nil
 	}
-	identity := m.identityLocked(record, relayIdentityKey{streamID: streamID, seq: msg.StreamSeq})
+	identity := m.identityLocked(record, relayIdentityKey{streamID: streamID, seq: msg.StreamSeq}, msg.Subject)
 	if identity != nil && identity.storedAt.IsZero() {
 		identity.storedAt = msg.StoredAt
 	}

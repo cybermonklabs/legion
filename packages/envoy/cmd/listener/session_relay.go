@@ -2803,7 +2803,8 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 		frame.gapMark = owed
 	}
 	frame.judgedBy = verdict.judgedBy
-	frame.sentAt, frame.sentMark, frame.whole.again = m.clk().Now(), m.delivery.mark(), true
+	frame.sentAt, frame.sentMark, frame.afterNak = m.clk().Now(), m.delivery.mark(), frame.relay != nil && frame.relay.takeNakLocked(frame.key(), frame.identity)
+	frame.whole.again = !frame.afterNak
 	frame.whole.state &^= relayTokenUnsent
 	frame.sending++
 	run.pausedOn = frame.sentMark
@@ -2815,6 +2816,9 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	if err != nil {
 		m.framesMu.Lock()
 		m.unsentLocked(frame.whole)
+		if frame.afterNak {
+			m.nextFollowsNakLocked(frame)
+		}
 		m.framesMu.Unlock()
 		return time.Time{}, err
 	}

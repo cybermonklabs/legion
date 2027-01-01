@@ -472,6 +472,9 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record, identity := m.messageIdentityLocked(run, streamID, msg)
+	if identity != nil {
+		record.notePassedLocked(identity.key, msg.Subject)
+	}
 	if identity != nil && !identity.phase.settled() {
 		m.refusedLocked(identity, countedDelivery{streamSeq: msg.StreamSeq, subject: msg.Subject, role: role,
 			session: run.sessionID, deliveryCount: msg.Delivered}, reason)
