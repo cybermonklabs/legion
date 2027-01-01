@@ -146,7 +146,7 @@ var capabilityMatrixUploadsCases = []capabilityMatrixCase{
 	{tool: "dispatch_artifact", state: "replace-naming-no-version",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadReplaced)},
 		policy:  map[string]any{"name": matrixStandingDocument, "content": "# Standing notes\n\nA replacement.\n"},
-		want:    matrixIssuesWant(apitest.WantRuleAtCallAnswering("PRECONDITION_REQUIRED", http.StatusBadRequest), nil)},
+		want:    matrixIssuesWant(apitest.WantRuleAtCallAnswering("PRECONDITION_REQUIRED", http.StatusPreconditionRequired), nil)},
 	{tool: "dispatch_artifact", state: "replace-naming-a-token",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadReplacedNamingAToken)},
 		policy:  map[string]any{"name": matrixStandingDocument, "content": "# Standing notes\n\nA replacement.\n", "precondition": map[string]any{"document": matrixStaleToken}},

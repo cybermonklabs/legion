@@ -334,6 +334,14 @@ func AwaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *h
 	return testwait.Receive(t, "the concurrent request's answer", responses)
 }
 
+// PreconditionRequiredStatus is the status of PRECONDITION_REQUIRED at the address at, or under the version of the API that at names.
+func PreconditionRequiredStatus(at string) int {
+	if strings.Contains(at, "v1") {
+		return http.StatusBadRequest
+	}
+	return http.StatusPreconditionRequired
+}
+
 func DispatchRequest(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
