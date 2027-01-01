@@ -171,10 +171,11 @@ func (w *callerWorld) requireMarksDifferAsWanted(t *testing.T, events []string, 
 // an agent's conversation with a question on it, on things that were made after the moment of the token that has one, and on
 // both answers of a question whose first answer was replaced. Each caller then gets from GET /me/marks the rows and the total of
 // the old list, or the refusal of the old list. An agent mark names only the session, so a person keeps theirs on every agent.
-// Three differences are wanted. A limited member reads what they have read of a document at the old route, and /me/marks refuses
-// them, as it does every mark of theirs. The old list of agreements gives in change the answer that replaced the agreed one, and
-// a mark does not: the ask holds it. It takes ask=, and /me/marks does not: kind=answer with ids= of the ask's answers gives the
-// marks on them.
+// Three differences are wanted. A limited member reads what they have read of a document at the old route, and /me/marks
+// refuses them, as it does every mark of theirs. The old list of agreements gives in change the answer that replaced the agreed
+// one, and a mark does not: the ask holds it. It takes ask=, which the Done page (myAgreementsQuery) and marksOn in
+// packages/dispatch/e2e/done-seed.ts send, and /me/marks does not: kind=answer with ids= of the ask's answers gives the marks
+// on them.
 func TestEveryCallerListsTheMarksThatTheOldListsHold(t *testing.T) {
 	t.Parallel()
 	_, logs := apitest.ServerLog()
