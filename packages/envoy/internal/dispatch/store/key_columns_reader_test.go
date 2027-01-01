@@ -22,11 +22,9 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	named := readBusyTables(string(list))
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
-	before := unreadColumns(readColumnCensus(t, st.Pool))
-	withheld := func(q readerQuerier) (unread, fresh []string) {
-		unread = unreadColumns(readColumnCensus(t, q))
-		return unread, slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
-	}
+	withheld := func(q readerQuerier) []string { return unreadColumns(readColumnCensus(t, q)) }
+	var before []string
+	read := false
 	controlled := false
 	for _, migration := range migrations {
 		if migration.Name == control {
@@ -34,17 +32,21 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 			ungranted, _, _ := strings.Cut(migration.SQL, "do $$")
 			tx := readerTx(t, st)
 			readerSQL(t, tx, "revoke select (commit_keys) on pull_request_heads from dispatch_reader")
-			partly, _ := withheld(tx)
+			partly := withheld(tx)
 			if !slices.Contains(partly, "pull_request_heads.commit_keys") {
 				t.Error("control: dispatch_reader still reads every column of pull_request_heads")
 			}
 			readerSQL(t, tx, ungranted)
-			if unread, _ := withheld(tx); len(unread) <= len(partly) {
+			if unread := withheld(tx); len(unread) <= len(partly) {
 				t.Errorf("control: %s without its grant withholds no column from dispatch_reader", control)
 			}
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+		}
+		checked := slices.Contains(named, migration.Name)
+		if checked && !read {
+			before = withheld(st.Pool)
 		}
 		statements := []string{migration.SQL}
 		if migration.NonTransactional {
@@ -53,8 +55,11 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		for _, statement := range statements {
 			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
 		}
-		unread, fresh := withheld(st.Pool)
-		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
+		if read = checked; !checked {
+			continue
+		}
+		unread := withheld(st.Pool)
+		if fresh := slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) }); len(fresh) != 0 {
 			t.Errorf("%s adds %v and gives dispatch_reader no right to read them", migration.Name, fresh)
 		}
 		before = unread
