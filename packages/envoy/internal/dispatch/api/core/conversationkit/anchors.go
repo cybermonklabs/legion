@@ -87,7 +87,7 @@ func AnchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *m
 		return anchor
 	}
 	left := *anchor
-	left.Quote, left.Orphaned, left.BlockID = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID
+	left.Quote, left.Orphaned, left.BlockID, left.TornParts = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID, refreshed.TornParts
 	return &left
 }
 

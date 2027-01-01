@@ -643,7 +643,7 @@ func refusalAnotherSession(t *testing.T, tour *testserver.RouteTour, request tes
 func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	session := "session-tour-of-another-person-" + uuid.NewString()
-	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+	if _, err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example", access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to another person: %v", session, err)
 	}
 	request.Query = apitest.WithQueryValue(request.Query, "session", session)

@@ -228,7 +228,7 @@ func newAskRow(ask Ask, clearedBlockID string) ([]any, error) {
 	}
 	var anchor, approval any
 	if ask.Anchor != nil {
-		if anchor, err = json.Marshal(storedAnchor{Anchor: *ask.Anchor, ClearedBlockID: clearedBlockID}); err != nil {
+		if anchor, err = json.Marshal(storedAnchor{Anchor: *ask.Anchor, ClearedBlockID: clearedBlockID, TornParts: json.RawMessage(ask.Anchor.TornParts)}); err != nil {
 			return nil, fmt.Errorf("encode an ask's anchor: %w", err)
 		}
 	}

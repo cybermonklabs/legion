@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,6 +44,16 @@ func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	options := closeRigOptions(t)
 	options.ParentStatusRuleProjects = []string{project}
 	return newCloseRig(t, project, options)
+}
+
+// NewParkingCloseRig is NewCloseRig on the document service it also returns, whose writes a test can
+// park and which settles no document by its timer while the test runs.
+func NewParkingCloseRig(t *testing.T, project string) (CloseRig, *docs.Service) {
+	t.Helper()
+	options := closeRigOptions(t)
+	options.DocumentTestHooks, options.BrowserPeers, options.Settle = true, true, time.Hour
+	rig := newCloseRig(t, project, options)
+	return rig, rig.Served.Deps.Docs.(ContentWriteRecorder).Service
 }
 
 func closeRigOptions(t *testing.T) TestServerOptions {
