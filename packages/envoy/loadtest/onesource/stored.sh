@@ -89,6 +89,7 @@ if [ -n "${MIX:-}" ]; then
   step "the record and the credentials of the load"
   cp "$root/packages/envoy/loadtest/testdata/mix/$MIX" "$W/mix.json"
   "$B/loadgen" seeded-copy -pg-file "$W/first" -out "$W/copy" -credentials "$W/credentials"
+  "$B/loadgen" trigger-sql | sql first
 fi
 if [ -n "${PLAIN_LOGIN:-}" ]; then
   step "a login without special rights"
@@ -138,9 +139,24 @@ if [ -n "${MIX:-}" ]; then
   start broker "${base[@]}" "$B/loadgen" stub-broker -listen 127.0.0.1:17703 -token-file "$W/broker-token" -introspections "$W/credentials/introspections.json" -no-record 'made-up rows' -latency 5ms
   within 30 curl -sS --max-time 2 -o /dev/null http://127.0.0.1:17703/
   printf '%s\n' DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:17703 "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$W/broker-token" >>"$W/environment"
+  cat >"$W/load.sh" <<'END'
+#!/usr/bin/env bash
+set -uo pipefail
+loadgen=$1 step=$2 server=$3
+shift 3
+mkdir -p "$step"
+"$loadgen" scrape-processes -targets "${server#http://}" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" &
+readings=$!
+"$loadgen" "$@"
+ended=$?
+[ "$ended" != 0 ] || sleep 12
+kill "$readings" 2>/dev/null
+wait "$readings"
+exit "$ended"
+END
   jq -n --arg loadgen "$B/loadgen" --arg w "$W" --arg nats "$LEGION_TEST_NATS_URL" --arg monitor "${LEGION_TEST_NATS_MONITOR_URL:-http://127.0.0.1:8222}" --arg rate "${RATE:-1}" --arg sessions "${SESSIONS:-1}" --args '
     def step: "{dir}/steps/{name}";
-    {load: ([$loadgen, "run", "-source", "mix", "-allow-foreign", "-live-resume", "-name", "{name}", "-out", step, "-events", "0", "-requests", "0",
+    {load: (["bash", "\($w)/load.sh", $loadgen, step, "{server}", "run", "-source", "mix", "-allow-foreign", "-live-resume", "-name", "{name}", "-out", step, "-events", "0", "-requests", "0",
         "-mix", "\($w)/mix.json", "-copy", "\($w)/copy/copy.json", "-mix-hour", "peak", "-rate-multiple", $rate, "-session-multiple", $sessions,
         "-duration", "{hour}", "-warmup", "{warm}", "-grace", "20s", "-rng-seed", "1", "-build-commit", "{name}",
         "-url", "{server}", "-metrics", "{server}", "-listener", "http://127.0.0.1:17701", "-nats", $nats, "-nats-mon", $monitor, "-pprof", "{server}", "-pg-file", "\($w)/{clone}",
