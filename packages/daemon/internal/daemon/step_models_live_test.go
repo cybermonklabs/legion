@@ -2400,6 +2400,7 @@ func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
 			return fmt.Sprintf("the tester's attempt %d has no implementer report that Dispatch accepted before it", line.attempt)
 		}
 		acceptance, err := time.Parse(time.RFC3339Nano, ended)
+		acceptance = acceptance.Add(time.Hour)
 		if err != nil {
 			return fmt.Sprintf("Dispatch accepted the implementer's report %d at %q: %v", line.attempt, ended, err)
 		}
