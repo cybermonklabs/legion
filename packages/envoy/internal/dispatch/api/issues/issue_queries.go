@@ -1161,6 +1161,9 @@ func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []IssueOpenA
 
 func issueRowReadForm(ctx context.Context, key string, progress bool) (issuekit.IssueRowForm, []any) {
 	form, arguments := issuekit.IssueRowFormAt(ctx, progress), []any{key}
+	if core.JudgeCalls(ctx) {
+		form.Eligibility = false
+	}
 	if viewer, held := core.ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		form.Visible = true
 		arguments = append(arguments, access.VisibilityArgument(viewer))

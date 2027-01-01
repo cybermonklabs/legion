@@ -698,6 +698,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 	if err != nil {
 		return nil, 0, err
 	}
+	access.KeepReader(ctx, viewer)
 	statements := everyAgentConversation
 	if !access.SeesEveryRow(viewer) {
 		statements = seenAgentConversations
@@ -897,8 +898,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q core.Queryer, see
 	var seedID string
 	var seed bool
 	var body, block *string
+	var reader []byte
 	for rows.Next() {
-		message, err := conversationkit.ScanMessage(rows, &seedID, &seed, &body, &block)
+		message, err := conversationkit.ScanMessage(rows, &seedID, &seed, &body, &block, &reader)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -913,6 +915,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q core.Queryer, see
 		return nil, nil, err
 	}
 	rows.Close()
+	if err := access.KeepArgument(ctx, reader); err != nil {
+		return nil, nil, err
+	}
 	deliveries, err := s.LoadMessageDeliveries(ctx, q, replyIDs)
 	if err != nil {
 		return nil, nil, err
@@ -948,7 +953,8 @@ var messageReplyChainsQuery = `
 		reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select ` + conversationkit.MessageColumns + `, seed_id::text, seed,
 		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
-		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
+		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `,
+		       ` + core.ReplyVisibility + `
 		from listed
 		where seed or not ` + access.ViewerFlag(core.ReplyVisibility, "private") + ` or ` + access.MessageClause("listed", core.ReplyVisibility) + `
 		order by created_at, id
