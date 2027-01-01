@@ -26,7 +26,7 @@ type Notice struct {
 // NoticesWithoutHiddenOrigins is the text of each notice, in their order, as it goes to agents while
 // a project is private: an agent that a record places in a private project (HiddenSessionClause)
 // keeps its kind and its id and loses its origin, whoever reads the notice. The project of the event
-// and those that the agent's own entry names do not count, because the listener judges an agent by
+// and those that the agent's own entry or its id as a daemon names do not count, because the listener judges an agent by
 // them for each reader (contracts.DispatchWorkflowActor.HiddenFrom). One question asks for the
 // agents of all notices. Where it fails or takes longer than outboxQuestionWait, each of them loses its
 // origin, and the failure is answered beside the texts.
@@ -46,7 +46,7 @@ func NoticesWithoutHiddenOrigins(ctx context.Context, q store.Queryer, notices [
 	for index, notice := range notices {
 		texts[index] = notice.Agents.HideOrigins(func(agent contracts.DispatchWorkflowActor) bool {
 			return !shown[notice.judged(agent)]
-		})
+		}, func(string) bool { return true })
 	}
 	return texts, err
 }

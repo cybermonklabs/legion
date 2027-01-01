@@ -41,7 +41,8 @@ const ownMailWaitsMost = time.Minute
 
 type replacedNames struct {
 	all       []ReplacedSession
-	waits     map[string]time.Time
+	again     map[string]bool
+	until     time.Time
 	tries     int
 	isWanted  bool
 	isDue     bool
@@ -50,7 +51,7 @@ type replacedNames struct {
 }
 
 func newReplacedNames(session string, given []ReplacedSession, leftOut LeftOutSessions) (n replacedNames, unfit []ReplacedSession) {
-	n = replacedNames{waits: map[string]time.Time{}, leftOut: leftOut}
+	n = replacedNames{again: map[string]bool{}, leftOut: leftOut}
 	for _, r := range given {
 		isKnown := slices.ContainsFunc(n.all, func(before ReplacedSession) bool { return before.Session == r.Session })
 		switch {
@@ -65,9 +66,19 @@ func newReplacedNames(session string, given []ReplacedSession, leftOut LeftOutSe
 	return n, unfit
 }
 
+func withPrevious(replaced []ReplacedSession, previous string) []ReplacedSession {
+	if previous == "" || slices.ContainsFunc(replaced, func(r ReplacedSession) bool { return r.Session == previous }) {
+		return replaced
+	}
+	return slices.Concat([]ReplacedSession{{Session: previous}}, replaced)
+}
+
 func (n *replacedNames) lacks(r ReplacedSession) bool {
-	_, waits := n.waits[r.Session]
-	return waits || r.Answer == ""
+	return n.again[r.Session] || r.Answer == ""
+}
+
+func (n *replacedNames) has(session string) bool {
+	return slices.ContainsFunc(n.all, func(r ReplacedSession) bool { return r.Session == session })
 }
 
 func (n *replacedNames) lacksOne() bool { return slices.ContainsFunc(n.all, n.lacks) }
@@ -91,7 +102,10 @@ func (n *replacedNames) forStart(namesAll bool) []string {
 }
 
 func (n *replacedNames) due(now time.Time) []string {
-	return namesOf(n.all, func(r ReplacedSession) bool { return n.lacks(r) && !now.Before(n.waits[r.Session]) })
+	if now.Before(n.until) {
+		return []string{}
+	}
+	return namesOf(n.all, n.lacks)
 }
 
 func (n *replacedNames) answered(r native.SessionListRequest, words map[string]native.SessionReplaced, now time.Time, limits followLimits) (news []ReplacedSession) {
@@ -108,13 +122,15 @@ func (n *replacedNames) answered(r native.SessionListRequest, words map[string]n
 		switch {
 		case !isSaid:
 			isSilent = true
-			n.waits[have.Session] = now.Add(limits.spread(doubled(limits.repeat, n.tries, limits.repeatMost)))
+			n.again[have.Session] = true
+			n.until = later(n.until, now.Add(limits.spread(doubled(limits.repeat, n.tries, limits.repeatMost))))
 			continue
 		case word.Status == native.SessionReplacedStatusTryAgain:
-			n.waits[have.Session] = now.Add(namedWait(waitOf(word.RetryAfterMs).wait, limits.spread))
+			n.again[have.Session] = true
+			n.until = later(n.until, now.Add(namedWait(waitOf(word.RetryAfterMs).wait, limits.spread)))
 			continue
 		}
-		delete(n.waits, have.Session)
+		delete(n.again, have.Session)
 		is := ReplacedSession{Session: have.Session, Answer: ReplacedAnswer(word.Status), By: word.By}
 		switch is.Answer {
 		case ReplacedTaken, ReplacedLater, ReplacedHeld:
@@ -145,4 +161,13 @@ func (n *replacedNames) leavesOut(l *native.SessionList) *LeftOutSessions {
 	}
 	n.leftOut = is
 	return &is
+}
+
+func anyIsTaken(words map[string]native.SessionReplaced) bool {
+	for _, word := range words {
+		if word.Status == native.SessionReplacedStatusTaken {
+			return true
+		}
+	}
+	return false
 }
