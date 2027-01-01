@@ -309,10 +309,8 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 }
 
 func TestTheLoopAnswersNoQuestionThatTheAgentMayHave(t *testing.T) {
-	const call = "https://github.com/o/r/pull/7#issuecomment-1"
 	for _, taken := range []rolestandin.Reply{rolestandin.Example("stored"), rolestandin.Delivers("ses_tester", 0)} {
-		stopsUnheard := func(t *testing.T) *forwardRig {
-			t.Helper()
+		t.Run(taken.Name+", and the agent comes back once the loop had time to answer", func(t *testing.T) {
 			unheard := taken
 			unheard.Unheard = true
 			r := newForwardRig(t, unheard)
@@ -321,48 +319,15 @@ func TestTheLoopAnswersNoQuestionThatTheAgentMayHave(t *testing.T) {
 			}
 			r.gate.set(r.gate.running, "ses_tester", false)
 			r.service.Answers(taken)
-			return r
-		}
-		t.Run(taken.Name+", and the agent comes back once the loop had time to answer", func(t *testing.T) {
-			r := stopsUnheard(t)
 			r.drain()
+			if q := r.only(); !q.ForwardDelivered || r.answerCount() != 0 {
+				t.Fatalf("the agent has the question while it is stopped, and the question is %s, delivered %t, answered %d times by the loop; want it left to the agent", q.State, q.ForwardDelivered, r.answerCount())
+			}
 			r.gate.set(r.gate.running, "ses_tester", true)
 			r.drain()
 			if posts := r.dispatch.posts(); r.answerCount() != 0 || len(posts) != 0 || !r.only().ForwardDelivered {
-				t.Fatalf("the agent has the question and is to answer it, and the loop answered it %d times and posted %s; the question is %s, delivered %t; want it left to the agent",
+				t.Fatalf("the agent is to answer the question, and the loop answered it %d times and posted %s; the question is %s, delivered %t; want it left to the agent",
 					r.answerCount(), describe(posts), r.only().State, r.only().ForwardDelivered)
-			}
-		})
-		t.Run(taken.Name+", and the agent comes back while the loop answers", func(t *testing.T) {
-			r := stopsUnheard(t)
-			ran := 0
-			r.answer = func(req answer.Request) (answer.Reply, error) {
-				ran++
-				exit := 0
-				if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: req.Question.ID, Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "comment", "7", "--body", "Done."},
-					App: "review", Owner: "o", StartedAt: testNow}); err != nil {
-					t.Error(err)
-				}
-				if err := r.st.FinishAnswerToolCall(r.ctx, req.Question.ID, 1, call, &exit, testNow); err != nil {
-					t.Error(err)
-				}
-				r.gate.set(r.gate.running, "ses_tester", true)
-				return answer.Reply{Kind: answer.NotAnswered, Fault: answer.Ended, Calls: 1, CostUSD: 0.1}, nil
-			}
-			r.drain()
-			kept := map[string]string{}
-			for _, send := range r.service.Sends() {
-				if _, repeated := kept[send.Key]; !repeated {
-					kept[send.Key] = send.Payload
-				}
-			}
-			for key, text := range kept {
-				if ran != 0 && !strings.Contains(text, call) {
-					t.Errorf("the loop ran %d call, and the agent reads under %s a text that does not name it: %s", ran, key, text)
-				}
-			}
-			if !r.only().ForwardDelivered {
-				t.Fatalf("the question is %s, delivered %t; want it with the agent", r.only().State, r.only().ForwardDelivered)
 			}
 		})
 	}

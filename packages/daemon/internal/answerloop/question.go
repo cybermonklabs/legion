@@ -805,7 +805,7 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 		l.logState(q, Reason(q.PassReason))
 	}
 	if errors.Is(err, notify.ErrNoHolder) {
-		l.cfg.Log.Info("answers: the forwarded question waits until the agent holds its role", "question", q.ID, "token", q.Token)
+		l.cfg.Log.Info("answers: no live session holds the agent's role; the loop has the question back and tries again at its next sweep", "question", q.ID, "token", q.Token)
 		return nil
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {

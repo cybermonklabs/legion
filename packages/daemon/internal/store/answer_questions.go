@@ -181,8 +181,8 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(
 }
 
 // NoteForwardRefusal counts the refusal of a question's forward and takes the question back to
-// QuestionReceived in the same write, since the role service stores a refused message for nobody.
-// It is ErrQuestionMoved for a question that is not QuestionForwarded.
+// QuestionReceived in the same write. It is ErrQuestionMoved for a question that is not
+// QuestionForwarded.
 func (s *Store) NoteForwardRefusal(ctx context.Context, id string, at time.Time) error {
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1, state = $2, updated_at = $3
