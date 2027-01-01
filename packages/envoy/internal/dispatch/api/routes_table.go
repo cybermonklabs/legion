@@ -129,8 +129,10 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Row.Kind == core.KindComputationForAPI {
-			computations[row.Row.Method+" "+row.Row.Pattern] = true
+		for _, stated := range slices.Concat([]core.RouteRow{row.Row}, row.Row.EntriesOfCases()) {
+			if stated.Kind == core.KindComputationForAPI {
+				computations[stated.Method+" "+stated.Pattern] = true
+			}
 		}
 		for _, route := range requestkit.MountRow(row.Row) {
 			route.SetRef(row.Ref)
@@ -149,6 +151,9 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 		if requestkit.CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
 			route.Description += apiaccess.ControllerRuleText
 		}
+	}
+	for index := range routes {
+		routes[index].Description += pastTimesOfCases(routes[index])
 	}
 	judged := core.RoutesAndEntries(routes)
 	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {

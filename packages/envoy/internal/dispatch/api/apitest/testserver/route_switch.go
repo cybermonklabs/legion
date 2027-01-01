@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -38,25 +39,52 @@ func RegisteredRow(s *core.Server, method, pattern string) core.RouteRowForTest 
 	panic("no row states " + method + " " + pattern)
 }
 
-// RegistriesWithRow is the routes that the package declares and one row more, which a server then
-// reads from its own table as it reads the others.
-func RegistriesWithRow(row func(*core.Server) core.RouteRow) core.RouteRegistriesForTest {
+// RegistriesWithRows is the routes that the package declares and rows, which a server then reads
+// from its own table as it reads the others. A row takes the place of one at its own address.
+func RegistriesWithRows(rows ...func(*core.Server) core.RouteRow) core.RouteRegistriesForTest {
+	return RegistriesInPlaceOf(nil, rows...)
+}
+
+// RegistriesInPlaceOf is RegistriesWithRows without the rows of gone, each named as in
+// "GET /issues/{key}".
+func RegistriesInPlaceOf(gone []string, rows ...func(*core.Server) core.RouteRow) core.RouteRegistriesForTest {
+	server := api.NewServerForTest(core.ServerFieldsForTest{}).Server
+	taken := map[string]bool{}
+	for _, name := range gone {
+		taken[name] = true
+	}
+	for _, build := range rows {
+		row := build(server)
+		taken[row.Method+" "+row.Pattern] = true
+	}
+	builders := slices.DeleteFunc(slices.Clone(core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest)), func(build func(*core.Server) core.RouteRow) bool {
+		row := build(server)
+		return taken[row.Method+" "+row.Pattern]
+	})
 	registries := WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
 	withRow := core.NewRouteRegistryForTest(core.RouteRegistryFieldsForTest{
 		Module:   core.RouteRegistryModuleForTest(core.ApiRegistryForTest),
 		Defaults: *core.RouteRegistryDefaultsForTest(core.ApiRegistryForTest),
-		Rows:     append(slices.Clone(core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest)), row),
+		Rows:     append(builders, rows...),
 	})
 	*core.RouteRegistryDeclsForTest(withRow) = *core.RouteRegistryDeclsForTest(registries.Api)
 	registries.Api = withRow
 	return registries
 }
 
-// BesideRows serves rows beside what old serves, through the server that old runs on.
+// BesideRows serves rows beside what old serves, through the server that old runs on. It panics for
+// a row with cases that no server starts with, but for the fault that only the lists of the command
+// bar make.
 func BesideRows(served *api.ServerForTest, old http.Handler, rows ...core.RouteRowForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, row := range rows {
-		for _, route := range requestkit.MountRowForTest(row) {
+		routes := requestkit.MountRowForTest(row)
+		for _, fault := range api.ServerCaseFaultsForTest(served, routes) {
+			if !strings.Contains(fault, "in the lists of a run of the command bar") {
+				panic("no server starts with this row: " + fault)
+			}
+		}
+		for _, route := range routes {
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 		}
 	}

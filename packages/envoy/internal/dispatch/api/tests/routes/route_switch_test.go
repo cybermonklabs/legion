@@ -328,7 +328,7 @@ func TestASwitchRefusesACredentialBeforeItReadsTheBody(t *testing.T) {
 // describes the cases in its document.
 func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 	t.Parallel()
-	registries := testserver.RegistriesWithRow(func(s *core.Server) core.RouteRow {
+	registries := testserver.RegistriesWithRows(func(s *core.Server) core.RouteRow {
 		return resultsRowOf(func(pattern string) core.RouteRowForTest {
 			return testserver.RegisteredRow(s, http.MethodPost, pattern)
 		})

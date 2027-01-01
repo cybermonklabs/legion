@@ -153,6 +153,8 @@ var RegisterForTest = register
 
 var RegisterWithForTest = registerWith
 
+var RegistryRoutesForTest = registryRoutes
+
 var RouteContextForTest = routeContext
 
 var RouteFactsOfForTest = routeFactsOf

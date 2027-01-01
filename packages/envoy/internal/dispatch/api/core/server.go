@@ -809,8 +809,6 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
 }
 
-// mountedServiceLists are the service lists of the mounted route: one, or that of each of its
-// cases, whose entry then holds the account to its own list (HoldServiceAccountToEntry).
 func mountedServiceLists(ctx context.Context) []ServiceList {
 	route, mounted := MountedRoute(ctx)
 	if !mounted {

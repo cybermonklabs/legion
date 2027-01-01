@@ -112,6 +112,26 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 			faults = append(faults, fmt.Sprintf("its authority rule %+v %s", rule, fault))
 		}
 	}
+	return append(faults, fieldsWithoutRight(route)...)
+}
+
+func fieldsWithoutRight(route core.ApiRoute) []string {
+	if route.Method != http.MethodPatch || len(route.Authorities) == 0 {
+		return nil
+	}
+	stated := map[string]bool{"actor": true}
+	for _, rule := range route.Authorities {
+		stated[rule.Where.Name] = stated[rule.Where.Name] || rule.Where.In == core.PartBodyForAPI
+	}
+	var faults []string
+	for _, typ := range access.BodyTypes(route.Body) {
+		for _, member := range slices.Sorted(maps.Keys(core.MembersDeclaredBy(typ))) {
+			if !stated[member] {
+				stated[member] = true
+				faults = append(faults, fmt.Sprintf("it lists who may change a field and not who may change %s: state its right in Authorities, or Anyone", member))
+			}
+		}
+	}
 	return faults
 }
 

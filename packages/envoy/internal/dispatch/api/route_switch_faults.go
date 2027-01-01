@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func (s *server) caseFaults(routes []core.ApiRoute) []string {
@@ -22,7 +24,6 @@ func (s *server) caseFaults(routes []core.ApiRoute) []string {
 		}
 	}
 	faults = append(faults, driftFaults(routes)...)
-	faults = append(faults, rightFaults(routes)...)
 	slices.Sort(faults)
 	return faults
 }
@@ -39,6 +40,13 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	for _, column := range columnsOfEntries(route.RouteRow) {
 		refuse("it states Cases and %s, which only an entry reads, so there it would hold nobody", column)
 	}
+	if route.BodyLimit != largestLimit(route) {
+		refuse("it states Cases and BodyLimit, which each entry states for itself")
+	}
+	alone := []core.ApiRoute{route}
+	for _, fault := range slices.Concat(apiusecases.UndecodableRoutes(alone), requestkit.ShapelessRoutes(alone)) {
+		refuse("%s", strings.TrimPrefix(fault, route.Method+" "+route.Pattern+": "))
+	}
 	if route.Method == http.MethodGet && going.GoingAgentReadRoute(route.Pattern) || going.GoingWriteRoute(route.Method, route.Pattern) {
 		refuse("it states Cases and stands in the lists of a run of the command bar, which would reach each of them")
 	}
@@ -49,9 +57,6 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	for _, name := range slices.Sorted(maps.Keys(route.DryRun)) {
 		if _, stated := route.Cases[name]; !stated {
 			names = append(names, name)
-			if route.By.Value != "" || !slices.Contains(route.By.Names, name) {
-				refuse("its DryRun states %s, which is none of its Cases, and its By answers it for no request", name)
-			}
 		}
 	}
 	inner := map[string]string{}
@@ -94,6 +99,9 @@ func entryFaults(route core.ApiRoute, held core.Case) []string {
 		return []string{"its entry has no name: an entry states its own Method and Pattern, by which an Idempotency-Key and the check for hidden things know it"}
 	}
 	var faults []string
+	for _, column := range unlikeTheRoute(route.RouteRow, entry) {
+		faults = append(faults, fmt.Sprintf("its entry and the route differ in %s, which the route decides for each request", column))
+	}
 	if entry.HasCases() {
 		faults = append(faults, "its entry states Cases of its own")
 	}
@@ -117,6 +125,33 @@ func entryFaults(route core.ApiRoute, held core.Case) []string {
 		}
 	}
 	return faults
+}
+
+func largestLimit(route core.ApiRoute) core.BodyLimit {
+	var largest core.BodyLimit
+	for _, entry := range route.Entries {
+		if entry.Route.BodyLimit.Bytes > largest.Bytes {
+			largest = entry.Route.BodyLimit
+		}
+	}
+	return largest
+}
+
+func unlikeTheRoute(route, entry core.RouteRow) []string {
+	var columns []string
+	for _, column := range []struct {
+		name   string
+		unlike bool
+	}{
+		{"Shape.NoETag", route.Shape.NoETag != entry.Shape.NoETag},
+		{"List", route.List != entry.List},
+		{"NoSession", route.NoSession != entry.NoSession},
+	} {
+		if column.unlike {
+			columns = append(columns, column.name)
+		}
+	}
+	return columns
 }
 
 func choiceFaults(served *routeSwitch, names []string) []string {
@@ -151,11 +186,44 @@ func choiceFaults(served *routeSwitch, names []string) []string {
 		if !slices.Contains(answers, name) {
 			faults = append(faults, fmt.Sprintf("no request is for its case %s, which its By never answers", name))
 		}
-		if held := cmp.Or(served.cases[name], served.dry[name]); slices.Contains(by.Fields, name) && !held.reads(name) {
-			faults = append(faults, fmt.Sprintf("its case %s is for a request that sends that field, and the entry never gets it: neither its Path nor its Takes names it, and the entry does not declare it", name))
+		for _, held := range []*switchCase{served.cases[name], served.dry[name]} {
+			if held != nil && slices.Contains(by.Fields, name) && !held.reads(name) {
+				faults = append(faults, fmt.Sprintf("its case %s is for a request that sends that field, and %s never gets it: neither its Path nor its Takes names it, and the entry does not declare it", name, held.what()))
+			}
 		}
 	}
-	return faults
+	return append(faults, pastFaults(served)...)
+}
+
+func pastFaults(served *routeSwitch) []string {
+	if !served.route.By.LooksUp() {
+		return nil
+	}
+	var past, present *switchCase
+	for held := range served.entries() {
+		if held.answersAtACut() {
+			past = cmp.Or(past, held)
+		} else {
+			present = cmp.Or(present, held)
+		}
+	}
+	if past == nil || present == nil {
+		return nil
+	}
+	return []string{fmt.Sprintf("its By looks a thing up, and %s answers at a past time and %s does not, so no time is right for the look-up", past.what(), present.what())}
+}
+
+func (held *switchCase) what() string {
+	if held.dry {
+		return "the dry run of " + held.name
+	}
+	return "the entry of " + held.name
+}
+
+func (held *switchCase) answersAtACut() bool { return answersAtACut(held.entry) }
+
+func answersAtACut(route core.ApiRoute) bool {
+	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForAPI
 }
 
 func (held *switchCase) reads(field string) bool {
@@ -259,29 +327,10 @@ func alike(one, other reflect.Value) bool {
 	}
 }
 
-func rightFaults(routes []core.ApiRoute) []string {
-	var faults []string
-	for _, route := range core.RoutesAndEntries(routes) {
-		if route.Method != http.MethodPatch || len(route.Authorities) == 0 {
-			continue
-		}
-		stated := map[string]bool{"actor": true}
-		for _, rule := range route.Authorities {
-			stated[rule.Where.Name] = stated[rule.Where.Name] || rule.Where.In == core.PartBodyForAPI
-		}
-		for _, member := range slices.Sorted(maps.Keys(membersOfBody(route.Body))) {
-			if !stated[member] {
-				faults = append(faults, fmt.Sprintf("%s %s: it lists who may change a field and not who may change %s: state its right in Authorities, or Anyone", route.Method, route.Pattern, member))
-			}
-		}
-	}
-	return faults
-}
-
 func ownerFaults(served *routeSwitch) []string {
 	var faults []string
-	refuse := func(name, target, place string) {
-		faults = append(faults, fmt.Sprintf("the entry of %s reads %s from the %s, where no rule refuses a hidden one: give it a case, or state its scope", name, target, place))
+	refuse := func(held *switchCase, target, place string) {
+		faults = append(faults, fmt.Sprintf("%s reads %s from the %s, where no rule refuses a hidden one: give it a case, or state its scope", held.what(), target, place))
 	}
 	for held := range served.entries() {
 		name := held.name
@@ -294,12 +343,12 @@ func ownerFaults(served *routeSwitch) []string {
 				continue
 			}
 			if core.DeclaresMember(held.members, target) {
-				refuse(name, target, "body")
+				refuse(held, target, "body")
 			}
 			parameter, declared := held.query.Field(target)
 			several := parameter.Comma || parameter.Kind == core.QueryList || target == "agent"
 			if sighted := held.entry.Sight == core.SightFilteredForAPI || held.entry.Sight == core.SightOpenOnlyForAPI; declared && (!several || !sighted) {
-				refuse(name, target, "query")
+				refuse(held, target, "query")
 			}
 		}
 	}
@@ -315,7 +364,7 @@ func uploadFaults(served *routeSwitch) []string {
 	for held := range served.entries() {
 		for _, field := range slices.Sorted(maps.Keys(stated)) {
 			if !core.DeclaresMember(held.members, field) {
-				faults = append(faults, fmt.Sprintf("its upload takes the form field %s and the entry of %s does not, which the switch cannot refuse: it reads no form", field, held.name))
+				faults = append(faults, fmt.Sprintf("its upload takes the form field %s and %s does not, which the switch cannot refuse: it reads no form", field, held.what()))
 			}
 		}
 	}
@@ -337,19 +386,22 @@ func fieldFaults(served *routeSwitch) []string {
 			faults = append(faults, fmt.Sprintf("its switch reads %s from a body that is no JSON: an upload names its case and its target in the query", field))
 		case place == core.PartBody:
 			read[field] = true
+			if _, alike := wholeNumber(route.Body, field); !alike {
+				faults = append(faults, fmt.Sprintf("its switch reads %s, which its Body states as a whole number for one kind and not for another", field))
+			}
 		}
 	}
 	for held := range served.entries() {
 		for member := range held.members {
 			read[member] = true
 			if _, stated := declared[member]; !stated {
-				faults = append(faults, fmt.Sprintf("the entry of %s reads the member %s, which its Body does not state", held.name, member))
+				faults = append(faults, fmt.Sprintf("%s reads the member %s, which its Body does not state", held.what(), member))
 			}
 		}
 		for _, field := range held.query.Fields {
 			parameters[field.Key] = true
 			if _, stated := served.query.Field(field.Key); !stated {
-				faults = append(faults, fmt.Sprintf("the entry of %s reads the parameter %s, which its Query does not state", held.name, field.Key))
+				faults = append(faults, fmt.Sprintf("%s reads the parameter %s, which its Query does not state", held.what(), field.Key))
 			}
 		}
 	}
@@ -377,6 +429,9 @@ func dryRunFaults(served *routeSwitch) []string {
 	for _, name := range slices.Sorted(maps.Keys(served.dry)) {
 		if served.cases[name] == nil {
 			continue
+		}
+		if _, declared := served.cases[name].query.Field(dryRunKey); declared {
+			faults = append(faults, fmt.Sprintf("the entry of %s takes dry_run itself, so its DryRun states one for it that no request reaches", name))
 		}
 		for _, member := range slices.Sorted(maps.Keys(served.cases[name].members)) {
 			if _, read := served.dry[name].members[member]; !read {

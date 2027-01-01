@@ -82,7 +82,9 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 	for _, version := range versions {
 		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true}
 		mounted.Pattern = core.VersionPrefix(version) + row.Pattern
-		mounted.BodyLimit = row.BodyLimitForAPI()
+		if !row.HasCases() {
+			mounted.BodyLimit = row.BodyLimitForAPI()
+		}
 		mounted.MountCases()
 		if version == core.ApiV1 {
 			mounted.Successor = core.Successor{Method: row.Method, Pattern: row.Pattern}

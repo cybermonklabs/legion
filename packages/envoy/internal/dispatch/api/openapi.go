@@ -171,7 +171,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 
 func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
 	members := map[rawFieldKeyOf]bool{}
-	for _, route := range routes {
+	for route := range core.AnsweringRoutes(routes) {
 		if !route.Decoded() || route.Read.AsOf != core.AsOfAnswersForAPI {
 			continue
 		}

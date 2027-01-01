@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,17 +35,41 @@ func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.C
 	return codes
 }
 
+func pastTimesOfCases(route core.ApiRoute) string {
+	var texts []string
+	cases := map[string][]string{}
+	for _, entry := range route.Entries {
+		if !answersAtACut(entry.Route) {
+			continue
+		}
+		text := core.AsOfDescription(entry.Route.Read, entry.Route.AbsentFields)
+		if cases[text] == nil {
+			texts = append(texts, text)
+		}
+		cases[text] = append(cases[text], entry.Name)
+	}
+	if len(texts) == 1 && len(cases[texts[0]]) == len(route.Entries) {
+		return texts[0]
+	}
+	var said strings.Builder
+	for _, text := range texts {
+		fmt.Fprintf(&said, " At a past time, for %s:%s", strings.Join(cases[text], ", "), text)
+	}
+	return said.String()
+}
+
 var perCase = []string{"x-auth", "x-write-scope", "x-oauth-scopes", "x-oauth-alternative", "x-authorities"}
 
 func caseExtensions(route core.ApiRoute, extensions map[string]any) map[string]any {
-	cases := map[string]map[string]any{}
+	cases, callers := map[string]map[string]any{}, map[string]string{}
 	for _, entry := range route.Entries {
 		stated := Extensions(mountedPolicy(entry.Route), routeFactsOf(entry.Route))
 		maps.DeleteFunc(stated, func(name string, _ any) bool { return !slices.Contains(perCase, name) })
+		caller := fmt.Sprintf("%+v %v %v", entry.Route.Caller, entry.Route.ResultsScope, entry.Route.DeploysScope)
 		switch held, both := cases[entry.Name]; {
 		case !entry.DryRun:
-			cases[entry.Name] = stated
-		case !both || !reflect.DeepEqual(held, stated):
+			cases[entry.Name], callers[entry.Name] = stated, caller
+		case !both || callers[entry.Name] != caller || !reflect.DeepEqual(held, stated):
 			cases[entry.Name+" (dry_run)"] = stated
 		}
 	}
