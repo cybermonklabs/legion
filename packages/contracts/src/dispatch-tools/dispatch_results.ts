@@ -70,7 +70,7 @@ export function dispatch_results() {
       "The line keeps the complete CI run name, or says `the CI run the check names` if the name holds a detected credential or cannot be scanned in full. " +
       "An unfinished, neutral, skipped, cancelled or missing run supplies no result. A failed GitHub CI read in legacy mode is github_unreadable. " +
       "With no eligible head, the check reports no_head and prints no pull request line. " +
-      "\n\nUse --project and --commit for stored CI results from jobs or Dispatch's reads of their runs. " +
+      "\n\nUse --project and --commit for stored CI results from jobs or from Dispatch's former reader of their runs. " +
       "Each line shows the record number, check, verdict, job, matrix leg, run, attempt and commit in newest-first order.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),

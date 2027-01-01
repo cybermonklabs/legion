@@ -588,7 +588,6 @@ console.log(JSON.stringify(answers));
     }, 120_000);
 
     test("dispatch results lists more results of one commit than one page holds, each once, as GET /api/v1/projects/{key}/results gives them", async () => {
-      useRowGuard(120_000);
       const at = commit("e");
       const { dispatch, project } = running();
       const first = await writeResult(runAt(at, 111), at);
@@ -607,12 +606,12 @@ console.log(JSON.stringify(answers));
         { headers: { Authorization: `Bearer ${dispatch.token}` } }
       );
       const { results } = (await unpaged.json()) as { results: StoredResult[] };
-      const list = (key: string, ...extra: string[]) =>
-        cli(["results", "--project", key, "--commit", at, ...extra], asSession());
+      const list = ["results", "--project", project, "--commit", at];
 
-      const rows = await list(project, "--json");
-      const lines = await list(project);
-      const noProject = await list("NOPE");
+      const [rows, lines] = await Promise.all([
+        cli([...list, "--json"], asSession()),
+        cli(list, asSession()),
+      ]);
 
       expect(new Set(results.map(({ id }) => id)).size).toBe(205);
       expect(rows).toEqual({
@@ -625,11 +624,18 @@ console.log(JSON.stringify(answers));
         `Results of ${project} at ${at}, newest first:`,
         ...results.map(({ seq }) => expect.stringContaining(`- #${seq} ${PROBE_CHECK}: pass. `)),
       ]);
-      refused(noProject, "PROJECT_NOT_FOUND");
-    }, 120_000);
+    });
+
+    test("dispatch results of a project that does not exist is refused", async () => {
+      const ran = await cli(
+        ["results", "--project", "NOPE", "--commit", commit("e")],
+        asSession()
+      );
+
+      refused(ran, "PROJECT_NOT_FOUND");
+    });
 
     test("a result whose first answer is lost is sent again under its key, and one result is stored", async () => {
-      useRowGuard(120_000);
       const at = commit("f");
       const env = await running().jobEnv(runAt(at, 112));
       const argv = resultArgv(running().project, at).slice(2);
@@ -674,7 +680,7 @@ console.log(JSON.stringify({ code, sent }));
       expect(write.key).toBeString();
       expect(stored).toHaveLength(1);
       expect(JSON.parse(printed.join("\n"))).toMatchObject({ id: stored[0]?.id });
-    }, 120_000);
+    });
 
     async function placeholderOf(env: Readonly<Record<string, string>>): Promise<string> {
       const printed = await exec(running().jobCommand(["printenv", "DISPATCH_RESULTS_TOKEN"]), env);

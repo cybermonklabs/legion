@@ -670,7 +670,10 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         const read = (await asPerson(
           "GET",
           `/api/v2/projects/${PROJECT}/spec-check-results?commit=${commit}&limit=200`
-        )) as { items: StoredResult[] };
+        )) as { items: StoredResult[]; total: number };
+        if (read.total !== read.items.length) {
+          throw new Error(`${commit} has ${read.total} results, and one page gave ${read.items.length}`);
+        }
         return read.items;
       },
       accessWritten,
