@@ -2099,6 +2099,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	// A new failure in the store package also fails the package on the candidate-migrated schema alone, and the
 	// comparison refuses that too.
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
+	unknown := func(subtest string) string { return "UNKNOWN: " + test + "/" + subtest + " has no untouched result" }
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
@@ -2108,9 +2109,10 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		wantRefusals                 []string
 		wantNotRun                   []string
 	}{
-		{name: "a subtest named for an integer column the candidate adds",
-			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", added: []string{"claims.architect_exit_streak"},
-			wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "subtests named for integer columns among five columns the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.uncertain_budget",
+			added:      []string{"claims.tree_left", "claims.architect_exit_streak", "claims.operator_tree", "claims.uncertain_budget", "claims.architect_exit_step"},
+			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak", "claims.operator_tree", "claims.tree_left", "claims.uncertain_budget"}},
 		{name: "a failure on a column both schemas have",
 			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", refused: "claims.deaths", added: []string{"claims.architect_exit_streak"},
 			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
@@ -2121,6 +2123,12 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			untouched: "claims.deaths", migrated: "claims.deaths", refused: "claims.deaths", added: []string{"claims.deaths"},
 			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}},
 		{name: "no column the candidate adds", untouched: "claims.deaths", migrated: "claims.deaths"},
+		{name: "subtests whose names extend or resemble a column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.architect_exit_streak_max old_claims.architect_exit_streak claims_architect_exit_streak",
+			added: []string{"claims.architect_exit_streak", "claims.architect_exit_step"},
+			wantRefusals: []string{failed(test), unknown("claims.architect_exit_streak_max"), unknown("old_claims.architect_exit_streak"),
+				unknown("claims_architect_exit_streak"), packageChanged},
+			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
