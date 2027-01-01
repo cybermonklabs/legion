@@ -511,8 +511,11 @@ class DispatchGraphCacheTest(unittest.TestCase):
                 named, = [step for step in steps[:select] if "ci-required.py graph-key " in shell_run(step)]
                 restore, = [step for step in steps[:select] if step.get("uses", "").startswith("actions/cache/restore@")]
                 self.assertEqual(steps.index(named) + 1, steps.index(restore))
-                # The key step names a prefix of the key that main saves under; the restore takes the newest match.
-                self.assertEqual({"path": save["with"]["path"], "key": "${{ env.LEGION_GRAPH_KEY }}"}, restore["with"])
+                # The key step names the inputs' part of the key that main saves under. The restore takes the graph
+                # that main kept for the base itself, and else the newest graph of the same inputs.
+                self.assertEqual({"path": save["with"]["path"],
+                                  "key": "${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}",
+                                  "restore-keys": "${{ env.LEGION_GRAPH_KEY }}"}, restore["with"])
                 self.assertEqual("env.LEGION_GRAPH_KEY", restore["if"])
                 self.assertNotIn("LEGION_DISPATCH_GRAPH", steps[select].get("env", {}))
         # The key step writes LEGION_DISPATCH_GRAPH from RUNNER_TEMP, where these name the graph from runner.temp.
@@ -564,9 +567,11 @@ class DispatchGraphCacheTest(unittest.TestCase):
                          [inputs, restore, saved, setup, read, save, check])
         self.assertIn('"$GITHUB_SHA"', steps[saved]["run"])
         self.assertIn('"$GITHUB_SHA"', steps[check]["run"])
-        for at in (setup, read, save):
+        for at in (setup, read):
             self.assertEqual("steps.%s.outputs.graph != 'true'" % steps[saved]["id"], steps[at]["if"])
-        for at in (inputs, restore, saved, check):
+        # Each commit keeps the graph under its own key, also a graph that it took from a commit with the same
+        # inputs, so a selection whose base is that commit restores the graph of its base exactly.
+        for at in (inputs, restore, saved, save, check):
             self.assertNotIn("if", steps[at])
         for at in (saved, check):
             self.assertEqual(steps[read]["env"]["LEGION_DISPATCH_GRAPH"], steps[at]["env"]["LEGION_DISPATCH_GRAPH"])

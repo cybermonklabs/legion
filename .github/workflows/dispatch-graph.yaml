@@ -5,9 +5,10 @@
 # that reads a changed file in this graph of the comparison base. Bazel takes about two minutes to
 # load the graph, and a ci or package-part job sets `cache-mode: read`, so it cannot keep the graph
 # for the next run. This job keeps the graph under the key of the commit's inputs of the graph
-# (graph_inputs in ci-required.py), and the selection of ci.yaml restores the graph of its
-# comparison base's key. A commit with the inputs of a kept graph reuses that graph and starts no
-# Bazel. When no graph of a base's inputs is kept yet, the selection asks Bazel for it.
+# (graph_inputs in ci-required.py) and the commit, and the selection of ci.yaml restores the graph
+# of its comparison base, or else the newest graph of the base's inputs. A commit with the inputs
+# of a kept graph reuses that graph and starts no Bazel. When no graph of a base's inputs is kept
+# yet, the selection asks Bazel for it.
 name: Dispatch test graph
 
 on:
@@ -56,8 +57,9 @@ jobs:
           LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
         run: python3 -I .github/scripts/ci-required.py graph "$GITHUB_SHA"
 
-      - name: Keep the graph for selections on commits with the same inputs
-        if: steps.saved.outputs.graph != 'true'
+      # Also a graph restored from a commit with the same inputs, so that a selection whose comparison base is this
+      # commit restores the graph of its base itself.
+      - name: Keep the graph for selections on this commit and on commits with the same inputs
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dispatch-graph
