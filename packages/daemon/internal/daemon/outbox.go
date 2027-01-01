@@ -3439,7 +3439,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
-			if rootArchitectRanOut(current) && payload.Readmission == nil {
+			if claim.IsTreeArchitect(payload.Role, issue.Key, issue.Tree) && supervise.BudgetRanOut(current.Failure) && payload.Readmission == nil {
 				// A tree root architect whose claim ended with a failure budget spent starts again only when a person
 				// or the controller brings it back: a person's re-admission of its root, which this start carries, or
 				// an asked retry (`legion claims retry`, the controller's agent retry), which reaches the claim's
