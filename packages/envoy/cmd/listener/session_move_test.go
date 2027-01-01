@@ -1075,11 +1075,16 @@ func (rig *relayRig) registerInTheMiddleOfADelivery(t *testing.T, session string
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, next := rig.harness.client.Conn, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+info.Name
-	if _, err := conn.RequestWithContext(testwait.Context(t), next, []byte("1")); err != nil {
-		t.Fatal(err)
+	pull, err := rig.consumers.Pull(testwait.Context(t), session, info.Name, nil)
+	if err == nil {
+		_, err = pull.Next(testwait.Context(t))
 	}
-	if err := conn.PublishRequest(next, conn.NewRespInbox(), []byte(`{"batch":1,"expires":600000000000}`)); err != nil {
+	if err != nil {
+		t.Fatalf("take the session's message with no answer: %v", err)
+	}
+	pull.Stop()
+	conn := rig.harness.client.Conn
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+info.Name, conn.NewRespInbox(), []byte(`{"batch":1,"expires":600000000000}`)); err != nil {
 		t.Fatal(err)
 	}
 	return info

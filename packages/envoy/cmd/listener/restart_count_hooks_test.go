@@ -328,9 +328,11 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 				r.vanishes(t)
 				r.makesElsewhere(t, gone, 0)
 				if row.makes {
-					if _, err := r.harness.client.Connection().RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+gone.Name, []byte(`{"batch":1}`)); err != nil {
+					pull := r.pullNow(t)
+					if _, err := pull.Next(testwait.Context(t)); err != nil {
 						t.Errorf("take the other process's first message with no answer: %v", err)
 					}
+					pull.Stop()
 				}
 				found = r.info(t)
 			}

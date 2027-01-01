@@ -214,8 +214,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
       ],
       [
         "mailbox.ts",
-        "seq <= state.number.seq && !isPassed(state, id)\n",
-        "seq <= state.number.seq && id !== undefined && !isPassed(state, id)\n",
+        "seq <= state.number.seq &&\n      (!isPassed(state, id)",
+        "seq <= state.number.seq &&\n      id !== undefined &&\n      (!isPassed(state, id)",
       ],
     ],
     expects: /^receipts: a receipt leaves out a finished place/,
