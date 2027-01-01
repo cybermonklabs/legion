@@ -86,9 +86,9 @@ type Kit interface {
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
 	ReserveRewrite() (*duty.Reservation, error)
 
-	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
-	// a run began.
-	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+	// RunRewrite records that a person asked for a rewording by a method on a route, and starts the
+	// model where a run began.
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
