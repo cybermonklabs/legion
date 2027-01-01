@@ -98,6 +98,7 @@ What several processes share, and what each keeps of its own:
   It holds one connection of the shared pool while it reads.
   `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
   A process that stops before its pass has ended records nothing, and the next one begins again.
+  A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.

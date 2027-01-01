@@ -164,6 +164,7 @@
 20270101082500_drop_search_queue_notifications.up.sql
 20270101082501_drop_event_notifications.up.sql
 20270101114856_check_ins.up.sql
+20270101120001_document_search_words_missing.up.sql
 20270101125500_insert_pass.up.sql
 20270101140000_direct_post_columns_other.up.sql
 20270101140001_direct_post_columns_comments.up.sql
