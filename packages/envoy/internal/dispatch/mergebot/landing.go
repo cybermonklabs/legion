@@ -166,7 +166,8 @@ func (l *landing) step(ctx context.Context) error {
 // again and judged as the staging's verdict judged them (judgeStagingChecks, spec R21): a listed
 // check that failed, a list with no success, or one that cannot be read or is empty, gives no proof;
 // a listed check missing there or still running makes the landing wait until it ends, for both of
-// the deployment's waits from the staging's pass (checkWaits), and then gives no proof.
+// the deployment's waits from the staging's pass (checkWaits), and then gives no proof. Checks that
+// GitHub does not answer make it wait for the same time, and then give no proof.
 func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, bool, error) {
 	if l.s.Tester != TesterBuild {
 		list, read := l.b.stagingChecks(l.s.Repo, snapshot)
@@ -175,6 +176,9 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		}
 		runs, statuses, err := l.reads.ChecksAt(ctx, l.s.Repo, l.s.SHA, list)
 		if err != nil {
+			if ctx.Err() == nil && (l.s.TestedAt.IsZero() || l.now.Sub(l.s.TestedAt) >= l.b.checkWaits()) {
+				return fmt.Sprintf("the checks at the staging commit %s could not be read within %s of the staging's pass: %v", l.s.SHA, l.b.checkWaits(), err), false, nil
+			}
 			return "", false, err
 		}
 		judged := judgeStagingChecks(snapshot, list, runs, statuses)

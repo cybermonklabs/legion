@@ -475,9 +475,32 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	storedTimeout := len(push.TimedOut) > 0
 	noResult := !storedTimeout && completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
 	actOnEnd := noResult
+	var unseen checksJudgement
+	var unseenRead bool
+	var unseenErr error
+	if completionErr != nil || pushRun.ID == 0 {
+		// The bot cannot see the push's run: GitHub cannot list it, or lists none on the push's
+		// ref. The checks of the list at the staging commit decide where they all passed (spec
+		// R21), and on the staging's first push where they ended otherwise. A later push tests
+		// the same commit again, whose checks still hold the earlier push's ends, so only a pass
+		// decides it without its run.
+		unseen, unseenRead, unseenErr = b.readStagingChecks(ctx, b.StagingGitHub, s)
+		if state, wait := unseen.State(); unseenErr == nil && unseenRead && (state == RunGreen || len(s.Pushes) == 1 && !wait) {
+			return b.judgeStagingChecksRun(ctx, s, push, unseen, nil, nil, storedTimeout, dbNow, cache)
+		}
+	}
 	if push.Run == 0 {
 		if completionErr != nil {
-			return false, completionErr
+			// GitHub cannot list the push's runs: the push waits for the start grace and both
+			// waits for a check (CheckWait), and then has no result, as a check that never ended.
+			if dbNow.Sub(push.SentAt) <= b.intervals().StagingRunGrace+b.checkWaits() {
+				return false, errors.Join(completionErr, unseenErr)
+			}
+			work := "start"
+			if unseenRead && unseen.Waiting != "" {
+				work = unseen.Waiting
+			}
+			return b.cancelStaging(ctx, s, push, []string{work}, []int{}, PushOutsideCancel)
 		}
 		if pushRun.ID == 0 {
 			if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
@@ -558,6 +581,18 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if err != nil || !listed {
 		return false, err
 	}
+	return b.judgeStagingChecksRun(ctx, s, push, checks, jobs, failedJobs, storedTimeout, dbNow, cache)
+}
+
+// judgeStagingChecksRun ends the staging's push on checks, the checks of its list at the staging
+// commit (spec R21), with jobs and failedJobs, what the bot read of the push's run, none where it
+// cannot see that run. A missing or running listed check waits for both waits from the run's
+// completion (checkWaits); a check with no result, or none with success, is no result; a failed
+// one, or a run that ended at a job's time limit, is red, whose cause the bot reads from the Actions
+// run and attempt behind each failed check.
+func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push StagingPush, checks checksJudgement, jobs []RunJob, failedJobs []FailedJob, storedTimeout bool, dbNow time.Time, cache *causeCache) (bool, error) {
+	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
+	var err error
 	state, wait := checks.State()
 	if storedTimeout && state != RunGreen {
 		// The run ended at a job's time limit: that is the run's failure, not a lost run.
@@ -594,8 +629,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		// The cause is read from the Actions run and attempt behind each failed check of the list,
 		// which the bot keeps; a run that ended at a job's time limit is read from its push run.
 		evidence := []GroupRun{evidenceRun}
+		var ids []int64
 		if len(checks.FailedNames) > 0 {
-			ids := make([]int64, 0, len(checks.Failed))
+			ids = make([]int64, 0, len(checks.Failed))
 			for _, check := range checks.Failed {
 				ids = append(ids, check.ID)
 			}
@@ -613,7 +649,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if len(evidence) > 0 {
 			causeRun = evidence[0]
 		}
-		cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, members, cache)
+		cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, ids, members, cache)
 		if err != nil {
 			return false, err
 		}
@@ -632,8 +668,12 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: causeRun.ID, Attempt: max(causeRun.Attempt, 1), GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
-	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-		return false, err
+	if record.Run != 0 {
+		// A cause read with no Actions run behind it, where the bot saw no push run, has no run
+		// to be recorded under.
+		if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
+			return false, err
+		}
 	}
 	switch verdict {
 	case CauseLands:

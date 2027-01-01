@@ -117,6 +117,10 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 		}
 		id := h.attemptJobID(run, name, attempt)
 		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		if run.Status == "in_progress" {
+			job["status"], job["conclusion"], job["completed_at"] = "in_progress", nil, nil
+			job["steps"] = []any{map[string]any{"name": step, "status": "in_progress", "conclusion": nil}}
+		}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -135,7 +139,8 @@ func (h *mergeBotRuntime) actionsChecksAt(sha string) []runtimeCheck {
 		for attempt := 1; attempt <= max(run.Attempt, 1); attempt++ {
 			for _, job := range h.jobs(run, attempt) {
 				item := job.(map[string]any)
-				check := runtimeCheck{ID: item["id"].(int64), Name: item["name"].(string), Head: sha, Status: item["status"].(string), Conclusion: item["conclusion"].(string)}
+				conclusion, _ := item["conclusion"].(string)
+				check := runtimeCheck{ID: item["id"].(int64), Name: item["name"].(string), Head: sha, Status: item["status"].(string), Conclusion: conclusion}
 				check.App.ID = 15368
 				checks = append(checks, check)
 			}
@@ -318,7 +323,10 @@ func (h *mergeBotRuntime) startPushRuns() {
 			run.Attempt = 2
 		}
 		if h.scenario.Scratch {
-			run.Branch = "scratch/x"
+			// A run of the staging commit on another ref, which still runs: the bot does not take
+			// it as its push's run, and its checks at the commit, still running, decide nothing.
+			// (A run there whose listed checks all passed passes the staging, spec R21.)
+			run.Branch, run.Status, run.Conclusion = "scratch/x", "in_progress", ""
 		}
 		h.runs[run.ID] = run
 	}
