@@ -58,10 +58,7 @@
     "referenced_by_count": 1,
     "revision": 1,
     "state": "open",
-    "thread_logins": [
-      "bob@example.com",
-      "alice@example.com"
-    ],
+    "thread_logins": ["bob@example.com", "alice@example.com"],
     "urgency": "med"
   }
 }
