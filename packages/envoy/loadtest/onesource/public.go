@@ -15,9 +15,12 @@ import (
 // none, it is not one, or it was read more than 24 hours before that end.
 var ErrListTooOld = Refuse("no list of public projects reaches to the end of what comes next")
 
+// ErrNotPublic is the kind of error that NotPublic gives. Every clone of the copy has it.
+var ErrNotPublic = Refuse("a project of the clone is not public in production now")
+
 // NotPublic refuses a clone of which some projects are not public in production now.
 func NotPublic(projects int) error {
-	return Refuse(Word(fmt.Sprintf("projects of the clone that are not public in production now: %d", projects)))
+	return failure{said: fmt.Sprintf("projects of the clone that are not public in production now: %d", projects), cause: ErrNotPublic}
 }
 
 const (

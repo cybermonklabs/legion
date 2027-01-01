@@ -108,6 +108,34 @@ func TestAnHourGivesTheTimesOfEachRequestThatFellDueInIt(t *testing.T) {
 	}
 }
 
+func TestAListThatMissedMostOfItsTurnsHasNoNumberAndOnlyOneListIsJudgedAlone(t *testing.T) {
+	t.Parallel()
+	leaves := func(of int64) func(int64) (time.Duration, error) {
+		return func(n int64) (time.Duration, error) {
+			if n%5 < of {
+				return 0, onesource.ErrLeftOut
+			}
+			return time.Millisecond, nil
+		}
+	}
+	b := beside(t, io.Discard, paced("mostly left out", 10*time.Second, leaves(3)), paced("mostly read", 10*time.Second, leaves(2)), paced(onesource.ControlSubject, 10*time.Second, leaves(0)))
+	synctest.Test(t, func(t *testing.T) {
+		hour, err := b.Run(context.Background(), time.Now(), time.Now().Add(10*time.Minute))
+		if err != nil || hour.Broken != "" {
+			t.Fatalf("the hour ends with %v, broken %q", err, hour.Broken)
+		}
+		if !slices.Equal(hour.Unread, []string{"p95 of mostly left out", "p99 of mostly left out"}) {
+			t.Errorf("without a number stand %q", hour.Unread)
+		}
+		if n := numberOf(t, hour.Numbers, "p95 of mostly read"); n.Requests != 36 || !n.Beside {
+			t.Errorf("a list that lost two requests of five is %+v; want the 36 others, beside its family", n)
+		}
+		if n := numberOf(t, hour.Numbers, "p95 of "+string(onesource.ControlSubject)); n.Beside {
+			t.Errorf("the list that no route gives is not judged: %+v", n)
+		}
+	})
+}
+
 func TestWhatARequestNeedsFirstIsMadeBetweenTwoRequests(t *testing.T) {
 	t.Parallel()
 	var going atomic.Int64
@@ -245,6 +273,38 @@ func TestAnHourInWhichTheDatabaseForgetsAStatementIsBroken(t *testing.T) {
 		if hour, err := b.Run(ctx, time.Now(), time.Now().Add(2*time.Second)); err != nil || hour.Broken != c.broken {
 			t.Errorf("%s: the hour ends with %v, broken %q; want %q", c.meanwhile, err, hour.Broken, c.broken)
 		}
+	}
+}
+
+func TestTheTimeOfPostgresOwnProcessesHoldsThatOfOneThatHasEnded(t *testing.T) {
+	t.Parallel()
+	conn, ctx := connected(t), context.Background()
+	began := onesource.Worked(ctx, conn)
+	if began == nil {
+		t.Skip("the login may not read files of the server")
+	}
+	works, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var took float64
+	if err := works.QueryRow(ctx, `with t as materialized (select clock_timestamp() as at), n as materialized (select count(*) from generate_series(1, 3000000), t) select extract(epoch from clock_timestamp() - t.at)::float8 from t, n`).Scan(&took); err != nil {
+		t.Fatal(err)
+	}
+	if err := works.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var alive int
+		if err := conn.QueryRow(ctx, `select count(*) from pg_stat_activity where pid = $1`, works.PgConn().PID()).Scan(&alive); err != nil {
+			t.Fatal(err)
+		}
+		if alive == 0 || time.Now().After(end) {
+			break
+		}
+	}
+	if ended := onesource.Worked(ctx, conn); ended == nil || *ended <= *began {
+		t.Errorf("the processes had used %v before a connection worked for %.2f s and ended, and %v after it", *began, took, ended)
 	}
 }
 

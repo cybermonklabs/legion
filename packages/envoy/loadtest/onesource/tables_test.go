@@ -215,6 +215,7 @@ func TestAnAnswerThatWasGivenBesideTheMigrationHasToBeInTheRowAndInTheGraph(t *t
 		"both have another time":          {given(func(g *onesource.Given) { g.At = `"2026-01-02T03:04:05.13Z"` }), shown, one, nil, false},
 		"both have another person":        {given(func(g *onesource.Given) { g.Person = "another@one.example" }), shown, one, nil, false},
 		"both have another act":           {given(func(g *onesource.Given) { g.Act = `{"scopes":["person"],"session":"another"}` }), shown, one, nil, false},
+		"an act that names no session":    {given(func(g *onesource.Given) { g.Session, g.Act = "", `{"scopes":["person"],"session":"s"}` }), shown, one, nil, false},
 		"a person gave it":                {given(func(g *onesource.Given) { g.Session, g.Act = "", "null" }), shown, one, nil, false},
 		"the row has another text":        {same, strings.Replace(shown, `"text": "a-planted-word"`, `"text": "another"`, 1), one, nil, false},
 		"the row has another person":      {same, strings.Replace(shown, "Answers@One", "another@one", 1), one, nil, false},
@@ -338,6 +339,47 @@ func TestAReadIsSentAgainOnlyWhereTheMomentExplainsItsFailure(t *testing.T) {
 				t.Errorf("%v: asked %d times, %v; want %d times and %q", c.answers, asked, err, c.asked, c.says)
 			}
 		})
+	}
+}
+
+func TestAListIsAskedByTheNameThatTheServerKnows(t *testing.T) {
+	t.Parallel()
+	knows, asked := "author_session", []string{}
+	client := &onesource.Client{Base: "http://a-server", Agent: "token", HTTP: &http.Client{Transport: answering(func(r *http.Request) *http.Response {
+		recorder := httptest.NewRecorder()
+		for _, key := range []string{"author_session", "agent"} {
+			if r.URL.Query().Has(key) {
+				asked = append(asked, key)
+			}
+		}
+		if !r.URL.Query().Has(knows) {
+			recorder.WriteHeader(http.StatusBadRequest)
+			_, _ = recorder.WriteString(`{"code":"QUERY_KEY_UNKNOWN"}`)
+		}
+		return recorder.Result()
+	})}}
+	lists := onesource.Lists("somebody@example.com")
+	own := lists[slices.IndexFunc(lists, func(l onesource.List) bool { return l.Name == "an agent's own questions" })]
+	call := own.Request(onesource.Target{ID: "ses-1"}, onesource.Times{})
+	call.Person = ""
+	for _, step := range []struct {
+		knows string
+		want  []string
+	}{
+		{"author_session", []string{"author_session"}},
+		{"agent", []string{"author_session", "agent"}},
+		{"agent", []string{"agent"}},
+		{"author_session", []string{"agent", "author_session"}},
+		{"author_session", []string{"author_session"}},
+	} {
+		knows, asked = step.knows, nil
+		if _, err := client.Do(t.Context(), call); err != nil || !slices.Equal(asked, step.want) {
+			t.Errorf("a server that knows %s was asked by %v, %v; want %v", step.knows, asked, err, step.want)
+		}
+	}
+	knows, asked = "neither", nil
+	if _, err := client.Do(t.Context(), call); err == nil || !slices.Equal(asked, []string{"author_session", "agent"}) {
+		t.Errorf("a server that knows neither name was asked by %v, %v", asked, err)
 	}
 }
 

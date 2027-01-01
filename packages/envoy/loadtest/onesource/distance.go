@@ -24,34 +24,47 @@ type Asking struct {
 	Server   string `json:"server,omitempty"`
 	Window   string `json:"window,omitempty"`
 	Runs     int    `json:"runs,omitempty"`
+
+	Ready time.Time `json:"ready,omitzero"`
+	Picks *Picks    `json:"picks,omitempty"`
+	Only  []Word    `json:"only,omitempty"`
+	Held  *Before   `json:"held,omitempty"`
 }
 
 // Deed is what an asking wants.
 type Deed string
 
-// The pieces of measuring. DoClone names the clone for all that follow, and picks its items anew.
-// DoLearn finds what a build sends, for which it starts a server of its own, so that an hour need not.
+// The pieces of measuring. DoClone names the clone for all that follow, with the items to measure on it
+// where they are known. DoLearn finds what a build sends, for which it starts a server of its own, so
+// that an hour need not. DoBeside writes while the servers move to a later build, which begins once the
+// writes do.
 const (
-	DoClone  Deed = "clone"
-	DoAlone  Deed = "alone"
-	DoLearn  Deed = "learn"
-	DoHour   Deed = "hour"
-	DoBeside Deed = "beside"
+	DoClone   Deed = "clone"
+	DoAlone   Deed = "alone"
+	DoLearn   Deed = "learn"
+	DoHour    Deed = "hour"
+	DoHeld    Deed = "held"
+	DoBeside  Deed = "beside"
+	DoChanged Deed = "changed"
 )
 
 // Answered is what the measuring gives back. Its lines are those of the log and Failed is the word of an
 // error, so both hold only what a run may print.
 type Answered struct {
-	Items  []Item `json:"items,omitempty"`
-	Hour   *Hour  `json:"hour,omitempty"`
-	Waits  *Waits `json:"waits,omitempty"`
-	Lines  string `json:"lines,omitempty"`
-	Failed string `json:"failed,omitempty"`
+	Items   []Item   `json:"items,omitempty"`
+	Picks   *Picks   `json:"picks,omitempty"`
+	Hour    *Hour    `json:"hour,omitempty"`
+	Waits   *Waits   `json:"waits,omitempty"`
+	Held    *Before  `json:"held,omitempty"`
+	Changed []ItemOf `json:"changed,omitempty"`
+	Lines   string   `json:"lines,omitempty"`
+	Failed  string   `json:"failed,omitempty"`
 }
 
 const (
 	asked    = "asked"
 	over     = "over"
+	writing  = "writing"
 	answered = "answered"
 	awaited  = 250 * time.Millisecond
 )
@@ -64,7 +77,7 @@ type Attendant struct {
 	Files   Files
 	Pacing  Pacing
 	Writing time.Duration
-	Ready   time.Duration
+	Within  time.Duration
 }
 
 // Attend answers each asking in its turn, until its context ends.
@@ -83,7 +96,7 @@ func (a *Attendant) Attend(ctx context.Context) error {
 			log := a.Log
 			a.Log = NewLog(&lines, a.Now)
 			waiting, stop := context.WithCancel(ctx)
-			answer = a.answer(ctx, asking, a.over(waiting, n))
+			answer = a.answer(ctx, asking, n, a.over(waiting, n))
 			stop()
 			a.Log = log
 		}
@@ -107,11 +120,13 @@ func (a *Attendant) over(ctx context.Context, n int) <-chan struct{} {
 	return ended
 }
 
-func (a *Attendant) answer(ctx context.Context, asking Asking, ended <-chan struct{}) (answer Answered) {
+func (a *Attendant) answer(ctx context.Context, asking Asking, n int, ended <-chan struct{}) (answer Answered) {
+	client := NewClient(asking.Server, a.Agent, a.people())
 	var err error
 	switch asking.Do {
 	case DoClone:
-		a.chosen, a.known = nil, nil
+		a.Use(asking.Picks)
+		a.Station.Ready = asking.Ready
 		if a.Database, err = pgx.ParseConfig(asking.Database); err != nil {
 			err = Refuse("the clone has no address")
 		}
@@ -120,12 +135,13 @@ func (a *Attendant) answer(ctx context.Context, asking Asking, ended <-chan stru
 			err = Refuse("the measuring runs each item another number of times than the program that asks for it")
 			break
 		}
-		answer.Items, err = a.Alone(ctx, asking.Build)
+		answer.Items, err = a.Alone(ctx, asking.Build, asking.Only...)
+		answer.Picks = a.Picks()
 	case DoLearn:
 		_, err = a.learn(ctx, asking.Build)
 	case DoHour:
 		var hour Hour
-		load := &elsewhere{path: asking.Window, ready: a.Ready, ended: ended, now: a.Now}
+		load := &elsewhere{path: asking.Window, ready: a.Within, ended: ended, now: a.Now}
 		var journal *os.File
 		if journal, err = a.journal(asking.Name); err != nil {
 			break
@@ -133,9 +149,20 @@ func (a *Attendant) answer(ctx context.Context, asking Asking, ended <-chan stru
 		hour, err = a.Station.Hour(ctx, asking.Build, asking.Name, asking.Server, load, a.Pacing, journal)
 		err = errors.Join(err, journal.Close())
 		answer.Hour = &hour
+	case DoHeld:
+		var held Before
+		held, err = a.Station.Held(ctx, client)
+		answer.Held = &held
+	case DoChanged:
+		if asking.Held == nil {
+			err = Refuse("nobody says what the clone held before")
+			break
+		}
+		answer.Changed, err = a.Station.Changed(ctx, client, *asking.Held)
 	case DoBeside:
 		var waits Waits
-		waits, err = a.writeBeside(ctx, NewClient(asking.Server, a.Agent, a.people()), a.Writing, func() error {
+		ready := func() error { return a.Files.Put(ctx, numbered(n, writing), nil) }
+		waits, err = a.WriteBeside(ctx, client, a.Writing, ready, func() error {
 			select {
 			case <-ended:
 				return nil
@@ -251,6 +278,19 @@ type Distant struct {
 	n int
 }
 
+func (d *Distant) writes(ctx context.Context, n int) (bool, error) {
+	for {
+		for _, what := range []string{writing, answered} {
+			if _, there, err := d.Files.Get(ctx, numbered(n, what)); err != nil || there {
+				return what == writing && err == nil, err
+			}
+		}
+		if err := pause(ctx, awaited); err != nil {
+			return false, err
+		}
+	}
+}
+
 // Ask asks for one piece of measuring and waits for its answer. Meanwhile runs beside it, where it is
 // set, and the attendant learns of its end. An error of it comes back beside the answer.
 func (d *Distant) Ask(ctx context.Context, asking Asking, meanwhile func(context.Context) error) (answer Answered, err error) {
@@ -264,7 +304,13 @@ func (d *Distant) Ask(ctx context.Context, asking Asking, meanwhile func(context
 		return Answered{}, err
 	}
 	var beside error
-	if meanwhile != nil {
+	begins := meanwhile != nil
+	if asking.Do == DoBeside {
+		if begins, err = d.writes(ctx, n); err != nil {
+			return Answered{}, err
+		}
+	}
+	if begins {
 		beside = meanwhile(ctx)
 		if err := d.Files.Put(context.WithoutCancel(ctx), numbered(n, over), nil); err != nil {
 			return Answered{}, errors.Join(beside, err)

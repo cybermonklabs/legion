@@ -1,0 +1,536 @@
+package onesource
+
+import (
+	"context"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+)
+
+// Result is what the second half found.
+type Result struct {
+	PartTwo       []Verdict        `json:"part_two"`
+	PartTwoPassed bool             `json:"part_two_passed"`
+	Warm          map[Build][]Over `json:"over_while_it_warmed,omitempty"`
+	Broke         []string         `json:"broke,omitempty"`
+
+	PartThree       string   `json:"part_three"`
+	PartThreePassed bool     `json:"part_three_passed"`
+	Losses          []Loss   `json:"losses,omitempty"`
+	LeftOut         []Loss   `json:"left_out,omitempty"`
+	Changed         []ItemOf `json:"changed_beside_a_migration,omitempty"`
+	Uncompared      []string `json:"without_a_compared_item,omitempty"`
+	GoneIndexes     []string `json:"gone_indexes,omitempty"`
+	GoneInPlans     []string `json:"gone_in_plans,omitempty"`
+
+	Control       string   `json:"control"`
+	ControlPassed bool     `json:"control_passed"`
+	ControlTwo    bool     `json:"control_of_part_two_passed"`
+	ControlThree  bool     `json:"control_of_part_three_passed"`
+	ControlGone   []string `json:"control_gone_indexes,omitempty"`
+
+	Hours     float64        `json:"hours"`
+	Runs      int            `json:"runs"`
+	Smaller   map[string]Met `json:"smaller,omitempty"`
+	Exit      int            `json:"exit"`
+	NotPassed []string       `json:"not_passed,omitempty"`
+
+	Middles  map[Build]map[string]float64 `json:"middles_ms,omitempty"`
+	Shares   map[Build]map[string]float64 `json:"pass_shares,omitempty"`
+	Unshared map[Build][]string           `json:"passes_without_a_share,omitempty"`
+	Worked   map[Build]Used               `json:"worked,omitempty"`
+}
+
+// Unmet is the end of a run that came to its end and does not say that everything passed.
+type Unmet struct {
+	Status int
+	why    Word
+}
+
+// The exit statuses of such an end: a part failed, or something was not judged.
+const (
+	PartFailed = 3
+	NotJudged  = 4
+)
+
+// Error gives the first reason.
+func (u Unmet) Error() string { return string(u.why) }
+
+const partMeasured = "measured"
+
+func (r *Result) judge(options Options) {
+	r.NotPassed, r.Exit = nil, 0
+	add := func(status int, why Word) {
+		if r.NotPassed = append(r.NotPassed, string(why)); r.Exit != PartFailed {
+			r.Exit = status
+		}
+	}
+	if !r.PartTwoPassed {
+		status := NotJudged
+		if failed(r.PartTwo) || len(r.Broke) > 0 {
+			status = PartFailed
+		}
+		add(status, map[int]Word{PartFailed: "part 2 failed", NotJudged: "a number of part 2 was not measured, or a person has to decide it"}[status])
+	}
+	switch {
+	case r.PartThree == partMeasured && !r.PartThreePassed:
+		if len(r.Losses)+len(r.GoneInPlans) > 0 {
+			add(PartFailed, "part 3 failed")
+		} else {
+			add(NotJudged, "part 3 compared not every item")
+		}
+	case r.PartThree != partMeasured && !options.SkipDeletion:
+		add(NotJudged, "part 3 did not run")
+	}
+	if !r.ControlTwo {
+		add(NotJudged, "no list went over its limit without its indexes, so part 2 does not count")
+		r.PartTwoPassed = false
+	}
+	if !r.ControlThree && r.PartThree == partMeasured {
+		add(NotJudged, "part 3 did not name a list without its indexes, so it does not count")
+		r.PartThreePassed = false
+	}
+	if r.Runs < runsLeast {
+		add(NotJudged, "an item ran fewer than 30 times")
+	}
+}
+
+func (r *Result) end() error {
+	if r.Exit == 0 {
+		return nil
+	}
+	return Unmet{r.Exit, Word(strings.Join(r.NotPassed, "; "))}
+}
+
+func (r *Result) same(items []Item) []Item {
+	return slices.DeleteFunc(slices.Clone(items), func(item Item) bool { return slices.Contains(r.Changed, ItemOf{item.Subject, item.Item}) })
+}
+
+func (r *Result) holds(all ...[]Item) {
+	r.Runs = math.MaxInt
+	for _, items := range all {
+		if len(items) == 0 {
+			r.Runs = 0
+		}
+		for _, item := range items {
+			if r.Runs = min(r.Runs, item.Runs); item.Smaller == nil {
+				continue
+			}
+			if r.Smaller == nil {
+				r.Smaller = map[string]Met{}
+			}
+			r.Smaller[item.Subject] = *item.Smaller
+		}
+	}
+}
+
+func (r *run) judgeTwo(h *Half) {
+	first := h
+	if r.record[0].counts() {
+		first = r.record[0]
+	}
+	head := r.head()
+	original, ours := first.counted(Original), h.counted(head)
+	result := &Result{
+		PartTwo: append(JudgeRuns(limited(r.log, original, r.options.NoLimits), limited(r.log, ours, r.options.NoLimits)), JudgeErrors(original, ours)...), PartThree: "it did not run", Control: "it did not run",
+		Warm:    map[Build][]Over{Original: overIn(first.Loads[loadOf(Original, 0)]), head: overIn(h.Loads[loadOf(head, 0)])},
+		Middles: map[Build]map[string]float64{}, Shares: map[Build]map[string]float64{}, Unshared: map[Build][]string{}, Worked: map[Build]Used{},
+	}
+	for _, waits := range h.Waits {
+		result.Changed = append(result.Changed, waits.Changed...)
+	}
+	for _, name := range h.Broke {
+		if strings.HasPrefix(name, string(head)+"-") {
+			result.Broke = append(result.Broke, name)
+		}
+	}
+	before, after := first.Items[aloneOf(Original)], h.Items[aloneOf(head)]
+	result.PartTwo = append(result.PartTwo, r.byAge(h, result, original, ours, before, after)...)
+	result.Uncompared = uncompared(before, result.same(before), nil)
+	result.holds(before, after)
+	for build, hours := range map[Build][]Hour{Original: original, head: ours} {
+		result.Middles[build] = mediansOf(hours, func(hour Hour) map[string]float64 { return hour.Middle })
+		result.Shares[build] = mediansOf(hours, func(hour Hour) map[string]float64 { return hour.Shares })
+		result.Unshared[build] = unsharedIn(hours, result.Shares[build])
+		if used, known := workedIn(hours); known {
+			result.Worked[build] = used
+		}
+	}
+	result.PartTwoPassed = len(original) == countedRuns && len(ours) == countedRuns && len(result.Broke) == 0 && len(result.Uncompared) == 0 && passed(result.PartTwo)
+	h.Result = result
+	r.sayPartTwo(result)
+}
+
+// byAge judges each list that returns over a tenth fewer rows on the second clone, whose data are older:
+// it gets faster by itself, so it has to pass by what it takes for each row, also where it keeps its
+// limit. The fixed part of a request is spread over fewer rows then. So where a list misses only
+// here, the same list on the same clone decides, with the release before the head's pull requests.
+func (r *run) byAge(h *Half, result *Result, original, head []Hour, before, after []Item) (out []Verdict) {
+	if len(original) == 0 || len(head) == 0 {
+		return nil
+	}
+	for _, subject := range Fewer(result.same(before), result.same(after)) {
+		v := Verdict{Number: subject + ", for each row", By: byRows}
+		rowsBefore, rowsAfter := rowsEach(result.same(before), subject), rowsEach(result.same(after), subject)
+		one := requestsOf(original, head, subject)[0].each(rowsBefore, rowsAfter)
+		v.Pass, v.Requests = one.Pass, []Request{one}
+		if !v.Pass {
+			v.By = byBothSteps
+			v.Pass = noDearer(result.same(h.Items[aloneOf(BeforeThem)]), result.same(after), subject)
+		}
+		out = append(out, v)
+		r.log.Say("a list returns fewer rows on the second clone", Name("subject", Word(subject)), Count("rows_original", rowsBefore), Count("rows_head", rowsAfter))
+	}
+	return out
+}
+
+const (
+	byRows      Word = "it returns over a tenth fewer rows on the second clone, so what one request takes for each row"
+	byBothSteps Word = "it returns over a tenth fewer rows on the second clone and takes more for each, so the same list on the second clone before the head's pull requests"
+)
+
+func rowsEach(items []Item, subject string) float64 {
+	var rows, many float64
+	for _, item := range items {
+		if item.Subject == subject {
+			rows, many = rows+float64(item.Rows), many+1
+		}
+	}
+	return rows / max(1, many)
+}
+
+func (r Request) each(before, after float64) Request {
+	if before == 0 || after == 0 {
+		r.Pass = false
+		return r
+	}
+	r.PagesOriginal, r.WorkOriginalMs = r.PagesOriginal/before, r.WorkOriginalMs/before
+	r.PagesHead, r.WorkHeadMs = r.PagesHead/after, r.WorkHeadMs/after
+	r.RequestOriginalMs, r.RequestHeadMs = r.RequestOriginalMs/before, r.RequestHeadMs/after
+	r.Pass = r.PagesOriginal > 0 && r.PagesHead <= (1+tenth)*r.PagesOriginal && r.WorkHeadMs <= (1+tenth)*r.WorkOriginalMs
+	return r
+}
+
+func noDearer(before, after []Item, subject string) bool {
+	took := func(items []Item) (pages, median float64) {
+		for _, item := range items {
+			if item.Subject == subject {
+				pages, median = pages+item.Pages, median+item.Median
+			}
+		}
+		return pages, median
+	}
+	pagesBefore, medianBefore := took(before)
+	pagesAfter, medianAfter := took(after)
+	return pagesBefore > 0 && pagesAfter <= (1+tenth)*pagesBefore && medianAfter <= (1+tenth)*medianBefore
+}
+
+const again = "again"
+
+func (r *run) partThree(ctx context.Context, h *Half) error {
+	if r.options.SkipDeletion {
+		return nil
+	}
+	head, result := r.head(), h.Result
+	if _, begun := h.Steps["alone "+again]; !begun {
+		rest := r.options.Expected[stepThree] + r.options.Expected[stepDeletes] + r.options.Expected[stepControl]
+		if left := r.allowed() - r.used(); rest > left {
+			r.log.Say("part 3 does not fit into the hours of the clones, so it runs elsewhere", Count("hours_left", left), Count("hours_needed", rest))
+			result.PartThree = "the hours of the clones were not enough"
+			return r.save(ctx)
+		}
+	}
+	for _, do := range []func() error{
+		func() error { return r.fresher(ctx, h, stepThree, "part 3", true) },
+		func() error { return r.alone(ctx, 2, h, stepThree, head, "alone "+again) },
+		func() error { return r.indexed(ctx, h, stepThree, head) },
+		func() error { return r.roll(ctx, h, stepDeletes, Deletes) },
+		func() error { return r.fresher(ctx, h, stepDeletes, Deletes, true) },
+		func() error { return r.alone(ctx, 2, h, stepDeletes, Deletes, aloneOf(Deletes)) },
+		func() error { return r.indexed(ctx, h, stepDeletes, Deletes) },
+		func() error {
+			return r.step(ctx, 2, h, stepDeletes, "judge part 3", func() error { r.judgeThree(h); return nil })
+		},
+	} {
+		if err := do(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *run) indexed(ctx context.Context, h *Half, letter Word, build Build) error {
+	return r.step(ctx, 2, h, letter, "indexes "+string(build), func() (err error) {
+		h.Indexes[string(build)], err = r.rig.Indexes(ctx)
+		return err
+	})
+}
+
+func (r *run) judgeThree(h *Half) {
+	head, result := r.head(), h.Result
+	before, after := h.Items["alone "+again], h.Items[aloneOf(Deletes)]
+	result.Changed = append(result.Changed, h.Waits[Deletes].Changed...)
+	result.GoneIndexes = lacking(h.Indexes[string(head)], h.Indexes[string(Deletes)])
+	result.GoneInPlans = usedIndexes(result.GoneIndexes, h.counted(head), slices.Concat(h.Items[aloneOf(head)], before))
+	var compared int
+	result.Losses, result.LeftOut, compared = Compare(result.same(before), result.same(after))
+	alone := uncompared(before, result.same(before), result.LeftOut)
+	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
+	result.PartThree = partMeasured
+	runs := result.Runs
+	result.holds(before, after)
+	result.Runs = min(runs, result.Runs)
+	result.PartThreePassed = compared > 0 && len(alone) == 0 && len(result.Losses) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
+	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", compared), Count("losses", len(result.Losses)),
+		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
+	for _, loss := range result.Losses {
+		r.sayLoss("part 3 names an item", loss)
+	}
+	for _, left := range result.LeftOut {
+		r.sayLoss("part 3 leaves an item out", left)
+	}
+	for _, index := range result.GoneIndexes {
+		r.log.Say("the deletion removes an index", Name("index", Word(index)), Yes("in_a_plan_of_part_two", slices.Contains(result.GoneInPlans, index)))
+	}
+}
+
+const (
+	withIndexes  = "with the two"
+	withoutThem  = "without the two"
+	withoutAlone = "alone without the two"
+)
+
+// control drops two indexes, and the list that needs them has to fail. It first runs without load, and
+// with ten minutes of it only where it kept its limit so.
+func (r *run) control(ctx context.Context, h *Half) error {
+	serving := h.Serving
+	if err := r.step(ctx, 2, h, stepControl, "indexes "+withIndexes, func() (err error) {
+		h.Indexes[withIndexes], err = r.rig.Indexes(ctx)
+		return err
+	}); err != nil {
+		return err
+	}
+	if h.Drops = true; len(h.Steps) > 0 {
+		if err := r.save(ctx); err != nil {
+			return err
+		}
+	}
+	drop := func() error {
+		if r.dropped {
+			return nil
+		}
+		if err := r.serving(ctx, h); err != nil {
+			return err
+		}
+		if err := r.rig.Drop(ctx, ControlIndexes); err != nil {
+			return Fail("dropping the indexes of the control", err)
+		}
+		r.dropped = true
+		return nil
+	}
+	if err := r.step(ctx, 2, h, stepControl, withoutAlone, func() (err error) {
+		if err := drop(); err != nil {
+			return err
+		}
+		if h.Indexes[withoutThem], err = r.rig.Indexes(ctx); err != nil {
+			return err
+		}
+		if h.Items[withoutAlone], err = r.rig.Alone(ctx, serving, ControlSubject, knownSessions); err != nil {
+			return err
+		}
+		for _, item := range h.Items[withoutAlone] {
+			r.log.Say("alone without the two indexes", Name("subject", Word(item.Subject)), Placed("item", item.Item), Count("rows", item.Rows), Count("pages", item.Pages),
+				Count("request_ms", item.Request), Count("limit_ms", item.Limit), Yes("over_its_limit", item.Request > item.Limit))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	found := r.withoutThem(h)
+	if !found.missed {
+		if err := r.step(ctx, 2, h, stepControl, controlHour, func() error {
+			for try := 1; try <= retries; try++ {
+				if err := drop(); err != nil {
+					return err
+				}
+				hour, err := r.hour(ctx, h, serving, controlHour)
+				if err != nil {
+					return err
+				}
+				if h.Loads[controlHour] = hour; hour.Broken == "" {
+					break
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		found = r.withoutThem(h)
+	}
+	r.sayControl(h.Result, found)
+	return nil
+}
+
+type without struct {
+	gone             []string
+	named            bool
+	missed, measured bool
+	compared         int
+	losses           []Loss
+}
+
+func (r *run) withoutThem(h *Half) (found without) {
+	of := func(items []Item) (out []Item) {
+		for _, item := range h.Result.same(items) {
+			if item.Subject == ControlSubject {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	found.gone = lacking(h.Indexes[withIndexes], h.Indexes[withoutThem])
+	found.named = len(lacking(ControlIndexes, found.gone)) == 0 && len(found.gone) == len(ControlIndexes)
+	reference, now := of(h.Items[aloneOf(h.Serving)]), of(h.Items[withoutAlone])
+	found.losses, _, found.compared = Compare(reference, now)
+	found.missed, found.measured = r.options.JudgeByPages && len(found.losses) > 0, len(now) > 0
+	for _, item := range now {
+		found.missed = found.missed || item.Request > item.Limit
+	}
+	hour, loaded := h.Loads[controlHour]
+	if found.missed || !loaded {
+		return found
+	}
+	found.measured = hour.Broken == "" && slices.ContainsFunc(hour.Numbers, func(n Number) bool { return n.Subject == ControlSubject })
+	for _, n := range hour.Missed() {
+		found.missed = found.missed || found.measured && n.Subject == ControlSubject
+	}
+	return found
+}
+
+func (r *run) sayControl(result *Result, found without) {
+	result.ControlGone = found.gone
+	for _, index := range found.gone {
+		r.log.Say("the control removes an index", Name("index", Word(index)))
+	}
+	result.ControlTwo = found.named && found.measured && found.missed
+	result.ControlThree = found.named && found.compared > 0 && len(found.losses) > 0
+	switch {
+	case !found.named:
+		result.Control = "the comparison of the indexes did not name the two that were dropped, and them alone"
+	case !found.measured:
+		result.Control = "no whole hour measured the list without its indexes"
+	case found.compared == 0:
+		result.Control = "no item of the list was compared, so the control shows nothing"
+	case len(found.losses) == 0:
+		result.Control = "part 3 did not name the list without its indexes"
+	case !found.missed:
+		result.Control = "the list kept its limit without its indexes"
+	default:
+		result.Control, result.ControlPassed = "the list failed without its indexes", true
+	}
+	r.log.Say("the control", Yes("pass", result.ControlPassed), Name("said", Word(result.Control)), Count("items", found.compared), Count("losses", len(found.losses)), Yes("over_its_limit", found.missed))
+}
+
+func (r *run) sayLoss(what Word, loss Loss) {
+	r.log.Say(what, Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
+		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter))
+}
+
+func (r *run) sayPartTwo(result *Result) {
+	r.log.verdicts(result.PartTwo)
+	for _, build := range slices.Sorted(maps.Keys(result.Warm)) {
+		for _, over := range result.Warm[build] {
+			r.log.Say("over its limit while the run warmed the memory, which nobody judges", Name("build", Word(build)), Name("number", Word(over.Number)), Count("value", over.Value), Count("limit", over.Limit), Count("minutes", over.Minutes))
+		}
+	}
+	for _, build := range slices.Sorted(maps.Keys(result.Middles)) {
+		for _, name := range slices.Sorted(maps.Keys(result.Middles[build])) {
+			r.log.Say("the p50 of a kind of request", Name("of", Word(name)), Name("build", Word(build)), Count("median_ms", result.Middles[build][name]))
+		}
+	}
+	for _, build := range slices.Sorted(maps.Keys(result.Unshared)) {
+		for _, pass := range result.Unshared[build] {
+			r.log.Say("nobody measured the share of a background pass, since it did not run", Name("pass", Word(pass)), Name("build", Word(build)))
+		}
+	}
+	for _, build := range slices.Sorted(maps.Keys(result.Shares)) {
+		for _, pass := range slices.Sorted(maps.Keys(result.Shares[build])) {
+			r.log.Say("a background pass's share of the database's processors", Name("pass", Word(pass)), Name("build", Word(build)), Count("share", result.Shares[build][pass]))
+		}
+	}
+	if original, head := result.Worked[Original], result.Worked[r.head()]; original.Fixed > 0 && head.Fixed > 0 {
+		r.log.Say("the time of PostgreSQL's own processes in an hour of each build, over that of the fixed calculation on its machine", Count("seconds_original", original.Seconds), Count("seconds_head", head.Seconds), Count("ratio", head.Fixed/original.Fixed),
+			Yes("a_person_decides", head.Fixed > (1+tenth)*original.Fixed), Name("the_load", "it sends no deliveries from GitHub"))
+	}
+	for _, name := range result.Broke {
+		r.log.Say("an hour of the head broke off, which counts as a failure until somebody shows a cause outside the head", Name("hour", Word(name)))
+	}
+	r.log.Say(processorsLater, Name("head", Word(r.head())), Name("original_half", r.originalHalf()))
+	r.log.Say("part 2 is judged by the numbers of this program", Name("processors", "not judged yet: each clone's file comes when the clone is gone"), Yes("pass", result.PartTwoPassed), Count("broken_hours", len(result.Broke)), Count("hours_left", r.allowed()-r.used()))
+}
+
+// Used is the time that PostgreSQL's own processes used in an hour, in seconds and as so many of the
+// fixed calculation: the two halves can run on two machines.
+type Used struct {
+	Seconds float64 `json:"seconds"`
+	Fixed   float64 `json:"fixed_calculations"`
+}
+
+// workedIn is the median of the hours, if each of them has its time and that of the calculation.
+func workedIn(hours []Hour) (used Used, known bool) {
+	var seconds, fixed []float64
+	for _, hour := range hours {
+		if hour.Worked == nil || hour.Fixed == nil || min(hour.Fixed[0], hour.Fixed[1]) <= 0 {
+			return Used{}, false
+		}
+		seconds, fixed = append(seconds, *hour.Worked), append(fixed, 2000**hour.Worked/(hour.Fixed[0]+hour.Fixed[1]))
+	}
+	return Used{Median(seconds), Median(fixed)}, len(hours) > 0
+}
+
+func (r *run) originalHalf() Word {
+	if r.record[0].counts() {
+		return firstHalf
+	}
+	return secondHalf
+}
+
+func (r *run) sayEnd(h *Half) {
+	result := h.Result
+	for _, subject := range result.Uncompared {
+		r.log.Say("no item of a list or a write was compared", Name("subject", Word(subject)))
+	}
+	for _, subject := range slices.Sorted(maps.Keys(result.Smaller)) {
+		met := result.Smaller[subject]
+		r.log.Say("a write met a smaller place than the largest", Name("subject", Word(subject)), Count("rows", float64(met.Rows)), Count("largest_rows", float64(met.Largest)))
+	}
+	for _, build := range slices.Sorted(maps.Keys(h.Waits)) {
+		if h.Waits[build].Unknown {
+			r.log.Say("nobody knows how long a write waited beside this rollout, since it broke off", Name("build", Word(build)))
+		}
+	}
+	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
+		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),
+		Count("runs", result.Runs), Count("exit", result.Exit), Name("not_passed", Word(strings.Join(result.NotPassed, "; "))), Name("processors", "not judged by this call"))
+}
+
+func usedIndexes(indexes []string, hours []Hour, items []Item) (used []string) {
+	for _, index := range indexes {
+		inPlan := slices.ContainsFunc(items, func(item Item) bool {
+			for _, plan := range item.Plans {
+				if plan.Uses(index) {
+					return true
+				}
+			}
+			return false
+		})
+		for _, hour := range hours {
+			inPlan = inPlan || slices.Contains(hour.Indexes, index)
+		}
+		if inPlan {
+			used = append(used, index)
+		}
+	}
+	return used
+}

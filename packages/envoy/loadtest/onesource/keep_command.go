@@ -44,7 +44,7 @@ func (in *keptInputs) flags(fs *flag.FlagSet) {
 	fs.IntVar(&in.workers, "workers", 16, "the requests at one time while the rows are saved")
 	fs.IntVar(&in.batch, "batch", 2000, "the rows whose facts are read from the graph at one time")
 	fs.IntVar(&in.short, "short-answers", 0, "ask for so many short answers, at least 3, and keep them too: such a run ends within one hour, after which the server removes them")
-	fs.Var(&in.later, "later-fact", "a fact that a later migration brings to the graph, once for each, such as answer.act; it is compared before and after the migration, and not with the graph")
+	fs.Var(&in.later, "later-fact", "a fact that the graph lacks for older rows until a later migration brings it, once for each, such as answer.act; it is compared before and after the migration, and not with the graph")
 	fs.StringVar(&in.server, "stops-on", "", "a file with the address of a database on a server of made-up rows, as postgres://...; then the program does nothing but show, each in a new database there, that the last build stops on each fault of -stop and names its row, and needs no -database-file")
 	fs.Var(&in.stops, "stop", "the name of a fault on which the head has to stop, once for each: "+stopNames())
 	fs.BoolVar(&in.repairs, "repairs-act", false, "the head repairs who acted for the person who answered: make one row of each fault by hand")

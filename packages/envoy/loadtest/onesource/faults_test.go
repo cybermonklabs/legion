@@ -23,7 +23,7 @@ func TestTheComparisonNamesTheColumnsThatLeftTheGraphAndNoValue(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	var log bytes.Buffer
-	faults, err := onesource.Faults(ctx, onesource.NewLog(&log, time.Now), config)
+	faults, err := onesource.Faults(ctx, onesource.NewLog(&log, time.Now), config, 100)
 	if err != nil || faults != 0 {
 		t.Fatalf("an empty database has %d faults, %v", faults, err)
 	}
@@ -32,7 +32,7 @@ func TestTheComparisonNamesTheColumnsThatLeftTheGraphAndNoValue(t *testing.T) {
 	mustExec(t, conn, `insert into issues (key, project_key, number, title, rank, created_by) values ('ONE-1', 'ONE', 1, 'a-planted-word', 'a', '{"kind": "user", "id": "a-planted-word"}')`)
 	mustExec(t, conn, `insert into comments (issue_key, author, body) values ('ONE-1', '{"kind": "user", "id": "a-planted-word"}', 'a-planted-word')`)
 	log.Reset()
-	faults, err = onesource.Faults(ctx, onesource.NewLog(&log, time.Now), config)
+	faults, err = onesource.Faults(ctx, onesource.NewLog(&log, time.Now), config, 100)
 	if err != nil || faults == 0 {
 		t.Fatalf("a comment without its node gives %d faults, %v", faults, err)
 	}
@@ -41,5 +41,36 @@ func TestTheComparisonNamesTheColumnsThatLeftTheGraphAndNoValue(t *testing.T) {
 	}
 	if rows, err := onesource.StillGoing(ctx, conn); err != nil || rows != 0 {
 		t.Errorf("%d short answers, %v", rows, err)
+	}
+}
+
+func TestTheOldMessagesAreWaitedForUntilEachHasItsNode(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	const nodes = `create table graph_nodes (kind text, id text); create table comments (id uuid);`
+	mustExec(t, conn, `drop schema public cascade; create schema public;`+nodes)
+	settle := func(within time.Duration) (string, error) {
+		var log bytes.Buffer
+		err := onesource.Settle(t.Context(), onesource.NewLog(&log, time.Now), conn, within, time.Millisecond)
+		return log.String(), err
+	}
+	if said, err := settle(0); err != nil || !strings.Contains(said, "copies no old messages") {
+		t.Errorf("a build without the table: %v, %s", err, said)
+	}
+	mustExec(t, conn, `create table moved_posts_copy (step int, done boolean not null)`)
+	for _, c := range []struct {
+		name, change string
+		good         bool
+	}{
+		{"no step has begun", `select 1`, false},
+		{"one step of two is done", `insert into moved_posts_copy values (1, true), (2, false)`, false},
+		{"both are done", `update moved_posts_copy set done = true`, true},
+		{"a comment has no node", `insert into comments values ('` + keptComment + `'); insert into graph_nodes values ('ask', '` + keptComment + `')`, false},
+		{"it has one", `update graph_nodes set kind = 'comment'`, true},
+	} {
+		mustExec(t, conn, c.change)
+		if said, err := settle(5 * time.Millisecond); (err == nil) != c.good || !strings.Contains(said, "comments_without_a_node") {
+			t.Errorf("%s: %v, %s; want an end without an error: %v", c.name, err, said, c.good)
+		}
 	}
 }

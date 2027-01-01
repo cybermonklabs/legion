@@ -49,7 +49,11 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 	time.Sleep(300 * time.Millisecond)
 	mustExec(t, migration, "begin; lock table comments in access exclusive mode; insert into schema_migrations (version) values (99990101000001)")
 	time.Sleep(300 * time.Millisecond)
-	mustExec(t, migration, "commit; begin; lock table asks in share mode")
+	mustExec(t, migration, "commit")
+	time.Sleep(300 * time.Millisecond)
+	mustExec(t, migration, "insert into schema_migrations (version) values (99980101000000)")
+	time.Sleep(300 * time.Millisecond)
+	mustExec(t, migration, "begin; lock table asks in share mode")
 	time.Sleep(300 * time.Millisecond)
 	seen, err := watched()
 	if err != nil {
@@ -68,8 +72,12 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 	if seen.Behind.Table != "comments" || seen.Behind.For < 300*time.Millisecond || seen.Itself.For != 0 {
 		t.Errorf("behind the migration waited %+v, and itself %+v", seen.Behind, seen.Itself)
 	}
-	if len(seen.Versions) != 2 || seen.Versions[0].Version != 99990101000000 {
-		t.Errorf("the migrations are %+v", seen.Versions)
+	var versions []int64
+	for _, one := range seen.Versions {
+		versions = append(versions, one.Version)
+	}
+	if want := []int64{99990101000000, 99990101000001, 99980101000000}; !slices.Equal(versions, want) {
+		t.Errorf("the migrations are %v; want %v", versions, want)
 	}
 }
 

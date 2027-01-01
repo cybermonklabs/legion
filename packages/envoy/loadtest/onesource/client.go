@@ -8,19 +8,23 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 // Call is one request. Its path and its body can hold a login or a text, so it is never printed.
+// Renamed is its path for a build that has another name for the route or for a key of the query.
 type Call struct {
-	Method string
-	Path   string
-	Body   any
-	Person string
-	Token  string
-	Wants  []int
+	Method  string
+	Path    string
+	Renamed string
+	Body    any
+	Person  string
+	Token   string
+	Wants   []int
 }
 
 // Answer is what the server said.
@@ -35,9 +39,15 @@ type Client struct {
 	Agent  string
 	People *signin.People
 	HTTP   *http.Client
+
+	renamed sync.Map
 }
 
-const requestWithin = 2 * time.Minute
+const (
+	requestWithin = 2 * time.Minute
+	codeNoKey     = "QUERY_KEY_UNKNOWN"
+	codeEnded     = "API_V1_ENDED"
+)
 
 // NewClient is a client with a pool of connections of its own.
 func NewClient(base, agent string, people *signin.People) *Client {
@@ -68,8 +78,35 @@ func (c *Client) Again(ctx context.Context, call Call) (answer Answer, err error
 	return answer, err
 }
 
-// Do sends the request and reads its whole answer.
+// Do sends the request and reads its whole answer. It remembers which of the two paths the server
+// knows, so that a later call of the same route is one request.
 func (c *Client) Do(ctx context.Context, call Call) (Answer, error) {
+	if call.Renamed == "" {
+		return c.send(ctx, call)
+	}
+	route, _, _ := strings.Cut(call.Path, "?")
+	_, renamed := c.renamed.Load(route)
+	first, second := call, call
+	if second.Path = call.Renamed; renamed {
+		first, second = second, first
+	}
+	answer, err := c.send(ctx, first)
+	var no refused
+	if !errors.As(err, &no) || no.code != codeNoKey && no.code != codeEnded {
+		return answer, err
+	}
+	if answer, err = c.send(ctx, second); err != nil {
+		return answer, err
+	}
+	if renamed {
+		c.renamed.Delete(route)
+	} else {
+		c.renamed.Store(route, true)
+	}
+	return answer, nil
+}
+
+func (c *Client) send(ctx context.Context, call Call) (Answer, error) {
 	var body io.Reader
 	if call.Body != nil {
 		raw, err := json.Marshal(call.Body)

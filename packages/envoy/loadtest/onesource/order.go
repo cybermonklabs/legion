@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -32,133 +33,173 @@ type Waits struct {
 	Failed  int     `json:"failed"`
 	Longest float64 `json:"longest_ms"`
 	Kind    string  `json:"kind,omitempty"`
+
+	Changed []ItemOf `json:"changed,omitempty"`
+	Unknown bool     `json:"broke_off,omitempty"`
 }
 
-// Rig is what a run does to the clone, its servers and its load.
+// Before is what a clone held before a migration: the rows of each measured item and the lengths of the
+// queues of the search.
+type Before struct {
+	Rows   []RowsOf         `json:"rows"`
+	Queues map[string]int64 `json:"queues"`
+}
+
+// RowsOf are the rows of one item of a list.
+type RowsOf struct {
+	ItemOf
+	Rows int64 `json:"rows"`
+}
+
+// Cloned names a clone and the copy that it was made from.
+type Cloned struct {
+	Name    string    `json:"name"`
+	Copy    string    `json:"copy"`
+	Machine string    `json:"machine,omitempty"`
+	Ready   time.Time `json:"ready,omitzero"`
+}
+
+// ErrGone says that the clone of a half is not there any more, or never will be.
+var ErrGone = Refuse("the clone of this half is gone")
+
+// Rig is what a run does to the clone, its servers and its load. Clone waits for the clone of a half,
+// of which seen is the name where an earlier pod has seen it. Repair runs a file with statements on the
+// clone, as one transaction, and gives the rows that it changed. Faults compares the rows with the
+// graph, and percent of the comments. Serve starts a build on a clone without servers and runs its
+// migrations, and Roll brings a later one while the older serves. Alone measures each list and each
+// write, or only the subjects that it is given. Behind gives the tables whose rows wait for a build's
+// own work. Held and Changed are what the clone holds before a migration, and what it holds otherwise
+// once the queues are as short again. Drop first stops every worker, since a worker builds a missing
+// index again.
 type Rig interface {
 	Rights(ctx context.Context) error
-	Clone(ctx context.Context, half int) (string, error)
-	Answers(ctx context.Context, half int) bool
-	Serve(ctx context.Context) error
-	Faults(ctx context.Context) (int64, error)
-	Alone(ctx context.Context, build Build) ([]Item, error)
+	Clone(ctx context.Context, half int, seen string) (Cloned, error)
+	Stands(ctx context.Context, half int) error
+	Fair(ctx context.Context) error
+	Repair(ctx context.Context, file string) (map[string]int64, error)
+	Going(ctx context.Context) (int64, error)
+	Faults(ctx context.Context, percent int) (int64, error)
+	Use(picks *Picks)
+	Picks() *Picks
+	Serve(ctx context.Context, build Build) error
+	Alone(ctx context.Context, build Build, only ...Word) ([]Item, error)
+	Behind(ctx context.Context) ([]Waiting, error)
 	Hour(ctx context.Context, build Build, name string) (Hour, error)
-	Roll(ctx context.Context, to Build) (Waits, error)
+	Held(ctx context.Context) (Before, error)
+	Roll(ctx context.Context, from, to Build) (Waits, error)
+	Changed(ctx context.Context, before Before) ([]ItemOf, error)
 	Settle(ctx context.Context) error
 	Analyze(ctx context.Context, vacuum bool) error
 	Indexes(ctx context.Context) ([]string, error)
 	Drop(ctx context.Context, indexes []string) error
 	Down(ctx context.Context) error
-	Name() string
-	Minutes(ctx context.Context, clone string) (minutes []Minute, others int, err error)
 }
 
-// Keeper keeps the record of a run outside its pod.
+// Keeper keeps the record of a run outside its pod. Aside gives a half of another copy another name.
 type Keeper interface {
 	Read(ctx context.Context) (Record, error)
 	Write(ctx context.Context, record Record) error
+	Aside(ctx context.Context, half int, copied string) error
+	Beat(ctx context.Context, at time.Time) error
 }
 
-// Record is what outlives the pod.
-type Record struct {
-	First  *FirstHalf  `json:"first,omitempty"`
-	Second *SecondHalf `json:"second,omitempty"`
-}
+// Record is what outlives the pod: a half for each clone.
+type Record [2]*Half
 
-func encode(record Record) ([]byte, error) {
+func encode(half *Half) ([]byte, error) {
 	var packed bytes.Buffer
 	to := gzip.NewWriter(&packed)
-	if err := errors.Join(json.NewEncoder(to).Encode(record), to.Close()); err != nil {
+	if err := errors.Join(json.NewEncoder(to).Encode(half), to.Close()); err != nil {
 		return nil, Fail("the record", err)
 	}
 	return packed.Bytes(), nil
 }
 
-func decode(raw []byte, record *Record) error {
+func decode(raw []byte) (*Half, error) {
 	from, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return Fail("the stored record", err)
+		return nil, Fail("the stored record", err)
 	}
-	if err := errors.Join(json.NewDecoder(from).Decode(record), from.Close()); err != nil {
-		return Fail("the stored record", err)
+	half := newHalf(time.Time{}, Cloned{}, nil)
+	if err := errors.Join(json.NewDecoder(from).Decode(half), from.Close()); err != nil {
+		return nil, Fail("the stored record", err)
 	}
-	return nil
-}
-
-// FirstHalf is the half on the first clone, with the original build.
-type FirstHalf struct {
-	Started time.Time  `json:"started"`
-	Copy    string     `json:"copy,omitempty"`
-	Builds  Builds     `json:"builds,omitempty"`
-	Ended   *time.Time `json:"ended,omitempty"`
-	Hours   float64    `json:"hours,omitempty"`
-	Failed  string     `json:"failed,omitempty"`
-	Faults  int64      `json:"faults,omitempty"`
-	Numbers []Number   `json:"numbers,omitempty"`
-	Errors  []Number   `json:"errors,omitempty"`
-	Unread  []string   `json:"unread,omitempty"`
-	Items   []Item     `json:"items,omitempty"`
-
-	Middle   map[string]float64 `json:"middle_ms,omitempty"`
-	Shares   map[string]float64 `json:"pass_shares,omitempty"`
-	Unshared []string           `json:"passes_without_a_share,omitempty"`
-	Hour     *Loaded            `json:"hour,omitempty"`
+	return half, nil
 }
 
 // Builds says of each build which commit it is, or where the run has only its program the first 40
 // digits of the program's SHA-256.
 type Builds map[Build]string
 
-func (f *FirstHalf) counts() bool { return f != nil && f.Ended != nil && f.Failed == "" }
+// Half is what one half writes down as it goes. A new pod goes on at the first step that it lacks, with
+// the build that Serving names.
+type Half struct {
+	Seen    time.Time  `json:"seen"`
+	Clone   Cloned     `json:"clone"`
+	Builds  Builds     `json:"builds,omitempty"`
+	Said    []State    `json:"said,omitempty"`
+	Serving Build      `json:"serving,omitempty"`
+	Served  bool       `json:"served,omitempty"`
+	Held    *Before    `json:"held,omitempty"`
+	Drops   bool       `json:"drops,omitempty"`
+	Ended   *time.Time `json:"ended,omitempty"`
+	Failed  string     `json:"failed,omitempty"`
+	EndsAll bool       `json:"ends_all,omitempty"`
 
-// SecondHalf is what the half on the second clone writes down as it goes.
-type SecondHalf struct {
-	Started   time.Time  `json:"started"`
-	Copy      string     `json:"copy,omitempty"`
-	Builds    Builds     `json:"builds,omitempty"`
-	Course    string     `json:"course,omitempty"`
-	Original  []Number   `json:"original,omitempty"`
-	Migrating *time.Time `json:"migrating,omitempty"`
-	Ended     *time.Time `json:"ended,omitempty"`
-	Failed    string     `json:"failed,omitempty"`
-	Result    *Result    `json:"result,omitempty"`
+	Loading  string `json:"loading,omitempty"`
+	Repeated bool   `json:"repeated,omitempty"`
+
+	Picks   *Picks              `json:"picks,omitempty"`
+	Steps   map[string]float64  `json:"step_hours,omitempty"`
+	Items   map[string][]Item   `json:"items,omitempty"`
+	Loads   map[string]Hour     `json:"loads,omitempty"`
+	Indexes map[string][]string `json:"indexes,omitempty"`
+	Waits   map[Build]Waits     `json:"waits,omitempty"`
+	Broke   []string            `json:"broke,omitempty"`
+	Going   *int64              `json:"short_answers_of_the_copy,omitempty"`
+	Repairs []Repaired          `json:"repairs,omitempty"`
+	Faults  map[string]int64    `json:"faults,omitempty"`
+	Beside  map[Build][]string  `json:"beside,omitempty"`
+	Result  *Result             `json:"result,omitempty"`
 }
 
-// Result is the judgement of the second half.
-type Result struct {
-	Course          string          `json:"course"`
-	PartTwo         []Verdict       `json:"part_two"`
-	Fewer           []string        `json:"fewer_rows,omitempty"`
-	AgeLosses       []Loss          `json:"age_losses,omitempty"`
-	AgeLeftOut      []Loss          `json:"age_left_out,omitempty"`
-	Broke           []string        `json:"broke,omitempty"`
-	PartTwoPassed   bool            `json:"part_two_passed"`
-	PartThree       string          `json:"part_three"`
-	Losses          []Loss          `json:"losses,omitempty"`
-	LeftOut         []Loss          `json:"left_out,omitempty"`
-	GoneIndexes     []string        `json:"gone_indexes,omitempty"`
-	GoneInPlans     []string        `json:"gone_in_plans,omitempty"`
-	PartThreePassed bool            `json:"part_three_passed"`
-	Control         string          `json:"control"`
-	ControlPassed   bool            `json:"control_passed"`
-	Waits           map[Build]Waits `json:"waits,omitempty"`
-	Hours           float64         `json:"hours"`
-	Narrow          []Number        `json:"narrow,omitempty"`
-	Middle          []Loss          `json:"middle,omitempty"`
-
-	Runs        int            `json:"runs"`
-	Smaller     map[string]Met `json:"smaller,omitempty"`
-	ControlGone []string       `json:"control_gone_indexes,omitempty"`
-	Exit        int            `json:"exit"`
-	NotPassed   []string       `json:"not_passed,omitempty"`
-
-	Middles  map[Word]map[string]float64 `json:"middles_ms,omitempty"`
-	Shares   map[Word]map[string]float64 `json:"pass_shares,omitempty"`
-	Unshared map[Word][]string           `json:"passes_without_a_share,omitempty"`
-
-	MissingMinutes []Gap            `json:"missing_minutes,omitempty"`
-	StepHours      map[Word]float64 `json:"step_hours,omitempty"`
+// Repaired is a file that has repaired rows of a clone: the first 40 digits of its SHA-256, and how
+// many rows it changed in each table that it names.
+type Repaired struct {
+	File string           `json:"file"`
+	Rows map[string]int64 `json:"rows"`
 }
+
+func (h *Half) ran(file string) bool {
+	return slices.ContainsFunc(h.Repairs, func(one Repaired) bool { return one.File == file })
+}
+
+func (h *Half) percent() int {
+	if slices.ContainsFunc(h.Repairs, func(one Repaired) bool { _, names := one.Rows["public.comments"]; return names }) {
+		return allComments
+	}
+	return ofAClone
+}
+
+func (h *Half) counts() bool { return h != nil && h.Ended != nil && h.Failed == "" }
+
+func (h *Half) counted(build Build) (hours []Hour) {
+	for n := 1; n <= countedRuns; n++ {
+		if hour, there := h.Loads[loadOf(build, n)]; there {
+			hours = append(hours, hour)
+		}
+	}
+	return hours
+}
+
+func loadOf(build Build, n int) string {
+	if n == 0 {
+		return string(build) + "-warm"
+	}
+	return fmt.Sprintf("%s-%d", build, n)
+}
+
+func aloneOf(build Build) string { return "alone " + string(build) }
 
 // Options are the inputs of a run.
 type Options struct {
@@ -169,35 +210,41 @@ type Options struct {
 	SkipDeletion bool
 	Builds       Builds
 
-	MinutesWithin time.Duration
-	Pause         func(ctx context.Context, long time.Duration) error
+	FirstCounts, FaultsGoOn bool
 
-	Head          Build
-	JudgeByPages  bool
-	SmallerPlaces bool
+	NoLimits bool
+
+	Answers func() (Answers, error)
+
+	Pause func(ctx context.Context, long time.Duration) error
+	Beat  time.Duration
+
+	Head         Build
+	JudgeByPages bool
+	GiveUp       bool
 }
 
 const (
-	shortHours  = 24.0
-	longerHours = 32.0
-	lostHours   = 12.0
-	retries     = 2
+	hoursByPlan  = 21.0
+	hoursAtMost  = 26.0
+	firstEndsBy  = 36 * time.Hour
+	troubleHours = 2 * time.Hour
+	lookAgain    = 10 * time.Minute
+	retries      = 2
 )
 
 const (
-	courseShort  = "short"
-	courseLonger = "longer"
+	stepOriginal Word = "a"
+	stepBefore   Word = "b"
+	stepFill     Word = "c"
+	stepGraph    Word = "d"
+	stepHead     Word = "e"
+	stepThree    Word = "f"
+	stepDeletes  Word = "g"
+	stepControl  Word = "h"
 )
 
-const (
-	stepAlone  Word = "a"
-	stepBefore Word = "b"
-	stepMiddle Word = "c"
-	stepOurs   Word = "d"
-	stepHead   Word = "e"
-	stepThree  Word = "f"
-	stepDrop   Word = "g"
-)
+var everyStep = []Word{stepOriginal, stepBefore, stepFill, stepGraph, stepHead, stepThree, stepDeletes, stepControl}
 
 // ControlIndexes are the two indexes whose loss the control has to show.
 var ControlIndexes = []string{"graph_tuples_current_in", "graph_tuples_as_of_in"}
@@ -205,11 +252,16 @@ var ControlIndexes = []string{"graph_tuples_current_in", "graph_tuples_as_of_in"
 const (
 	controlHour = "control"
 	controlLoad = 10 * time.Minute
+	againHour   = "again"
+	againLoad   = 20 * time.Minute
 )
 
 func longFor(name string, hour time.Duration) time.Duration {
-	if strings.HasPrefix(name, controlHour) {
+	switch {
+	case strings.HasPrefix(name, controlHour):
 		return min(hour, controlLoad)
+	case strings.HasPrefix(name, againHour):
+		return min(hour, againLoad)
 	}
 	return hour
 }
@@ -217,94 +269,16 @@ func longFor(name string, hour time.Duration) time.Duration {
 // ControlSubject is the list that needs them.
 const ControlSubject = "the questions that a session follows"
 
-var errFaults = Refuse("the comparison after the multiply is not 0, so nobody starts this run again")
-
-// Unmet is the end of a run that came to its end and does not say that everything passed.
-type Unmet struct {
-	Status int
-	why    Word
+type stop struct {
+	error
+	all bool
 }
 
-// The exit statuses of such an end: a part failed, or something was not judged.
-const (
-	PartFailed = 3
-	NotJudged  = 4
-)
+func (s stop) Unwrap() error { return s.error }
 
-// Error gives the first reason.
-func (u Unmet) Error() string { return string(u.why) }
+type notBegun struct{ error }
 
-func (r *Result) judge(options Options) {
-	add := func(status int, why Word) {
-		if r.NotPassed = append(r.NotPassed, string(why)); r.Exit != PartFailed {
-			r.Exit = status
-		}
-	}
-	if !r.PartTwoPassed {
-		status := NotJudged
-		for _, v := range r.PartTwo {
-			if !v.Pass && v.By != byNothing && v.By != byNobody {
-				status = PartFailed
-			}
-		}
-		if len(r.Broke)+len(r.AgeLosses) > 0 {
-			status = PartFailed
-		}
-		add(status, map[int]Word{PartFailed: "part 2 failed", NotJudged: "a number of part 2 was not measured"}[status])
-	}
-	switch {
-	case r.PartThree == partMeasured && !r.PartThreePassed:
-		if len(r.Losses)+len(r.GoneInPlans) > 0 {
-			add(PartFailed, "part 3 failed")
-		} else {
-			add(NotJudged, "part 3 compared not every item")
-		}
-	case r.PartThree != partMeasured && !options.SkipDeletion:
-		add(NotJudged, "part 3 did not run")
-	}
-	if !r.ControlPassed {
-		add(NotJudged, "the control did not show its loss")
-	}
-	if r.Runs < runsLeast {
-		add(NotJudged, "an item ran fewer than 30 times")
-	}
-	if len(r.Smaller) > 0 && !options.SmallerPlaces {
-		add(NotJudged, "no write met an item as large as the largest")
-	}
-}
-
-func (r *Result) end() error {
-	if r.Exit == 0 {
-		return nil
-	}
-	return Unmet{r.Exit, Word(strings.Join(r.NotPassed, "; "))}
-}
-
-const partMeasured = "measured"
-
-// Run runs the two halves, or the one that the options name.
-func Run(ctx context.Context, log *Log, rig Rig, keeper Keeper, now func() time.Time, options Options) error {
-	r := &run{log: log, rig: rig, keeper: keeper, now: now, options: options}
-	if err := rig.Rights(ctx); err != nil {
-		return Fail("the rights of the pod", err)
-	}
-	var err error
-	if r.record, err = keeper.Read(ctx); err != nil {
-		return Fail("the stored result", err)
-	}
-	if options.Half != 2 {
-		if err := r.first(ctx); err != nil {
-			return err
-		}
-	}
-	if options.Half == 1 {
-		if !r.record.First.counts() {
-			return Refuse("the first half has no result that counts")
-		}
-		return nil
-	}
-	return r.second(ctx)
-}
+func (n notBegun) Unwrap() error { return n.error }
 
 type run struct {
 	log     *Log
@@ -313,7 +287,72 @@ type run struct {
 	now     func() time.Time
 	options Options
 	record  Record
-	steps   map[Word]float64
+
+	fresh, again, dropped bool
+	printed               [2][]State
+}
+
+// Run runs the two halves, or the one that the options name.
+func Run(ctx context.Context, log *Log, rig Rig, keeper Keeper, now func() time.Time, options Options) error {
+	r := &run{log: log, rig: rig, keeper: keeper, now: now, options: options}
+	if options.GiveUp {
+		if options.Half == 0 {
+			return Refuse("-give-up needs -half")
+		}
+		return r.giveUp(ctx, options.Half)
+	}
+	if err := rig.Rights(ctx); err != nil {
+		return Fail("the rights of the pod", err)
+	}
+	var err error
+	if r.record, err = keeper.Read(ctx); err != nil {
+		return Fail("the stored result", err)
+	}
+	for _, build := range slices.Sorted(maps.Keys(options.Builds)) {
+		log.Say("a build of this run", Name("build", Word(build)), ID("commit", options.Builds[build]))
+	}
+	if options.Beat > 0 {
+		beating, still := context.WithCancel(ctx)
+		defer still()
+		go r.beat(beating)
+	}
+	if options.Half != 2 {
+		if err := r.half(ctx, 1); err != nil {
+			return err
+		}
+	}
+	if options.Half != 1 {
+		return r.half(ctx, 2)
+	}
+	if !r.record[0].counts() {
+		return Refuse("the first half has no result that counts")
+	}
+	return nil
+}
+
+func (r *run) giveUp(ctx context.Context, n int) (err error) {
+	if r.record, err = r.keeper.Read(ctx); err != nil {
+		return Fail("the stored result", err)
+	}
+	h := r.record[n-1]
+	if h == nil {
+		h = newHalf(r.now(), Cloned{}, r.options.Builds)
+		r.record[n-1] = h
+	}
+	if h.Ended == nil {
+		if err := r.close(ctx, n, Refuse("somebody gave this half up")); err != nil {
+			return err
+		}
+	}
+	return r.say(ctx, n, Failed, 0)
+}
+
+func (r *run) beat(ctx context.Context) {
+	for pause(ctx, r.options.Beat) == nil {
+		if err := r.keeper.Beat(ctx, r.now()); err != nil && ctx.Err() == nil {
+			r.log.Say("the time is not written anew", Failure("why", err))
+		}
+	}
 }
 
 func (r *run) save(ctx context.Context) error {
@@ -323,633 +362,489 @@ func (r *run) save(ctx context.Context) error {
 	return nil
 }
 
-func (r *run) first(ctx context.Context) error {
-	line := r.options.Runs[0]
-	if first := r.record.First; first != nil {
-		switch {
-		case first.Faults != 0:
-			r.log.Step(line, Failed, 0, 0)
-			return errFaults
-		case first.counts():
-			r.log.Say("the first half has a result, so the second one goes on", Count("hours", first.Hours))
-			r.log.Step(line, Ended, hours(first.Hours), 0)
-			return nil
-		case first.Ended == nil:
-			spent := r.now().Sub(first.Started).Hours()
-			if first.Hours = spent; !r.rig.Answers(ctx, 1) {
-				first.Hours = min(spent, lostHours)
-			}
-			if err := r.rig.Down(ctx); err != nil {
-				return Fail("removing the servers of the lost pod", err)
-			}
-			ended := r.now()
-			first.Ended, first.Failed = &ended, "the pod of this half was lost"
+func (r *run) say(ctx context.Context, n int, state State, exit int) error {
+	h := r.record[n-1]
+	if slices.Contains(r.printed[n-1], state) {
+		return nil
+	}
+	var took time.Duration
+	if h.Ended != nil {
+		took = h.Ended.Sub(h.Seen)
+	}
+	r.log.Step(r.options.Runs[n-1], state, took, exit)
+	r.printed[n-1] = append(r.printed[n-1], state)
+	if slices.Contains(h.Said, state) {
+		return nil
+	}
+	h.Said = append(h.Said, state)
+	return r.save(ctx)
+}
+
+func (r *run) half(ctx context.Context, n int) error {
+	h := r.record[n-1]
+	if h == nil || h.Ended == nil {
+		failed := r.goOn(ctx, n)
+		var not notBegun
+		if ctx.Err() != nil || errors.As(failed, &not) {
+			return failed
+		}
+		if h = r.record[n-1]; h == nil {
+			return failed
+		}
+		if err := r.close(ctx, n, failed); err != nil {
+			return err
+		}
+	} else {
+		r.log.Say("this half has ended already, so nothing is measured", Count("half", n), Yes("counts", h.counts()))
+	}
+	if !slices.Contains(h.Said, Ended) && !slices.Contains(h.Said, Failed) {
+		if err := r.rig.Down(ctx); err != nil {
+			r.log.Say("the servers of this half are not all removed", Failure("why", err))
+		}
+	}
+	state, exit := Ended, 0
+	if h.Failed != "" {
+		state = Failed
+	} else if h.Result != nil {
+		exit = h.Result.Exit
+	}
+	if err := r.say(ctx, n, state, exit); err != nil {
+		return err
+	}
+	switch {
+	case h.EndsAll || n == 2 && h.Failed != "":
+		return failure{said: h.Failed}
+	case n == 2:
+		return h.Result.end()
+	}
+	return nil
+}
+
+func (r *run) close(ctx context.Context, n int, failed error) error {
+	h := r.record[n-1]
+	ended := r.now()
+	h.Ended = &ended
+	if failed != nil {
+		var end stop
+		h.Failed, h.EndsAll = said(failed), errors.As(failed, &end) && end.all
+		r.log.Say("this half failed", Count("half", n), Failure("why", failed), Yes("the_other_half_would_too", h.EndsAll))
+	}
+	if n == 2 && h.Served && (failed == nil || len(h.Loads) > 0) {
+		if h.Result == nil {
+			r.judgeTwo(h)
+		}
+		h.Result.Hours = r.used()
+		h.Result.judge(r.options)
+		r.sayEnd(h)
+	}
+	return r.save(ctx)
+}
+
+func (r *run) goOn(ctx context.Context, n int) error {
+	h, seen := r.record[n-1], ""
+	if h != nil {
+		seen = h.Clone.Name
+		r.log.Say("an earlier pod began this half", Count("half", n), Name("serving", Word(h.Serving)), Count("steps", len(h.Steps)))
+	}
+	clone, err := r.rig.Clone(ctx, n, seen)
+	if err == nil && seen != "" && h.Clone.Copy == clone.Copy && seen != clone.Name {
+		err = ErrGone
+	}
+	gone := errors.Is(err, ErrGone)
+	if err != nil && !gone {
+		return notBegun{Fail("the clone", err)}
+	}
+	if !gone {
+		if h, err = r.ofThisCopy(ctx, n, clone.Copy); err != nil {
+			return err
+		}
+	}
+	if h == nil {
+		h = newHalf(r.now(), clone, r.options.Builds)
+		r.record[n-1] = h
+		if err := r.save(ctx); err != nil {
+			return err
+		}
+	}
+	if gone {
+		return stop{error: err}
+	}
+	r.log.Say("the clone", Count("half", n), Name("clone", nameOf(clone.Name)), ID("copy", clone.Copy), Name("machine", nameOf(clone.Machine)), At("copy_ready", clone.Ready), At("seen", h.Seen))
+	if err := r.alike(n); err != nil {
+		return err
+	}
+	if !h.Served {
+		if err := r.rig.Stands(ctx, n); err != nil {
+			return notBegun{Fail("reaching the clone", err)}
+		}
+	}
+	if err := r.say(ctx, n, Started, 0); err != nil {
+		return err
+	}
+	r.fresh, r.again, r.dropped = h.Served, false, false
+	return r.measure(ctx, n, h)
+}
+
+func newHalf(seen time.Time, clone Cloned, builds Builds) *Half {
+	return &Half{
+		Seen: seen, Clone: clone, Builds: builds, Steps: map[string]float64{}, Items: map[string][]Item{}, Loads: map[string]Hour{},
+		Indexes: map[string][]string{}, Waits: map[Build]Waits{}, Faults: map[string]int64{}, Beside: map[Build][]string{},
+	}
+}
+
+func (r *run) ofThisCopy(ctx context.Context, n int, copied string) (*Half, error) {
+	for i, h := range r.record {
+		if h == nil || h.Clone.Copy == copied || h.Clone.Copy == "" {
+			continue
+		}
+		r.log.Say("the stored result is that of another copy, so it gets another name and does not count", Count("half", i+1), ID("copy", h.Clone.Copy))
+		if err := r.keeper.Aside(ctx, i+1, h.Clone.Copy); err != nil {
+			return nil, Fail("giving the result of another copy another name", err)
+		}
+		r.record[i], r.printed[i] = nil, nil
+	}
+	return r.record[n-1], nil
+}
+
+func (r *run) firstCounts() bool { return r.options.FirstCounts || r.record[0].counts() }
+
+func (r *run) alike(n int) error {
+	first := r.record[0]
+	if n == 1 || !first.counts() {
+		return nil
+	}
+	if first.Builds[Original] != r.options.Builds[Original] {
+		return stop{error: Refuse("the first half measured another original build than the one of this half")}
+	}
+	return nil
+}
+
+func (r *run) measure(ctx context.Context, n int, h *Half) error {
+	if err := r.fair(ctx, n); err != nil {
+		return err
+	}
+	original := n == 1 || !r.firstCounts()
+	picks := h.Picks
+	if picks == nil && n == 2 && r.record[0].counts() {
+		picks = r.record[0].Picks
+	}
+	r.rig.Use(picks)
+	if err := r.sound(ctx, h); err != nil {
+		return err
+	}
+	if !h.Served {
+		if h.Serving == "" {
+			h.Serving = Original
 			if err := r.save(ctx); err != nil {
 				return err
 			}
 		}
-		r.log.Say("the first half has no result that counts", Count("hours", first.Hours))
-		r.log.Step(line, Failed, hours(first.Hours), 0)
-		return nil
-	}
-
-	id, err := r.rig.Clone(ctx, 1)
-	if err != nil {
-		r.log.Step(line, Failed, 0, 0)
-		return Fail("the first clone", err)
-	}
-	half := &FirstHalf{Started: r.now(), Copy: id, Builds: r.options.Builds}
-	r.record.First = half
-	if err := r.save(ctx); err != nil {
-		return err
-	}
-	r.log.Step(line, Started, 0, 0)
-	failed := r.firstMeasures(ctx, half)
-	if err := r.rig.Down(ctx); err != nil {
-		failed = errors.Join(failed, Fail("removing the servers", err))
-	}
-	ended := r.now()
-	half.Ended, half.Hours = &ended, ended.Sub(half.Started).Hours()
-	state := Ended
-	if failed != nil {
-		state, half.Failed = Failed, said(failed)
-		r.log.Say("the first half failed", Failure("why", failed), Count("faults", half.Faults))
-	}
-	if err := r.save(ctx); err != nil {
-		r.log.Step(line, Failed, ended.Sub(half.Started), 0)
-		return err
-	}
-	r.log.Step(line, state, ended.Sub(half.Started), 0)
-	if half.Faults != 0 {
-		return errFaults
-	}
-	return nil
-}
-
-func (r *run) firstMeasures(ctx context.Context, half *FirstHalf) error {
-	faults, err := r.rig.Faults(ctx)
-	if err != nil {
-		return Fail("the comparison after the multiply", err)
-	}
-	if half.Faults = faults; faults != 0 {
-		return errFaults
-	}
-	if err := r.rig.Serve(ctx); err != nil {
-		return Fail("starting the original build", err)
-	}
-	if half.Items, err = r.alone(ctx, Original, "the first half"); err != nil {
-		return err
-	}
-	hour, err := r.hour(ctx, Original, "first-1")
-	if err != nil {
-		return err
-	}
-	half.Numbers, half.Errors, half.Unread, half.Hour = hour.Numbers, hour.Errors, hour.Unread, &Loaded{r.rig.Name(), hour.From, hour.To}
-	half.Middle, half.Shares, half.Unshared = hour.Middle, hour.Shares, hour.Unshared
-	r.log.counted("first", r.rig.Name(), []Hour{hour})
-	return nil
-}
-
-func (r *run) second(ctx context.Context) error {
-	line := r.options.Runs[1]
-	started := r.now()
-	if before := r.record.Second; before != nil {
-		if before.Ended != nil && before.Failed == "" && before.Result != nil {
-			r.log.Say("the second half has a result already, so nothing is measured")
-			r.sayEnd(before.Result)
-			r.log.Step(line, Ended, before.Ended.Sub(before.Started), before.Result.Exit)
-			return before.Result.end()
+		if err := r.rig.Serve(ctx, h.Serving); err != nil {
+			return notBegun{Fail("starting the first build on the clone", err)}
 		}
-		if before.Migrating != nil {
-			r.log.Step(line, Failed, 0, 0)
-			return errors.Join(Refuse("the migrations of the second clone had begun when its pod ended, and the original build cannot start after them"), r.rig.Down(ctx))
-		}
-		started = before.Started
-	}
-	id, err := r.rig.Clone(ctx, 2)
-	if err != nil {
-		r.log.Step(line, Failed, 0, 0)
-		return Fail("the second clone", err)
-	}
-	if err := r.alike(id); err != nil {
-		r.log.Step(line, Failed, 0, 0)
-		return err
-	}
-	if r.record.Second == nil {
-		started = r.now()
-	}
-	half := &SecondHalf{Started: started, Copy: id, Builds: r.options.Builds}
-	r.record.Second, r.steps = half, map[Word]float64{}
-	if err := r.save(ctx); err != nil {
-		return err
-	}
-	r.log.Step(line, Started, 0, 0)
-	failed := r.secondMeasures(ctx, half)
-	if err := r.rig.Down(ctx); err != nil {
-		failed = errors.Join(failed, Fail("removing the servers", err))
-	}
-	ended := r.now()
-	half.Ended = &ended
-	state := Ended
-	if failed != nil {
-		state, half.Failed = Failed, said(failed)
-		r.log.Say("the second half failed", Failure("why", failed))
-	}
-	if err := r.save(ctx); err != nil {
-		failed, state = errors.Join(failed, err), Failed
-	}
-	if failed != nil {
-		r.log.Step(line, state, ended.Sub(half.Started), 0)
-		return failed
-	}
-	r.log.Step(line, state, ended.Sub(half.Started), half.Result.Exit)
-	return half.Result.end()
-}
-
-func (r *run) alike(copied string) error {
-	for _, build := range slices.Sorted(maps.Keys(r.options.Builds)) {
-		r.log.Say("a build of this run", Name("build", Word(build)), ID("commit", r.options.Builds[build]))
-	}
-	first := r.record.First
-	if !first.counts() {
-		return nil
-	}
-	r.log.Say("the copies that the two clones name", ID("first", first.Copy), ID("second", copied), Yes("the_same", first.Copy == copied))
-	if first.Copy != copied {
-		return Refuse("the two clones are not of one copy")
-	}
-	if first.Builds[Original] != r.options.Builds[Original] {
-		return Refuse("the first half measured another original build than the one of this half")
-	}
-	return nil
-}
-
-func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
-	first := r.record.First
-	result := &Result{
-		Waits: map[Build]Waits{}, PartThree: "not run", Control: "not run",
-		Middles: map[Word]map[string]float64{}, Shares: map[Word]map[string]float64{}, Unshared: map[Word][]string{},
-	}
-	head := r.options.Head
-	if head == "" {
-		head = Graph
-	}
-	faults, err := r.rig.Faults(ctx)
-	if err != nil {
-		return Fail("the comparison after the multiply", err)
-	}
-	if faults != 0 {
-		return errFaults
-	}
-	if err := r.rig.Serve(ctx); err != nil {
-		return Fail("starting the original build", err)
-	}
-
-	var atOneAge []Item
-	if err := r.step(stepAlone, func() (err error) {
-		atOneAge, err = r.alone(ctx, Original, "the original build on the second clone")
-		return err
-	}); err != nil {
-		return err
-	}
-	var firstItems []Item
-	if first.counts() {
-		firstItems = first.Items
-	}
-	result.Fewer, result.Runs = Fewer(firstItems, atOneAge), math.MaxInt
-	result.holds(atOneAge)
-
-	var originalFirst Hour
-	var original []Hour
-	if err := r.step(stepBefore, func() error {
-		var missed []Number
-		var of Loaded
-		if first.counts() {
-			if first.Hour != nil {
-				of = *first.Hour
-			}
-			missed, result.Narrow = Hour{Numbers: first.Numbers}.Missed(), narrow(first.Numbers)
-		} else {
-			if err := r.fits(stepBefore, 1); err != nil {
-				return err
-			}
-			hour, err := r.hour(ctx, Original, "original-1")
-			if err != nil {
-				return err
-			}
-			originalFirst, missed, result.Narrow = hour, hour.Missed(), narrow(hour.Numbers)
-			of = Loaded{r.rig.Name(), hour.From, hour.To}
-		}
-		why := missedATime
-		if len(missed) == 0 {
-			why = r.processors(ctx, of, result)
-		}
-		half.Course = courseShort
-		if why != keptAll {
-			half.Course = courseLonger
-		}
-		r.log.Say("the course", Name("course", Word(half.Course)), Name("why", why), Count("missed", len(missed)), Yes("first_half_counts", first.counts()),
-			Count("hours_used", r.used()), Count("hours_left", r.allowed()-r.used()))
-		for _, n := range missed {
-			r.sayNumber("a limit that the original build missed", n)
-		}
-		for _, n := range result.Narrow {
-			r.sayNumber("a limit that it kept by less than a tenth", n)
-		}
-		if half.Course == courseShort {
-			return nil
-		}
-		if len(originalFirst.Numbers) == 0 {
-			if err := r.fits(stepBefore, 4); err != nil {
-				return err
-			}
-			if originalFirst, err = r.hour(ctx, Original, "original-1"); err != nil {
-				return err
-			}
-		}
-		for n := 2; n <= 4; n++ {
-			if err := r.fits(stepBefore, 5-n); err != nil {
-				return err
-			}
-			hour, err := r.hour(ctx, Original, fmt.Sprintf("original-%d", n))
-			if err != nil {
-				return err
-			}
-			original = append(original, hour)
-		}
-		for _, n := range originalFirst.Numbers {
-			n.Value = middleOf(original, n.Name, false).value
-			half.Original = append(half.Original, n)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	result.Course = half.Course
-	if err := r.save(ctx); err != nil {
-		return err
-	}
-
-	if err := r.step(stepMiddle, func() error {
-		migrating := r.now()
-		half.Migrating = &migrating
+		h.Served = true
 		if err := r.save(ctx); err != nil {
 			return err
 		}
-		if _, err := r.rig.Roll(ctx, BeforeThem); err != nil {
-			return Fail("moving to the last release before pull request 3", err)
-		}
-		if err := r.rig.Settle(ctx); err != nil {
-			return Fail("copying the old messages", err)
-		}
-		faults, err := r.rig.Faults(ctx)
-		if err != nil {
-			return Fail("the comparison after the old messages", err)
-		}
-		if faults != 0 {
-			return Refuse("the comparison after the old messages is not 0")
-		}
-		if err := r.vacuum(ctx); err != nil {
+	}
+	if original {
+		if err := r.original(ctx, n, h); err != nil {
 			return err
 		}
-		middle, err := r.alone(ctx, BeforeThem, "the middle measurement")
-		if err != nil {
-			return err
-		}
-		result.Middle, _, _ = Compare(atOneAge, middle)
+	}
+	if n == 1 {
 		return nil
-	}); err != nil {
+	}
+	return r.ours(ctx, h)
+}
+
+func (r *run) fair(ctx context.Context, n int) error {
+	for until := r.now().Add(troubleHours); ; {
+		err := r.rig.Fair(ctx)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if gone := r.rig.Stands(ctx, n); errors.Is(gone, ErrGone) {
+			return stop{error: gone}
+		}
+		r.log.Say("the clone is no fair place for a measurement", Failure("why", err))
+		if !r.now().Add(lookAgain).Before(until) {
+			return stop{error: err}
+		}
+		if err := r.wait(ctx, lookAgain); err != nil {
+			return err
+		}
+	}
+}
+
+func sumOf(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])[:commitDigits]
+}
+
+func (r *run) original(ctx context.Context, n int, h *Half) error {
+	if err := r.alone(ctx, n, h, stepOriginal, Original, aloneOf(Original)); err != nil {
 		return err
 	}
+	return r.loads(ctx, n, h, stepOriginal, Original)
+}
 
-	if err := r.step(stepOurs, func() error {
-		for _, build := range []Build{Fill, Graph} {
-			if build != Fill {
-				if head == Fill {
-					break
+func (r *run) ours(ctx context.Context, h *Half) error {
+	head := r.head()
+	steps := []func() error{
+		func() error { return r.roll(ctx, h, stepBefore, BeforeThem) },
+		func() error {
+			return r.step(ctx, 2, h, stepBefore, "settle", func() error {
+				if err := r.serving(ctx, h); err != nil {
+					return err
 				}
-				if err := r.rig.Analyze(ctx, false); err != nil {
-					return Fail("analyze between the two pull requests", err)
+				return r.rig.Settle(ctx)
+			})
+		},
+		func() error {
+			return r.step(ctx, 2, h, stepBefore, "faults", func() error {
+				faults, err := r.rig.Faults(ctx, h.percent())
+				if h.Faults["the old messages"] = faults; faults != 0 {
+					r.log.Say("the comparison after the old messages is not 0, which the next migration judges", Count("faults", faults))
 				}
-			}
-			if err := r.roll(ctx, build, result); err != nil {
 				return err
+			})
+		},
+		func() error { return r.fresher(ctx, h, stepBefore, BeforeThem, true) },
+		func() error { return r.alone(ctx, 2, h, stepBefore, BeforeThem, aloneOf(BeforeThem)) },
+		func() error { return r.roll(ctx, h, stepFill, Fill) },
+		func() error { return r.fresher(ctx, h, stepFill, Fill, head == Fill) },
+		func() error {
+			if head == Fill {
+				return nil
 			}
-		}
-		return r.vacuum(ctx)
-	}); err != nil {
-		return err
+			return r.roll(ctx, h, stepGraph, Graph)
+		},
+		func() error {
+			if head == Fill {
+				return nil
+			}
+			return r.fresher(ctx, h, stepGraph, Graph, true)
+		},
+		func() error { return r.alone(ctx, 2, h, stepGraph, head, aloneOf(head)) },
+		func() error { return r.loads(ctx, 2, h, stepHead, head) },
+		func() error {
+			return r.step(ctx, 2, h, stepHead, "judge part 2", func() error { r.judgeTwo(h); return nil })
+		},
+		func() error { return r.partThree(ctx, h) },
+		func() error { return r.control(ctx, h) },
 	}
-
-	hours, err := r.headHours(ctx, head, half.Course, result)
-	if err != nil {
-		return err
-	}
-	before := []Hour{originalFirst}
-	if first.counts() {
-		before = []Hour{{Numbers: first.Numbers, Errors: first.Errors, Unread: first.Unread, Middle: first.Middle, Shares: first.Shares, Unshared: first.Unshared}}
-	}
-	if half.Course == courseLonger {
-		before = original
-		result.PartTwo = JudgeLonger(originalFirst, original, hours)
-	} else {
-		result.PartTwo = JudgeShort(before[0], hours)
-	}
-	result.PartTwo = append(result.PartTwo, JudgeErrors(before, hours)...)
-	for build, all := range map[Word][]Hour{Word(Original): before, Word(head): hours} {
-		shares := mediansOf(all, func(h Hour) map[string]float64 { return h.Shares })
-		result.Shares[build], result.Unshared[build] = shares, unsharedIn(all, shares)
-		result.Middles[build] = mediansOf(all, func(h Hour) map[string]float64 { return h.Middle })
-	}
-	r.sayForTheProcessors(half.Course, head, originalFirst, original, hours)
-	result.PartTwoPassed = len(result.Broke) == 0
-	for _, v := range result.PartTwo {
-		result.PartTwoPassed = result.PartTwoPassed && v.Pass
-	}
-	half.Result = result
-
-	var ofHead []Item
-	if err := r.step(stepThree, func() error {
-		if ofHead, err = r.alone(ctx, head, "the head under test"); err != nil {
+	for _, do := range steps {
+		if err := do(); err != nil {
 			return err
 		}
-		result.holds(ofHead)
-		of := func(items []Item) (out []Item) {
-			for _, item := range items {
-				if slices.Contains(result.Fewer, item.Subject) {
-					out = append(out, item)
-				}
-			}
-			return out
-		}
-		result.AgeLosses, result.AgeLeftOut, _ = CompareTimes(of(atOneAge), of(ofHead))
-		result.PartTwoPassed = result.PartTwoPassed && len(result.AgeLosses) == 0 && len(result.AgeLeftOut) == 0
-		r.sayPartTwo(result)
-		return r.save(ctx)
-	}); err != nil {
-		return err
 	}
-
-	serving, reference := head, ofHead
-	switch {
-	case r.options.SkipDeletion:
-		result.PartThree = "not run: the head that deletes is not there"
-	case r.used()+r.options.Expected[stepThree] > r.allowed():
-		result.PartThree = "not run: the hours of the clones are not enough"
-	default:
-		if err := r.step(stepThree, func() error { return r.partThree(ctx, head, hours, ofHead, result, &reference) }); err != nil {
-			return err
-		}
-		serving = Deletes
-	}
-	if err := r.step(stepDrop, func() error { return r.control(ctx, serving, reference, result) }); err != nil {
-		return err
-	}
-	result.Hours, result.StepHours = r.used(), r.steps
-	result.judge(r.options)
-	r.sayEnd(result)
 	return nil
 }
 
-func (r *Result) holds(items []Item) {
-	if len(items) == 0 {
-		r.Runs = 0
+func (r *run) head() Build {
+	if r.options.Head == "" {
+		return Graph
 	}
-	for _, item := range items {
-		r.Runs = min(r.Runs, item.Runs)
-		if item.Smaller == nil {
-			continue
-		}
-		if r.Smaller == nil {
-			r.Smaller = map[string]Met{}
-		}
-		r.Smaller[item.Subject] = *item.Smaller
-	}
+	return r.options.Head
 }
 
-func (r *run) sayEnd(result *Result) {
-	for _, subject := range slices.Sorted(maps.Keys(result.Smaller)) {
-		met := result.Smaller[subject]
-		r.log.Say("a write met a smaller place than the largest", Name("subject", Word(subject)), Count("rows", float64(met.Rows)), Count("largest_rows", float64(met.Largest)))
+func (r *run) step(ctx context.Context, n int, h *Half, letter Word, name string, do func() error) error {
+	if _, done := h.Steps[name]; done {
+		return nil
 	}
-	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
-		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),
-		Count("runs", result.Runs), Count("exit", result.Exit), Name("not_passed", Word(strings.Join(result.NotPassed, "; "))), Name("processors", "not judged by this call"))
+	began := r.now()
+	var trouble time.Time
+	r.log.Say("a step begins", Name("step", letter), Name("does", Word(name)), Count("hours_used", r.used()))
+	for {
+		err := do()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return Fail("the program is stopped", ctx.Err())
+		}
+		var end stop
+		if errors.Is(err, ErrNotPublic) {
+			return stop{err, true}
+		}
+		var not notBegun
+		if errors.As(err, &end) || errors.As(err, &not) {
+			return err
+		}
+		if gone := r.rig.Stands(ctx, n); errors.Is(gone, ErrGone) {
+			return stop{error: gone}
+		}
+		if trouble.IsZero() {
+			trouble = r.now()
+		}
+		r.log.Say("a step did not come to its end", Name("step", letter), Name("does", Word(name)), Failure("why", err))
+		if r.now().Add(lookAgain).After(trouble.Add(troubleHours)) {
+			return stop{error: err}
+		}
+		if err := r.wait(ctx, lookAgain); err != nil {
+			return err
+		}
+		r.fresh = true
+	}
+	h.Steps[name] = r.now().Sub(began).Hours()
+	r.log.Say("a step ends", Name("step", letter), Name("does", Word(name)), Count("hours", h.Steps[name]))
+	return r.save(ctx)
 }
 
-func (r *run) headHours(ctx context.Context, head Build, course string, result *Result) ([]Hour, error) {
-	var hours []Hour
-	want := 1
-	if course == courseLonger {
-		want = 7
+func (r *run) serving(ctx context.Context, h *Half) error {
+	if !r.fresh {
+		return nil
 	}
-	err := r.step(stepHead, func() error {
-		for n := 1; n <= want; n++ {
-			if err := r.fits(stepHead, want+1-n); err != nil {
-				return err
-			}
-			hour, err := r.tryHour(ctx, head, fmt.Sprintf("head-%d", n))
+	if err := r.rig.Down(ctx); err != nil {
+		return Fail("removing the servers", err)
+	}
+	if err := r.rig.Serve(ctx, h.Serving); err != nil {
+		return Fail("starting the build that served last", err)
+	}
+	r.fresh, r.again = false, true
+	return nil
+}
+
+func (r *run) roll(ctx context.Context, h *Half, letter Word, to Build) error {
+	return r.step(ctx, 2, h, letter, "roll "+string(to), func() error {
+		from, waits := h.Serving, Waits{Unknown: true}
+		if err := r.serving(ctx, h); err != nil {
+			return err
+		}
+		if from == to {
+			r.log.Say("this rollout broke off, so nobody knows how long a write waited", Name("build", Word(to)))
+		} else {
+			held, err := r.rig.Held(ctx)
 			if err != nil {
+				return Fail("the rows of each item before a later build", err)
+			}
+			h.Held, h.Serving = &held, to
+			if err := r.save(ctx); err != nil {
 				return err
 			}
-			if hour.Broken != "" {
-				result.Broke = append(result.Broke, fmt.Sprintf("hour %d of the head", n))
-				if n > 1 || course == courseLonger {
-					again, err := r.hour(ctx, head, fmt.Sprintf("head-%d-again", n))
-					if err != nil {
-						return err
-					}
-					if n > 1 {
-						hour = again
-					}
-				}
+			if waits, err = r.rig.Roll(ctx, from, to); err != nil {
+				return Fail("moving to a later build", err)
 			}
-			hours = append(hours, hour)
-			if course != courseShort || n != 1 {
-				continue
-			}
-			why := missedATime
-			switch {
-			case hour.Broken != "":
-				why = brokeOff
-			case len(hour.Missed()) == 0:
-				why = r.processors(ctx, Loaded{r.rig.Name(), hour.From, hour.To}, result)
-			}
-			if why != keptAll {
-				want = 4
-				r.log.Say("three more hours of the head follow", Name("why", why), Count("missed", len(hour.Missed())), Count("hours_left", r.allowed()-r.used()))
-			}
+		}
+		var err error
+		if waits.Changed, err = r.rig.Changed(ctx, *h.Held); err != nil {
+			return Fail("the rows of each item after a later build", err)
+		}
+		h.Waits[to] = waits
+		r.log.Say("writes beside a migration", Name("build", Word(to)), Count("writes", waits.Writes), Count("failed", waits.Failed),
+			Count("longest_ms", waits.Longest), Name("kind", Word(waits.Kind)))
+		return nil
+	})
+}
+
+func (r *run) fresher(ctx context.Context, h *Half, letter Word, of Build, vacuum bool) error {
+	return r.step(ctx, 2, h, letter, "statistics "+string(of), func() error { return r.rig.Analyze(ctx, vacuum) })
+}
+
+func (r *run) alone(ctx context.Context, n int, h *Half, letter Word, build Build, name string) error {
+	if name == aloneOf(build) {
+		if err := r.behind(ctx, n, h, letter, build); err != nil {
+			return err
+		}
+	}
+	return r.step(ctx, n, h, letter, name, func() error {
+		if err := r.serving(ctx, h); err != nil {
+			return err
+		}
+		items, err := r.rig.Alone(ctx, build)
+		if err != nil {
+			return Fail("each list and each write alone", err)
+		}
+		if h.Items[name] = items; h.Picks == nil {
+			h.Picks = r.rig.Picks()
+		}
+		for _, item := range items {
+			r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Count("runs", item.Runs), Count("writes_only_planned", item.Planned),
+				Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request))
 		}
 		return nil
 	})
-	return hours, err
 }
 
-func (r *run) partThree(ctx context.Context, head Build, hours []Hour, before []Item, result *Result, reference *[]Item) error {
-	indexes, err := r.rig.Indexes(ctx)
-	if err != nil {
-		return Fail("the list of the indexes", err)
-	}
-	if err := r.roll(ctx, Deletes, result); err != nil {
-		return err
-	}
-	if err := r.vacuum(ctx); err != nil {
-		return err
-	}
-	after, err := r.alone(ctx, Deletes, "the head that deletes")
-	if err != nil {
-		return err
-	}
-	left, err := r.rig.Indexes(ctx)
-	if err != nil {
-		return Fail("the list of the indexes", err)
-	}
-	for _, index := range indexes {
-		if !slices.Contains(left, index) {
-			result.GoneIndexes = append(result.GoneIndexes, index)
-		}
-	}
-	result.GoneInPlans = usedIndexes(result.GoneIndexes, hours, before)
-	var compared int
-	result.Losses, result.LeftOut, compared = Compare(before, after)
-	result.PartThree, *reference = partMeasured, after
-	result.holds(after)
-	result.PartThreePassed = compared > 0 && len(result.Losses) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
-	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", compared), Count("losses", len(result.Losses)),
-		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
-	for _, loss := range result.Losses {
-		r.sayLoss("part 3 names an item", loss)
-	}
-	for _, left := range result.LeftOut {
-		r.sayLoss("part 3 leaves an item out", left)
-	}
-	for _, index := range result.GoneIndexes {
-		r.log.Say("the deletion removes an index", Name("index", Word(index)), Yes("in_a_plan_of_part_two", slices.Contains(result.GoneInPlans, index)))
-	}
-	return nil
-}
-
-func (r *run) control(ctx context.Context, serving Build, reference []Item, result *Result) error {
-	with, err := r.rig.Indexes(ctx)
-	if err != nil {
-		return Fail("the list of the indexes", err)
-	}
-	if err := r.rig.Drop(ctx, ControlIndexes); err != nil {
-		return Fail("dropping the indexes of the control", err)
-	}
-	left, err := r.rig.Indexes(ctx)
-	if err != nil {
-		return Fail("the list of the indexes", err)
-	}
-	for _, index := range lacking(with, left) {
-		result.ControlGone = append(result.ControlGone, index)
-		r.log.Say("the control removes an index", Name("index", Word(index)))
-	}
-	named := len(lacking(ControlIndexes, result.ControlGone)) == 0 && len(result.ControlGone) == len(ControlIndexes)
-	without, err := r.alone(ctx, serving, "the control")
-	if err != nil {
-		return err
-	}
-	of := func(items []Item) (out []Item) {
-		for _, item := range items {
-			if item.Subject == ControlSubject {
-				out = append(out, item)
+func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Build) error {
+	for place := range countedRuns + 1 {
+		name := loadOf(build, place)
+		if err := r.step(ctx, n, h, letter, name, func() error {
+			left := countedRuns + 1 - place
+			if err := r.serving(ctx, h); err != nil {
+				return err
 			}
-		}
-		return out
-	}
-	losses, _, compared := Compare(of(reference), of(without))
-	missed, measured := r.options.JudgeByPages && len(losses) > 0, true
-	for _, item := range of(without) {
-		missed = missed || item.Request > item.Limit
-	}
-	for _, name := range []string{controlHour, controlHour + "-again"} {
-		if missed {
-			break
-		}
-		hour, err := r.tryHour(ctx, serving, name)
-		if err != nil {
+			if err := r.begins(ctx, h, name); err != nil {
+				return err
+			}
+			if r.again && place > 0 {
+				if err := r.fits(n, build, left); err != nil {
+					return err
+				}
+				if _, err := r.hour(ctx, h, build, againHour+"-"+name); err != nil {
+					return err
+				}
+			}
+			for try := 1; ; try++ {
+				if err := r.fits(n, build, left); err != nil {
+					return err
+				}
+				hour, err := r.hour(ctx, h, build, fmt.Sprintf("%s-try%d", name, try))
+				if err != nil {
+					return err
+				}
+				if r.again = false; hour.Broken == "" {
+					h.Loads[name] = hour
+					return nil
+				}
+				h.Broke = append(h.Broke, name)
+				h.Repeated = h.Repeated || build == Original
+				if try > retries {
+					return stop{error: Refuse("an hour of the load broke off each time")}
+				}
+			}
+		}); err != nil {
 			return err
 		}
-		measured = hour.Broken == "" && slices.ContainsFunc(hour.Numbers, func(n Number) bool { return n.Subject == ControlSubject })
-		for _, n := range hour.Missed() {
-			missed = missed || measured && n.Subject == ControlSubject
+	}
+	if n == 1 || build == r.head() {
+		half := secondHalf
+		if n == 1 {
+			half = firstHalf
 		}
-		if measured {
-			break
-		}
-	}
-	switch {
-	case !named:
-		result.Control = "the comparison of the indexes did not name the two that were dropped, and them alone"
-	case !measured:
-		result.Control = "no whole hour measured the list without its indexes"
-	case compared == 0:
-		result.Control = "no item of the list was compared, so the control shows nothing"
-	case len(losses) == 0:
-		result.Control = "part 3 did not name the list without its indexes"
-	case !missed:
-		result.Control = "the list kept its limit without its indexes"
-	default:
-		result.Control, result.ControlPassed = "the list failed without its indexes", true
-	}
-	r.log.Say("the control", Yes("pass", result.ControlPassed), Name("said", Word(result.Control)), Count("items", compared), Count("losses", len(losses)), Yes("over_its_limit", missed))
-	return nil
-}
-
-func (r *run) roll(ctx context.Context, to Build, result *Result) error {
-	waits, err := r.rig.Roll(ctx, to)
-	if err != nil {
-		return Fail("moving to a later build", err)
-	}
-	result.Waits[to] = waits
-	r.log.Say("writes beside a migration", Name("build", Word(to)), Count("writes", waits.Writes), Count("failed", waits.Failed),
-		Count("longest_ms", waits.Longest), Name("kind", Word(waits.Kind)))
-	return nil
-}
-
-func (r *run) vacuum(ctx context.Context) error {
-	if err := r.rig.Analyze(ctx, true); err != nil {
-		return Fail("vacuum (analyze)", err)
+		r.log.counted(half, h.Clone.Name, h.counted(build))
 	}
 	return nil
 }
 
-func (r *run) alone(ctx context.Context, build Build, what Word) ([]Item, error) {
-	items, err := r.rig.Alone(ctx, build)
-	if err != nil {
-		return nil, Fail("each list and each write alone, "+what, err)
+func (r *run) begins(ctx context.Context, h *Half, name string) error {
+	if h.Loading == name {
+		r.log.Say("this hour of the load begins once more, which opens the hours above those of the plan", Name("hour", Word(name)))
+		h.Repeated = true
 	}
-	for _, item := range items {
-		r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Yes("smaller", item.Smaller != nil), Count("runs", item.Runs), Count("writes_only_planned", item.Planned),
-			Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request))
-	}
-	return items, nil
+	h.Loading = name
+	return r.save(ctx)
 }
 
-func (r *run) hour(ctx context.Context, build Build, name string) (Hour, error) {
-	for try := 1; ; try++ {
-		hour, err := r.tryHour(ctx, build, fmt.Sprintf("%s-try%d", name, try))
-		if err != nil || hour.Broken == "" {
-			return hour, err
-		}
-		if try > retries {
-			return hour, Refuse("an hour of the load broke off each time")
-		}
-	}
-}
-
-func (r *run) tryHour(ctx context.Context, build Build, name string) (Hour, error) {
+func (r *run) hour(ctx context.Context, h *Half, build Build, name string) (Hour, error) {
 	hour, err := r.rig.Hour(ctx, build, name)
 	if err != nil {
 		return hour, Fail("an hour of the load", err)
 	}
-	r.log.Say("an hour of the load", Name("build", Word(build)), Name("hour", Word(name)), At("from", hour.From), At("to", hour.To), Yes("whole", hour.Broken == ""), Count("missed", len(hour.Missed())))
+	if !h.Clone.Ready.IsZero() {
+		hour.FromReady = hour.From.Sub(h.Clone.Ready).Hours()
+	}
+	r.log.Say("an hour of the load", Name("build", Word(build)), Name("hour", Word(name)), At("from", hour.From), At("to", hour.To), Yes("whole", hour.Broken == ""), Count("missed", len(hour.Missed())),
+		Count("hours_after_the_copy_was_ready", hour.FromReady), Name("processors", "not known yet: the clone's file comes when the clone is gone"))
+	if hour.Worked != nil {
+		r.log.Say("the time of PostgreSQL's own processes in this hour of the load", Name("build", Word(build)), Name("hour", Word(name)), Count("seconds", *hour.Worked))
+	}
 	if hour.Broken != "" {
 		r.log.Say("the hour broke off", Name("hour", Word(name)), Name("why", Word(hour.Broken)))
 	}
-	for _, n := range hour.Numbers {
-		r.sayNumber("a number of the hour", n)
+	for _, one := range hour.Numbers {
+		r.sayNumber("a number of the hour", one)
 	}
 	return hour, nil
 }
@@ -958,101 +853,51 @@ func (r *run) sayNumber(what Word, n Number) {
 	r.log.Say(what, Name("number", Word(n.Name)), Count("value", n.Value), Count("limit", n.Limit), Count("requests", n.Requests), Yes("missed", n.Missed()))
 }
 
-func (r *run) sayLoss(what Word, loss Loss) {
-	r.log.Say(what, Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
-		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter))
-}
-
-func (r *run) sayPartTwo(result *Result) {
-	r.log.verdicts(result.PartTwo)
-	for _, build := range slices.Sorted(maps.Keys(result.Middles)) {
-		for _, name := range slices.Sorted(maps.Keys(result.Middles[build])) {
-			r.log.Say("the p50 of a kind of request", Name("of", Word(name)), Name("build", build), Count("median_ms", result.Middles[build][name]))
+func (r *run) used() (spent float64) {
+	for _, h := range r.record {
+		if h == nil {
+			continue
 		}
-	}
-	for _, build := range slices.Sorted(maps.Keys(result.Unshared)) {
-		for _, pass := range result.Unshared[build] {
-			r.log.Say("nobody measured the share of a background pass, since it did not run", Name("pass", Word(pass)), Name("build", build))
+		until := r.now()
+		if h.Ended != nil {
+			until = *h.Ended
 		}
+		spent += until.Sub(h.Seen).Hours()
 	}
-	for _, build := range slices.Sorted(maps.Keys(result.Shares)) {
-		for _, pass := range slices.Sorted(maps.Keys(result.Shares[build])) {
-			r.log.Say("a background pass's share of the database's processors", Name("pass", Word(pass)), Name("build", build), Count("share", result.Shares[build][pass]))
-		}
-	}
-	for _, loss := range slices.Concat(result.AgeLosses, result.AgeLeftOut) {
-		r.sayLoss("part 2 names a list with fewer rows", loss)
-	}
-	r.log.Say("part 2 is judged by the numbers of this program", Name("processors", "not judged yet: each clone's file comes when the clone is gone"), Yes("pass", result.PartTwoPassed), Count("broken_hours", len(result.Broke)), Count("hours_left", r.allowed()-r.used()))
-}
-
-func (r *run) step(name Word, do func() error) error {
-	began := r.now()
-	r.log.Say("a step begins", Name("step", name), Count("hours_used", r.used()))
-	err := do()
-	r.steps[name] += r.now().Sub(began).Hours()
-	r.log.Say("a step ends", Name("step", name), Count("hours", r.steps[name]), Yes("done", err == nil))
-	return err
-}
-
-func (r *run) used() float64 {
-	var spent float64
-	if r.record.First != nil {
-		spent = r.record.First.Hours
-	}
-	return spent + r.now().Sub(r.record.Second.Started).Hours()
+	return spent
 }
 
 func (r *run) allowed() float64 {
-	if r.record.Second.Course == courseLonger {
-		return longerHours
+	repeated := slices.ContainsFunc(r.record[:], func(h *Half) bool { return h != nil && h.Repeated })
+	if r.firstCounts() && !repeated {
+		return hoursByPlan
 	}
-	return shortHours
+	return hoursAtMost
 }
 
-func (r *run) fits(at Word, loads int) error {
-	rest := float64(loads) * r.options.LoadHours
-	if at == stepBefore {
-		head := 1
-		if r.record.Second.Course == courseLonger {
-			head = 7
+func (r *run) fits(n int, build Build, loads int) error {
+	rest := float64(loads)*r.options.LoadHours + r.options.Expected[stepControl]
+	if build == Original {
+		rest += float64(countedRuns+1) * r.options.LoadHours
+		for _, step := range []Word{stepBefore, stepFill, stepGraph} {
+			rest += r.options.Expected[step]
 		}
-		rest += r.options.Expected[stepMiddle] + r.options.Expected[stepOurs] + float64(head)*r.options.LoadHours
 	}
 	if left := r.allowed() - r.used(); rest > left {
-		r.log.Say("the rest does not fit into the hours of the clones", Name("step", at), Count("hours_left", left), Count("hours_needed", rest))
-		return Refuse("the rest does not fit into the hours of the clones")
+		r.log.Say("the rest does not fit into the hours of the clones", Count("hours_left", left), Count("hours_needed", rest))
+		return stop{error: Refuse("the rest of part 2 does not fit into the hours of the clones")}
+	}
+	if ready := r.record[n-1].Clone.Ready; n == 1 && !ready.IsZero() && r.now().Add(hours(float64(loads)*r.options.LoadHours)).After(ready.Add(firstEndsBy)) {
+		return stop{error: Refuse("the first half cannot end early enough for the second clone")}
 	}
 	return nil
 }
 
-func narrow(numbers []Number) (out []Number) {
-	for _, n := range numbers {
-		if n.Narrow() {
-			out = append(out, n)
-		}
+func (r *run) wait(ctx context.Context, long time.Duration) error {
+	if r.options.Pause != nil {
+		return r.options.Pause(ctx, long)
 	}
-	return out
-}
-
-func usedIndexes(indexes []string, hours []Hour, items []Item) (used []string) {
-	for _, index := range indexes {
-		inPlan := slices.ContainsFunc(items, func(item Item) bool {
-			for _, plan := range item.Plans {
-				if plan.Uses(index) {
-					return true
-				}
-			}
-			return false
-		})
-		for _, hour := range hours {
-			inPlan = inPlan || slices.Contains(hour.Indexes, index)
-		}
-		if inPlan {
-			used = append(used, index)
-		}
-	}
-	return used
+	return pause(ctx, long)
 }
 
 func hours(n float64) time.Duration { return time.Duration(n * float64(time.Hour)) }

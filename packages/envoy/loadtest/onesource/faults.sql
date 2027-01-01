@@ -9,7 +9,7 @@ with r as (
   select c.id, c.author, c.created_at, c.node_kind, c.anchor ->> 'artifact_id' as quoted_id, c.artifact_id,
     (select a.ref_key from public.artifacts a where a.id::text = lower(c.anchor ->> 'artifact_id')) as quoted,
     (select a.ref_key from public.artifacts a where a.id = c.artifact_id) as owner
-  from public.comments c tablesample system (100) repeatable (10253)
+  from public.comments c tablesample system (:percent) repeatable (10253)
 ), g as (
   select r.*, n.id as node, n.made_by, n.made_at, f.quoted as g_quoted, f.owner as g_owner
   from r left join public.graph_nodes n on n.kind = 'comment' and n.id = r.id::text
@@ -51,7 +51,7 @@ with r as (
   from public.asks a
 ), g as (
   select r.*, n.id as node, n.made_by, n.made_at, f.quoted as g_quoted, f.owner as g_owner, f.block as g_block,
-    s.state as g_state, s.at as g_at, s.words as g_words, s.selected as g_selected, s.resolution as g_resolution, p.people as g_people
+    s.state as g_state, s.at as g_at, s.words as g_words, s.selected as g_selected, s.resolution as g_resolution, s.state_at as g_state_at, p.people as g_people
   from r left join public.graph_nodes n on n.kind = 'ask' and n.id = r.id::text
   cross join lateral (
     select string_agg(x.to_id, '|' order by x.to_id) filter (where x.kind = 'anchored_to') as quoted,
@@ -68,9 +68,9 @@ with r as (
   cross join lateral (
     select max(x.to_id) filter (where x.kind = 'answer_state') as state, max(x.to_id) filter (where x.kind = 'answered_at') as at,
       max(x.to_id) filter (where x.kind = 'answer') as words, max(x.to_id) filter (where x.kind = 'selected') as selected,
-      max(x.to_id) filter (where x.kind = 'resolution') as resolution
+      max(x.to_id) filter (where x.kind = 'resolution') as resolution, max(x.at) filter (where x.kind = 'answer_state') as state_at
     from (
-      select distinct on (t.kind) t.kind, t.to_id, t.asserted
+      select distinct on (t.kind) t.kind, t.to_id, t.at, t.asserted
       from public.graph_tuples t
       where t.from_kind = 'ask' and t.from_id = r.id::text and t.to_kind = 'value'
         and t.kind in ('answer_state', 'answered_at', 'answer', 'selected', 'resolution')
@@ -90,7 +90,8 @@ with r as (
 ), j as (
   select g.*, answer is not null as answered, resolution is not null and resolution <> 'null' as resolved,
     case when pg_input_is_valid(g_selected, 'jsonb') then g_selected::jsonb end as g_selected_value,
-    case when pg_input_is_valid(g_resolution, 'jsonb') then g_resolution::jsonb end as g_resolution_value
+    case when pg_input_is_valid(g_resolution, 'jsonb') then g_resolution::jsonb end as g_resolution_value,
+    greatest((answer ->> 'at')::timestamptz, (resolution ->> 'at')::timestamptz) as closed_at
   from g
 ), n as (
   select count(*) as rows,
@@ -105,6 +106,9 @@ with r as (
     count(*) filter (where anchor ->> 'artifact_id' is not null or block_artifact_id is not null) as quoting,
     count(*) filter (where quoted is distinct from g_quoted) as anchor,
     count(*) filter (where state is distinct from coalesce(g_state, 'open')) as state,
+    count(*) filter (where state <> 'open') as closed,
+    count(*) filter (where state <> 'open' and (g_state_at is null or closed_at is null or g_state_at < closed_at - interval '1 millisecond')) as state_early,
+    count(*) filter (where state <> 'open' and g_state_at > closed_at + interval '1 millisecond') as state_late,
     count(*) filter (where answered) as answers,
     count(*) filter (where answered and answer ->> 'at' is distinct from g_at) as answer_at,
     count(*) filter (where answered and array[public.user_threads_login(answer ->> 'user')] is distinct from g_people) as answer_user,
@@ -123,12 +127,13 @@ select v.item, v.what, v.of, v.differ from n cross join lateral (values
   ('questions', 'author', rows, author), ('questions', 'created_at', rows, created_at),
   ('questions', 'artifact_id', owned, artifact_id), ('questions', 'block_artifact_id', in_block, block_artifact_id),
   ('questions', 'anchor: document', quoting, anchor), ('questions', 'state', rows, state),
+  ('questions', 'closed: no time of the state, or an earlier one', closed, state_early), ('questions', 'closed: a later time of the state', closed, state_late),
   ('questions', 'answer: at, as text', answers, answer_at), ('questions', 'answer: user', answers, answer_user),
   ('questions', 'answer: text', answers, answer_text), ('questions', 'answer: selected', answers, answer_selected),
   ('questions', 'no answer in the row, one in the graph', rows - answers, answer_left),
   ('questions', 'resolution', resolutions, resolution),
   ('questions', 'no resolution in the row, one in the graph', rows - resolutions, resolution_left),
-  ('count', 'answers with an act, which is no fact yet', with_act, 0)) v(item, what, of, differ);
+  ('count', 'answers with an act, which the graph can lack for an older answer', with_act, 0)) v(item, what, of, differ);
 
 with g as (
   select a.id, f.to_id, f.at

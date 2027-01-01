@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -58,46 +59,52 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 
 type listsInputs struct {
 	serversInputs
-	clones, ids, copies, steps  places
-	record, load                string
-	attend, cluster             string
-	runs, half                  int
-	idle, warm, hour, five      time.Duration
-	indexed                     time.Duration
-	list, write, writing, ready time.Duration
-	processors                  float64
-	head                        string
-	pages, skip, masked         bool
-	smaller                     bool
-	expected                    Expected
-	line                        string
-	logs, minutes               places
-	early                       string
-	earlyWithin                 time.Duration
+	clones, ids, copies, steps           places
+	readies                              places
+	record, load                         string
+	attend, cluster                      string
+	runs, half                           int
+	idle, warm, hour, five               time.Duration
+	indexed                              time.Duration
+	list, write, writing, ready          time.Duration
+	processors                           float64
+	head                                 string
+	pages, skip, masked                  bool
+	first, goOn, giveUp, close, noLimits bool
+	expected                             Expected
+	line                                 string
+	logs, minutes                        places
+	stored                               places
+	answers                              string
 }
 
 func (in *listsInputs) flags(fs *flag.FlagSet) {
 	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs")
 	fs.Var(&in.clones, "clone-file", "a file with the address of a clone's database as postgres://...; the first is the clone of the first half, a second one that of the second (required)")
 	fs.Var(&in.ids, "clone-id", "the name of each clone for the commands of -load-file, in the same order")
-	fs.Var(&in.copies, "copy-id", "the id of the copy of production that each clone was made from, in the same order, which the record names; the run stops where the two differ")
-	fs.Var(&in.steps, "step-hours", "what a step on the second clone takes by the trials, as <step>=<hours> with a letter from a to g; the run stops before a load where the rest does not fit into the hours of the clones")
-	fs.StringVar(&in.load, "load-file", "", "a JSON file with the commands of the load: load, window (the file in which it writes its window_start and window_end), judge, report and environment, in which {name}, {server}, {warm}, {hour}, {dir} and {clone} (its -clone-id) stand for those of the hour; without it nobody loads the servers but this program")
+	fs.Var(&in.copies, "copy-id", "the id of the copy of production that each clone was made from, in the same order, which the record names; what an earlier run stored of another copy gets another name and does not count")
+	fs.Var(&in.readies, "copy-ready", "when the copy that each clone was made from was ready, as 2027-01-02T15:04:05Z and in the same order; each build is asked for the answers from 12 hours before it on")
+	fs.Var(&in.steps, "step-hours", "what a step on the second clone takes by the trials, as <step>=<hours> with a letter from a to h; the run stops before a load where the rest does not fit into the hours of the clones")
+	fs.StringVar(&in.load, "load-file", "", "a JSON file with the commands of the load: load, window (the file in which it writes its window_start and window_end), judge, report and environment, in which {name}, {server}, {warm}, {hour}, {dir}, {clone} (its -clone-id) and {copy} (its -copy-id) stand for those of the hour; without it nobody loads the servers but this program")
 	fs.StringVar(&in.cluster, "cluster-file", "", "a JSON file that says how the commands of cluster.sh start, move and stop the servers of a run in the cluster and send its load; then the clones come from Secrets, the record goes into a ConfigMap, and -clone-file, -server, -environment-file, -record and -load-file say nothing")
 	fs.StringVar(&in.attend, "attend", "", "measure what another process asks for by files in this directory, which is how a run with -cluster-file measures in the pod that sends the load; then it needs neither a clone nor a record")
 	fs.DurationVar(&in.ready, "load-ready-within", time.Hour, "how long the load may take before it has written its window")
-	fs.StringVar(&in.record, "record", "", "the file in which the result of each half stands, and from which a later start goes on (required)")
+	fs.StringVar(&in.record, "record", "", "the file in which the result of each half stands, with -1 and -2 behind its name, and from which a later start goes on (required)")
 	fs.StringVar(&in.line, "line", "i10253", "what the lines of the two halves name as their run, with -1 and -2 behind it")
 	fs.Var(&in.logs, "half-log", "judge the database's processors in the hours of part 2, which their own file brings later, and do nothing else: the log of the first half and that of the second, or the one log of both")
 	fs.Var(&in.minutes, "clone-minutes", "with -half-log, a file with minutes of the clone of a half, as first=<file> and second=<file>, and again for minutes that were read later: a JSON object whose points have at, the end of the minute, and utilization, a share of the processors")
-	fs.StringVar(&in.early, "minutes-dir", "", "a directory where files *.json gain the minutes of each clone while the run goes on, in the form of -clone-minutes with the name of the clone as instance; with -cluster-file they are the keys of the ConfigMap that its early_minutes names; an hour that they do not hold whole counts as missed when the program chooses how many hours a build runs")
-	fs.DurationVar(&in.earlyWithin, "minutes-within", 30*time.Minute, "how long the program waits for the missing minutes of an hour by which it chooses how many hours a build runs")
+	fs.Var(&in.stored, "judge-stored", "judge hours that stand in the record of a half once more, and do nothing else: given two times as <record>=<build>, first for the hours that count as those of the original build and then for those of the head; with -every-limit-missed by what one request takes")
+	fs.StringVar(&in.answers, "answers", "", "a directory with what people decide about the clones, such as a mounted ConfigMap, which the run reads again every ten minutes where it waits for an answer: one-time with <table>_repair=wait or <table>_repair=beside in each line, and repair-1.sql, repair-2.sql and so on, each with its SHA-256 in repair-<n>.sha256, whose first line is -- rows <schema>.<table>=<number> and so on")
 	fs.IntVar(&in.half, "half", 0, "1 or 2 for that half alone; 0 for both")
+	fs.BoolVar(&in.first, "first-counts", false, "with -half 2, the first half has a result elsewhere, so the second one leaves out what the first has measured")
+	fs.BoolVar(&in.noLimits, "every-limit-missed", false, "judge as if the original build missed every limit, so that what one request takes of the database decides each number")
+	fs.BoolVar(&in.goOn, "faults-go-on", false, "for a trial on made-up rows: store what the comparison of the rows with the graph finds on the copy and go on, and wait for nothing that a build does once for its release")
+	fs.BoolVar(&in.giveUp, "give-up", false, "with -half, store that this half has failed, print its last line and do nothing else")
 	fs.IntVar(&in.runs, "runs", 30, "how often each item runs once it is warm")
 	fs.StringVar(&in.head, "head", string(Graph), "the build that part 2 judges: graph, or fill for a trial before that build is there")
 	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
 	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
-	fs.BoolVar(&in.smaller, "smaller-places", false, "on a copy that holds each issue once, where the lists take the largest: let the writes meet a clearly smaller issue or document, and name both sizes")
+	fs.BoolVar(&in.close, "close-window-repair", false, "close the repair of the windows of the meanings on a clone of a copy on which it would begin anew, instead of waiting for its end")
 	fs.DurationVar(&in.indexed, "index-within", 2*time.Hour, "how long a build may take to write each window of the meanings again, before anybody measures")
 	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
 	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
@@ -131,6 +138,12 @@ func (in *listsInputs) checked() error {
 	}
 	if in.half < 0 || in.half > 2 {
 		return Refuse("-half is 0, 1 or 2")
+	}
+	if in.first && in.half != 2 {
+		return Refuse("-first-counts needs -half 2")
+	}
+	if in.giveUp && in.half == 0 {
+		return Refuse("-give-up needs -half")
 	}
 	if head := Build(in.head); head != Graph && head != Fill {
 		return Refuse("-head is graph or fill")
@@ -250,7 +263,7 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Indexed: in.indexed, Pacing: in.pacing(), Early: in.early}
+	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Pacing: in.pacing()}
 	if in.load != "" {
 		raw, err := contentOf("-load-file", in.load)
 		if err != nil {
@@ -270,19 +283,26 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 		if err != nil {
 			return nil, err
 		}
-		if here.Clones[i], err = pgx.ParseConfig(address); err != nil {
+		clone := &here.Clones[i]
+		if clone.Config, err = pgx.ParseConfig(address); err != nil {
 			return nil, Refuse("a -clone-file holds no address of a database")
 		}
 		if in.masked {
-			if err := encrypted(here.Clones[i]); err != nil {
+			if err := encrypted(clone.Config); err != nil {
 				return nil, err
 			}
 		}
+		clone.Name = fmt.Sprintf("clone-%d", i+1)
 		if i < len(in.ids) {
-			here.IDs[i] = in.ids[i]
+			clone.Name = in.ids[i]
 		}
 		if i < len(in.copies) {
-			here.Copies[i] = in.copies[i]
+			clone.Copy = in.copies[i]
+		}
+		if i < len(in.readies) {
+			if clone.Ready, err = time.Parse(time.RFC3339, in.readies[i]); err != nil {
+				return nil, Refuse("-copy-ready is a time such as 2027-01-02T15:04:05Z")
+			}
 		}
 	}
 	return here, nil
@@ -294,8 +314,8 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		return nil, err
 	}
 	there := &There{
-		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, Warm: in.warm, Hourly: in.hour,
-		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, StillPublic: also.StillPublic, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
+		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
+		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 	}
 	if there.Unknown, err = in.known(); err != nil {
 		return nil, err
@@ -343,15 +363,18 @@ func (in *listsInputs) programs(station *Station) (Builds, error) {
 	return builds, nil
 }
 
-const commitDigits = 40
+const (
+	commitDigits = 40
+	beatEvery    = 10 * time.Minute
+)
 
 func stepHours(all []string) (map[Word]float64, error) {
 	hours := map[Word]float64{}
 	for _, one := range all {
 		step, value, _ := strings.Cut(one, "=")
 		n, err := strconv.ParseFloat(value, 64)
-		if err != nil || !slices.Contains([]Word{stepAlone, stepBefore, stepMiddle, stepOurs, stepHead, stepThree, stepDrop}, Word(step)) {
-			return nil, Refuse("-step-hours is <step>=<hours>, with a letter from a to g as the step")
+		if err != nil || !slices.Contains(everyStep, Word(step)) {
+			return nil, Refuse("-step-hours is <step>=<hours>, with a letter from a to h as the step")
 		}
 		hours[Word(step)] = n
 	}
@@ -410,9 +433,36 @@ func (in *listsInputs) processorsLater(log *Log) error {
 	return Unmet{NotJudged, "part 2 by the database's processors: " + result}
 }
 
+func (in *listsInputs) storedHours(log *Log) error {
+	if len(in.stored) != 2 {
+		return Refuse("-judge-stored is given two times")
+	}
+	var all [2][]Hour
+	for i, one := range in.stored {
+		at := strings.LastIndex(one, "=")
+		if at < 0 {
+			return Refuse("-judge-stored is <record>=<build>")
+		}
+		raw, err := os.ReadFile(one[:at])
+		if err != nil {
+			return Fail("the record of -judge-stored", err)
+		}
+		half, err := decode(raw)
+		if err != nil {
+			return err
+		}
+		build := Build(one[at+1:])
+		if all[i] = half.counted(build); len(all[i]) == 0 {
+			return Refuse("the record of -judge-stored holds no hour of that build")
+		}
+		log.Say("stored hours", Name("as", []Word{"the original build", "the head"}[i]), Name("build", Word(all[i][0].Build)), ID("commit", half.Builds[build]), Name("clone", nameOf(half.Clone.Name)), Count("hours", len(all[i])))
+	}
+	return JudgeStored(log, all[0], all[1], in.noLimits)
+}
+
 // Also is what package main gives, which only it can do.
 type Also struct {
-	Family      func(method, path string) string
+	Family      func(method, path string) Route
 	StillPublic func(ctx context.Context, address, list string, until time.Time) error
 }
 
@@ -428,6 +478,9 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 	if len(in.logs)+len(in.minutes) > 0 {
 		return in.processorsLater(log)
 	}
+	if len(in.stored) > 0 {
+		return in.storedHours(log)
+	}
 	expected, err := stepHours(in.steps)
 	if err != nil {
 		return err
@@ -441,12 +494,18 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 			return err
 		}
 		station.Family = also.Family
-		return (&Attendant{Station: station, Files: Folder(in.attend), Pacing: in.pacing(), Writing: in.writing, Ready: in.ready}).Attend(ctx)
+		return (&Attendant{Station: station, Files: Folder(in.attend), Pacing: in.pacing(), Writing: in.writing, Within: in.ready}).Attend(ctx)
 	}
 	options := Options{
 		Runs: [2]Word{Word(in.line + "-1"), Word(in.line + "-2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
-		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, SmallerPlaces: in.smaller, Expected: expected,
-		MinutesWithin: in.earlyWithin,
+		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
+		FirstCounts: in.first, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
+	}
+	if in.answers != "" {
+		if _, err := os.ReadDir(in.answers); err != nil {
+			return Fail("the directory of -answers", err)
+		}
+		options.Answers = func() (Answers, error) { return AnswersIn(in.answers) }
 	}
 	if in.cluster != "" {
 		there, err := in.there(log, out, also)
@@ -458,6 +517,12 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 			options.Builds[build] = there.Images[build].Commit
 		}
 		return Run(ctx, log, there, InConfigMap{there}, time.Now, options)
+	}
+	if in.giveUp {
+		if in.record == "" {
+			return Refuse("-record is required")
+		}
+		return Run(ctx, log, nil, InFile(in.record), time.Now, options)
 	}
 	here, err := in.here(log)
 	if err != nil {

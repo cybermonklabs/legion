@@ -21,7 +21,8 @@ type Bench struct {
 	Runs    int
 	Restart func(context.Context) error
 
-	idle map[string]Sent
+	idle   map[string]Sent
+	others map[string]bool
 }
 
 const (
@@ -34,7 +35,7 @@ const (
 
 // Listen watches what the server sends while nobody asks it for anything.
 func (b *Bench) Listen(ctx context.Context, window time.Duration) error {
-	b.idle = map[string]Sent{}
+	b.idle, b.others = map[string]Sent{}, nil
 	var err error
 	for _, sent := range b.Tap.During(func() { err = pause(ctx, window) }) {
 		b.idle[sent.text] = sent
@@ -53,10 +54,11 @@ func pause(ctx context.Context, long time.Duration) error {
 	}
 }
 
-// Seen is what the server sent for one item, to run again, with its plans.
+// Seen is what the server sent for one item, to run again, with its plans and how often each came.
 type Seen struct {
 	Sent  []Sent
 	Plans map[string]Plan
+	Calls map[string]float64
 }
 
 // Asked is one item of one list.
@@ -139,7 +141,15 @@ func (b *Bench) seeOnce(ctx context.Context, one Asked) (seen Seen, whole bool, 
 	if len(explained) == 0 {
 		return Seen{}, false, nil
 	}
-	return Seen{Sent: sent, Plans: byID(explained)}, true, nil
+	return Seen{Sent: sent, Plans: byID(explained), Calls: callsIn(explained)}, true, nil
+}
+
+func callsIn(explained []Explained) map[string]float64 {
+	calls := map[string]float64{}
+	for _, one := range explained {
+		calls[IDOf(one.Plan)]++
+	}
+	return calls
 }
 
 func (b *Bench) own(sent []Sent) []Sent {
@@ -154,6 +164,100 @@ func (n Node) mostRows(table string) (most float64) {
 		most = max(most, child.mostRows(table))
 	}
 	return most
+}
+
+// Takes makes as many requests as an item has runs and gives what one of them takes, by what PostgreSQL
+// counts for every statement of the database: a trigger that waits for the end of a transaction runs
+// statements that no server sent. What the server sends without a request, and what the program reads
+// these counts with, is no part of it.
+func (b *Bench) Takes(ctx context.Context, do func(context.Context) error) (Taken, error) {
+	if b.others == nil {
+		quiet, err := b.quiet(ctx)
+		if err != nil {
+			return Taken{}, err
+		}
+		if _, err := everyCount(ctx, b.DB); err != nil {
+			return Taken{}, err
+		}
+		own, err := column(ctx, b.DB, `select queryid::text from pg_stat_statements where query like '%pg_stat_statements%' and queryid is not null`)
+		if err != nil {
+			return Taken{}, Fail("the program's own statements", err)
+		}
+		b.others = map[string]bool{}
+		for id := range quiet {
+			b.others[id] = true
+		}
+		for _, id := range own {
+			b.others[id] = true
+		}
+	}
+	before, err := everyCount(ctx, b.DB)
+	if err != nil {
+		return Taken{}, err
+	}
+	var times []float64
+	for range b.Runs {
+		began := time.Now()
+		if err := do(ctx); err != nil {
+			return Taken{}, err
+		}
+		times = append(times, milliseconds(time.Since(began)))
+	}
+	after, err := everyCount(ctx, b.DB)
+	if err != nil {
+		return Taken{}, err
+	}
+	commits, err := column(ctx, b.DB, `select queryid::text from pg_stat_statements where toplevel and query ~* '^[[:space:]]*(commit|end)([[:space:];]|$)'`)
+	if err != nil {
+		return Taken{}, Fail("the commits that the database counts", err)
+	}
+	taken := Taken{Calls: map[string]float64{}, Alone: map[string]Cost{}, RequestMs: Median(times)}
+	for id, use := range gained(before, after) {
+		if b.others[id] {
+			continue
+		}
+		taken.Calls[id], taken.Alone[id] = use.Calls/float64(b.Runs), Cost{use.pagesEach(), use.workEach()}
+		if slices.Contains(commits, id) {
+			taken.Commits = append(taken.Commits, id)
+		}
+	}
+	return taken, nil
+}
+
+// TakesRead is Takes for a list. What its first request sends counts, since a later one can be answered
+// from the server's memory, and a statement that only the first one sent counts with its plan.
+func (b *Bench) TakesRead(ctx context.Context, one Asked, seen Seen) (Taken, error) {
+	later, err := b.Takes(ctx, func(ctx context.Context) error { _, _, err := b.ask(ctx, one); return err })
+	if err != nil {
+		return Taken{}, Fail(one.List.Name, err)
+	}
+	taken := seen.takes()
+	for id := range taken.Calls {
+		if cost, again := later.Alone[id]; again {
+			taken.Alone[id] = cost
+		}
+	}
+	for _, id := range later.Commits {
+		taken.Calls[id], taken.Alone[id] = later.Calls[id], later.Alone[id]
+	}
+	taken.Commits, taken.RequestMs = later.Commits, later.RequestMs
+	return taken, nil
+}
+
+func (s Seen) takes() Taken {
+	taken := Taken{Calls: maps.Clone(s.Calls), Alone: map[string]Cost{}}
+	for id, plan := range s.Plans {
+		taken.Alone[id] = Cost{plan.Pages(), plan.ExecutionMs}
+	}
+	return taken
+}
+
+func (b *Bench) quiet(ctx context.Context) (map[string]Plan, error) {
+	quiet, err := b.Tap.Explain(ctx, slices.Collect(maps.Values(b.idle)))
+	if err != nil {
+		return nil, Fail("the plans of what the server sends without a request", err)
+	}
+	return byID(quiet), nil
 }
 
 // SeeWrite makes the write with each of the calls and gives what the server sent for the last one,
@@ -336,11 +440,10 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item str
 		}
 		all = append(all, ready{write, calls[warmRuns+1:], byID(explained)})
 	}
-	quiet, err := b.Tap.Explain(ctx, slices.Collect(maps.Values(b.idle)))
+	idle, err := b.quiet(ctx)
 	if err != nil {
-		return nil, Fail("the plans of what the server sends without a request", err)
+		return nil, err
 	}
-	idle := byID(quiet)
 	before, err := b.counted(ctx)
 	if err != nil {
 		return nil, err
@@ -358,11 +461,11 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item str
 			if err != nil {
 				return nil, err
 			}
-			times, pages, before = append(times, milliseconds(answer.Took)), append(pages, gained(before, now, idle)), now
+			times, pages, before = append(times, milliseconds(answer.Took)), append(pages, pagesSince(before, now, idle)), now
 		}
 		median := Median(times)
 		items = append(items, Item{
-			Subject: string(one.write.Name), Item: item, Largest: largest, Runs: len(times), Limit: writeLimits.P95, Median: median, Request: median,
+			Subject: string(one.write.Name), Item: item, Largest: largest, Write: true, Runs: len(times), Limit: writeLimits.P95, Median: median, Request: median,
 			Pages: Median(pages), Plans: one.plans,
 		})
 	}
@@ -387,15 +490,11 @@ func (b *Bench) counted(ctx context.Context) (map[string]Use, error) {
 	return all, nil
 }
 
-func gained(before, now map[string]Use, idle map[string]Plan) (pages float64) {
-	for id, use := range now {
-		if _, without := idle[id]; without {
-			continue
+func pagesSince(before, now map[string]Use, idle map[string]Plan) (pages float64) {
+	for id, use := range gained(before, now) {
+		if _, without := idle[id]; !without {
+			pages += use.Pages
 		}
-		if was := before[id]; was.Calls <= use.Calls {
-			use.Pages -= was.Pages
-		}
-		pages += use.Pages
 	}
 	return pages
 }

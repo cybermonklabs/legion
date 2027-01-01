@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +49,10 @@ get)
   else echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; fi ;;
 apply) object=$(cat); printf %s "$object" >"$F/configmap/$(jq -r .metadata.name <<<"$object")" ;;
 delete) rm -f "$F/$2/$3" ;;
-scale) echo "scale ${*:4}" >>"$F/verbs"; rm -f "$F/up" ;;
+scale) echo "scale ${*:4}" >>"$F/verbs"; [ "$4" != dispatch ] || rm -f "$F/up" ;;
+patch)
+  [ -e "$F/$2/$3" ] || { echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; }
+  jq --argjson more "$7" '. * $more' "$F/$2/$3" >"$F/patched" && mv "$F/patched" "$F/$2/$3" ;;
 wait) ;;
 exec)
   shift; [ "$1" != -i ] || shift
@@ -79,6 +85,7 @@ replay-mix) rm -f "$F/up" ;;
 down) rm -f "$F/up" "$F/configmap/lock" ;;
 esac
 `
+	readyAt    = "2027-01-14T07:00:00Z"
 	publicList = `{"data": {"public-projects.json": "{}"}}`
 	lostLock   = `{"data": {"run": "a-lost-run", "issue": "TEST-1", "holder-pod": "a-pod", "holder-uid": "a-uid"}}`
 )
@@ -118,7 +125,7 @@ func secretOf(t *testing.T, config *pgx.ConnConfig, without string) string {
 	t.Helper()
 	data := map[string][]byte{
 		"name": []byte("a-clone"), "address": fmt.Appendf(nil, "%s:%d", config.Host, config.Port),
-		"user": []byte(config.User), "password": []byte(passwordOf(config)), "copy_id": []byte("copy-one"), "tier": []byte("machine-a"),
+		"user": []byte(config.User), "password": []byte(passwordOf(config)), "copy_id": []byte("copy-one"), "ready_at": []byte(readyAt), "tier": []byte("machine-a"),
 	}
 	delete(data, without)
 	raw, err := json.Marshal(map[string]any{"data": data})
@@ -139,7 +146,7 @@ func inCluster(t *testing.T) *cluster {
 		StillPublic: func(context.Context, string, string, time.Time) error { return nil }, Issue: "TEST-1", UID: "this-pod",
 		Cluster: onesource.Cluster{
 			Script: []string{filepath.Join(dir, "cluster.sh")}, Kubectl: []string{filepath.Join(dir, "kubectl")}, Namespace: "somewhere", Lock: "lock",
-			Secrets: [2]string{"first-clone", "second-clone"}, Database: config.Database, SSLMode: "disable", Public: "public", Result: "result",
+			Secrets: [2]string{"first-clone", "second-clone"}, Database: config.Database, SSLMode: "disable", Public: "public", Results: [2]string{"first-result", "second-result"},
 			Up: []string{"up", "{address}", "{clone}", "{secret}", "{image}"}, Start: []string{"start", "{public}"},
 			Load: []string{"replay-mix", "{name}", "{warm}", "{hour}"}, Roll: []string{"rollout", "{commit}", "{image}", "{public}"}, Down: []string{"down"}, Lost: []string{"down", "--run", "{run}"},
 			Images: map[onesource.Build]struct{ Commit, Image string }{onesource.Original: {"aaa", "image-a"}, onesource.Fill: {"fff", "image-f"}},
@@ -185,6 +192,13 @@ func (c *cluster) attended(t *testing.T) {
 				answer.Hour = &onesource.Hour{Build: string(asking.Build)}
 			case onesource.DoBeside:
 				answer.Waits = &onesource.Waits{Writes: 7}
+				if err := onesource.Folder(asks).Put(ctx, fmt.Sprintf("%d.writing", n), nil); err != nil {
+					t.Error(err)
+				}
+			case onesource.DoHeld:
+				answer.Held = &onesource.Before{Queues: map[string]int64{"embedding_queue": 3}}
+			case onesource.DoChanged:
+				answer.Changed = []onesource.ItemOf{{Subject: "a list", Item: "#1"}}
 			}
 			if asking.Do == onesource.DoHour || asking.Do == onesource.DoBeside {
 				if _, err := os.Stat(filepath.Join(asks, fmt.Sprintf("%d.over", n))); err != nil {
@@ -214,12 +228,12 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 		longest = max(longest, time.Until(until).Round(time.Minute))
 		return nil
 	}
-	id, err := c.Clone(ctx, 1)
-	if err != nil || id != "copy-one" {
-		t.Fatalf("the clone is %q, %v", id, err)
+	clone, err := c.Clone(ctx, 1, "")
+	if err != nil || clone.Name != "a-clone" || clone.Copy != "copy-one" || clone.Ready.Format(time.RFC3339) != readyAt {
+		t.Fatalf("the clone is %+v, %v", clone, err)
 	}
 	c.write(t, "late", "")
-	if err := c.Serve(ctx); err != nil {
+	if err := c.Serve(ctx, onesource.Original); err != nil {
 		t.Fatal(err)
 	}
 	db, err := pgx.ConnectConfig(ctx, c.database)
@@ -236,12 +250,20 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 		t.Fatalf("alone without the indexes that the control dropped: %v, %v", items, err)
 	}
 	hour, err := c.Hour(ctx, onesource.Original, "one")
-	if err != nil || hour.Broken != "" || len(hour.Numbers) != 2 {
+	if err != nil || hour.Broken != "" || len(hour.Numbers) != 3 {
 		t.Fatalf("the hour: %+v, %v", hour, err)
 	}
-	waits, err := c.Roll(ctx, onesource.Fill)
+	held, err := c.Held(ctx)
+	if err != nil || held.Queues["embedding_queue"] != 3 {
+		t.Fatalf("what the clone holds: %+v, %v", held, err)
+	}
+	waits, err := c.Roll(ctx, onesource.Original, onesource.Fill)
 	if err != nil || waits.Writes != 7 {
 		t.Fatalf("the roll: %+v, %v", waits, err)
+	}
+	changed, err := c.Changed(ctx, held)
+	if err != nil || len(changed) != 1 || changed[0].Item != "#1" {
+		t.Fatalf("what the roll changed: %+v, %v", changed, err)
 	}
 	if err := errors.Join(c.Down(ctx), c.Down(ctx)); err != nil {
 		t.Fatal(err)
@@ -258,7 +280,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	list := filepath.Join(c.Dir, "public-projects.json")
 	want := []string{
 		"down --run a-lost-run", "up " + string(object.Data.Address) + " a-clone first-clone image-a", "start " + list, "scale dispatch dispatch-worker",
-		"start " + list, "replay-mix one 10m0s 1h0m0s", "start " + list, "rollout fff image-f " + list, "down",
+		"start " + list, "scale dispatch-worker", "replay-mix one 10m0s 1h0m0s", "start " + list, "rollout fff image-f " + list, "down",
 	}
 	if got := strings.Split(strings.TrimSpace(c.read(t, "verbs")), "\n"); !slices.Equal(got, want) {
 		t.Errorf("the commands are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -272,11 +294,14 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 	for _, one := range c.asked {
 		deeds = append(deeds, strings.TrimSpace(string(one.Do)+" "+string(one.Build)))
 	}
-	if want := []string{"clone", "alone original", "learn original", "hour original", "beside"}; !slices.Equal(deeds, want) {
+	if want := []string{"clone", "learn original", "alone original", "hour original", "held", "beside", "changed"}; !slices.Equal(deeds, want) {
 		t.Errorf("asked for %q; want %q", deeds, want)
 	}
-	if at := c.asked[3]; at.Window != "/steps/one/meta.json" || at.Server != "http://servers" || !strings.Contains(c.asked[0].Database, c.password+"@") {
-		t.Errorf("the hour asks with %+v, and the clone has the address %q", at, c.asked[0].Database)
+	if at := c.asked[3]; at.Window != "/steps/one/meta.json" || at.Server != "http://servers" || !strings.Contains(c.asked[0].Database, c.password+"@") || c.asked[0].Ready.Format(time.RFC3339) != readyAt {
+		t.Errorf("the hour asks with %+v, and the clone is %+v", at, c.asked[0])
+	}
+	if at := c.asked[6]; at.Server != "http://servers" || at.Held == nil || at.Held.Queues["embedding_queue"] != 3 {
+		t.Errorf("what changed is asked with %+v", at)
 	}
 	work := filepath.Join(c.dir, "work", "first-clone")
 	files := filepath.Join(work, "files")
@@ -292,7 +317,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 			t.Errorf("%s holds %q; want %q", name, got, content)
 		}
 	}
-	if out := c.out.String(); strings.Contains(out, "planted") || !strings.Contains(out, "measured 5") {
+	if out := c.out.String(); strings.Contains(out, "planted") || !strings.Contains(out, "measured 7") {
 		t.Errorf("the log lacks the measuring's lines or holds a secret: %s", out)
 	}
 }
@@ -302,10 +327,10 @@ func served(t *testing.T) (*cluster, context.Context) {
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(stop)
 	c := inCluster(t)
-	if _, err := c.Clone(ctx, 1); err != nil {
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Serve(ctx); err != nil {
+	if err := c.Serve(ctx, onesource.Original); err != nil {
 		t.Fatal(err)
 	}
 	return c, ctx
@@ -330,11 +355,11 @@ func TestAClusterThatDoesNotAnswerIsAskedAgainAndAnAnswerThatRefusesIsNot(t *tes
 	c, ctx := served(t)
 	keeper := onesource.InConfigMap{There: c.There}
 	c.write(t, "trouble", "Unable to connect to the server: a-planted-word\nError from server (ServiceUnavailable): a-planted-word\nerror: error dialing backend: a-planted-word\n")
-	if err := keeper.Write(ctx, onesource.Record{First: &onesource.FirstHalf{Copy: "copy-one"}}); err != nil {
+	if err := keeper.Write(ctx, firstOf("copy-one")); err != nil {
 		t.Fatalf("after three times without an answer: %v", err)
 	}
-	if got, err := keeper.Read(ctx); err != nil || got.First == nil || got.First.Copy != "copy-one" {
-		t.Errorf("the record that was sent again comes back as %+v, %v", got.First, err)
+	if got, err := keeper.Read(ctx); err != nil || got[0] == nil || got[0].Clone.Copy != "copy-one" || got[1] != nil {
+		t.Errorf("the record that was sent again comes back as %+v, %v", got[0], err)
 	}
 	if asked := strings.Count(c.read(t, "troubled"), "apply"); asked != 3 {
 		t.Errorf("asked %d times without an answer", asked)
@@ -345,7 +370,7 @@ func TestAClusterThatDoesNotAnswerIsAskedAgainAndAnAnswerThatRefusesIsNot(t *tes
 	for _, refusal := range []string{"Error from server (Forbidden): connection refused", "connection refused\ncommand terminated with exit code 7", "a-planted-word"} {
 		c.write(t, "troubled", "")
 		c.write(t, "trouble", strings.ReplaceAll(refusal, "\n", " ")+"\nUnable to connect to the server\n")
-		if err := keeper.Write(ctx, onesource.Record{}); err == nil || strings.Contains(err.Error(), "planted") {
+		if err := keeper.Write(ctx, firstOf("copy-one")); err == nil || strings.Contains(err.Error(), "planted") {
 			t.Errorf("%s: %v; want the end", refusal, err)
 		}
 		if asked := strings.Count(c.read(t, "troubled"), "apply"); asked != 1 {
@@ -385,7 +410,7 @@ func TestOnlyARunOfThisIssueWhosePodHasEndedIsTakenDown(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
-	if _, err := c.Clone(ctx, 1); err != nil {
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	pod := func(uid, more, phase string) string {
@@ -414,7 +439,7 @@ func TestOnlyARunOfThisIssueWhosePodHasEndedIsTakenDown(t *testing.T) {
 			}
 			continue
 		}
-		for which, err := range map[string]error{"the end": ended, "the start": c.Serve(ctx)} {
+		for which, err := range map[string]error{"the end": ended, "the start": c.Serve(ctx, onesource.Original)} {
 			if err == nil || !strings.Contains(err.Error(), one.says) {
 				t.Errorf("%s, %s: %v; want %q", one.name, which, err, one.says)
 			}
@@ -437,8 +462,8 @@ func TestARunInTheClusterNeedsALockAndAnIssueOfItsOwn(t *testing.T) {
 			images[build] = struct{ Commit, Image string }{"aaa", "image"}
 		}
 		raw, err := json.Marshal(onesource.Cluster{
-			Script: one, Kubectl: one, Namespace: "a", Lock: lock, Lost: one, Secrets: [2]string{"a", "b"}, Database: "a", SSLMode: "a", Public: "a", Result: "a", Up: one, Start: one,
-			Load: one, Roll: one, Down: one, API: "a", Worker: "a", Server: "a", Window: "a", Judge: one, Report: "a", Attend: one, Work: "/work", Images: images,
+			Script: one, Kubectl: one, Namespace: "a", Lock: lock, Lost: one, Secrets: [2]string{"a", "b"}, Database: "a", SSLMode: "a", Public: "a", Results: [2]string{"a", "b"}, Up: one, Start: one,
+			Load: one, Roll: one, Down: one, API: "a", Worker: "b", Server: "a", Window: "a", Judge: one, Report: "a", Attend: one, Work: "/work", Images: images,
 		})
 		path := filepath.Join(dir, lock)
 		if err := errors.Join(err, os.WriteFile(path, raw, 0o600)); err != nil {
@@ -468,10 +493,10 @@ func TestServersThatDoNotLeaveTheOldVersionsAloneAreStopped(t *testing.T) {
 	defer stop()
 	c := inCluster(t)
 	c.write(t, "silent", "")
-	if _, err := c.Clone(ctx, 1); err != nil {
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Serve(ctx); err == nil || !strings.Contains(err.Error(), "did not say that it leaves the old versions") {
+	if err := c.Serve(ctx, onesource.Original); err == nil || !strings.Contains(err.Error(), "did not say that it leaves the old versions") {
 		t.Errorf("a silent worker gives %v", err)
 	}
 	if verbs := c.read(t, "verbs"); !strings.HasSuffix(verbs, "\ndown\n") {
@@ -484,14 +509,14 @@ func TestABuildInTheClusterThatRefusesAMigrationOfTheCopyEndsTheRun(t *testing.T
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
-	if _, err := c.Clone(ctx, 1); err != nil {
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Serve(ctx); err != nil {
+	if err := c.Serve(ctx, onesource.Original); err != nil {
 		t.Fatal(err)
 	}
 	c.write(t, "root/usr/local/bin/envoy-dispatch", "#!/bin/sh\necho 'versions: schema_migrations records 3 versions'\necho 'versions: REFUSED'\n")
-	if _, err := c.Roll(ctx, onesource.Fill); err == nil || !strings.Contains(err.Error(), "refuses a migration of the database") {
+	if _, err := c.Roll(ctx, onesource.Original, onesource.Fill); err == nil || !strings.Contains(err.Error(), "refuses a migration of the database") {
 		t.Errorf("a build that refuses a migration gives %v", err)
 	}
 }
@@ -507,10 +532,10 @@ func TestAProgramThatComesInPartIsCarriedAgain(t *testing.T) {
 		c := inCluster(t)
 		c.write(t, "root/environ", "")
 		c.write(t, "cuts", "\n"+one.cuts)
-		if _, err := c.Clone(ctx, 1); err != nil {
+		if _, err := c.Clone(ctx, 1, ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.Serve(ctx); (err == nil) != (one.says == "") || err != nil && !strings.Contains(err.Error(), one.says) {
+		if err := c.Serve(ctx, onesource.Original); (err == nil) != (one.says == "") || err != nil && !strings.Contains(err.Error(), one.says) {
 			t.Errorf("%d cuts: %v; want %q", len(one.cuts), err, one.says)
 		}
 	}
@@ -524,7 +549,7 @@ func TestARunWaitsForAListOfPublicProjectsAndEndsWithAProjectThatIsNotOne(t *tes
 	if err := os.Remove(filepath.Join(c.dir, "configmap/public")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Clone(ctx, 1); err != nil {
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	var untils []time.Duration
@@ -539,7 +564,7 @@ func TestARunWaitsForAListOfPublicProjectsAndEndsWithAProjectThatIsNotOne(t *tes
 		return onesource.NotPublic(4)
 	}
 	time.AfterFunc(300*time.Millisecond, func() { c.write(t, "configmap/public", publicList) })
-	err := c.Serve(ctx)
+	err := c.Serve(ctx, onesource.Original)
 	if err == nil || err.Error() != "projects of the clone that are not public in production now: 4" {
 		t.Errorf("four projects that are not public give %v", err)
 	}
@@ -560,15 +585,14 @@ func TestTheRecordStandsInAConfigMap(t *testing.T) {
 	defer stop()
 	c := inCluster(t)
 	keeper := onesource.InConfigMap{There: c.There}
-	if record, err := keeper.Read(ctx); err != nil || record.First != nil {
+	if record, err := keeper.Read(ctx); err != nil || record != (onesource.Record{}) {
 		t.Errorf("without a ConfigMap the record is %+v, %v", record, err)
 	}
-	want := onesource.Record{First: &onesource.FirstHalf{Copy: "copy-one", Faults: 3}}
-	if err := keeper.Write(ctx, want); err != nil {
+	if err := keeper.Write(ctx, firstOf("copy-one")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := keeper.Read(ctx); err != nil || got.First == nil || got.First.Faults != 3 || got.First.Copy != "copy-one" {
-		t.Errorf("the record comes back as %+v, %v", got.First, err)
+	if got, err := keeper.Read(ctx); err != nil || got[0] == nil || got[0].Clone.Copy != "copy-one" || got[1] != nil {
+		t.Errorf("the record comes back as %+v, %v", got[0], err)
 	}
 	if err := c.Rights(ctx); err != nil {
 		t.Errorf("the rights: %v", err)
@@ -583,7 +607,7 @@ func TestTheRecordStandsInAConfigMap(t *testing.T) {
 	if err := os.Remove(filepath.Join(c.dir, "forbidden")); err != nil {
 		t.Fatal(err)
 	}
-	c.write(t, "configmap/result", "a-planted-word")
+	c.write(t, "configmap/first-result", "a-planted-word")
 	if _, err := keeper.Read(ctx); err == nil || strings.Contains(err.Error(), "planted") {
 		t.Errorf("a ConfigMap that is none gives %v", err)
 	}
@@ -592,26 +616,218 @@ func TestTheRecordStandsInAConfigMap(t *testing.T) {
 func TestACloneIsNamedByItsWholeSecret(t *testing.T) {
 	t.Parallel()
 	c := inCluster(t)
-	if _, err := c.Clone(context.Background(), 2); err == nil || !strings.Contains(err.Error(), "lacks user") {
+	ctx := context.Background()
+	if _, err := c.Clone(ctx, 2, ""); err == nil || !strings.Contains(err.Error(), "lacks user") {
 		t.Errorf("a Secret without a user gives %v", err)
 	}
 	c.MachineKey, c.Expected.Machine = "tier", "machine-b"
-	if _, err := c.Clone(context.Background(), 1); err == nil || !strings.Contains(err.Error(), "machine") {
+	if clone, err := c.Clone(ctx, 1, ""); err != nil || clone.Machine != "machine-a" {
+		t.Errorf("the clone is %+v, %v", clone, err)
+	}
+	if err := c.Fair(ctx); err == nil || !strings.Contains(err.Error(), "machine") {
 		t.Errorf("another machine than the one expected gives %v", err)
 	}
 	c.Expected.Machine = "machine-a"
-	if _, err := c.Clone(context.Background(), 1); err != nil {
+	if err := c.Fair(ctx); err != nil {
 		t.Errorf("the machine that was expected gives %v", err)
 	}
-	if !c.Answers(context.Background(), 1) || c.Answers(context.Background(), 2) {
-		t.Error("the first clone answers and the second one has no login")
+	c.write(t, "secret/first-clone", strings.Replace(secretOf(t, c.database, ""), base64.StdEncoding.EncodeToString([]byte(readyAt)), base64.StdEncoding.EncodeToString([]byte("a-planted-word")), 1))
+	if _, err := c.Clone(ctx, 1, ""); err == nil || !strings.Contains(err.Error(), "when its copy was ready") || strings.Contains(err.Error(), "planted") {
+		t.Errorf("a Secret whose copy was ready at no time gives %v", err)
 	}
-	if err := os.Remove(filepath.Join(c.dir, "secret/second-clone")); err != nil {
+}
+
+func TestTheFileThatRepairsRowsRunsWholeOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	ctx := context.Background()
+	db, err := pgx.ConnectConfig(ctx, c.database)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithTimeout(context.Background(), time.Second)
-	defer stop()
-	if _, err := c.Clone(ctx, 2); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(c.out.String(), "waiting for the clone") {
-		t.Errorf("without a Secret the run does not wait: %v", err)
+	defer func() { _ = db.Close(ctx) }()
+	mustExec(t, db, `create table public.spoiled (id int primary key, word text); insert into public.spoiled select n, 'a planted word' from generate_series(1, 5) n;
+		create table public.beside (id int);
+		create function public.noted() returns trigger language plpgsql as $$ begin insert into public.beside values (new.id); return null; end $$;
+		create trigger noted after update on public.spoiled for each row execute function public.noted()`)
+	if _, err := c.Clone(ctx, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, one := range []struct {
+		name, file string
+		changed    map[string]int64
+		left       int
+		says       string
+	}{
+		{"its last statement fails", "-- rows public.spoiled=5 public.beside=any\nupdate public.spoiled set word = 'repaired'; insert into public.spoiled values (1, 'another planted word')", nil, 5, "23505"},
+		{"it names no rows", "update public.spoiled set word = 'repaired'", nil, 5, "the first line"},
+		{"it changes one row too many", "-- rows public.spoiled=2 public.beside=any\nupdate public.spoiled set word = 'repaired' where id < 4", nil, 5, "other rows than"},
+		{"it changes one row too few", "-- rows public.spoiled=4 public.beside=any\nupdate public.spoiled set word = 'repaired' where id < 4", nil, 5, "other rows than"},
+		{"its trigger changes a table that it does not name", "-- rows public.spoiled=3\nupdate public.spoiled set word = 'repaired' where id < 4", nil, 5, "other rows than"},
+		{"it changes another table alone", "-- rows public.spoiled=3\ninsert into public.beside values (1)", nil, 5, "other rows than"},
+		{"it ends its transaction", "-- rows public.spoiled=2 public.beside=2\nupdate public.spoiled set word = 'repaired' where id < 3; rollback", nil, 5, "ended its transaction itself"},
+		{"a block changes rows that no answer counts", "-- rows public.spoiled=1\ndo $$ begin delete from public.spoiled where id > 3; end $$", nil, 5, "other rows than"},
+		{"each statement succeeds", "-- rows public.spoiled=4 public.beside=3\nselect count(*) from public.spoiled; update public.spoiled set word = 'repaired' where id < 4; delete from public.spoiled where id = 5;", map[string]int64{"public.spoiled": 4, "public.beside": 3}, 1, ""},
+		{"a second run finds nothing to do", "-- rows public.spoiled=4 public.beside=3\nupdate public.spoiled set word = 'repaired' where id < 4 and word <> 'repaired'", map[string]int64{"public.spoiled": 0, "public.beside": 0}, 1, ""},
+	} {
+		changed, err := c.Repair(ctx, one.file)
+		var left int
+		if err := db.QueryRow(ctx, `select count(*) from public.spoiled where word = 'a planted word'`).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(changed, one.changed) || left != one.left || (err == nil) != (one.says == "") || err != nil && (strings.Contains(err.Error(), "planted") || !strings.Contains(err.Error(), one.says)) {
+			t.Errorf("%s: it changed %v, %v, and %d rows are as before; want %v, %q and %d", one.name, changed, err, left, one.changed, one.says, one.left)
+		}
+	}
+}
+
+func TestACloneThatIsGoneIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	ctx := context.Background()
+	if first, second := c.Stands(ctx, 1), c.Stands(ctx, 2); first != nil || second == nil || errors.Is(second, onesource.ErrGone) {
+		t.Errorf("the first clone answers and the second one has no login: %v, %v", first, second)
+	}
+	gone := func(half int) {
+		if err := os.Remove(filepath.Join(c.dir, "secret", []string{"first-clone", "second-clone"}[half-1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone(1)
+	if err := c.Stands(ctx, 1); !errors.Is(err, onesource.ErrGone) {
+		t.Errorf("a clone whose Secret went stands by %v", err)
+	}
+	if _, err := c.Clone(ctx, 1, ""); !errors.Is(err, onesource.ErrGone) {
+		t.Errorf("without the first clone and with the second one the first half goes on: %v", err)
+	}
+	gone(2)
+	for half, seen := range map[int]string{1: "copy-one", 2: "copy-two"} {
+		if _, err := c.Clone(ctx, half, seen); !errors.Is(err, onesource.ErrGone) {
+			t.Errorf("half %d goes on without the clone that an earlier pod has seen: %v", half, err)
+		}
+	}
+	if strings.Contains(c.out.String(), "waiting for the clone") {
+		t.Error("the run waited for a clone that is gone")
+	}
+	for half := 1; half <= 2; half++ {
+		c.out.Reset()
+		short, stop := context.WithTimeout(ctx, time.Second)
+		if _, err := c.Clone(short, half, ""); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(c.out.String(), "waiting for the clone") {
+			t.Errorf("half %d does not wait for a clone that nobody has seen yet: %v", half, err)
+		}
+		stop()
+	}
+}
+
+func TestEachBuildIsLearntOnceWhileNoServerOfItRuns(t *testing.T) {
+	t.Parallel()
+	c, ctx := served(t)
+	for _, name := range []string{"one", "two"} {
+		if hour, err := c.Hour(ctx, onesource.Original, name); err != nil || hour.Broken != "" {
+			t.Fatalf("the hour %s: %+v, %v", name, hour, err)
+		}
+	}
+	list := "start " + filepath.Join(c.Dir, "public-projects.json")
+	verbs := strings.Split(strings.TrimSpace(c.read(t, "verbs")), "\n")
+	if want := []string{list, "scale dispatch dispatch-worker", list, "replay-mix one 0s 0s", list, "replay-mix two 0s 0s"}; !slices.Equal(verbs[2:], want) {
+		t.Errorf("the commands are\n%s\nwant\n%s", strings.Join(verbs[2:], "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func firstOf(copied string, broke ...string) onesource.Record {
+	return onesource.Record{&onesource.Half{Clone: onesource.Cloned{Copy: copied}, Broke: broke}, nil}
+}
+
+func TestARecordThatOneConfigMapCannotHoldStandsInParts(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	ctx := context.Background()
+	parts := func() (sets string, many int) {
+		found, err := filepath.Glob(filepath.Join(c.dir, "configmap", "first-result-part-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, one := range found {
+			if set := strings.Split(strings.TrimPrefix(filepath.Base(one), "first-result-part-"), "-")[0]; !strings.Contains(sets, set) {
+				sets += set
+			}
+			if info, err := os.Stat(one); err != nil || info.Size() > 4<<20/3 {
+				t.Errorf("%s is too large for the cluster: %v, %v", filepath.Base(one), info.Size(), err)
+			}
+		}
+		return sets, len(found)
+	}
+	var sets []string
+	for n := range 3 {
+		random := make([]byte, 2_000_000)
+		_, _ = rand.Read(random)
+		long := base64.StdEncoding.EncodeToString(random)
+		if err := (onesource.InConfigMap{There: c.There}).Write(ctx, firstOf("copy-one", long)); err != nil {
+			t.Fatal(err)
+		}
+		set, many := parts()
+		sets = append(sets, set)
+		if many != 3 {
+			t.Errorf("the record %d stands in %d parts of the sets %q; want three of one set", n, many, set)
+		}
+		anew := onesource.InConfigMap{There: &onesource.There{Cluster: c.Cluster, Log: c.Log, LookEvery: time.Millisecond}}
+		if got, err := anew.Read(ctx); err != nil || got[0] == nil || !slices.Equal(got[0].Broke, []string{long}) {
+			t.Fatalf("the record %d does not come back whole: %v", n, err)
+		}
+		c.There = anew.There
+	}
+	if want := []string{"2", "1", "2"}; !slices.Equal(sets, want) {
+		t.Errorf("the records stand in the sets %q; want %q, so that a pod that dies between them leaves the last one whole", sets, want)
+	}
+	c.write(t, "configmap/first-result-part-2-2", c.read(t, "configmap/first-result-part-2-1"))
+	if _, err := (onesource.InConfigMap{There: c.There}).Read(ctx); err == nil || !strings.Contains(err.Error(), "do not belong together") {
+		t.Errorf("parts of two records read as one: %v", err)
+	}
+	if err := (onesource.InConfigMap{There: c.There}).Write(ctx, firstOf("copy-one")); err != nil {
+		t.Fatal(err)
+	}
+	if set, many := parts(); many != 0 {
+		t.Errorf("%d parts of the set %q are left behind a record that needs none", many, set)
+	}
+}
+
+func TestARecordOfAnotherCopyGetsAnotherName(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	ctx := context.Background()
+	keeper := onesource.InConfigMap{There: c.There}
+	if err := keeper.Write(ctx, firstOf("copy-one")); err != nil {
+		t.Fatal(err)
+	}
+	stored := c.read(t, "configmap/first-result")
+	if err := keeper.Aside(ctx, 1, "Copy_One 2027"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := keeper.Read(ctx); err != nil || got != (onesource.Record{}) {
+		t.Errorf("the record of another copy still counts: %+v, %v", got[0], err)
+	}
+	if got := c.read(t, "configmap/first-result-copy-one-2027"); got != strings.Replace(stored, `"first-result"`, `"first-result-copy-one-2027"`, 1) {
+		t.Errorf("under its other name the record is %q; want %q", got, stored)
+	}
+}
+
+func TestAPodThatLivesSaysSoBesideItsRecord(t *testing.T) {
+	t.Parallel()
+	c := inCluster(t)
+	ctx := context.Background()
+	keeper := onesource.InConfigMap{There: c.There}
+	at := time.Date(2027, 1, 14, 8, 0, 0, 0, time.UTC)
+	if err := keeper.Beat(ctx, at); err != nil {
+		t.Errorf("before the first record the sign of life gives %v", err)
+	}
+	if err := errors.Join(keeper.Write(ctx, firstOf("copy-one")), keeper.Beat(ctx, at)); err != nil {
+		t.Fatal(err)
+	}
+	var object struct{ Data map[string]string }
+	if err := json.Unmarshal([]byte(c.read(t, "configmap/first-result")), &object); err != nil || object.Data["alive_at"] != at.Format(time.RFC3339) {
+		t.Errorf("the ConfigMap says %q, %v", object.Data["alive_at"], err)
+	}
+	if got, err := keeper.Read(ctx); err != nil || got[0] == nil || got[0].Clone.Copy != "copy-one" {
+		t.Errorf("the record comes back as %+v, %v", got[0], err)
 	}
 }

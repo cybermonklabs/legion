@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -213,14 +212,14 @@ func (f *full) Write(p []byte) (int, error) {
 
 func TestALogThatLostALineIsNoResult(t *testing.T) {
 	t.Parallel()
-	for lines, good := range map[int]bool{2: true, 1: false, 0: false} {
+	for lines, good := range map[int]bool{3: true, 2: false, 1: false, 0: false} {
 		log := onesource.NewLog(&full{lines}, time.Now)
 		log.Say("a line")
 		log.Step("i10253-1", onesource.Ended, time.Second, 0)
 		for _, was := range []error{nil, onesource.Unmet{Status: onesource.PartFailed}} {
 			err := log.Whole(was)
 			if good && !errors.Is(err, was) || !good && (err == nil || errors.As(err, new(onesource.Unmet)) || strings.Contains(err.Error(), "planted")) {
-				t.Errorf("with room for %d of 2 lines a run that ended with %v ends with %v", lines, was, err)
+				t.Errorf("with room for %d of 3 lines a run that ended with %v ends with %v", lines, was, err)
 			}
 		}
 	}
@@ -246,7 +245,7 @@ func listsThatEnded(t *testing.T) []string {
 		return path
 	}
 	record, program := filepath.Join(dir, "record"), file("program", "a server")
-	half := onesource.Record{First: &onesource.FirstHalf{Ended: &ended}, Second: &onesource.SecondHalf{Ended: &ended, Result: &onesource.Result{}}}
+	half := onesource.Record{&onesource.Half{Ended: &ended}, &onesource.Half{Ended: &ended, Result: &onesource.Result{}}}
 	if err := onesource.InFile(record).Write(t.Context(), half); err != nil {
 		t.Fatal(err)
 	}
@@ -262,16 +261,25 @@ func TestAStepLineHoldsItsFixedFieldsAlone(t *testing.T) {
 	log.Step("i10253-1", onesource.Ended, 90*time.Minute, 0)
 	log.Step("i10253-12", onesource.Failed, 1500*time.Millisecond, 0)
 	log.Step("i10253-2", onesource.Ended, time.Second, 3)
-	want := "loadtest-step/1 run=i10253-1 step=lists state=started\n" +
-		"loadtest-step/1 run=i10253-1 step=lists state=ended seconds=5400\n" +
-		"loadtest-step/1 run=i10253-12 step=lists state=failed seconds=2\n" +
-		"loadtest-step/1 run=i10253-2 step=lists state=ended exit=3 seconds=1\n"
-	if out.String() != want {
-		t.Errorf("the lines are\n%swant\n%s", out.String(), want)
+	const want = "loadtest-step/1 run=i10253-1 step=lists state=started\n" +
+		"loadtest-step/1 run=i10253-1 step=lists state=ended\n" +
+		"loadtest-step/1 run=i10253-12 step=lists state=failed\n" +
+		"loadtest-step/1 run=i10253-2 step=lists state=ended\n"
+	var steps, others strings.Builder
+	for line := range strings.Lines(out.String()) {
+		if strings.HasPrefix(line, "loadtest-step/1") {
+			steps.WriteString(line)
+		} else {
+			others.WriteString(line)
+		}
 	}
-	form := regexp.MustCompile(`(?m)^loadtest-step/1 run=i10253-\d+ step=lists state=(started|ended|failed)( (exit|count|seconds)=\d+)*$`)
-	if n := len(form.FindAllString(out.String(), -1)); n != 4 {
-		t.Errorf("%d of 4 lines have the form that INFRA-9502's program reads", n)
+	if steps.String() != want {
+		t.Errorf("the lines are\n%swant\n%s", steps.String(), want)
+	}
+	for _, more := range []string{`"run":"i10253-1","state":"ended","exit":0,"seconds":5400}`, `"run":"i10253-12","state":"failed","exit":0,"seconds":2}`, `"run":"i10253-2","state":"ended","exit":3,"seconds":1}`} {
+		if !strings.Contains(others.String(), more) {
+			t.Errorf("no line beside them says %s:\n%s", more, others.String())
+		}
 	}
 }
 

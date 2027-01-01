@@ -40,7 +40,11 @@ func copies() []copied {
 	return []copied{
 		{aQuestion, "asks", "answer", `select id::text, answer::text from public.asks where answer is not null and answer <> 'null'`, answerValues, nil},
 		{aQuestion, "asks", "resolution", `select id::text, resolution::text from public.asks where resolution is not null and resolution <> 'null'`, func(text string) []value {
-			return []value{{factResolution, resolutionText(object([]byte(text)))}}
+			resolution := object([]byte(text))
+			if resolution == nil {
+				return []value{{factResolution + "." + unknownKey, canonicalJSON([]byte(text))}}
+			}
+			return []value{{factResolution, resolutionText(resolution)}}
 		}, nil},
 		{aQuestion, "ask_followers", "", `select ask_id::text, ` + utc("since") + ` || ' ' || session_id from public.ask_followers`, func(text string) []value {
 			since, session, _ := strings.Cut(text, " ")
@@ -58,7 +62,11 @@ func copies() []copied {
 }
 
 func answerValues(text string) (out []value) {
-	for key, held := range object([]byte(text)) {
+	answer := object([]byte(text))
+	if answer == nil {
+		return []value{{"answer." + unknownKey, canonicalJSON([]byte(text))}}
+	}
+	for key, held := range answer {
 		said, is := held.(string)
 		all, several := held.([]any)
 		switch {

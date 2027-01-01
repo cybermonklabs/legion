@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,7 @@ type Target struct {
 	Who      string
 	Largest  bool
 	run      string
+	word     string
 	sessions []string
 }
 
@@ -47,6 +49,7 @@ type List struct {
 	Request   func(Target, Times) Call
 	Kept      string
 	Rows      string
+	Word      string
 }
 
 // Times are the moments that the lists of the past take. They are fixed once for a clone, so that
@@ -59,12 +62,14 @@ type Times struct {
 const (
 	answersBack = 72 * time.Hour
 	answersMost = 5 * 24 * time.Hour
+	beforeReady = 12 * time.Hour
 	shares      = "0,0.01,0.1,0.5"
 )
 
 // ReadTimes counts back from the newest answer: made-up rows end on a fixed day, and a copy of
-// production ends at its own hour.
-func ReadTimes(ctx context.Context, db *pgx.Conn, now time.Time) (Times, error) {
+// production ends at its own hour. ready is when that copy was ready, where it is known: each clone is
+// then asked for the answers from the same moment on, however old its copy is by then.
+func ReadTimes(ctx context.Context, db *pgx.Conn, now, ready time.Time) (Times, error) {
 	var newest time.Time
 	if err := db.QueryRow(ctx, `select coalesce(max((answer->>'at')::timestamptz), max(created_at), now()) from asks`).Scan(&newest); err != nil {
 		return Times{}, Fail("the newest answer", err)
@@ -75,6 +80,9 @@ func ReadTimes(ctx context.Context, db *pgx.Conn, now time.Time) (Times, error) 
 	since := newest.Add(-answersBack)
 	if earliest := now.Add(-answersMost); since.Before(earliest) {
 		since = earliest
+	}
+	if !ready.IsZero() {
+		since = ready.Add(-beforeReady)
 	}
 	return Times{Newest: newest, Since: since}, nil
 }
@@ -155,7 +163,9 @@ func Lists(reader string) []List {
 			}},
 		{Name: "an agent's own questions", Ranked: ofAgents, Rows: "items",
 			Request: func(t Target, _ Times) Call {
-				return get(reader, "/api/v2/asks", "author_session", t.ID, "state", "all", "limit", "200")
+				call := get(reader, "/api/v2/asks", "author_session", t.ID, "state", "all", "limit", "200")
+				call.Renamed = get(reader, "/api/v2/asks", "agent", t.ID, "state", "all", "limit", "200").Path
+				return call
 			}},
 		{Name: ControlSubject, Ranked: follows, Statement: `select ask_id::text from %s where session_id = $1`},
 		{Name: knownSessions, Ranked: ofUnseen, Rows: "sessions", Request: func(t Target, _ Times) Call {
@@ -169,7 +179,7 @@ func Lists(reader string) []List {
 	lists = append(lists, List{Name: "the stream of a short answer", Ranked: ofRuns, Rows: inFrames, Request: func(t Target, _ Times) Call {
 		return get(t.Who, "/api/v2/going-requests/"+t.run+"/stream")
 	}})
-	for _, scope := range []struct{ of, ranked, key string }{{"a project", ofProject, "project"}, {"an agent", ofAsker, "author_session"}} {
+	for _, scope := range []struct{ of, ranked, key, later string }{{"a project", ofProject, "project", "project"}, {"an agent", ofAsker, "author_session", "agent"}} {
 		for _, days := range []int{0, 1, 14, 45} {
 			name, ranked := Word("the open questions of "+scope.of), openNow
 			var at func(Times) time.Time
@@ -177,12 +187,15 @@ func Lists(reader string) []List {
 				name += Word(fmt.Sprintf(", %d days ago", days))
 				ranked, at = openThen, func(times Times) time.Time { return daysAgo(times, days) }
 			}
-			lists = append(lists, List{Name: name, Ranked: fmt.Sprintf(ranked, scope.ranked), At: at, Rows: "asks", Request: func(t Target, times Times) Call {
-				query := []string{scope.key, t.ID}
+			lists = append(lists, List{Name: name, Ranked: fmt.Sprintf(ranked, scope.ranked), At: at, Rows: "asks items", Request: func(t Target, times Times) Call {
+				query, later := []string{scope.key, t.ID}, []string{scope.later, t.ID, "state", "open", "limit", "200"}
 				if days > 0 {
-					query = append(query, "as_of", daysAgo(times, days).Format(time.RFC3339))
+					past := []string{"as_of", daysAgo(times, days).Format(time.RFC3339)}
+					query, later = append(query, past...), append(later, past...)
 				}
-				return get(reader, "/api/v1/asks/open", query...)
+				call := get(reader, "/api/v1/asks/open", query...)
+				call.Renamed = get(reader, "/api/v2/asks", later...).Path
+				return call
 			}})
 		}
 	}
@@ -262,6 +275,9 @@ func (l List) count(ctx context.Context, db *pgx.Conn, client *Client, times Tim
 
 // RowsIn counts the rows of an answer.
 func (l List) RowsIn(body []byte) (int64, error) {
+	if l.Rows == inOne {
+		return 1, nil
+	}
 	if l.Rows == inFrames {
 		return int64(bytes.Count(append([]byte("\n"), body...), []byte("\nevent: "))), nil
 	}
@@ -271,7 +287,12 @@ func (l List) RowsIn(body []byte) (int64, error) {
 		if json.Unmarshal(body, &all) != nil {
 			return 0, Refuse("the answer of " + l.Name + " is no object")
 		}
-		raw = all[l.Rows]
+		for _, name := range strings.Fields(l.Rows) {
+			if rows, there := all[name]; there {
+				raw = rows
+				break
+			}
+		}
 	}
 	var rows []json.RawMessage
 	if err := json.Unmarshal(raw, &rows); err != nil {

@@ -25,7 +25,7 @@ func runOneSourceLists(args []string) error {
 	return err
 }
 
-func familyOfRequest(method, path string) string {
+func familyOfRequest(method, path string) onesource.Route {
 	path, _, _ = strings.Cut(path, "?")
 	parts := strings.Split(path, "/")
 	for _, mount := range workloadMounts() {
@@ -39,10 +39,10 @@ func familyOfRequest(method, path string) string {
 		}
 		if same {
 			class := classifyRoute(method, mount.Pattern)
-			return onesource.FamilyName(string(class.Family), string(class.Kind))
+			return onesource.Route{Name: method + " " + mount.Pattern, Family: onesource.FamilyName(string(class.Family), string(class.Kind))}
 		}
 	}
-	return ""
+	return onesource.Route{}
 }
 
 func stillPublic(ctx context.Context, address, list string, until time.Time) error {

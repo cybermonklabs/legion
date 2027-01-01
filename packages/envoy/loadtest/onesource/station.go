@@ -31,11 +31,13 @@ type Station struct {
 	Idle     time.Duration
 	Deferred time.Duration
 	Now      func() time.Time
-	Family   func(method, path string) string
+	Family   func(method, path string) Route
+	Ready    time.Time
 	Unknown  []int64
 	People   *signin.People
 
 	chosen *Chosen
+	stored *Picks
 	known  map[Build]*known
 }
 
@@ -44,7 +46,26 @@ type Chosen struct {
 	Reader string
 	Times  Times
 	Asked  []Asked
+	Others []Asked
 	Stock  Stock
+}
+
+// Use gives the station the items that an earlier run on a clone of the same copy has chosen, or none.
+func (s *Station) Use(picks *Picks) { s.stored, s.chosen, s.known = picks, nil, nil }
+
+// Picks are the items that the station measures.
+func (s *Station) Picks() *Picks { return s.stored }
+
+func (s *Station) choice(ctx context.Context, db *pgx.Conn, client *Client) (err error) {
+	if s.stored != nil {
+		s.chosen, err = s.stored.chosen(ctx, db)
+		return err
+	}
+	if s.chosen, err = choose(ctx, db, client, s.Now(), s.Ready); err != nil {
+		return err
+	}
+	s.stored, err = s.chosen.picks()
+	return err
 }
 
 const (
@@ -234,7 +255,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 		return nil, err
 	}
 	if s.chosen == nil {
-		if s.chosen, err = choose(ctx, db, o.Client, s.Now()); err != nil {
+		if err := s.choice(ctx, db, o.Client); err != nil {
 			return nil, err
 		}
 		for _, one := range []struct {
@@ -258,7 +279,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	return o, err
 }
 
-func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*Chosen, error) {
+func choose(ctx context.Context, db *pgx.Conn, client *Client, now, ready time.Time) (*Chosen, error) {
 	readers, err := column(ctx, db, `select who from (`+ofPeople+`) x order by rows desc, who limit 1`)
 	if err != nil {
 		return nil, Fail("the person who reads", err)
@@ -267,7 +288,7 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 		return nil, Refuse("nobody on this copy has signed in and written a comment")
 	}
 	chosen, taken := &Chosen{Reader: readers[0]}, []string{}
-	if chosen.Times, err = ReadTimes(ctx, db, now); err != nil {
+	if chosen.Times, err = ReadTimes(ctx, db, now, ready); err != nil {
 		return nil, err
 	}
 	for _, list := range Lists(chosen.Reader) {
@@ -282,6 +303,19 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 			chosen.Asked = append(chosen.Asked, Asked{list, target})
 			taken = append(taken, target.ID)
 		}
+	}
+	for _, list := range Others(chosen.Reader) {
+		targets, err := list.Pick(ctx, db, client, chosen.Times)
+		if err != nil {
+			continue
+		}
+		for _, target := range targets {
+			chosen.Others = append(chosen.Others, Asked{list, target})
+			taken = append(taken, target.ID)
+		}
+	}
+	if err := worded(ctx, db, chosen.Others); err != nil {
+		return nil, err
 	}
 	chosen.Stock, err = Stocked(ctx, db, taken)
 	return chosen, err
@@ -320,8 +354,9 @@ func statementOf(name Word) string {
 	return ""
 }
 
-// Alone runs each list and each write of the check on a server that nobody else uses.
-func (s *Station) Alone(ctx context.Context, build Build) (items []Item, err error) {
+// Alone runs each list and each write of the check on a server that nobody else uses, or only the
+// lists that it is given.
+func (s *Station) Alone(ctx context.Context, build Build, only ...Word) (items []Item, err error) {
 	o, err := s.open(ctx, build)
 	if err != nil {
 		return nil, err
@@ -330,6 +365,9 @@ func (s *Station) Alone(ctx context.Context, build Build) (items []Item, err err
 	asked, err := o.withRuns(ctx, s.chosen.Asked)
 	if err != nil {
 		return nil, err
+	}
+	if len(only) > 0 {
+		asked = slices.DeleteFunc(asked, func(one Asked) bool { return !slices.Contains(only, one.List.Name) })
 	}
 	seen, err := o.See(ctx, asked)
 	if err != nil {
@@ -341,6 +379,9 @@ func (s *Station) Alone(ctx context.Context, build Build) (items []Item, err err
 			return nil, err
 		}
 		items = append(items, item)
+	}
+	if len(only) > 0 {
+		return items, nil
 	}
 	inner, err := s.inner(ctx, build, o)
 	if err != nil {

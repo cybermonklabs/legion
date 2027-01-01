@@ -27,6 +27,11 @@ type Acts struct {
 
 	Changed [2]string
 
+	shorts int
+	every  time.Duration
+	next   time.Time
+	opened []Call
+
 	mu     sync.Mutex
 	done   []Act
 	given  map[string]Given
@@ -62,37 +67,42 @@ func OpenActs(ctx context.Context, db *pgx.Conn, client *Client, domain string) 
 		letters[i] = byte('A' + rand.IntN(26))
 	}
 	a := &Acts{Client: client, Project: "KEPT" + string(letters), Person: "values-kept-10253@" + domain}
-	for _, person := range []string{a.Person, a.someone(named)} {
-		if _, err := client.Do(ctx, get(person, "/api/v1/whoami")); err != nil {
-			return nil, Fail("a person of the writes", err)
-		}
-	}
 	if _, err := client.Do(ctx, post(a.Person, "/api/v1/projects", map[string]string{"key": a.Project, "name": "INFRA-10253 keeps values"})); err != nil {
 		return nil, Fail("the project for the writes", err)
+	}
+	return a, a.open(ctx, db)
+}
+
+func (a *Acts) open(ctx context.Context, db *pgx.Conn) error {
+	client := a.Client
+	for _, person := range []string{a.Person, a.someone(named)} {
+		if _, err := client.Do(ctx, get(person, "/api/v1/whoami")); err != nil {
+			return Fail("a person of the writes", err)
+		}
 	}
 	for _, to := range []*string{&a.Issue, &a.Moved} {
 		answer, err := client.Do(ctx, post(a.Person, "/api/v1/issues", map[string]any{"project": a.Project, "title": plainWords, "spec": plainWords, "force": true}))
 		if err != nil {
-			return nil, Fail("an issue for the writes", err)
+			return Fail("an issue for the writes", err)
 		}
 		if *to = inside(answer.Body, "key"); *to == "" {
-			return nil, Refuse("the answer to a new issue names no key")
+			return Refuse("the answer to a new issue names no key")
 		}
 	}
 	answer, err := client.Do(ctx, post(a.Person, "/api/v1/me/agent-tokens", map[string]any{"name": "values-kept", "scopes": []string{"person"}}))
 	if err != nil {
-		return nil, Fail("the token of an agent that acts for a person", err)
+		return Fail("the token of an agent that acts for a person", err)
 	}
 	if a.Token = inside(answer.Body, "token"); a.Token == "" {
-		return nil, Refuse("the answer to a new token names no token")
+		return Refuse("the answer to a new token names no token")
 	}
 	if err := a.long(ctx, db); err != nil {
-		return nil, Fail("the document with a long address", err)
+		return Fail("the document with a long address", err)
 	}
 	if err := a.places(ctx, db); err != nil {
-		return nil, Fail("the questions that stand at a document in two other ways", err)
+		return Fail("the questions that stand at a document in two other ways", err)
 	}
-	return a, nil
+	return nil
 }
 
 func inside(raw []byte, keys ...string) string {
@@ -142,6 +152,7 @@ func (a *Acts) places(ctx context.Context, db *pgx.Conn) error {
 			return Fail("their rows", err)
 		}
 		if quotes && a.InBlock != "" {
+			a.later(a.closing(a.Quotes), post(a.Person, onAsk(a.InBlock, "resolve"), map[string]string{"kind": "retracted", "reason": undone}))
 			return nil
 		}
 		if time.Now().After(end) {
@@ -154,6 +165,12 @@ func (a *Acts) places(ctx context.Context, db *pgx.Conn) error {
 }
 
 func (a *Acts) do(ctx context.Context, name Word, call Call) (Answer, error) {
+	if a.every > 0 {
+		if err := pause(ctx, time.Until(a.next)); err != nil {
+			return Answer{}, err
+		}
+		a.next = time.Now().Add(a.every)
+	}
 	began := time.Now()
 	answer, err := a.Client.Do(ctx, call)
 	took := time.Since(began)
@@ -205,9 +222,23 @@ func (a *Acts) words() string {
 }
 
 func (a *Acts) ask(ctx context.Context, on string) (string, error) {
-	return a.made(ctx, doAsk, post("", on, by("asks", map[string]any{
+	id, err := a.made(ctx, doAsk, post("", on, by("asks", map[string]any{
 		"question": a.words(), "options": []map[string]string{{"label": "First"}, {"label": "Second"}},
 	})))
+	if err == nil {
+		a.later(a.closing(id))
+	}
+	return id, err
+}
+
+func (a *Acts) closing(ask string) Call {
+	return post("", onAsk(ask, "resolve"), by("asks", map[string]any{"kind": "retracted", "reason": undone}))
+}
+
+func (a *Acts) later(closing ...Call) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.opened = append(a.opened, closing...)
 }
 
 func (a *Acts) answer(ctx context.Context, id string, selected string, agent bool) error {
@@ -242,7 +273,7 @@ func (a *Acts) answer(ctx context.Context, id string, selected string, agent boo
 	}
 	said := shown(aQuestion, map[string]any{"ask": object(made.Body)}, nil)
 	given.At, given.Act = said[factAnswered], said[factAct]
-	if session, _ := object([]byte(given.Act))["session"].(string); session != given.Session || given.At == nothing {
+	if session, _ := object([]byte(given.Act))["session"].(string); session != given.Session || given.At == nothing || given.At == canonical("") {
 		return Refuse("the server names another act or no time for an answer")
 	}
 	a.mu.Lock()
@@ -282,10 +313,20 @@ func (a *Acts) queue(ctx context.Context, who string, more ...string) (string, e
 	if len(more) > 0 {
 		body["continues"], name = more[0], doQueueNext
 	}
-	return a.made(ctx, name, post(who, "/api/v2/going-runs", body))
+	id, err := a.made(ctx, name, post(who, "/api/v2/going-runs", body))
+	if err == nil {
+		a.later(stopped(who, id))
+	}
+	return id, err
 }
 
 func (a *Acts) short(ctx context.Context, who string) (string, error) {
+	if a.every > 0 {
+		if a.shorts == 0 {
+			return "", errEnough
+		}
+		a.shorts--
+	}
 	return a.made(ctx, doShort, post(who, "/api/v2/going-requests", map[string]string{"words": plainWords, "project": a.Project}))
 }
 
@@ -484,9 +525,13 @@ const (
 // Beside repeats every act for as long as do takes, and before and after it for a while, which shows
 // how long the acts take by themselves. It gives the moments at which do began and ended.
 func (a *Acts) Beside(ctx context.Context, before, after time.Duration, do func() error) (began, ended time.Time, err error) {
+	return a.repeat(ctx, a.loops(), before, after, do)
+}
+
+func (a *Acts) repeat(ctx context.Context, loops []func(context.Context) error, before, after time.Duration, do func() error) (began, ended time.Time, err error) {
 	over := make(chan struct{})
 	var acting sync.WaitGroup
-	for _, loop := range a.loops() {
+	for _, loop := range loops {
 		acting.Go(func() {
 			for {
 				select {

@@ -186,7 +186,7 @@ func (k *Keep) settle(ctx context.Context, build Build) error {
 			return err
 		}
 		began := time.Now()
-		err = Settle(ctx, k.Log, db, k.Settled)
+		err = Settle(ctx, k.Log, db, k.Settled, settledEvery)
 		k.Log.Say("the old messages are copied", Millis("took", time.Since(began)))
 		return errors.Join(err, serving.Stop())
 	})
@@ -244,7 +244,7 @@ func (k *Keep) kinds() []Word {
 
 func (k *Keep) save(ctx context.Context, build Build, serving *Serving, acts *Acts, first map[Word]*Saving) (map[Word]*Saving, error) {
 	if err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
-		return Indexed(ctx, k.Log, db, IndexWait{Still: indexedStill, Every: searchedEvery})
+		return Indexed(ctx, k.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Every: searchedEvery})
 	}); err != nil {
 		return nil, err
 	}
@@ -334,12 +334,17 @@ func (k *Keep) migrate(ctx context.Context, v *verdict, acts *Acts, head Build) 
 		k.Log.Say(blocked.what, Millis("for", blocked.For), Name("at", Word(blocked.Table)))
 	}
 	k.beside(v, acts.Done()[before:], began, ended)
-	for _, broke := range acts.Broken() {
-		k.Log.Say("the acts of one kind stopped and began again", Failure("why", broke))
-	}
-	v.want(len(acts.Broken()) == 0, "acts through the older build stopped at a failure")
+	k.broke(v, acts)
 	v.want(len(seen.Versions) > 0, "the head brought no migration")
 	return nil
+}
+
+func (k *Keep) broke(v *verdict, acts *Acts) {
+	all := acts.Broken()
+	for _, broke := range all {
+		k.Log.Say("the acts of one kind stopped and began again", Failure("why", broke))
+	}
+	v.want(len(all) == 0, "acts through the older build stopped at a failure")
 }
 
 func (k *Keep) beside(v *verdict, acts []Act, began, ended time.Time) {

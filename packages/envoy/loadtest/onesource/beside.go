@@ -22,6 +22,7 @@ type Beside struct {
 	Database   *pgx.ConnConfig
 	Paces      []Pace
 	Statements map[string][]string
+	Every      bool
 	Passes     []string
 	Processors float64
 	Plans      func(context.Context) ([]Explained, error)
@@ -105,7 +106,16 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 	others.Go(func() { watching <- b.locks(running, seen) })
 
 	hour := Hour{From: from, To: end, Statements: map[string]map[string]Statement{}, Fives: map[string][]float64{}, Middle: map[string]float64{}}
-	fives, err := b.fives(ctx, db, seen, from, end, watching)
+	before, began, fives, err := b.fives(ctx, db, seen, from, end, watching)
+	var after map[string]Use
+	var uncounted error
+	if used := worked(ctx, db); used != nil && began != nil && err == nil {
+		used := *used - *began
+		hour.Worked = &used
+	}
+	if b.Every && ctx.Err() == nil {
+		after, uncounted = everyCount(ctx, db)
+	}
 	stop()
 	others.Wait()
 	requests.Wait()
@@ -116,7 +126,14 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 		hour.Broken = said(err)
 	}
 	b.sum(&hour, fives, seen)
-	return hour, nil
+	if before != nil && after != nil {
+		for id, use := range after {
+			use.LockMs = seen.locks[id]
+			after[id] = use
+		}
+		hour.Every, uncounted = b.everyStatement(ctx, db, before, after)
+	}
+	return hour, uncounted
 }
 
 func until(ctx context.Context, now func() time.Time, at time.Time) error {
@@ -210,9 +227,15 @@ func (b *Beside) ids() (ids []int64) {
 	return idsOf(plans)
 }
 
-func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, end time.Time, watching <-chan error) ([]Five, error) {
+func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, end time.Time, watching <-chan error) (every map[string]Use, began *float64, fives []Five, err error) {
 	if err := b.underLoad(ctx, from); err != nil {
-		return nil, err
+		return nil, nil, nil, err
+	}
+	began = worked(ctx, db)
+	if b.Every {
+		if every, err = everyCount(ctx, db); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	take := func() (map[string]Use, error) {
 		uses, err := Counted(ctx, db, b.ids())
@@ -226,9 +249,8 @@ func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, e
 	}
 	before, err := take()
 	if err != nil {
-		return nil, err
+		return every, began, nil, err
 	}
-	var fives []Five
 	for at := from; at.Before(end); {
 		to := at.Add(b.Five)
 		if end.Sub(to) < b.Five/2 {
@@ -237,20 +259,20 @@ func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, e
 		select {
 		case err := <-watching:
 			if err != nil {
-				return fives, err
+				return every, began, fives, err
 			}
 		default:
 		}
 		if err := b.underLoad(ctx, to); err != nil {
-			return fives, err
+			return every, began, fives, err
 		}
 		after, err := take()
 		if err != nil {
-			return fives, err
+			return every, began, fives, err
 		}
 		for id, use := range before {
 			if after[id].Calls < use.Calls {
-				return fives, Refuse("the database forgot the counts of a statement, for which pg_stat_statements.max is too low")
+				return every, began, fives, Refuse("the database forgot the counts of a statement, for which pg_stat_statements.max is too low")
 			}
 		}
 		five := Five{From: at, To: to, Uses: map[string]Use{}, Plans: map[string][]string{}}
@@ -260,7 +282,7 @@ func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, e
 		if b.Plans != nil {
 			explained, err := b.Plans(ctx)
 			if err != nil {
-				return fives, err
+				return every, began, fives, err
 			}
 			five.Plans = shapes(explained)
 			for _, one := range explained {
@@ -269,12 +291,12 @@ func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, e
 		}
 		if b.Mark != nil {
 			if err := b.Mark(ctx); err != nil {
-				return fives, err
+				return every, began, fives, err
 			}
 		}
 		fives, before, at = append(fives, five), after, to
 	}
-	return fives, nil
+	return every, began, fives, nil
 }
 
 func shapes(explained []Explained) map[string][]string {
@@ -299,11 +321,13 @@ func share(times []float64, of float64) float64 {
 }
 
 func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) (numbers []Number, unread []string, middle, shares map[string]float64) {
-	times := map[string][]float64{}
+	times, out := map[string][]float64{}, map[string]int{}
 	for _, one := range all {
-		if !one.out {
-			times[one.subject] = append(times[one.subject], milliseconds(one.took))
+		if one.out {
+			out[one.subject]++
+			continue
 		}
+		times[one.subject] = append(times[one.subject], milliseconds(one.took))
 	}
 	middle, shares = map[string]float64{}, map[string]float64{}
 	for _, pace := range b.Paces {
@@ -318,11 +342,11 @@ func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) 
 			of    float64
 			limit float64
 		}{{"p95 of ", 0.95, pace.Limits.P95}, {"p99 of ", 0.99, pace.Limits.P99}} {
-			if len(mine) == 0 {
+			if len(mine) == 0 || out[name] > len(mine) {
 				unread = append(unread, n.word+name)
 				continue
 			}
-			numbers = append(numbers, Number{Name: n.word + name, Subject: name, Limit: n.limit, Value: share(mine, n.of), Requests: int64(len(mine))})
+			numbers = append(numbers, Number{Name: n.word + name, Subject: name, Limit: n.limit, Value: share(mine, n.of), Requests: int64(len(mine)), Beside: name != ControlSubject})
 		}
 	}
 	for _, pass := range b.Passes {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"time"
 )
@@ -19,7 +20,9 @@ const (
 	processorsMaxLimit      = 0.85
 	sameShare               = 0.005
 	processorsMax           = "the highest minute of " + theProcessors
-	byRepeats          Word = "the original build misses this limit too, and only the longer course repeats its hours"
+
+	firstHalf  Word = "first"
+	secondHalf Word = "second"
 )
 
 // Minute is the share of its processors that a database used in the minute up to At.
@@ -66,47 +69,40 @@ type Gap struct {
 func (h *Hour) use(minutes []Minute) []Gap {
 	var within []float64
 	var gaps []Gap
-	missing, last := 0, h.From
-	h.Numbers, h.Fives, h.near = nil, map[string][]float64{}, map[string]float64{}
+	last := h.From
+	h.Numbers, h.holes = nil, true
 	for _, one := range minutes {
 		if one.At.Add(-time.Minute).Before(h.From) || one.At.After(h.To) || !one.At.After(last) {
 			continue
 		}
-		if lost := int(one.At.Sub(last)/time.Minute) - 1; lost > 0 {
-			gaps, missing = append(gaps, Gap{last, one.At}), missing+lost
+		if one.At.Sub(last) >= 2*time.Minute {
+			gaps = append(gaps, Gap{last, one.At})
 		}
 		last = one.At
 		within = append(within, *one.Utilization)
 	}
-	if lost := int(h.To.Sub(last) / time.Minute); lost > 0 {
-		gaps, missing = append(gaps, Gap{last, h.To}), missing+lost
+	if h.To.Sub(last) >= time.Minute {
+		gaps = append(gaps, Gap{last, h.To})
 	}
-	if len(within) == 0 {
-		h.holes = true
+	if len(gaps) > 0 || len(within) == 0 {
 		return gaps
 	}
-	for five := range slices.Chunk(within, fiveMinutes) {
-		h.Fives[processorsMax] = append(h.Fives[processorsMax], slices.Max(five))
-	}
-	h.Fives[processorsP95] = h.Fives[processorsMax]
+	h.holes = false
 	slices.Sort(within)
-	atLeast := append(make([]float64, missing), within...)
-	for _, n := range []Number{
-		{Name: processorsP95, Limit: processorsP95Limit, Value: share(within, 0.95)},
-		{Name: processorsMax, Limit: processorsMaxLimit, Value: share(within, 1)},
-	} {
-		n.Subject, n.Requests = theProcessors, int64(len(within))
-		h.near[n.Name] = n.Value
-		least := share(atLeast, 1)
-		if n.Name == processorsP95 {
-			least = share(atLeast, 0.95)
-		}
-		if missing == 0 || least > n.Limit {
-			h.Numbers = append(h.Numbers, n)
-		}
+	h.Numbers = []Number{
+		{Name: processorsP95, Subject: theProcessors, Limit: processorsP95Limit, Value: share(within, 0.95), Requests: int64(len(within))},
+		{Name: processorsMax, Subject: theProcessors, Limit: processorsMaxLimit, Value: share(within, 1), Requests: int64(len(within))},
 	}
-	h.holes = missing > 0
-	return gaps
+	return nil
+}
+
+var cloneName = regexp.MustCompile(`\A[a-z][a-z0-9-]{0,97}\z`)
+
+func nameOf(clone string) Word {
+	if !cloneName.MatchString(clone) {
+		return heldBack
+	}
+	return Word(clone)
 }
 
 func (l *Log) gaps(half, build Word, place int, gaps []Gap) {
@@ -123,54 +119,29 @@ func (l *Log) counted(half Word, clone string, hours []Hour) {
 
 func (l *Log) verdicts(all []Verdict) {
 	for _, v := range all {
-		l.Say("part 2", Name("number", Word(v.Number)), Yes("pass", v.Pass), Name("by", v.By), Count("limit", v.Limit), Count("head", v.Head), Count("original", v.Original),
-			Count("spread", v.Spread), Name("first_hour", v.First), Count("original_first_minutes", v.OriginalFirstMinutes),
-			Count("incomplete_hours", v.IncompleteHours), Yes("first_hour_incomplete", v.FirstIncomplete))
-	}
-}
-
-func everyStatement(hours []Hour) []Hour {
-	out := slices.Clone(hours)
-	for i, hour := range out {
-		all := map[string]Statement{}
-		for _, of := range hour.Statements {
-			for id, one := range of {
-				all[id] = one
+		l.Say("part 2", Name("number", Word(v.Number)), Yes("judged", !v.Beside), Yes("pass", v.Pass), Name("by", v.By), Count("limit", v.Limit), Count("head", v.Head), Count("original", v.Original), Count("requests_original", v.SentOriginal), Count("requests_head", v.SentHead), Count("incomplete_hours", v.IncompleteHours))
+		for _, r := range v.Requests {
+			l.Say("what one request takes", Name("number", Word(v.Number)), Name("of", r.Of), Yes("pass", r.Pass), Count("pages_original", r.PagesOriginal), Count("pages_head", r.PagesHead),
+				Count("work_original_ms", r.WorkOriginalMs), Count("work_head_ms", r.WorkHeadMs),
+				Count("request_original_ms", r.RequestOriginalMs), Count("request_head_ms", r.RequestHeadMs), Count("share", r.Share), Count("statements_that_differ", len(r.Differ)))
+			for _, pair := range r.Differ {
+				l.Say("a statement that the builds do not send or run alike", Name("of", r.Of), ID("statement", pair.ID), Name("why", pair.Why))
 			}
 		}
-		out[i].Statements = map[string]map[string]Statement{theProcessors: all}
 	}
-	return out
-}
-
-func (r *run) sayForTheProcessors(course string, head Build, originalFirst Hour, original, hours []Hour) {
-	var before []Hour
-	if !originalFirst.From.IsZero() {
-		before = append(before, originalFirst)
-	}
-	before = append(before, original...)
-	r.log.counted("second", r.rig.Name(), before)
-	r.log.counted("second", r.rig.Name(), hours)
-	all := everyStatement(hours)
-	r.log.Say(processorsLater, Name("course", Word(course)), Name("head", Word(head)), Count("original_hours", len(before)), Count("head_hours", len(hours)),
-		Name("first_hour", firstHour(all[0], all[1:], theProcessors)), Yes("plan_changed", planChanged(all[1:], theProcessors)))
 }
 
 type hourLine struct {
-	What          Word      `json:"what"`
-	Half          Word      `json:"half"`
-	Clone         string    `json:"clone"`
-	Build         Build     `json:"build"`
-	Place         int       `json:"place"`
-	From          time.Time `json:"from"`
-	To            time.Time `json:"to"`
-	Course        string    `json:"course"`
-	Head          Build     `json:"head"`
-	OriginalHours int       `json:"original_hours"`
-	HeadHours     int       `json:"head_hours"`
-	FirstHour     Word      `json:"first_hour"`
-	Whole         bool      `json:"whole"`
-	PlanChanged   bool      `json:"plan_changed"`
+	What         Word      `json:"what"`
+	Half         Word      `json:"half"`
+	Clone        string    `json:"clone"`
+	Build        Build     `json:"build"`
+	Place        int       `json:"place"`
+	From         time.Time `json:"from"`
+	To           time.Time `json:"to"`
+	Whole        bool      `json:"whole"`
+	Head         Build     `json:"head"`
+	OriginalHalf Word      `json:"original_half"`
 }
 
 func eachLine(logs [][]byte, do func(hourLine)) error {
@@ -196,7 +167,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	err := eachLine(logs, func(line hourLine) {
 		switch line.What {
 		case hourCounts:
-			hours[placeOf(line.Half, line.Build, line.Place)] = Hour{Build: string(line.Build), From: line.From, To: line.To, clone: line.Clone, holes: !line.Whole}
+			hours[placeOf(line.Half, line.Build, line.Place)] = Hour{Build: string(line.Build), From: line.From, To: line.To, clone: line.Clone, Broken: brokenIn(line)}
 		case processorsLater:
 			needs = &line
 		}
@@ -204,7 +175,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if needs == nil || needs.Head == Original || needs.HeadHours < 1 {
+	if needs == nil || needs.Head == "" || needs.Head == Original || needs.OriginalHalf == "" {
 		return nil, nil, Refuse("no log says what the reading of the processors needs, so part 2 has not come to its end")
 	}
 	return hours, needs, nil
@@ -228,81 +199,82 @@ func placeOf(half Word, build Build, place int) string {
 	return fmt.Sprint(half, "/", build, "/", place)
 }
 
-// NoProcessors says that too few hours have each minute of the processors, which is neither a pass nor a miss.
-const NoProcessors = byNothing
+func brokenIn(line hourLine) string {
+	if line.Whole {
+		return ""
+	}
+	return "the hour broke off"
+}
 
-// JudgeProcessors judges the database's processors in the hours of part 2 by the rules for each
-// other number. logs are the logs of the halves, and first and second the minutes of the two clones.
+// NoProcessors says that too few hours have each minute of the processors, which is neither a pass nor a miss.
+const NoProcessors Word = "under two of the three hours have each minute of the processors"
+
+// JudgeProcessors judges the database's processors in the runs of part 2. logs are the logs of the
+// halves, and first and second the minutes of the two clones. An hour with a missing minute gives no
+// value. Of two hours the one counts that is worse for the head, and one alone gives no result.
 func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict, error) {
 	hours, needs, err := hoursOf(logs)
 	if err != nil {
 		return nil, err
 	}
-	of := func(half Word, build Build, many int, minutes Minutes) (out []Hour, err error) {
-		for place := 1; place <= many; place++ {
+	incomplete := 0
+	of := func(half Word, build Build) (out []Hour, err error) {
+		minutes := second
+		if half == firstHalf {
+			minutes = first
+		}
+		for place := 1; place <= countedRuns; place++ {
 			hour, known := hours[placeOf(half, build, place)]
-			if !known {
+			if !known || hour.Broken != "" {
 				return nil, Refuse("the logs lack an hour that counts")
 			}
 			if len(minutes.All) > 0 && (minutes.Clone == "" || minutes.Clone != hour.clone) {
 				return nil, Refuse("the minutes are those of another clone than the hours of the log")
 			}
-			if !hour.holes {
-				log.gaps(half, Word(build), place, hour.use(minutes.All))
+			log.gaps(half, Word(build), place, hour.use(minutes.All))
+			if hour.holes {
+				incomplete++
 			}
 			out = append(out, hour)
 		}
 		return out, nil
 	}
-	original, err := of("second", Original, needs.OriginalHours, second)
+	original, err := of(needs.OriginalHalf, Original)
 	if err != nil {
 		return nil, err
 	}
-	head, err := of("second", needs.Head, needs.HeadHours, second)
+	head, err := of(secondHalf, needs.Head)
 	if err != nil {
 		return nil, err
 	}
-	head[0].judged = needs.FirstHour
-	if len(head) > 1 {
-		head[1].changed = needs.PlanChanged
-	}
-	limits := []Number{{Name: processorsP95, Subject: theProcessors, Limit: processorsP95Limit}, {Name: processorsMax, Subject: theProcessors, Limit: processorsMaxLimit}}
-	if needs.Course == courseLonger {
-		if len(original) < 2 || len(head) < 2 {
-			return nil, Refuse("the longer course has too few hours")
-		}
-		original[0].Numbers = append(original[0].Numbers, limits...)
-		return incomplete(JudgeLonger(original[0], original[1:], head), original, head), nil
-	}
-	if len(original) == 0 {
-		if original, err = of("first", Original, 1, first); err != nil {
-			return nil, err
-		}
-	}
-	verdicts := JudgeShort(Hour{Numbers: limits}, head)
-	for i := range verdicts {
-		v := &verdicts[i]
-		var known bool
-		v.Original, known = original[0].value(v.Number)
+	var verdicts []Verdict
+	for _, n := range []Number{{Name: processorsP95, Limit: processorsP95Limit}, {Name: processorsMax, Limit: processorsMaxLimit}} {
+		before, known := ofTwoOrThree(original, n.Name, slices.Min)
+		after, measured := ofTwoOrThree(head, n.Name, slices.Max)
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: NoProcessors, IncompleteHours: incomplete}
 		switch {
-		case v.Pass && (!known || original[0].holes):
-			v.Pass, v.By = false, byNothing
-		case !v.Pass && v.By != byNothing && v.Original > v.Limit:
-			v.By = byRepeats
+		case measured && (after <= n.Limit || known && before <= n.Limit):
+			v.By, v.Pass = byLimit, after <= n.Limit
+		case measured && known:
+			v.By, v.Pass = byProcessors, after <= (1+tenth)*before
 		}
+		verdicts = append(verdicts, v)
 	}
-	return incomplete(verdicts, original, head), nil
+	return verdicts, nil
 }
 
-func incomplete(verdicts []Verdict, original, head []Hour) []Verdict {
-	hours := 0
-	for _, hour := range slices.Concat(original, head) {
-		if hour.holes {
-			hours++
+func ofTwoOrThree(hours []Hour, name string, worse func([]float64) float64) (value float64, known bool) {
+	var values []float64
+	for _, hour := range hours {
+		if value, whole := hour.value(name); whole {
+			values = append(values, value)
 		}
 	}
-	for i := range verdicts {
-		verdicts[i].IncompleteHours, verdicts[i].FirstIncomplete = hours, head[0].holes
+	switch len(values) {
+	case countedRuns:
+		return Median(values), true
+	case countedRuns - 1:
+		return worse(values), true
 	}
-	return verdicts
+	return 0, false
 }

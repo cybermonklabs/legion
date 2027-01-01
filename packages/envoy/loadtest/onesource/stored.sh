@@ -100,43 +100,44 @@ if [ -n "${MIX:-}" ]; then
       environment: ["PATH=\(env.PATH)", "HOME=\($w)/home", "TMPDIR=\($w)/tmp"]}' ${LOAD_FLAGS:-} >"$W/load.json"
 fi
 
-if [ -n "${MINUTES:-}" ]; then
-  mkdir -p "$W/minutes"
-  now=$(($(date -u +%s) / 60 * 60))
-  for one in $MINUTES; do
-    IFS='=/' read -r clone share every <<<"$one"
-    jq -nc --arg clone "$clone" --argjson share "$share" --argjson every "${every:-0}" --argjson now "$now" \
-      '{instance: $clone, points: [range(-120; 3000) | select($every == 0 or . % $every != 0) | {at: ($now + . * 60 | todate), utilization: $share}]}' >"$W/minutes/$clone.json"
-  done
-fi
-
 step "$PROGRAM"
 common=("${servers[@]}" -environment-file "$W/environment" -agent-token-file "$W/agent" -dir "$OUT")
 if [ "$PROGRAM" = values-kept ]; then
   "$B/loadgen" values-kept -database-file "$W/first" "${common[@]}" "$@"
 else
   [ -z "${MIX:-}" ] || common+=(-load-file "$W/load.json")
-  [ -z "${MINUTES:-}" ] || common+=(-minutes-dir "$W/minutes")
   copy=$(sha256sum "$W/SHA256SUMS" | cut -c1-40)
-  if [ -n "${RECORD:-}" ]; then
-    original=$(sha256sum "${servers[1]#original=}" | cut -c1-40)
-    jq -nc --arg copy "$copy" --arg original "$original" "$RECORD" | gzip >"$OUT/record"
+  order=("$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -copy-id "$copy" -clone-file "$W/second" -clone-id second -copy-id "$copy" "${common[@]}" -record "$OUT/record")
+  status=0
+  if [ -n "${GIVE_UP:-}" ]; then
+    step "the first half is given up"
+    "${order[@]}" -half 1 -give-up
   fi
-  order=("$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -copy-id "$copy" -clone-file "$W/second" -clone-id second -copy-id "$copy" "${common[@]}" -record "$OUT/record" "$@")
   if [ -n "${KILL_AT:-}" ]; then
-    step "a first try, killed at $KILL_AT"
-    "${order[@]}" >"$W/killed.log" &
-    tried=$!
-    until grep -qF -- "$KILL_AT" "$W/killed.log"; do
-      kill -0 "$tried" || { cat "$W/killed.log"; exit 1; }
-      sleep 1
+    IFS=";" read -ra moments <<<"$KILL_AT"
+    for line in "${moments[@]}"; do
+      step "a try that is killed at $line"
+      "${order[@]}" "$@" >"$W/killed.log" &
+      tried=$!
+      until grep -qF -- "$line" "$W/killed.log"; do
+        kill -0 "$tried" || { cat "$W/killed.log"; exit 1; }
+        sleep 1
+      done
+      # shellcheck disable=SC2046
+      kill -9 "$tried" $(pgrep -P "$tried" || true)
+      wait "$tried" || true
+      cat "$W/killed.log"
     done
-    # shellcheck disable=SC2046
-    kill -9 "$tried" $(pgrep -P "$tried" || true)
-    wait "$tried" || true
-    cat "$W/killed.log"
     step "$PROGRAM again"
   fi
-  "${order[@]}"
+  "${order[@]}" "$@" || status=$?
+  echo "$PROGRAM ends with $status"
+  if [ -n "${JUDGE_AGAIN:-}" ]; then
+    step "the stored hours once more, by what one request takes"
+    again=(-every-limit-missed)
+    for one in $JUDGE_AGAIN; do again+=(-judge-stored "$OUT/record-$one"); done
+    "$B/loadgen" one-source-lists "${again[@]}" || echo "the stored hours end with $?"
+  fi
+  [ "$status" = 0 ] || exit "$status"
 fi
 step "done"

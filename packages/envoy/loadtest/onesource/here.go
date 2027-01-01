@@ -4,11 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,21 +13,25 @@ import (
 // Here is a rig whose servers are processes of this machine, on databases that stand already.
 type Here struct {
 	*Station
-	Clones   [2]*pgx.ConnConfig
-	IDs      [2]string
-	Copies   [2]string
+	Clones   [2]Standing
 	Expected Expected
 	Load     Load
 	Pacing   Pacing
 	Writing  time.Duration
 	Settled  time.Duration
 	Indexed  time.Duration
-	Early    string
 
-	name    string
+	CloseRepair bool
+
 	serving *Serving
 	build   Build
 	dropped []string
+}
+
+// Standing is a clone that stands already.
+type Standing struct {
+	Config *pgx.ConnConfig
+	Cloned
 }
 
 // Rights has nothing to ask here: the processes and the databases are the program's own.
@@ -41,32 +41,55 @@ func (h *Here) on(ctx context.Context, do func(*pgx.Conn) error) error {
 	return onDatabase(ctx, h.Database, do)
 }
 
-// Clone takes the database of the half and checks it.
-func (h *Here) Clone(ctx context.Context, half int) (string, error) {
-	h.Station.Database, h.chosen, h.known = h.Clones[half-1], nil, nil
-	h.name = fmt.Sprintf("clone-%d", half)
+// Clone takes the database of the half, which nobody has to make first.
+func (h *Here) Clone(_ context.Context, half int, _ string) (Cloned, error) {
+	clone := h.Clones[half-1]
+	h.Database, h.Station.Ready, h.build, h.dropped = clone.Config, clone.Ready, "", nil
 	if load, is := h.Load.(*Commands); is {
-		load.Clone = h.IDs[half-1]
+		load.Clone, load.Copy = clone.Name, clone.Copy
 	}
-	return h.Copies[half-1], h.on(ctx, func(db *pgx.Conn) error { return h.Expected.Ready(ctx, h.Log, db) })
+	return clone.Cloned, nil
 }
 
-// Name is how the files with the minutes of the processors name the clone of the half.
-func (h *Here) Name() string { return h.name }
-
-// Answers says whether the database of the half can be reached.
-func (h *Here) Answers(ctx context.Context, half int) bool {
-	return onDatabase(ctx, h.Clones[half-1], func(*pgx.Conn) error { return nil }) == nil
+// Stands says why the database of the half cannot be reached.
+func (h *Here) Stands(ctx context.Context, half int) error {
+	return onDatabase(ctx, h.Clones[half-1].Config, func(*pgx.Conn) error { return nil })
 }
 
-// Serve starts the original build.
-func (h *Here) Serve(ctx context.Context) error {
-	if h.serving == nil {
-		if err := h.Migrate(ctx, Original); err != nil {
-			return err
-		}
+// Fair refuses a clone on which a measurement would mean nothing.
+func (h *Here) Fair(ctx context.Context) error {
+	return h.on(ctx, func(db *pgx.Conn) error { return h.Expected.Fair(ctx, h.Log, db) })
+}
+
+// Repair runs a file that repairs rows of the clone.
+func (h *Here) Repair(ctx context.Context, file string) (changed map[string]int64, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { changed, err = repair(ctx, h.Log, db, file); return err })
+	return changed, err
+}
+
+// Behind gives the tables whose rows wait for a build's own work.
+func (h *Here) Behind(ctx context.Context) (all []Waiting, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { all, err = Behind(ctx, db); return err })
+	return all, err
+}
+
+// Going counts the short answers that the clone holds.
+func (h *Here) Going(ctx context.Context) (rows int64, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { rows, err = StillGoing(ctx, db); return err })
+	return rows, err
+}
+
+// Faults compares a part of the comments, and every row of the smaller tables, with the graph.
+func (h *Here) Faults(ctx context.Context, percent int) (int64, error) {
+	return Faults(ctx, h.Log, h.Database, percent)
+}
+
+// Serve runs the build's migrations and starts it.
+func (h *Here) Serve(ctx context.Context, build Build) error {
+	if err := h.Migrate(ctx, build); err != nil {
+		return err
 	}
-	return h.start(ctx, Original)
+	return h.start(ctx, build)
 }
 
 func (h *Here) start(ctx context.Context, build Build) (err error) {
@@ -74,44 +97,37 @@ func (h *Here) start(ctx context.Context, build Build) (err error) {
 		if h.build == build {
 			return nil
 		}
-		if err := h.stop(); err != nil {
+		if err := h.Down(ctx); err != nil {
 			return err
 		}
 	}
-	h.serving, err = h.Station.Serve(ctx, build, "all", h.dsn())
-	h.build = build
-	if err != nil {
+	role := "all"
+	if len(h.dropped) > 0 {
+		role = "api"
+	}
+	h.serving, err = h.Station.Serve(ctx, build, role, h.dsn())
+	if h.build = build; err != nil || len(h.dropped) > 0 {
 		return err
 	}
-	return h.on(ctx, func(db *pgx.Conn) error {
-		if err := Searched(ctx, h.Log, db, searchedStill, searchedEvery); err != nil {
-			return err
-		}
-		return Indexed(ctx, h.Log, db, IndexWait{Still: indexedStill, Repair: h.Indexed, Every: searchedEvery})
-	})
+	return h.on(ctx, func(db *pgx.Conn) error { return h.index(ctx, h.Log, db) })
 }
 
-func (h *Here) stop() error {
-	serving := h.serving
-	h.serving = nil
-	if serving == nil {
-		return nil
+func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
+	if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
+		return err
 	}
-	return serving.Stop()
+	return Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair})
 }
-
-// Faults compares the rows with the graph.
-func (h *Here) Faults(ctx context.Context) (int64, error) { return Faults(ctx, h.Log, h.Database) }
 
 // Alone stops the servers first: a worker would add its own pages to those of a write.
-func (h *Here) Alone(ctx context.Context, build Build) ([]Item, error) {
-	if err := h.stop(); err != nil {
+func (h *Here) Alone(ctx context.Context, build Build, only ...Word) ([]Item, error) {
+	if err := h.Down(ctx); err != nil {
 		return nil, err
 	}
 	if err := h.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db, h.dropped...) }); err != nil {
 		return nil, err
 	}
-	return h.Station.Alone(ctx, build)
+	return h.Station.Alone(ctx, build, only...)
 }
 
 // Hour runs the load on the build's server.
@@ -122,101 +138,59 @@ func (h *Here) Hour(ctx context.Context, build Build, name string) (Hour, error)
 	if err := h.start(ctx, build); err != nil {
 		return Hour{}, err
 	}
-	journal, err := os.OpenFile(filepath.Join(h.Dir, name+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	journal, err := h.journal(name)
 	if err != nil {
-		return Hour{}, Fail("the file for the records of an hour", err)
+		return Hour{}, err
 	}
 	pacing := h.Pacing
 	pacing.Hour = longFor(name, pacing.Hour)
-	hour, err := h.Station.Hour(ctx, build, name, h.serving.Base, h.Load, pacing, io.Writer(journal))
+	hour, err := withSpeed(ctx, h.Log, h.Database, func() (Hour, error) {
+		return h.Station.Hour(ctx, build, name, h.serving.Base, h.Load, pacing, journal)
+	})
 	return hour, errors.Join(err, journal.Close())
 }
 
-// Roll migrates the clone while the older build serves and somebody writes, and then starts the later one.
-func (h *Here) Roll(ctx context.Context, to Build) (Waits, error) {
-	from := h.build
-	if h.serving == nil {
-		if from == "" {
-			from = Original
-		}
-		if err := h.start(ctx, from); err != nil {
-			return Waits{}, err
-		}
+func (h *Here) client(ctx context.Context, build Build) (*Client, error) {
+	if err := h.start(ctx, build); err != nil {
+		return nil, err
 	}
-	client := NewClient(h.serving.Base, h.Agent, h.people())
-	waits, err := h.writeBeside(ctx, client, h.Writing, func() error { return h.Migrate(ctx, to) })
+	return NewClient(h.serving.Base, h.Agent, h.people()), nil
+}
+
+// Held asks the build that serves for the rows of each item.
+func (h *Here) Held(ctx context.Context) (Before, error) {
+	client, err := h.client(ctx, h.build)
+	if err != nil {
+		return Before{}, err
+	}
+	return h.Station.Held(ctx, client)
+}
+
+// Roll migrates the clone while the older build serves and somebody writes, and then starts the later one.
+func (h *Here) Roll(ctx context.Context, from, to Build) (Waits, error) {
+	client, err := h.client(ctx, from)
+	if err != nil {
+		return Waits{}, err
+	}
+	waits, err := h.WriteBeside(ctx, client, h.Writing, nil, func() error { return h.Migrate(ctx, to) })
 	if err != nil {
 		return waits, err
 	}
 	return waits, h.start(ctx, to)
 }
 
-func (s *Station) writeBeside(ctx context.Context, client *Client, every time.Duration, migrate func() error) (Waits, error) {
-	db, err := pgx.ConnectConfig(ctx, s.Database)
+// Changed asks the build that serves now.
+func (h *Here) Changed(ctx context.Context, before Before) ([]ItemOf, error) {
+	client, err := h.client(ctx, h.build)
 	if err != nil {
-		return Waits{}, Fail("connecting to the database", err)
+		return nil, err
 	}
-	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
-	chosen := s.chosen
-	if chosen == nil {
-		chosen = &Chosen{Reader: ownSession + "@measures.invalid"}
-		if chosen.Stock, err = Stocked(ctx, db, nil); err != nil {
-			return Waits{}, err
-		}
-	}
-	shop, err := OpenShop(ctx, db, client, chosen.Reader, chosen.Stock)
-	if err != nil {
-		return Waits{}, err
-	}
-	over := make(chan struct{})
-	waits := Waits{}
-	var writing sync.WaitGroup
-	writing.Go(func() {
-		writes, answers := Writes(), 0
-		for turn := 0; ; turn++ {
-			select {
-			case <-over:
-				return
-			case <-time.After(every):
-			}
-			write := writes[turn%len(writes)]
-			if write.Name == writeShortAnswer {
-				if answers++; answers > shortAnswersBeside {
-					continue
-				}
-			}
-			calls, err := write.Make(ctx, shop, 1)
-			var answer Answer
-			began := time.Now()
-			if err == nil {
-				answer, err = client.Do(ctx, calls[0])
-			}
-			waits.Writes++
-			if err != nil {
-				waits.Failed++
-				s.Log.Say("a write beside the migration failed", Name("write", write.Name), Failure("why", err))
-			} else {
-				shop.Made(calls[0], answer)
-			}
-			if took := milliseconds(time.Since(began)); took > waits.Longest {
-				waits.Longest, waits.Kind = took, string(write.Name)
-			}
-		}
-	})
-	err = migrate()
-	close(over)
-	writing.Wait()
-	if left, clean := shop.Clean(ctx); clean != nil {
-		s.Log.Say("some of what the writes made is left", Failure("why", clean), Count("left", left))
-	}
-	return waits, err
+	return h.Station.Changed(ctx, client, before)
 }
-
-const shortAnswersBeside = 5
 
 // Settle waits until the worker has copied the old messages, where this build copies any.
 func (h *Here) Settle(ctx context.Context) error {
-	return h.on(ctx, func(db *pgx.Conn) error { return Settle(ctx, h.Log, db, h.Settled) })
+	return h.on(ctx, func(db *pgx.Conn) error { return Settle(ctx, h.Log, db, h.Settled, settledEvery) })
 }
 
 // Analyze reads the statistics anew.
@@ -230,64 +204,115 @@ func (h *Here) Indexes(ctx context.Context) (all []string, err error) {
 	return all, err
 }
 
-// Drop drops these indexes.
+// Drop learns what the build sends while the indexes are there, and drops them once no worker runs.
 func (h *Here) Drop(ctx context.Context, indexes []string) error {
+	if _, err := h.learn(ctx, h.build); err != nil {
+		return Fail("what the build sends", err)
+	}
+	if err := h.Down(ctx); err != nil {
+		return err
+	}
 	h.dropped = indexes
 	return h.on(ctx, func(db *pgx.Conn) error { return drop(ctx, db, indexes) })
 }
 
 // Down stops the servers.
-func (h *Here) Down(context.Context) error { return h.stop() }
+func (h *Here) Down(context.Context) error {
+	serving := h.serving
+	h.serving = nil
+	if serving == nil {
+		return nil
+	}
+	return serving.Stop()
+}
 
-// Settle waits until the old messages are copied and no comment is without a node.
-func Settle(ctx context.Context, log *Log, db *pgx.Conn, within time.Duration) error {
-	const copying = "moved_posts_copy"
-	found, err := column(ctx, db, `select to_regclass('public.`+copying+`')::text where to_regclass('public.`+copying+`') is not null`)
+// Settle waits until the old messages are copied and every comment has its node. The build's own
+// migrate copies them, and its worker makes the nodes.
+func Settle(ctx context.Context, log *Log, db *pgx.Conn, within, every time.Duration) error {
+	const (
+		step    = "the copying of the old messages"
+		copying = "moved_posts_copy"
+		lacking = `select count(*) from public.comments c where not exists (select from public.graph_nodes n where n.kind = 'comment' and n.id = c.id::text)`
+	)
+	found, err := column(ctx, db, `select 'yes' where to_regclass('public.`+copying+`') is not null`)
 	if err != nil {
-		return Fail("the copying of the old messages", err)
+		return Fail(step, err)
 	}
 	if len(found) == 0 {
 		log.Say("this build copies no old messages")
 		return nil
 	}
-	for end := time.Now().Add(within); time.Now().Before(end); {
-		states, err := column(ctx, db, `select state from `+copying)
-		if err != nil {
-			return Fail("the copying of the old messages", err)
+	for end := time.Now().Add(within); ; {
+		var done bool
+		var nodeless int64
+		if err := db.QueryRow(ctx, `select coalesce(bool_and(done), false), (`+lacking+`) from public.`+copying).Scan(&done, &nodeless); err != nil {
+			return Fail(step, err)
 		}
-		if len(states) > 0 && !slices.ContainsFunc(states, func(state string) bool { return state != "done" }) {
+		if log.Say(step, Yes("done", done), Count("comments_without_a_node", nodeless)); done && nodeless == 0 {
 			return nil
 		}
-		if err := pause(ctx, 10*time.Second); err != nil {
+		if !time.Now().Before(end) {
+			return Refuse("the old messages were not all copied in time, or not each comment has its node")
+		}
+		if err := pause(ctx, every); err != nil {
 			return err
 		}
 	}
-	return Refuse("the old messages were not all copied in time")
 }
 
-// InFile keeps the record of a run in a file of this machine.
+// InFile keeps the record of a run in files of this machine, one for each half.
 type InFile string
 
-// Read gives the record, or an empty one where there is no file yet.
+func (f InFile) of(half int) string { return fmt.Sprintf("%s-%d", string(f), half) }
+
+// Read gives the record, with nothing for a half that has no file yet.
 func (f InFile) Read(context.Context) (record Record, err error) {
-	raw, err := os.ReadFile(string(f))
-	if errors.Is(err, os.ErrNotExist) {
-		return Record{}, nil
+	for i := range record {
+		raw, err := os.ReadFile(f.of(i + 1))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Record{}, Fail("the file of the record", err)
+		}
+		if record[i], err = decode(raw); err != nil {
+			return Record{}, err
+		}
 	}
-	if err != nil {
-		return Record{}, Fail("the file of the record", err)
-	}
-	return record, decode(raw, &record)
+	return record, nil
 }
 
-// Write replaces the file.
+// Write replaces the files.
 func (f InFile) Write(_ context.Context, record Record) error {
-	raw, err := encode(record)
-	if err != nil {
-		return err
+	for i, half := range record {
+		if half == nil {
+			continue
+		}
+		raw, err := encode(half)
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(os.WriteFile(f.of(i+1)+".next", raw, 0o600), os.Rename(f.of(i+1)+".next", f.of(i+1))); err != nil {
+			return Fail("the file of the record", err)
+		}
 	}
-	if err := errors.Join(os.WriteFile(string(f)+".next", raw, 0o600), os.Rename(string(f)+".next", string(f))); err != nil {
+	return nil
+}
+
+// Aside renames the file of a half.
+func (f InFile) Aside(_ context.Context, half int, copied string) error {
+	if err := os.Rename(f.of(half), f.of(half)+"-"+aside(copied)); err != nil {
 		return Fail("the file of the record", err)
+	}
+	return nil
+}
+
+// Beat touches the files, whose time says that the program lives.
+func (f InFile) Beat(_ context.Context, at time.Time) error {
+	for half := range 2 {
+		if err := os.Chtimes(f.of(half+1), at, at); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Fail("the file of the record", err)
+		}
 	}
 	return nil
 }

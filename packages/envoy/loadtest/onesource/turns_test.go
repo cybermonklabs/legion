@@ -1,0 +1,230 @@
+package onesource_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/loadtest/onesource"
+	"github.com/sjawhar/envoy/loadtest/signin"
+)
+
+type besideServer struct {
+	t     *testing.T
+	db    *pgx.Conn
+	mu    sync.Mutex
+	busy  int
+	most  int
+	asked []string
+	rows  map[string]int
+}
+
+func (s *besideServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.busy++
+	s.most = max(s.most, s.busy)
+	s.asked = append(s.asked, r.Method+" "+r.URL.Path)
+	rows := s.rows[r.URL.Path]
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.busy--
+	}()
+	raw, _ := io.ReadAll(r.Body)
+	var sent struct {
+		Name   string `json:"name"`
+		Anchor *struct {
+			Artifact string `json:"artifact"`
+		} `json:"anchor"`
+	}
+	_ = json.Unmarshal(raw, &sent)
+	id := uuid.NewString()
+	add := func(sql string, args ...any) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, err := s.db.Exec(context.Background(), sql, args...); err != nil {
+			s.t.Error(err)
+		}
+	}
+	answer := any(map[string]any{"id": id, "key": "PROBEA-7", "token": "a token", "ask": map[string]any{"id": id}, "artifact": map[string]any{"id": id}})
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/rows/"):
+		answer = make([]int, rows)
+	case strings.HasSuffix(r.URL.Path, "/artifacts"):
+		add(`insert into artifacts values ($1, 'projects/PROBEA/' || $2)`, id, sent.Name)
+		if sent.Name == "choices.md" {
+			add(`insert into asks values (gen_random_uuid(), $1, null)`, id)
+		}
+	case sent.Anchor != nil:
+		add(`insert into asks values ($1, null, jsonb_build_object('artifact_id', $2::text))`, id, sent.Anchor.Artifact)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+func (s *besideServer) times(is func(asked string) bool) (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, one := range s.asked {
+		if is(one) {
+			n++
+		}
+	}
+	return n
+}
+
+func besideAMigration(t *testing.T) (*besideServer, *onesource.Station, *onesource.Client, *bytes.Buffer) {
+	t.Helper()
+	db := connected(t)
+	mustExec(t, db, `drop schema public cascade; create schema public;
+		create table projects (key text, visibility text); insert into projects values ('BUSY', 'public'), ('PROBEA', 'public'), ('HIDDEN', 'private');
+		create table issues (project_key text); insert into issues select 'BUSY' from generate_series(1, 9);
+		create table artifacts (id uuid, ref_key text); create table asks (id uuid, block_artifact_id uuid, anchor jsonb);
+		create table search_items_queue (id int); insert into search_items_queue values (1)`)
+	s := &besideServer{t: t, db: db, rows: map[string]int{"/rows/one": 3, "/rows/two": 3}}
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	log := &bytes.Buffer{}
+	station := &onesource.Station{Log: onesource.NewLog(log, time.Now), Database: db.Config().Copy(), Now: time.Now}
+	list := func(name onesource.Word) onesource.Asked {
+		return onesource.Asked{List: onesource.List{Name: name, Request: func(onesource.Target, onesource.Times) onesource.Call {
+			return onesource.Call{Method: http.MethodGet, Path: "/rows/" + string(name), Person: "reader@example.invalid"}
+		}}, Target: onesource.Target{Place: "#1", ID: "PROBEA-1"}}
+	}
+	onesource.Choose(station, "reader@example.invalid", []onesource.Asked{list("one"), list("two")})
+	return s, station, onesource.NewClient(server.URL, "a token", &signin.People{}), log
+}
+
+func TestOneClientWritesInTurnBesideAMigrationAndClosesWhatItOpened(t *testing.T) {
+	t.Parallel()
+	s, station, client, log := besideAMigration(t)
+	const long, every = 1500 * time.Millisecond, 10 * time.Millisecond
+	var atStart, atEnd int
+	every1 := func(string) bool { return true }
+	waits, err := station.WriteBeside(context.Background(), client, every, nil, func() error {
+		atStart = s.times(every1)
+		time.Sleep(long)
+		atEnd = s.times(every1)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err, log.String())
+	}
+	if s.most != 1 {
+		t.Errorf("%d requests at one time; want one after the other", s.most)
+	}
+	if sent := atEnd - atStart; sent < 20 || sent > int(long/every)+2 {
+		t.Errorf("%d requests in %s; want at most one each %s", sent, long, every)
+	}
+	if waits.Writes < 20 || waits.Failed != 0 || waits.Longest <= 0 || waits.Kind == "" || len(waits.Changed) != 0 {
+		t.Errorf("the waits are %+v", waits)
+	}
+	if n := s.times(func(one string) bool { return one == "POST /api/v2/going-requests" }); n != 5 {
+		t.Errorf("%d short answers; want 5", n)
+	}
+	if n := s.times(func(one string) bool {
+		return one == "POST /api/v1/projects" || strings.Contains(one, "/projects/") && !strings.Contains(one, "/projects/PROBEA/")
+	}); n != 0 {
+		t.Errorf("%d requests make a project or write in another one", n)
+	}
+	questions := s.times(func(one string) bool { return strings.HasPrefix(one, "POST") && strings.HasSuffix(one, "/asks") })
+	if closed := s.times(func(one string) bool { return strings.HasSuffix(one, "/resolve") }); questions < 3 || closed != questions+1 {
+		t.Errorf("%d questions are closed of %d that were asked and the one in a block", closed, questions)
+	}
+	if runs, stopped := s.times(func(one string) bool { return one == "POST /api/v2/going-runs" }), s.times(func(one string) bool { return strings.HasPrefix(one, "PUT /api/v2/going-runs/") }); runs == 0 || stopped < runs {
+		t.Errorf("%d of %d queued runs are stopped", stopped, runs)
+	}
+}
+
+func TestAnItemWhoseRowsChangeBesideAMigrationIsNamed(t *testing.T) {
+	t.Parallel()
+	s, station, client, log := besideAMigration(t)
+	held, err := station.Held(t.Context(), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.rows["/rows/two"] = 4
+	s.mu.Unlock()
+	changed, err := station.Changed(t.Context(), client, held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []onesource.ItemOf{{Subject: "two", Item: "#1 PROBEA-1"}}; !slices.Equal(changed, want) || !strings.Contains(log.String(), `"subject":"two","item":"#1 PROBEA-1","before":3,"after":4`) {
+		t.Errorf("the changed items are %+v; want %+v\n%s", changed, want, log.String())
+	}
+}
+
+func TestAMigrationThatFailsEndsTheWritesBesideIt(t *testing.T) {
+	t.Parallel()
+	_, station, client, _ := besideAMigration(t)
+	broken := onesource.Refuse("the migration broke")
+	if _, err := station.WriteBeside(context.Background(), client, time.Millisecond, nil, func() error { return broken }); !errors.Is(err, broken) {
+		t.Errorf("the end of the migration is lost: %v", err)
+	}
+	began := false
+	_, err := station.WriteBeside(context.Background(), client, time.Millisecond, func() error { return broken }, func() error { began = true; return nil })
+	if !errors.Is(err, broken) || began {
+		t.Errorf("where nobody could say that the writes begin: %v, and the migration began: %v", err, began)
+	}
+}
+
+func TestTheQueuesOfTheSearchAreWaitedForUntilTheyAreAsShortAsBefore(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	writer, err := pgx.ConnectConfig(context.Background(), conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close(context.Background()) })
+	mustExec(t, conn, `drop schema public cascade; create schema public; create table search_items_queue (id int); create table embedding_queue (id int);
+		insert into search_items_queue select generate_series(1, 6)`)
+	before := map[string]int64{"search_items_queue": 2, "embedding_queue": 0}
+	wait := func(within, still time.Duration) (time.Duration, string) {
+		t.Helper()
+		var log bytes.Buffer
+		began := time.Now()
+		if err := onesource.DrainedWithin(context.Background(), onesource.NewLog(&log, time.Now), conn, before, within, still, 5*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(began), log.String()
+	}
+	emptied := make(chan error, 1)
+	go func() {
+		for n := 6; n > 2; n-- {
+			time.Sleep(100 * time.Millisecond)
+			if _, err := writer.Exec(context.Background(), `delete from search_items_queue where id = $1`, n); err != nil {
+				emptied <- err
+				return
+			}
+		}
+		emptied <- nil
+	}()
+	took, said := wait(time.Minute, 30*time.Second)
+	if err := <-emptied; err != nil {
+		t.Fatal(err)
+	}
+	if took < 350*time.Millisecond || took > 20*time.Second || !strings.Contains(said, `"table":"search_items_queue","before":2,"rows":2,"as_short_as_before":true`) || !strings.Contains(said, `"table":"embedding_queue"`) {
+		t.Errorf("after %s: %s", took, said)
+	}
+	mustExec(t, conn, `insert into embedding_queue values (1)`)
+	for name, c := range map[string]struct{ within, still time.Duration }{"no longer falls": {time.Minute, 100 * time.Millisecond}, "takes too long": {100 * time.Millisecond, time.Minute}} {
+		if took, said := wait(c.within, c.still); took > 20*time.Second || !strings.Contains(said, `"table":"embedding_queue","before":0,"rows":1,"as_short_as_before":false`) {
+			t.Errorf("a queue that %s: after %s: %s", name, took, fmt.Sprint(said))
+		}
+	}
+}

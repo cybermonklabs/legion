@@ -956,15 +956,14 @@ A run with such a line passes no load at ten times (`load.one_project`).
 `loadgen one-source-lists` measures each list and each write of comments, questions, short answers and queued runs with an original build and then with later builds, first alone and then beside a load, and judges the later build.
 It works on one or two copies whose servers it starts itself, writes to them, and keeps the result of each half in a file from which a later start goes on.
 Its output holds names of tables, indexes and routes, ids, counts and times, and no text of a row, no login and no title.
-With `-cluster-file` the servers and the load are those of a run of `cluster.sh`: `cluster.sh one-source-lists` starts it, the copies come from Secrets and the result goes into a ConfigMap.
+With `-cluster-file` the servers and the load are those of a run of `cluster.sh`: `cluster.sh one-source-lists` starts it, the copies come from Secrets and the result of each half goes into a ConfigMap of its own, and into more of them where one cannot hold it.
 `onesource/stored.sh` runs it on two copies of a stored dump of made-up rows.
 It is started by the runner of tests outside the pod: `FROM` names the stored dump, and `BUILDS` each build as `<build>=<commit>`, in the order in which the copy meets them.
 `MIX` names a file of *testdata/mix* with the mix of a day: then the program measures beside the load of that mix, at `RATE` and `SESSIONS` times the day, and each hour is judged.
 Without a load nothing measures the times of the routes, so part 2 does not pass.
-`MINUTES` makes up the processors of the two databases, as `clone-1=<share> clone-2=<share>`; without it the original build takes the longer course, since nobody knows its processors.
-A `/<n>` behind a share leaves out each `<n>`th minute.
-`RECORD` is a `jq` expression for the stored record from which the program goes on, such as `{first: {started: (now | todate)}}` for a first half whose pod was lost.
-`KILL_AT` is a text of the program's own log: at the first line that holds it the program is killed, and then it starts again.
+`GIVE_UP=1` gives the first half up before the run, as somebody does whose first copy was lost: then the second half measures both builds.
+`KILL_AT` holds texts of the program's own log, with a semicolon between them: at the first line that holds the text the program is killed, and then it starts again.
+`JUDGE_AGAIN`, such as `1=original 2=fill`, judges the hours of two builds once more after the run, each by the half in which it ran.
 What stands behind the script's name goes to the program.
 `loadgen seeded-copy` writes the *copy.json* and the credentials that such a load needs, since `loadgen copy` multiplies no database on the same machine.
 `loadgen one-source-lists -h` gives its inputs.
@@ -974,19 +973,18 @@ It ends with 3 where a part failed, and with 4 where no part failed and somethin
 Another error ends it with 1.
 0 says nothing of the processors of the database, which a call of its own judges.
 
-`-copy-id` is the id of the copy of production from which a clone was made: the second half does not start on a clone of another one.
+`-copy-id` is the id of the copy of production from which a clone was made: the result of a half on another copy gets another name and does not count.
 `-clone-id` is only the name that `-load-file` takes.
 
 A write leaves rows behind, also a deleted comment.
 So the writes go to the largest open issue, and the largest document of no issue, that no list measures, and each build writes to the same.
-Where such a place has under nine tenths of the comments and questions of the largest one, the program names both sizes and the run is not judged.
-`-smaller-places` lets it pass on a copy that holds each issue once.
+Where such a place has under nine tenths of the comments and questions of the largest one, the program names both sizes.
 
 The pages of a write are those that `pg_stat_statements` counted for every statement from the request to its answer, since `explain` leaves out what a trigger reads at the end of a transaction.
 What the server sends without a request does not count, and the median of the calls leaves a burst out.
 
 Before anybody measures or reads, each build gives each old question, comment and message the index of its blocks.
-The program waits for that, and stops once the rows that wait have not fallen for ten minutes.
+The program waits for that, and stops once the rows that wait have not fallen for ten minutes, or after four hours.
 A build can also write the windows of the meanings again, once for its release.
 `one-source-lists` waits for the end of that too, at most `-index-within`, since it would work beside each measurement.
 `values-kept` does not wait: it compares no window, and says so.
@@ -994,17 +992,48 @@ A build can also write the windows of the meanings again, once for its release.
 An hour breaks off where the load ends early, where too many requests miss their turn, or where the database forgot a counted statement because its `pg_stat_statements.max` is too low.
 The log then says why, and the hour runs again; a broken hour of the later build also fails part 2.
 
+Each build runs the load four times.
+The first time only warms the memory: the result names what was over its limit then, and nobody judges it.
+The median of the three others decides about each number.
+Judged are each family of routes, each route that more than a thousand requests a day ask for, and the list of the questions that a session follows, which no route gives.
+The result names the number of every other list and write beside them.
+A number that the original build keeps within its limit, the later build has to keep too.
+Where the original build misses the limit itself, the statements of one request decide: together they may read at most a tenth more pages and take on average at most a tenth longer, without the reads from disk and the waits for locks.
+To know them, the program sends each list, each write and one request of each large route of the load alone, while no server has a worker, and takes every statement that the database counted meanwhile, those of a trigger at the end of a transaction too.
+One call of a statement counts with its mean in the three hours, and with its mean alone where another family or another judged route sends it too, since many cheap calls of the others would hide a dear one.
+For a family, each route counts by its share of the load.
+Where the program can send under nine tenths of a family alone, as with websockets, every statement of the database is held to the same rule: the family passes if none of them got dearer, and a person decides if one did.
+The result names each statement that got dearer, that runs another plan or that only one build sends, and the time of the whole request beside the sum.
+
+A list that returns over a tenth fewer rows on the second copy, whose data are older, has to pass for each row too.
+`-answers` is a directory with what people decide about the copies, such as a mounted ConfigMap, and the run reads it again every ten minutes while it waits for an answer.
+Each answer is a file of it, and none of them has to be there:
+
+- `repair-1.sql`, `repair-2.sql` and so on repair rows of each copy, in this order, before any server starts on it and before the comparison of the rows with the graph.
+  `repair-<n>.sha256` holds the SHA-256 of each.
+  A file runs as one transaction and sets its own `statement_timeout`.
+  Its first line is `-- rows <schema>.<table>=<number> ...`: it has to change exactly so many rows of these tables, or none where nothing is left to repair, and no other table.
+  `=any` stands for a table that only its triggers change.
+  After a file that names `public.comments`, the comparison reads every comment and not a tenth.
+  Where a file stops, or rows still differ after one, the run looks for another file for two hours and then fails.
+  Put the new file in the place of one that stopped, and behind one that ran: the second copy takes each file that is there.
+
+- `one-time` says in each line, as `<table>_repair=wait` or `<table>_repair=beside`, what to do about work that a build does once for its release, beside its own load and never beside the other build's.
+  Before the first measurement of each build the run names the tables whose rows wait for such work.
+  It waits for an answer, or for the end of the work, for two hours, and then measures beside it and says so.
+
+On a server whose files the login may read, the result also holds the time that PostgreSQL's own processes used in an hour of each build, over the time of a fixed calculation on the same machine.
+`-every-limit-missed` judges as if the original build missed every limit, so that what one request takes decides each number.
+`loadgen one-source-lists -judge-stored <record>=<build> -judge-stored <record>=<build>` judges stored hours once more, without a database.
+
 The run itself cannot judge the processors of the database, since Cloud SQL's own metric for a clone comes in a file once the clone is gone.
 It gives each background pass's share of the processors for both builds, which no limit judges, and the hours that count.
-`loadgen one-source-lists -half-log <log>... -clone-minutes first=<file> -clone-minutes second=<file>` then cuts these hours out of the files and holds the whole database to 65% at p95 of the minutes and 85% in the highest one, by the same rules as each other number.
-An hour that lacks a minute gives no value, unless a limit is missed even if the missing minutes were zero.
-The median then comes from the other hours of its group: at least two of three or four of six, and of two middle ones the one that is worse for the later build.
-With fewer hours the call ends with `no result for the CPU`, which is not a pass.
+`loadgen one-source-lists -half-log <log>... -clone-minutes first=<file> -clone-minutes second=<file>` then cuts these hours out of the files and holds the whole database to 65% at p95 of the minutes and 85% in the highest one.
+Where the original build misses such a limit, the later build may be at most a tenth above it.
+An hour that lacks a minute gives no value.
+The median comes from the three hours of a build, and from two whole ones the worse for the later build counts; with fewer the call ends with `no result for the CPU`, which is not a pass.
 A minute that was read later comes in with one more `-clone-minutes` for the same half.
 `loadgen cloudsql-cpu` writes such a file from Google's monitoring.
-During the run, `-minutes-dir` may name a directory where each clone's file gains its minutes, or `early_minutes` in the file of `-cluster-file` a ConfigMap whose keys do.
-The program then cuts out the original build's hour on the first clone, and the head's first hour, and waits up to `-minutes-within` for each that lacks a minute.
-A limit that is missed there, or a minute that is missing, only makes a build run more hours; it never fails part 2.
 
 `loadgen values-kept` shows that the migrations of a build lose no value of a comment, a question or a request of the command bar.
 It takes the servers of two or more builds and one copy: the last build but one serves, people and agents write through it while the last build migrates, and every row is saved through the API before and after.

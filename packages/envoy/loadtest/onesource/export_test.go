@@ -13,6 +13,46 @@ var Pattern = pattern
 // LongFor is how long the load of an hour lasts.
 var LongFor = longFor
 
+// KnownSessions is the list whose route reads what ControlSubject reads as a statement.
+const KnownSessions = knownSessions
+
+// DrainedWithin is the wait for the queues of the search.
+var DrainedWithin = drainedWithin
+
+// Choose gives a station the items that it measures.
+func Choose(s *Station, reader string, asked []Asked) {
+	s.chosen = &Chosen{Reader: reader, Asked: asked}
+}
+
+// PicksOf gives the form in which a record keeps the items, and ChosenBy the items of a record.
+func PicksOf(c *Chosen) (*Picks, error) { return c.picks() }
+
+// ChosenBy finds the items of a record on a clone.
+func ChosenBy(ctx context.Context, p *Picks, db *pgx.Conn) (*Chosen, error) { return p.chosen(ctx, db) }
+
+// AsKept gives a record as the next pod reads it.
+func AsKept(record Record) (kept Record, err error) {
+	for i, half := range record {
+		if half == nil {
+			continue
+		}
+		raw, err := encode(half)
+		if err != nil {
+			return kept, err
+		}
+		if kept[i], err = decode(raw); err != nil {
+			return kept, err
+		}
+	}
+	return kept, nil
+}
+
+// Worked is the time that PostgreSQL's own processes have used so far, in seconds.
+func Worked(ctx context.Context, db *pgx.Conn) *float64 { return worked(ctx, db) }
+
+// Unanswered is a fault that another answer can end.
+func Unanswered(err error) error { return unanswered{err} }
+
 // Apart names the facts that are not the same in both.
 func Apart(a, b map[string]string, without ...string) []string { return apart(a, b, without) }
 
@@ -119,4 +159,34 @@ func Smaller(p Places) *Met { return p.smaller() }
 func SharesIn(b *Beside, uses map[string]Use, long time.Duration) (map[string]float64, []Number) {
 	numbers, _, _, shares := b.numbers(nil, uses, long)
 	return shares, numbers
+}
+
+// Together is the one request that several make.
+var Together = together
+
+// Gained is what each statement gained between two readings of the counters.
+var Gained = gained
+
+// WhyGone says by what a column that goes is compared, or why it is not.
+func WhyGone(table, column string) Word {
+	why, _ := goneWith(goneColumn{table: table, column: column})
+	return why
+}
+
+// WrongRun gives what the check has to say about a migration beside acts that broke off.
+func WrongRun(k *Keep, acts *Acts) []Word {
+	v := &verdict{log: k.Log}
+	k.broke(v, acts)
+	return v.wrong
+}
+
+// GiveAnswer gives an answer as one of the acts.
+func GiveAnswer(ctx context.Context, a *Acts, id, selected string, agent bool) error {
+	return a.answer(ctx, id, selected, agent)
+}
+
+// Breaks runs a loop of the acts that always fails, until do has ended.
+func Breaks(ctx context.Context, a *Acts, do func() error) error {
+	_, _, err := a.repeat(ctx, []func(context.Context) error{func(context.Context) error { return Refuse("it broke") }}, 0, 0, do)
+	return err
 }

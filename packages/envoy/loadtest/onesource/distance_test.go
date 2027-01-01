@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +24,7 @@ func attended(t *testing.T, station *onesource.Station, out io.Writer) (*onesour
 	dir := t.TempDir()
 	ctx, stop := context.WithCancel(context.Background())
 	station.Log, station.Now = onesource.NewLog(io.Discard, time.Now), time.Now
-	attendant := &onesource.Attendant{Station: station, Files: onesource.Folder(dir), Writing: time.Millisecond, Ready: time.Second}
+	attendant := &onesource.Attendant{Station: station, Files: onesource.Folder(dir), Writing: time.Millisecond, Within: time.Second}
 	ended := make(chan error, 1)
 	go func() { ended <- attendant.Attend(ctx) }()
 	t.Cleanup(func() {
@@ -63,22 +65,65 @@ func TestTheAttendantWritesForAsLongAsTheMigrationTakes(t *testing.T) {
 	t.Parallel()
 	ctx, stop := context.WithTimeout(context.Background(), 40*time.Second)
 	defer stop()
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server, station, _, _ := besideAMigration(t)
+	var refuses atomic.Bool
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !refuses.Load() {
+			server.ServeHTTP(w, r)
+			return
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, `{"code": "DATABASE_BUSY", "message": "a-planted-word"}`)
 	}))
 	defer refusing.Close()
-	conn := connected(t)
-	mustExec(t, conn, `insert into people (email, name) values ('somebody@example.invalid', 'somebody')`)
 	var out bytes.Buffer
-	distant, _ := attended(t, &onesource.Station{Database: conn.Config().Copy()}, &out)
+	distant, _ := attended(t, station, &out)
 	broken := onesource.Refuse("the migration broke")
-	answer, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoBeside, Server: refusing.URL}, func(context.Context) error { return broken })
+	answer, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoBeside, Server: refusing.URL}, func(context.Context) error {
+		refuses.Store(true)
+		return broken
+	})
 	if !errors.Is(err, broken) {
 		t.Errorf("the end of the migration is lost: %v", err)
 	}
 	if answer.Waits == nil || strings.Contains(out.String(), "planted") {
 		t.Errorf("the waits %+v, the log %s", answer.Waits, out.String())
+	}
+}
+
+func TestNoMigrationBeginsBeforeTheAttendantWrites(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	conn := connected(t)
+	mustExec(t, conn, `drop schema public cascade; create schema public; create table projects (key text, visibility text); create table issues (project_key text)`)
+	distant, _ := attended(t, &onesource.Station{Database: conn.Config().Copy()}, io.Discard)
+	began := false
+	_, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoBeside, Server: "http://127.0.0.1:1"}, func(context.Context) error { began = true; return nil })
+	if err == nil || !strings.Contains(err.Error(), "no public project") || began {
+		t.Errorf("a clone on which nobody can write: %v, and the migration began: %v", err, began)
+	}
+}
+
+func TestTheAttendantSaysWhatACloneHeldAndWhatChanged(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	s, station, client, _ := besideAMigration(t)
+	distant, _ := attended(t, station, io.Discard)
+	held, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoHeld, Server: client.Base}, nil)
+	if err != nil || held.Held == nil || len(held.Held.Rows) != 2 || held.Held.Queues["search_items_queue"] != 1 {
+		t.Fatalf("the clone held %+v, %v", held.Held, err)
+	}
+	s.mu.Lock()
+	s.rows["/rows/two"] = 4
+	s.mu.Unlock()
+	changed, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoChanged, Server: client.Base, Held: held.Held}, nil)
+	if want := []onesource.ItemOf{{Subject: "two", Item: "#1 PROBEA-1"}}; err != nil || !slices.Equal(changed.Changed, want) {
+		t.Errorf("changed are %+v, %v; want %+v", changed.Changed, err, want)
+	}
+	if _, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoChanged, Server: client.Base}, nil); err == nil {
+		t.Error("nobody said what the clone held, and that is no error")
 	}
 }
 

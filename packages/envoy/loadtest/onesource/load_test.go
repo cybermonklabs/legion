@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,17 +20,25 @@ const judgeReport = `{"measures": [
 	{"id": "family.comments.read.5xx_rate", "value": 0, "unit": "ratio", "limit": 0.001, "gated": true, "state": "pass"},
 	{"id": "family.comments.read.p50", "value": 0.1, "unit": "s", "gated": false, "state": "pass"},
 	{"id": "family.shares.read.p95", "value": null, "unit": "s", "limit": 0.3, "gated": true, "state": "unmeasured"},
+	{"id": "route.GET /api/v1/issues/{key}/comments.p95", "value": 0.2, "unit": "s", "limit": 0.3, "gated": true, "state": "pass"},
+	{"id": "route.GET /api/v1/issues/{key}/comments.5xx_rate", "value": 0.0002, "unit": "ratio", "limit": 0.001, "gated": true, "state": "pass"},
+	{"id": "route.GET /api/v1/issues/{key}/comments.p50", "value": 0.05, "unit": "s", "gated": false, "state": "pass"},
+	{"id": "replay.GET /api/v1/issues/{key}/comments.answered", "value": 700, "unit": "count", "gated": false, "state": "pass"},
+	{"id": "replay.GET /api/v1/issues/{key}/comments?after=x&limit=20.answered", "value": 200, "unit": "count", "gated": false, "state": "pass"},
+	{"id": "replay.POST /a-route/that/nobody/knows close.answered", "value": 7, "unit": "count", "gated": false, "state": "pass"},
+	{"id": "replay.GET /api/v1/issues/{key}/comments.sent", "value": 9999, "unit": "count", "gated": false, "state": "pass"},
 	{"id": "route.GET /api/v1/issues/{key}.p95", "value": 0.9, "unit": "s", "limit": 0.3, "gated": true, "state": "fail"},
 	{"id": "db.cpu.p95_1m", "value": 0.41, "unit": "ratio", "limit": 0.65, "gated": true, "state": "pass"},
 	{"id": "db.cpu.max_1m", "value": null, "unit": "ratio", "gated": true, "state": "unmeasured"},
 	{"id": "family.comments.write.5xx_rate", "value": 0.002, "unit": "ratio", "limit": 0.001, "gated": true, "state": "fail"},
 	{"id": "family.shares.read.5xx_rate", "value": null, "unit": "ratio", "limit": 0.001, "gated": true, "state": "unmeasured"},
-	{"id": "errors.all.5xx_rate", "value": 0.0001, "unit": "ratio", "limit": 0.0005, "gated": true, "state": "pass"},
+	{"id": "errors.all.5xx_rate", "value": 0.0001, "unit": "ratio", "limit": 0.0005, "gated": true, "state": "pass", "basis": {"total": 84000}},
 	{"id": "load.live_sessions", "value": 12, "unit": "sessions", "limit": 22890, "gated": false, "state": "fail"},
 	{"id": "load.route_calls", "value": 3, "unit": "count", "limit": 0, "gated": true, "state": "pass, not yet explained: lighter than production"},
 	{"id": "copy.snapshot_to_build_hours", "value": 30, "unit": "h", "limit": 24, "gated": true, "state": "fail"},
 	{"id": "run.ready_to_start_hours", "value": 1, "unit": "h", "limit": 24, "gated": true, "state": "pass"},
-	{"id": "load.sent_over_offered", "value": 0.99, "unit": "ratio", "limit": 0.95, "gated": false, "state": "pass"}]}`
+	{"id": "load.sent_over_offered", "value": 0.99, "unit": "ratio", "limit": 0.95, "gated": false, "state": "pass"}],
+	"route_daily": {"GET /api/v1/issues/{key}/comments": 9000}}`
 
 func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	t.Parallel()
@@ -40,6 +49,7 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	want := []onesource.Number{
 		{Name: "p95 of the routes of comments, read", Subject: "the routes of comments, read", Limit: 300, Value: 250},
 		{Name: "p99 of the routes of comments, write", Subject: "the routes of comments, write", Limit: 2000, Value: 2500},
+		{Name: "p95 of GET /api/v1/issues/{key}/comments", Subject: "GET /api/v1/issues/{key}/comments", Limit: 300, Value: 200},
 	}
 	if !slices.Equal(judged.Numbers, want) {
 		t.Errorf("the numbers are %+v; want %+v", judged.Numbers, want)
@@ -49,11 +59,15 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	}
 	errors := []onesource.Number{
 		{Name: "the share of answers 5xx of the routes of comments, read", Subject: "the routes of comments, read", Limit: 0.001},
+		{Name: "the share of answers 5xx of GET /api/v1/issues/{key}/comments", Subject: "GET /api/v1/issues/{key}/comments", Limit: 0.001, Value: 0.0002},
 		{Name: "the share of answers 5xx of the routes of comments, write", Subject: "the routes of comments, write", Limit: 0.001, Value: 0.002},
 		{Name: "the share of answers 5xx of every route", Subject: "every route", Limit: 0.0005, Value: 0.0001},
 	}
-	if !slices.Equal(judged.Errors, errors) || len(judged.Middle) != 1 || judged.Middle["the routes of comments, read"] != 100 {
+	if !slices.Equal(judged.Errors, errors) || len(judged.Middle) != 2 || judged.Middle["the routes of comments, read"] != 100 || judged.Middle["GET /api/v1/issues/{key}/comments"] != 50 {
 		t.Errorf("the errors are %+v and the medians %v; want %+v", judged.Errors, judged.Middle, errors)
+	}
+	if judged.Sent != 84000 || !maps.Equal(judged.Asked, map[string]int64{"GET /api/v1/issues/{key}/comments": 900, "POST /a-route/that/nobody/knows": 7}) {
+		t.Errorf("the load sent %d requests, to the routes %v", judged.Sent, judged.Asked)
 	}
 	if p95 := judged.Processors["p95"]; p95 == nil || *p95 != 0.41 || judged.Processors["max"] != nil {
 		t.Errorf("the processors: %v", judged.Processors)
@@ -63,7 +77,7 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	}
 	for _, broken := range []string{
 		`a-planted-word`, `{"measures": []}`, strings.ReplaceAll(judgeReport, `"unit": "s"`, `"unit": "ms"`), strings.ReplaceAll(judgeReport, `"unit": "ratio"`, `"unit": "a-planted-word"`),
-		without("errors.all.5xx_rate"), without("family.comments.read.5xx_rate"), strings.Replace(judgeReport, `"value": 0.002`, `"value": null`, 1),
+		without("errors.all.5xx_rate"), without("family.comments.read.5xx_rate"), without("route.GET /api/v1/issues/{key}/comments.5xx_rate"), strings.Replace(judgeReport, `"value": 0.002`, `"value": null`, 1),
 	} {
 		if _, err := onesource.ReadJudged([]byte(broken)); err == nil || strings.Contains(err.Error(), "planted") {
 			t.Errorf("%.40q: %v; want a refusal without a word of it", broken, err)
@@ -78,7 +92,7 @@ func TestALoadOfAnotherKindThanTheOneThatWasOrderedBreaksItsHour(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ report, unlike string }{
 		"as it was ordered":              {judgeReport, ""},
-		"half of it was sent":            {strings.Replace(judgeReport, `"gated": false, "state": "pass"}]`, `"gated": false, "state": "fail"}]`, 1), "load.sent_over_offered"},
+		"half of it was sent":            {strings.Replace(judgeReport, `"gated": false, "state": "pass"}],`, `"gated": false, "state": "fail"}],`, 1), "load.sent_over_offered"},
 		"nobody says what was sent":      {strings.Replace(judgeReport, `"load.sent_over_offered"`, `"load.another"`, 1), "load.sent_over_offered"},
 		"a share of the load":            {more(`{"id": "load.share", "value": 0.5, "gated": false, "state": "unmeasured"}`), "load.share"},
 		"the whole share of the load":    {more(`{"id": "load.share", "value": 1, "gated": false, "state": "pass"}`), ""},
@@ -92,70 +106,35 @@ func TestALoadOfAnotherKindThanTheOneThatWasOrderedBreaksItsHour(t *testing.T) {
 		}
 		var log bytes.Buffer
 		hour := onesource.Hour{}
-		hour.With(onesource.NewLog(&log, time.Now), judged)
+		hour.With(onesource.NewLog(&log, time.Now), judged, nil)
 		if (hour.Broken != "") != (c.unlike != "") || c.unlike != "" && !strings.Contains(log.String(), `"measure":"`+c.unlike+`"`) || strings.Contains(log.String(), "planted") {
 			t.Errorf("%s: broken by %q:\n%s", name, hour.Broken, log.String())
 		}
 	}
 }
 
-func TestTheErrorsAreJudgedByTheMedianAndByTheOriginalBuildWhereThatMissesToo(t *testing.T) {
-	t.Parallel()
-	hours := func(shares ...float64) (out []onesource.Hour) {
-		for _, share := range shares {
-			out = append(out, onesource.Hour{Errors: []onesource.Number{{Name: "errors", Subject: "a family", Limit: 0.001, Value: share}}})
-		}
-		return out
-	}
-	broken, none := hours(0, 0, 0), hours(0, 0, 0)
-	broken[2].Broken, none[1].Errors = "it broke off", nil
-	for name, c := range map[string]struct {
-		original, head []onesource.Hour
-		pass           bool
-	}{
-		"within the limit":                            {hours(0), hours(0.001), true},
-		"over the limit":                              {hours(0), hours(0.0011), false},
-		"the original build is over it too":           {hours(0.01), hours(0.011), true},
-		"more than a tenth over the original build's": {hours(0.01), hours(0.0111), false},
-		"the original build misses by a little":       {hours(0.00105), hours(0.0011), true},
-		"only the first hour is over it":              {hours(0, 0, 0), hours(0.9, 0, 0, 0), true},
-		"most of the later hours are over it":         {hours(0, 0, 0), hours(0, 0.9, 0.9, 0), false},
-		"an hour broke off":                           {hours(0), broken, false},
-		"an hour has no share":                        {hours(0), none, false},
-		"the head has no share at all":                {hours(0), []onesource.Hour{{}}, false},
-	} {
-		got := onesource.JudgeErrors(c.original, c.head)
-		if len(got) != 1 || got[0].Pass != c.pass {
-			t.Errorf("%s: %+v; want pass %v", name, got, c.pass)
-		}
-	}
-}
-
-func TestAFamilyCarriesTheStatementsOfItsLists(t *testing.T) {
+func TestAnHourTakesWhatTheJudgeSaysOfItsFamilies(t *testing.T) {
 	t.Parallel()
 	judged, err := onesource.ReadJudged([]byte(judgeReport))
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads, writes := onesource.FamilyName("comments", "read"), onesource.FamilyName("comments", "write")
-	of := func(calls float64) map[string]onesource.Statement {
-		return map[string]onesource.Statement{"1": {Use: onesource.Use{Calls: calls}}}
-	}
-	hour := onesource.Hour{
-		Numbers:    []onesource.Number{{Name: "p95 of a list", Subject: "a list"}},
-		Families:   map[string]string{"a list": reads, "a write": writes, "a question": "another"},
-		Statements: map[string]map[string]onesource.Statement{"a list": of(3), "another list": of(4), "a write": of(5), "a question": of(6)},
-	}
+	hour := onesource.Hour{Numbers: []onesource.Number{{Name: "p95 of a list", Subject: "a list"}}}
 	var log bytes.Buffer
-	hour.With(onesource.NewLog(&log, time.Now), judged)
+	hour.With(onesource.NewLog(&log, time.Now), judged, func(method, path string) onesource.Route {
+		if method != "GET" {
+			return onesource.Route{}
+		}
+		return onesource.Route{Name: method + " " + path, Family: onesource.FamilyName("comments", "read")}
+	})
 	if !slices.Equal(hour.Unread, judged.Unread) || len(hour.Unread) != 1 {
 		t.Errorf("the hour forgets the families without a number: %q", hour.Unread)
 	}
 	if nobody, err := (onesource.Nobody{}).Finish(context.Background()); err != nil || len(nobody.Unread) != 1 {
 		t.Errorf("a load that nobody sends says %+v, %v; want that no family was measured", nobody, err)
 	}
-	if len(hour.Numbers) != 3 || hour.Statements[reads]["1"].Use.Calls != 3 || hour.Statements[writes]["1"].Use.Calls != 5 || len(hour.Statements) != 6 {
-		t.Errorf("the hour has %d numbers and the statements %+v", len(hour.Numbers), hour.Statements)
+	if want := map[string]string{"GET /api/v1/issues/{key}/comments": onesource.FamilyName("comments", "read"), "POST /a-route/that/nobody/knows": ""}; len(hour.Numbers) != 4 || hour.Sent != 84000 || !maps.Equal(hour.Families, want) {
+		t.Errorf("the hour has %d numbers, %d requests and the families %v; want 4, 84000 and %v", len(hour.Numbers), hour.Sent, hour.Families, want)
 	}
 	for _, want := range []string{`"number":"p95 of the routes of shares, read"`, `"of_the_minutes":"p95","share":0.41`, `nobody read the database's processors in this hour","of_the_minutes":"max"`} {
 		if !strings.Contains(log.String(), want) {
@@ -193,7 +172,7 @@ echo '{"window_start": "`+from.Format(time.RFC3339Nano)+`", "window_end": "`+to.
 		t.Errorf("the hour is %v; want %v to %v", window, from, to)
 	}
 	judged, err := load.Finish(ctx)
-	if err != nil || len(judged.Numbers) != 2 {
+	if err != nil || len(judged.Numbers) != 3 {
 		t.Errorf("%d numbers, %v", len(judged.Numbers), err)
 	}
 	if said, err := os.ReadFile(filepath.Join(dir, "said")); err != nil || string(said) != "http://127.0.0.1:7 2m0s 1h0m0s second\n" {
@@ -228,7 +207,7 @@ func TestALoadOrAJudgeThatEndsWithAnErrorGivesNoNumbers(t *testing.T) {
 			t.Fatal(err)
 		}
 		judged, err := load.Finish(ctx)
-		if (err == nil) != (c.says == "") || err != nil && !strings.HasPrefix(err.Error(), c.says) || (len(judged.Numbers) == 2) != (c.says == "") {
+		if (err == nil) != (c.says == "") || err != nil && !strings.HasPrefix(err.Error(), c.says) || (len(judged.Numbers) == 3) != (c.says == "") {
 			t.Errorf("%s: %d numbers, %v; want %q", name, len(judged.Numbers), err, c.says)
 		}
 	}

@@ -140,7 +140,26 @@ const (
 	goneUnseen   Word = "nothing"
 )
 
+const (
+	itsNode     Word = "nothing, since it repeats ask_id and the kind of that node, where the node is there"
+	itsReaders  Word = "nothing, since a trigger makes it from the row's question, or from its short answer, and it says who may read the row"
+	rowSecurity      = "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties"
+)
+
+func madeFrom(one goneColumn) Word {
+	switch {
+	case one.table == "ask_followers" && (one.column == "node_kind" || one.column == "node_address"):
+		return itsNode
+	case one.table == "ask_followers" && one.column == "project_key", one.table == "going_events" && slices.Contains(strings.Fields(rowSecurity), one.column):
+		return itsReaders
+	}
+	return ""
+}
+
 func goneWith(one goneColumn) (Word, Word) {
+	if why := madeFrom(one); why != "" {
+		return why, ""
+	}
 	for _, copied := range copies() {
 		if copied.covers(one.table, one.column) {
 			return goneCompared, ""

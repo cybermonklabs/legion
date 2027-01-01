@@ -84,7 +84,7 @@ func TestAMaskedCopyIsRefusedWhileItsLogCouldHoldARow(t *testing.T) {
 		logs  map[string]string
 		loud  map[string]string
 	}{
-		{"on Cloud SQL", onesource.SilentLogs, map[string]string{"log_min_messages": "info"}},
+		{"on Cloud SQL", onesource.SilentLogs, map[string]string{}},
 		{"on a server of our own", onesource.SilentServer, map[string]string{"log_parameter_max_length": "-1", "log_parameter_max_length_on_error": "-1"}},
 	} {
 		for name, silent := range of.logs {
@@ -96,7 +96,7 @@ func TestAMaskedCopyIsRefusedWhileItsLogCouldHoldARow(t *testing.T) {
 			t.Errorf("%s, a log that holds no row: %s", of.where, said)
 		}
 		maps.Copy(of.loud, map[string]string{
-			"log_error_verbosity": "default", "log_min_error_statement": "error",
+			"log_error_verbosity": "default", "log_min_error_statement": "error", "log_min_messages": "warning",
 			"log_statement": "mod", "log_min_duration_statement": "1000", "log_min_duration_sample": "1000", "log_transaction_sample_rate": "0.1",
 			"debug_print_parse": "on", "debug_print_rewritten": "on", "debug_print_plan": "on", "auto_explain.log_min_duration": "0",
 		})
@@ -129,6 +129,10 @@ func TestADatabaseThatCountsNoStatementsIsRefusedBeforeAServerStarts(t *testing.
 	mustExec(t, conn, `create extension pg_stat_statements`)
 	if err := ready(); err != nil {
 		t.Errorf("a database that counts its statements: %v; want no refusal", err)
+	}
+	mustExec(t, conn, `set pg_stat_statements.track_utility = off`)
+	if err := ready(); err == nil || !strings.Contains(err.Error(), "pg_stat_statements.track_utility is not on") {
+		t.Errorf("a database that counts no commit: %v; want a refusal", err)
 	}
 }
 
@@ -226,6 +230,9 @@ func TestNothingIsReadBeforeTheIndexOfTheBlocksIsIdle(t *testing.T) {
 		if said, err := waited(onesource.IndexWait{Still: soon}); err == nil || err.Error() != "the rows that wait for the index of their blocks no longer fall: "+table || strings.Count(said, "\n") != 1 || !strings.Contains(said, `"repaired":true,"windows":0,"owed":2`) {
 			t.Errorf("two rows of %s that stay: %v, %q", table, err, said)
 		}
+		if _, err := waited(onesource.IndexWait{Still: time.Minute, Most: soon}); err == nil || err.Error() != "rows still waited for the index of their blocks when the time was over: "+table {
+			t.Errorf("two rows of %s that stay until the time is over: %v", table, err)
+		}
 		if said, err := later(onesource.IndexWait{Still: time.Minute}, `update public.`+table+` set owed_at = null`); err != nil || strings.Count(said, `"idle":true`) != 1 {
 			t.Errorf("once no row of %s waits: %v, %q", table, err, said)
 		}
@@ -271,6 +278,64 @@ func TestTheWaitForTheIndexOfTheBlocksGoesOnWhileFewerRowsWait(t *testing.T) {
 	}
 	if err := <-written; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheRepairOfTheWindowsIsClosedInsteadOfWaitedFor(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair, public.embedding_window_membership_owed cascade;
+		create table public.embedding_window_membership_repair (id boolean primary key default true, writers_drained_at timestamptz, seed_kind bigint not null default 0, after_id uuid, completed_at timestamptz,
+			check (completed_at is null or (writers_drained_at is not null and seed_kind = 4)));
+		insert into public.embedding_window_membership_repair (id) values (true);
+		create table public.embedding_window_membership_owed (kind text not null, id uuid not null, reason text, primary key (kind, id));
+		update public.ask_block_state set owed_at = null; update public.comment_block_state set owed_at = null; update public.message_block_state set owed_at = null;
+		insert into public.embedding_window_membership_owed (kind, id) values ('comment', gen_random_uuid()), ('ask', gen_random_uuid())`)
+	wait := func(closing bool) (string, error) {
+		var log bytes.Buffer
+		err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, onesource.IndexWait{Repair: 50 * time.Millisecond, Every: 10 * time.Millisecond, Close: closing})
+		return log.String(), err
+	}
+	if said, err := wait(false); err == nil || strings.Contains(said, "is closed by this program") {
+		t.Errorf("without the word to close it: %v, %q", err, said)
+	}
+	const closed = `"what":"the repair of the windows is closed by this program, since production has ended it","windows":2`
+	if said, err := wait(true); err != nil || !strings.Contains(said, closed) || !strings.Contains(said, `"repaired":true,"windows":0`) {
+		t.Errorf("with it: %v, %q", err, said)
+	}
+	var done bool
+	var owed int
+	if err := conn.QueryRow(context.Background(), `select completed_at is not null and writers_drained_at is not null and seed_kind = 4, (select count(*) from embedding_window_membership_owed) from embedding_window_membership_repair`).Scan(&done, &owed); err != nil || !done || owed != 0 {
+		t.Errorf("the repair is done %v, and owes %d, %v", done, owed, err)
+	}
+	if said, err := wait(true); err != nil || strings.Contains(said, "is closed by this program") {
+		t.Errorf("a repair that has ended: %v, %q", err, said)
+	}
+}
+
+func TestTheRowsThatWaitForABuildsOwnWorkAreNamedBeforeAnHourOfTheLoad(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	named := func() []onesource.Waiting {
+		all, err := onesource.Behind(context.Background(), conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	mustExec(t, conn, `do $$ declare one text; begin
+		for one in select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname ~ '_(owed|repair|block_state)$' loop
+			execute format('drop table public.%I cascade', one);
+		end loop; end $$`)
+	if said := named(); len(said) != 0 {
+		t.Errorf("where nothing waits: %+v", said)
+	}
+	mustExec(t, conn, `create table public.a_repair (completed_at timestamptz); insert into public.a_repair values (null), (now());
+		create table public.an_old_repair (note text); insert into public.an_old_repair values ('a planted word');
+		create table public.b_owed (id int); insert into public.b_owed values (1), (2);
+		create table public.c_block_state (owed_at timestamptz); insert into public.c_block_state values (null), (now()), (now()), (now())`)
+	if said, want := named(), []onesource.Waiting{{Table: "a_repair", Rows: 1}, {Table: "b_owed", Rows: 2}, {Table: "c_block_state", Rows: 3}}; !slices.Equal(said, want) {
+		t.Errorf("%+v wait; want %+v", said, want)
 	}
 }
 
@@ -353,20 +418,35 @@ func TestAMigrationThatTheBuildDoesNotKnowStopsTheRun(t *testing.T) {
 
 func TestARecordInAFileOutlivesTheProgram(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	file := onesource.InFile(filepath.Join(t.TempDir(), "record.json"))
+	ctx := t.Context()
+	name := filepath.Join(t.TempDir(), "record")
+	file := onesource.InFile(name)
 	record, err := file.Read(ctx)
-	if err != nil || record.First != nil {
+	if err != nil || record != (onesource.Record{}) {
 		t.Fatalf("no file yet: %+v, %v", record, err)
 	}
-	record.First = &onesource.FirstHalf{Copy: "a-copy", Hours: 2.5}
-	if err := file.Write(ctx, record); err != nil {
+	half := func(copied string) *onesource.Half {
+		return &onesource.Half{Clone: onesource.Cloned{Copy: copied}, Steps: map[string]float64{"a step": 2.5}}
+	}
+	if err := file.Write(ctx, onesource.Record{half("one"), nil}); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := file.Read(ctx); err != nil || again.First == nil || again.First.Copy != "a-copy" || again.First.Hours != 2.5 {
-		t.Errorf("read again: %+v, %v", again.First, err)
+	if err := file.Write(ctx, onesource.Record{nil, half("two")}); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(string(file), []byte("a-planted-word"), 0o600); err != nil {
+	if record, err = file.Read(ctx); err != nil || record[0] == nil || record[0].Clone.Copy != "one" || record[0].Steps["a step"] != 2.5 || record[1] == nil || record[1].Clone.Copy != "two" {
+		t.Errorf("each half in a file of its own, read again: %+v, %v", record, err)
+	}
+	if err := file.Aside(ctx, 1, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if record, err = file.Read(ctx); err != nil || record[0] != nil || record[1] == nil {
+		t.Errorf("after the first half went aside: %+v, %v", record, err)
+	}
+	if names, err := filepath.Glob(name + "-1*"); err != nil || len(names) != 1 || names[0] == name+"-1" {
+		t.Errorf("the half that went aside is in %q, %v; want one file of another name", names, err)
+	}
+	if err := os.WriteFile(name+"-2", []byte("a-planted-word"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := file.Read(ctx); err == nil || strings.Contains(err.Error(), "planted") {
@@ -440,7 +520,10 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"no record", whole[:8], "-record is required"},
 		{"no server that deletes", append(whole, servers...), "missing for the build deletes"},
 		{"an unknown build", append(whole, "-server", "other=/a"), "-server is <build>=<file>"},
-		{"an unknown step", append(whole, "-step-hours", "h=1"), "-step-hours is"},
+		{"an unknown step", append(whole, "-step-hours", "i=1"), "-step-hours is"},
+		{"a first half that counts beside a run of both", append(append(whole, servers...), "-skip-deletion", "-first-counts"), "-first-counts needs -half 2"},
+		{"nobody says which half is given up", append(append(whole, servers...), "-skip-deletion", "-give-up"), "-give-up needs -half"},
+		{"a moment that is none", append(append(whole, servers...), "-skip-deletion", "-copy-ready", "a-planted-word"), "-copy-ready"},
 		{"a load without a judge", append(append(whole, servers...), "-skip-deletion", "-load-file", file("load", `{"load": ["a-planted-word"], "window": "w"}`)), "-load-file names no"},
 		{"no address in the file", append(append([]string{"-clone-file", token, "-skip-deletion"}, whole[2:]...), servers...), "holds no address"},
 		{"a cluster without a script", append(whole, "-cluster-file", file("cluster", `{"namespace": "a-planted-word"}`)), "-cluster-file lacks script"},
@@ -452,9 +535,9 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"too few runs of each item on masked clones", append(whole, "-masked", "-runs", "29"), "-runs is at least 30"},
 		{"a cluster with a word that nobody knows", append(whole, "-cluster-file", file("other", `{"a-planted-word": 1}`)), "the file of -cluster-file"},
 		{"an attendant without a token", []string{"-dir", dir, "-attend", dir, "-environment-file", environment}, "holds no token of the agents"},
-		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "A=b\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "the first clone: connecting to the clone"},
+		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "A=b\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "reaching the clone"},
 		{"a server that is not there", append(append(slices.Clone(whole), "-server", "original=/a-planted-word", "-server", "before=/b", "-server", "fill=/c", "-server", "graph=/d"), "-skip-deletion"), "the server of the build original"},
-		{"a clone that does not answer", append(append(whole, servers...), "-skip-deletion"), "the first clone: connecting to the clone"},
+		{"a clone that does not answer", append(append(whole, servers...), "-skip-deletion"), "reaching the clone"},
 	} {
 		fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)

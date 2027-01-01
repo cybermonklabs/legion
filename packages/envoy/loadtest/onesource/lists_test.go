@@ -200,12 +200,16 @@ func TestTheTimesCountBackFromTheNewestAnswer(t *testing.T) {
 	} {
 		mustExec(t, conn, `truncate pg_temp.asks`)
 		mustExec(t, conn, `insert into pg_temp.asks values (jsonb_build_object('at', $1::timestamptz), $1::timestamptz - interval '9 days'), (null, $1::timestamptz - interval '8 days')`, c.answered)
-		times, err := onesource.ReadTimes(context.Background(), conn, now)
+		times, err := onesource.ReadTimes(context.Background(), conn, now, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !times.Newest.Equal(c.newest) || !times.Since.Equal(c.since) {
 			t.Errorf("%s: %v and %v; want %v and %v", c.name, times.Newest, times.Since, c.newest, c.since)
+		}
+		ready := now.Add(-5 * time.Hour)
+		if times, err = onesource.ReadTimes(context.Background(), conn, now, ready); err != nil || !times.Newest.Equal(c.newest) || !times.Since.Equal(ready.Add(-12*time.Hour)) {
+			t.Errorf("%s that was ready at %v: %v and %v, %v; want the answers from 12 hours before", c.name, ready, times.Newest, times.Since, err)
 		}
 	}
 }
@@ -227,6 +231,8 @@ func TestTheRowsOfAnAnswerAreCounted(t *testing.T) {
 		{"", `[1, 2, 3]`, 3},
 		{"items", `{"items": [1, 2], "total": 7}`, 2},
 		{"rows", `{"rows": []}`, 0},
+		{"asks items", `{"asks": [1, 2, 3]}`, 3},
+		{"asks items", `{"items": [1, 2], "asks_open": 7}`, 2},
 		{"frames", "id: 1\nevent: step\ndata: x\n\nevent: step\ndata: event: no\n\n: beat\n\nevent: ended\ndata: x\n\n", 3},
 		{"frames", "event: step\ndata: x\n\nevent: ended\ndata: x\n\n", 2},
 	} {

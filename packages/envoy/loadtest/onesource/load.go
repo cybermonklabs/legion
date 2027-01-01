@@ -37,6 +37,9 @@ type Judged struct {
 	Unlike     []string            `json:"unlike,omitempty"`
 	Besides    []string            `json:"besides,omitempty"`
 	Processors map[string]*float64 `json:"processors"`
+
+	Sent  int64            `json:"sent"`
+	Asked map[string]int64 `json:"asked,omitempty"`
 }
 
 const (
@@ -50,6 +53,8 @@ const (
 
 var (
 	familyMeasure    = regexp.MustCompile(`\Afamily\.([a-z0-9_-]+)\.(read|write)\.(p50|p95|p99|5xx_rate)\z`)
+	routeMeasure     = regexp.MustCompile(`\Aroute\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)\.(p50|p95|p99|5xx_rate)\z`)
+	entryMeasure     = regexp.MustCompile(`\Areplay\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)(?:[? ].*)?\.answered\z`)
 	plainMeasure     = regexp.MustCompile(`\A[a-z0-9_]+(\.[a-z0-9_]+)*`)
 	processorMeasure = map[string]string{"db.cpu.p95_1m": "p95", "db.cpu.max_1m": "max"}
 	passes           = []string{passedByName, "pass, not yet explained: lighter than production", "accepted_exception"}
@@ -57,7 +62,7 @@ var (
 	gaveAVerdict     = []int{1, 2}
 )
 
-func (j *Judged) family(name, which string, value, limit *float64, unit string, gated bool) error {
+func (j *Judged) kind(name, which string, value, limit *float64, unit string, gated bool) error {
 	said := which + " of " + name
 	switch {
 	case which == "p50":
@@ -70,7 +75,7 @@ func (j *Judged) family(name, which string, value, limit *float64, unit string, 
 			j.Unread = append(j.Unread, said)
 		}
 	case limit == nil || unit != map[bool]string{true: "ratio", false: "s"}[which == errorShare]:
-		return Refuse("the judge gives a family another unit, or no limit")
+		return Refuse("the judge gives a family or a route another unit, or no limit")
 	case which == errorShare:
 		j.Errors = append(j.Errors, shareOfErrors(name, *value, *limit))
 	default:
@@ -89,11 +94,14 @@ func (j *Judged) whole() error {
 	}
 	for _, n := range j.Numbers {
 		if !slices.ContainsFunc(j.Errors, func(one Number) bool { return one.Subject == n.Subject }) {
-			return Refuse("the judge gives the times of a family and no share of its errors")
+			return Refuse("the judge gives the times of a family or a route and no share of its errors")
 		}
 	}
 	if !slices.ContainsFunc(j.Errors, func(one Number) bool { return one.Subject == everyRoute }) {
 		return Refuse("the judge gives no share of the errors of all routes")
+	}
+	if j.Sent == 0 {
+		return Refuse("the judge does not say how many requests the load sent")
 	}
 	return nil
 }
@@ -101,7 +109,8 @@ func (j *Judged) whole() error {
 // FamilyName is how the hours name a family of routes, of which kind is read or write.
 func FamilyName(family, kind string) string { return "the routes of " + family + ", " + kind }
 
-// ReadJudged reads the report of loadgen judge.
+// ReadJudged reads the report of loadgen judge. Judged are each family of routes, and alone each route
+// that more than a thousand requests a day ask for: route_daily of the report holds no other one.
 func ReadJudged(raw []byte) (Judged, error) {
 	var report struct {
 		Measures []struct {
@@ -111,12 +120,16 @@ func ReadJudged(raw []byte) (Judged, error) {
 			Limit *float64 `json:"limit"`
 			Gated bool     `json:"gated"`
 			State string   `json:"state"`
+			Basis struct {
+				Total int64 `json:"total"`
+			} `json:"basis"`
 		} `json:"measures"`
+		Daily map[string]int64 `json:"route_daily"`
 	}
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return Judged{}, Fail("the report of the judge", err)
 	}
-	judged := Judged{Processors: map[string]*float64{}, Middle: map[string]float64{}}
+	judged := Judged{Processors: map[string]*float64{}, Middle: map[string]float64{}, Asked: map[string]int64{}}
 	sent := false
 	for _, m := range report.Measures {
 		sent = sent || m.ID == sentOfAll
@@ -125,13 +138,23 @@ func ReadJudged(raw []byte) (Judged, error) {
 			continue
 		}
 		if found := familyMeasure.FindStringSubmatch(m.ID); found != nil {
-			if err := judged.family(FamilyName(found[1], found[2]), found[3], m.Value, m.Limit, m.Unit, m.Gated); err != nil {
+			if err := judged.kind(FamilyName(found[1], found[2]), found[3], m.Value, m.Limit, m.Unit, m.Gated); err != nil {
 				return Judged{}, err
 			}
 			continue
 		}
+		if found := routeMeasure.FindStringSubmatch(m.ID); found != nil && report.Daily[found[1]] > 0 {
+			if err := judged.kind(found[1], found[2], m.Value, m.Limit, m.Unit, m.Gated); err != nil {
+				return Judged{}, err
+			}
+			continue
+		}
+		if found := entryMeasure.FindStringSubmatch(m.ID); found != nil && m.Value != nil {
+			judged.Asked[found[1]] += int64(*m.Value)
+			continue
+		}
 		if m.ID == errorsOfAll && m.Value != nil && m.Limit != nil {
-			judged.Errors = append(judged.Errors, shareOfErrors(everyRoute, *m.Value, *m.Limit))
+			judged.Errors, judged.Sent = append(judged.Errors, shareOfErrors(everyRoute, *m.Value, *m.Limit)), m.Basis.Total
 			continue
 		}
 		if slices.Contains(passes, m.State) || !m.Gated && !slices.Contains(ofTheLoad, m.ID) {
@@ -152,10 +175,15 @@ func ReadJudged(raw []byte) (Judged, error) {
 
 const unlikeLoad Word = "the load was not the one that was ordered"
 
-// With adds the families to an hour that measured the lists. The statements of a family are those
-// of its lists and writes, by which a first hour that is too long can be explained.
-func (h *Hour) With(log *Log, judged Judged) {
+// With adds the families and the routes to an hour that measured the lists.
+func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Route) {
 	h.Numbers, h.Unread, h.Errors = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...), judged.Errors
+	h.Sent, h.Asked, h.Families = judged.Sent, judged.Asked, map[string]string{}
+	for name := range judged.Asked {
+		if method, path, two := strings.Cut(name, " "); two && family != nil {
+			h.Families[name] = family(method, path).Family
+		}
+	}
 	if h.Middle == nil {
 		h.Middle = map[string]float64{}
 	}
@@ -172,21 +200,8 @@ func (h *Hour) With(log *Log, judged Judged) {
 			log.Say("the share of errors is over its limit in this hour", Name("number", Word(n.Name)), Count("value", n.Value), Count("limit", n.Limit))
 		}
 	}
-	for _, n := range judged.Numbers {
-		for subject, family := range h.Families {
-			if family != n.Subject {
-				continue
-			}
-			for id, statement := range h.Statements[subject] {
-				if h.Statements[family] == nil {
-					h.Statements[family] = map[string]Statement{}
-				}
-				h.Statements[family][id] = statement
-			}
-		}
-	}
 	for _, name := range judged.Unread {
-		log.Say("the judge has no number for a family in this hour", Name("number", Word(name)))
+		log.Say("the judge has no number for a family or a route in this hour", Name("number", Word(name)))
 	}
 	for _, which := range []string{"p95", "max"} {
 		if share := judged.Processors[which]; share != nil {
@@ -214,7 +229,7 @@ func (Nobody) Finish(context.Context) (Judged, error) {
 }
 
 // Commands is a load that other programs make. In each argument and each path, {name}, {server},
-// {warm}, {hour}, {dir} and {clone} stand for those of the hour.
+// {warm}, {hour}, {dir}, {clone} and {copy} stand for those of the hour.
 type Commands struct {
 	Load        []string   `json:"load"`
 	Window      string     `json:"window"`
@@ -224,6 +239,7 @@ type Commands struct {
 
 	Dir   string        `json:"-"`
 	Clone string        `json:"-"`
+	Copy  string        `json:"-"`
 	Log   *Log          `json:"-"`
 	Ready time.Duration `json:"-"`
 
@@ -248,7 +264,7 @@ func (c *Commands) start(what Word, args []string) (*Process, error) {
 // Start starts the command and waits until it has written its hour.
 func (c *Commands) Start(ctx context.Context, name, base string, warm, long time.Duration) (Window, <-chan error, error) {
 	c.name = Word(name)
-	c.fill = strings.NewReplacer("{name}", name, "{server}", base, "{warm}", warm.String(), "{hour}", long.String(), "{dir}", c.Dir, "{clone}", c.Clone)
+	c.fill = strings.NewReplacer("{name}", name, "{server}", base, "{warm}", warm.String(), "{hour}", long.String(), "{dir}", c.Dir, "{clone}", c.Clone, "{copy}", c.Copy)
 	var err error
 	if c.process, err = c.start("load", c.Load); err != nil {
 		return Window{}, nil, err

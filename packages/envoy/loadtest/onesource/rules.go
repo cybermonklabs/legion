@@ -14,20 +14,19 @@ const (
 )
 
 // Number is one measured number with the limit that it has to keep: a p95 or a p99 in milliseconds,
-// or the load of a background pass as a share of the database's processors.
+// or the load of a background pass as a share of the database's processors. Nobody judges one that is
+// Beside: it stands beside the number of its family.
 type Number struct {
 	Name     string  `json:"name"`
 	Subject  string  `json:"subject"`
 	Limit    float64 `json:"limit"`
 	Value    float64 `json:"value"`
 	Requests int64   `json:"requests,omitempty"`
+	Beside   bool    `json:"beside,omitempty"`
 }
 
 // Missed says whether the number is over its limit.
 func (n Number) Missed() bool { return n.Value > n.Limit }
-
-// Narrow says whether the number keeps its limit by less than a tenth.
-func (n Number) Narrow() bool { return !n.Missed() && n.Value > (1-tenth)*n.Limit }
 
 // Use is what pg_stat_statements gained for one statement, with the waits for a lock from samples.
 type Use struct {
@@ -44,7 +43,33 @@ func (u Use) plus(v Use) Use {
 
 func (u Use) pagesEach() float64 { return u.Pages / u.Calls }
 
-func (u Use) workEach() float64 { return (u.ExecMs - u.ReadMs - u.LockMs) / u.Calls }
+func (u Use) times(many float64) Use {
+	return Use{u.Calls * many, u.ExecMs * many, u.ReadMs * many, u.LockMs * many, u.Pages * many}
+}
+
+func (u Use) work() float64 {
+	if u.ReadMs > atOnce*u.ExecMs {
+		return max(0, u.ExecMs-u.LockMs)
+	}
+	return max(0, u.ExecMs-u.ReadMs-u.LockMs)
+}
+
+func (u Use) workEach() float64 { return u.work() / u.Calls }
+
+const atOnce = 1.01
+
+func gained(before, after map[string]Use) map[string]Use {
+	all := map[string]Use{}
+	for id, use := range after {
+		if was := before[id]; was.Calls <= use.Calls {
+			use = use.minus(was)
+		}
+		if use.Calls > 0 {
+			all[id] = use
+		}
+	}
+	return all
+}
 
 // Statement is what an hour of load saw of one statement of a list or a write.
 type Statement struct {
@@ -59,21 +84,26 @@ type Hour struct {
 	To         time.Time                       `json:"to"`
 	Numbers    []Number                        `json:"numbers"`
 	Statements map[string]map[string]Statement `json:"statements"`
+	Every      map[string]Statement            `json:"every,omitempty"`
 	Middle     map[string]float64              `json:"middle_ms,omitempty"`
 	Shares     map[string]float64              `json:"pass_shares,omitempty"`
 	Unshared   []string                        `json:"passes_without_a_share,omitempty"`
 	Fives      map[string][]float64            `json:"fives,omitempty"`
-	Families   map[string]string               `json:"families,omitempty"`
 	Unread     []string                        `json:"unread,omitempty"`
 	Errors     []Number                        `json:"errors,omitempty"`
 	Indexes    []string                        `json:"indexes,omitempty"`
 	Broken     string                          `json:"broken,omitempty"`
 
-	clone   string
-	holes   bool
-	near    map[string]float64
-	judged  Word
-	changed bool
+	Requests  map[string]Taken  `json:"requests,omitempty"`
+	Families  map[string]string `json:"families,omitempty"`
+	Sent      int64             `json:"sent,omitempty"`
+	Asked     map[string]int64  `json:"asked,omitempty"`
+	FromReady float64           `json:"hours_from_ready,omitempty"`
+	Worked    *float64          `json:"worked_seconds,omitempty"`
+	Fixed     *[2]float64       `json:"fixed_ms,omitempty"`
+
+	clone string
+	holes bool
 }
 
 // Missed are the numbers of the hour that are over their limits.
@@ -96,67 +126,125 @@ func (h Hour) value(name string) (float64, bool) {
 	return 0, false
 }
 
-// Verdict is how one number of part 2 was judged.
+// Verdict is how one number of part 2 was judged. One that is Beside counts for nothing by itself.
 type Verdict struct {
-	Number               string  `json:"number"`
-	Pass                 bool    `json:"pass"`
-	By                   Word    `json:"by"`
-	Limit                float64 `json:"limit"`
-	Head                 float64 `json:"head"`
-	Original             float64 `json:"original,omitempty"`
-	Spread               float64 `json:"spread,omitempty"`
-	First                Word    `json:"first,omitempty"`
-	OriginalFirstMinutes int     `json:"original_first_minutes,omitempty"`
-	IncompleteHours      int     `json:"incomplete_hours,omitempty"`
-	FirstIncomplete      bool    `json:"first_incomplete,omitempty"`
+	Number   string  `json:"number"`
+	Pass     bool    `json:"pass"`
+	Open     bool    `json:"open,omitempty"`
+	Beside   bool    `json:"beside,omitempty"`
+	By       Word    `json:"by"`
+	Limit    float64 `json:"limit"`
+	Head     float64 `json:"head"`
+	Original float64 `json:"original,omitempty"`
+
+	IncompleteHours int       `json:"incomplete_hours,omitempty"`
+	Requests        []Request `json:"requests,omitempty"`
+
+	SentOriginal int64 `json:"sent_original,omitempty"`
+	SentHead     int64 `json:"sent_head,omitempty"`
 }
 
 const (
-	byOneHour      Word = "one hour, within its limit"
-	byLaterHours   Word = "the median of the later hours against its limit"
-	byLastThree    Word = "a plan changed between the hours, so the median of the last three alone"
-	byOriginal     Word = "the original build misses this limit, so the median of the later hours against the original build's"
-	byErrors       Word = "the median of the hours against its limit"
-	byErrorsBefore Word = "the original build misses this limit, so the median of the hours against a tenth over the original build's"
-	byNothing      Word = "an hour gives no value for it"
-	byNobody       Word = "no hour measured it"
-	firstCold      Word = "the first hour was too long and only the reads from disk and the waits for locks differ"
-	firstPlan      Word = "the first hour was too long and ran another plan than a later one"
-	firstPages     Word = "the first hour was too long and read over a tenth more pages for each call"
-	firstWork      Word = "the first hour was too long and worked over a tenth longer for each call"
-	firstUnproven  Word = "the first hour was too long and no statement is known for it"
+	byLimit        Word = "the median of the three runs against its limit"
+	byRequest      Word = "the original build misses this limit, so what the statements of one request take together"
+	byProcessors   Word = "the original build misses this limit, so the head against a tenth over the original build's"
+	byErrorsBefore Word = "the original build misses this limit, so the median of the three runs against a tenth over the original build's"
+	byNothing      Word = "not each of the three runs gives a value for it"
+	byNobody       Word = "no run measured it"
+	byNobodyYet    Word = "the original build misses this limit, and the program cannot send the family's requests alone: a person decides by the statements that got dearer"
+	byUncounted    Word = "the original build misses this limit, and nobody knows what each statement of the head's request takes: a person decides"
+	byNoStatement  Word = "the original build misses this limit, and no statement is known for it"
 	fiveMinutes         = 5
-	lastHours           = 3
+	countedRuns         = 3
 )
 
-// JudgeShort judges the head on the short course, on which the original build kept every limit: by
-// its one hour, or, where that misses a limit, every number by the median of the hours after it.
-// A number that the original build's hour gives, or that nobody could read in it, and that no hour of
-// the head gives fails too.
-func JudgeShort(original Hour, hours []Hour) []Verdict {
-	var out []Verdict
-	first, later := hours[0], hours[1:]
-	for _, n := range everyNumber(hours, original.Numbers) {
-		value, known := first.value(n.Name)
-		if len(later) > 0 {
-			value, known = first.nearly(n.Name)
-		}
-		if n.Value = value; !known {
-			out = append(out, Verdict{Number: n.Name, Limit: n.Limit, By: byNothing})
-			continue
-		}
-		v := Verdict{Number: n.Name, Limit: n.Limit, Head: n.Value, By: byOneHour, Pass: !n.Missed()}
-		if len(later) > 0 {
-			v = v.withMiddle(byLaterHours, middleOf(later, n.Name, true), func(value float64) bool { return value > n.Limit })
-			v = v.withFirst(n, n.Missed(), first, later)
+// JudgeRuns judges the head by the median of its three runs. Each number has to keep its limit, and
+// where the original build's median misses that limit too, one request of the head may take at most a
+// tenth more of the database than one of the original build.
+func JudgeRuns(original, head []Hour) []Verdict {
+	out := unmeasured(slices.Concat(original, head))
+	for _, n := range everyNumber(slices.Concat(head, original)) {
+		before, known := middleOf(original, n.Name)
+		after, measured := middleOf(head, n.Name)
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: byNothing, Beside: n.Beside, SentOriginal: sentFor(original, n.Name), SentHead: sentFor(head, n.Name)}
+		switch {
+		case measured && after <= n.Limit:
+			v.By, v.Pass = byLimit, true
+		case !measured || !known:
+		case before <= n.Limit:
+			v.By = byLimit
+		default:
+			v.By, v.Requests = byRequest, requestsOf(original, head, n.Subject)
+			v.Pass = len(v.Requests) > 0 && !slices.ContainsFunc(v.Requests, func(r Request) bool { return !r.Pass })
+			switch last := len(v.Requests) - 1; {
+			case last < 0:
+				v.By = byNoStatement
+			case !v.Pass && v.Requests[last].Of == wholeDatabase:
+				v.By, v.Open = byNobodyYet, true
+			case !v.Pass && v.Requests[last].Uncounted:
+				v.By, v.Open = byUncounted, true
+			}
 		}
 		out = append(out, v)
 	}
-	return append(out, unmeasured(append(slices.Clone(hours), original))...)
+	return out
+}
+
+func sentFor(hours []Hour, number string) (sent int64) {
+	for _, hour := range hours {
+		for _, n := range hour.Numbers {
+			if n.Name == number {
+				sent += n.Requests
+			}
+		}
+	}
+	return sent
+}
+
+func judged(verdicts []Verdict) []Verdict {
+	return slices.DeleteFunc(slices.Clone(verdicts), func(v Verdict) bool { return v.Beside })
+}
+
+func passed(verdicts []Verdict) bool {
+	return !slices.ContainsFunc(judged(verdicts), func(v Verdict) bool { return !v.Pass })
+}
+
+func failed(verdicts []Verdict) bool {
+	return slices.ContainsFunc(judged(verdicts), func(v Verdict) bool { return !v.Pass && !v.Open && v.By != byNothing && v.By != byNobody })
+}
+
+func limited(log *Log, hours []Hour, no bool) []Hour {
+	if !no {
+		return hours
+	}
+	log.Say("each limit counts as 0, so the rule for one request decides every number", Count("hours", len(hours)))
+	hours = slices.Clone(hours)
+	for i, hour := range hours {
+		hours[i].Numbers = slices.Clone(hour.Numbers)
+		for n := range hours[i].Numbers {
+			hours[i].Numbers[n].Limit = 0
+		}
+	}
+	return hours
+}
+
+// JudgeStored judges hours that are stored already, those of one build against those of another.
+func JudgeStored(log *Log, original, head []Hour, noLimits bool) error {
+	verdicts := append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits)), JudgeErrors(original, head)...)
+	log.verdicts(verdicts)
+	whole := len(original) == countedRuns && len(head) == countedRuns
+	log.Say("the stored hours are judged", Yes("pass", whole && passed(verdicts)), Count("hours_of_the_original", len(original)), Count("hours_of_the_head", len(head)), Count("numbers", len(judged(verdicts))))
+	switch {
+	case failed(verdicts):
+		return Unmet{PartFailed, "a number is slower than that of the original build"}
+	case !whole || !passed(verdicts):
+		return Unmet{NotJudged, "a number was not measured, or a person has to decide it"}
+	}
+	return nil
 }
 
 func unmeasured(hours []Hour) (out []Verdict) {
-	measured := everyNumber(hours, nil)
+	measured := everyNumber(hours)
 	for _, hour := range hours {
 		for _, name := range hour.Unread {
 			if !slices.ContainsFunc(measured, func(n Number) bool { return n.Name == name }) && !slices.ContainsFunc(out, func(v Verdict) bool { return v.Number == name }) {
@@ -167,63 +255,21 @@ func unmeasured(hours []Hour) (out []Verdict) {
 	return out
 }
 
-// JudgeLonger judges the head on the longer course. original are the counted hours of the original
-// build on the same clone with originalFirst, the hour before them, and head are the head's hours,
-// the first of which does not count.
-func JudgeLonger(originalFirst Hour, original, head []Hour) []Verdict {
-	first, counted := head[0], head[1:]
-	all := slices.Concat(head, original, []Hour{originalFirst})
-	out := unmeasured(all)
-	for _, n := range everyNumber(all, nil) {
-		before, by, deciding := middleOf(original, n.Name, false), byLaterHours, counted
-		missed := before.value > n.Limit
+// JudgeErrors judges the share of errors of each family, of each route that counts alone and of all routes. Where the original build is
+// over the limit itself, the head may be over it too, by at most a tenth more than that build.
+func JudgeErrors(original, head []Hour) (out []Verdict) {
+	original, head = ofErrors(original), ofErrors(head)
+	for _, n := range everyNumber(slices.Concat(head, original)) {
+		before, known := middleOf(original, n.Name)
+		after, measured := middleOf(head, n.Name)
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: byNothing}
 		switch {
-		case planChanged(counted, n.Subject):
-			by, deciding = byLastThree, counted[max(0, len(counted)-lastHours):]
-		case missed:
-			by = byOriginal
-		}
-		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before.value, Spread: spreadOf(original, n.Name)}
-		tooLong := func(value float64) bool {
-			if !missed {
-				return value > n.Limit
-			}
-			return value-before.value > v.Spread || value-before.value > tenth*before.value
-		}
-		v = v.withMiddle(by, middleOf(deciding, n.Name, true), tooLong)
-		value, known := first.nearly(n.Name)
-		if !before.whole || !known {
-			v.By, v.Pass = byNothing, false
-		}
-		v = v.withFirst(n, known && tooLong(value), first, counted)
-		if v.First != "" {
-			for _, value := range originalFirst.Fives[n.Name] {
-				if value > n.Limit {
-					v.OriginalFirstMinutes += fiveMinutes
-				}
-			}
+		case measured && (after <= n.Limit || known && before <= n.Limit):
+			v.By, v.Pass = byLimit, after <= n.Limit
+		case measured && known:
+			v.By, v.Pass = byErrorsBefore, after <= (1+tenth)*before
 		}
 		out = append(out, v)
-	}
-	return out
-}
-
-// JudgeErrors judges the share of errors of each family and of all routes, by the median of the hours
-// that count. Where the original build is over the limit itself, the head may be over it too, by at
-// most a tenth more than that build. These shares never choose the course.
-func JudgeErrors(original, head []Hour) (out []Verdict) {
-	if len(head) > 1 {
-		head = head[1:]
-	}
-	original, head = ofErrors(original), ofErrors(head)
-	for _, n := range everyNumber(slices.Concat(head, original), nil) {
-		before, after := middleOf(original, n.Name, false), middleOf(head, n.Name, true)
-		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before.value}
-		by, most := byErrors, n.Limit
-		if before.whole && before.value > n.Limit {
-			by, most = byErrorsBefore, (1+tenth)*before.value
-		}
-		out = append(out, v.withMiddle(by, after, func(value float64) bool { return value > most }))
 	}
 	return out
 }
@@ -235,82 +281,13 @@ func ofErrors(hours []Hour) (out []Hour) {
 	return out
 }
 
-func (v Verdict) withMiddle(by Word, head middle, tooLong func(float64) bool) Verdict {
-	v.By, v.Head, v.Pass = by, head.value, head.whole && !tooLong(head.value)
-	if !head.whole && !tooLong(head.least) {
-		v.By = byNothing
-	}
-	return v
-}
-
-func (v Verdict) withFirst(n Number, tooLong bool, first Hour, later []Hour) Verdict {
-	if !tooLong {
-		return v
-	}
-	v.First = firstHour(first, later, n.Subject)
-	v.Pass = v.Pass && v.First == firstCold
-	return v
-}
-
-func firstHour(first Hour, later []Hour, subject string) Word {
-	if first.judged != "" {
-		return first.judged
-	}
-	statements := first.Statements[subject]
-	if len(statements) == 0 {
-		return firstUnproven
-	}
-	counted := false
-	for _, id := range slices.Sorted(maps.Keys(statements)) {
-		here := statements[id]
-		if here.Use.Calls == 0 {
-			continue
-		}
-		counted = true
-		var after Use
-		for _, hour := range later {
-			there, known := hour.Statements[subject][id]
-			if !known || !samePlans(here.Plans, there.Plans) {
-				return firstPlan
-			}
-			after = after.plus(there.Use)
-		}
-		switch {
-		case after.Calls == 0:
-			return firstUnproven
-		case here.Use.pagesEach() > (1+tenth)*after.pagesEach():
-			return firstPages
-		case here.Use.workEach() > (1+tenth)*after.workEach():
-			return firstWork
-		}
-	}
-	if !counted {
-		return firstUnproven
-	}
-	return firstCold
-}
-
-func planChanged(hours []Hour, subject string) bool {
-	if len(hours) > 0 && hours[0].changed {
-		return true
-	}
-	for _, hour := range hours[min(1, len(hours)):] {
-		for id, there := range hour.Statements[subject] {
-			if here, known := hours[0].Statements[subject][id]; !known || !samePlans(here.Plans, there.Plans) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func samePlans(a, b []string) bool {
 	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
 }
 
-func everyNumber(hours []Hour, others []Number) []Number {
+func everyNumber(hours []Hour) []Number {
 	var all []Number
-	for _, hour := range append(slices.Clone(hours), Hour{Numbers: others}) {
+	for _, hour := range hours {
 		for _, n := range hour.Numbers {
 			if !slices.ContainsFunc(all, func(one Number) bool { return one.Name == n.Name }) {
 				all = append(all, n)
@@ -320,69 +297,35 @@ func everyNumber(hours []Hour, others []Number) []Number {
 	return all
 }
 
-type middle struct {
-	value, least float64
-	whole        bool
-}
-
-func middleOf(hours []Hour, name string, ours bool) middle {
-	var values []float64
-	complete := 0
-	for _, hour := range hours {
-		value, known := hour.value(name)
-		switch {
-		case hour.Broken != "" || !known && !hour.holes:
-			return middle{}
-		case !hour.holes:
-			complete++
-		case !known || !ours:
-			continue
-		}
-		values = append(values, value)
-	}
-	between := Median
-	if name == processorsP95 || name == processorsMax {
-		between = lowerMiddle
-		if ours {
-			between = upperMiddle
-		}
-	}
-	return middle{
-		value: between(values), whole: complete > 0 && 3*complete >= 2*len(hours),
-		least: between(append(make([]float64, len(hours)-len(values)), values...)),
-	}
-}
-
-func upperMiddle(values []float64) float64 { return middleAt(values, len(values)/2) }
-
-func lowerMiddle(values []float64) float64 { return middleAt(values, (len(values)-1)/2) }
-
-func middleAt(values []float64, place int) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	return slices.Sorted(slices.Values(values))[place]
-}
-
-func (h Hour) nearly(name string) (float64, bool) {
-	if value, known := h.value(name); known {
-		return value, true
-	}
-	value, known := h.near[name]
-	return value, known
-}
-
-func spreadOf(hours []Hour, name string) float64 {
+func middleOf(hours []Hour, name string) (median float64, whole bool) {
 	var values []float64
 	for _, hour := range hours {
-		if value, known := hour.value(name); known && !hour.holes {
+		if value, known := hour.value(name); known && hour.Broken == "" {
 			values = append(values, value)
 		}
 	}
-	if len(values) == 0 {
-		return 0
+	return Median(values), len(values) == countedRuns
+}
+
+// Over is a limit that a build missed while it warmed the memory, which nobody judges.
+type Over struct {
+	Number  string  `json:"number"`
+	Value   float64 `json:"value"`
+	Limit   float64 `json:"limit"`
+	Minutes int     `json:"minutes"`
+}
+
+func overIn(warm Hour) (out []Over) {
+	for _, n := range warm.Missed() {
+		over := Over{Number: n.Name, Value: n.Value, Limit: n.Limit}
+		for _, value := range warm.Fives[n.Name] {
+			if value > n.Limit {
+				over.Minutes += fiveMinutes
+			}
+		}
+		out = append(out, over)
 	}
-	return slices.Max(values) - slices.Min(values)
+	return out
 }
 
 func mediansOf(hours []Hour, of func(Hour) map[string]float64) map[string]float64 {
@@ -438,6 +381,7 @@ type Item struct {
 	Subject string          `json:"subject"`
 	Item    string          `json:"item"`
 	Largest bool            `json:"largest,omitempty"`
+	Write   bool            `json:"write,omitempty"`
 	Smaller *Met            `json:"smaller,omitempty"`
 	Runs    int             `json:"runs"`
 	Rows    int64           `json:"rows"`
@@ -473,16 +417,6 @@ const (
 // whose median is over a tenth and over 5 ms longer. An item for which the two builds return another
 // number of rows is no comparison: it comes back in left, for somebody to say why.
 func Compare(before, after []Item) (losses, left []Loss, compared int) {
-	return compare(before, after, true)
-}
-
-// CompareTimes is Compare without the pages, for a list whose rows are clearly fewer on the later
-// copy.
-func CompareTimes(before, after []Item) (losses, left []Loss, compared int) {
-	return compare(before, after, false)
-}
-
-func compare(before, after []Item, pages bool) (losses, left []Loss, compared int) {
 	type key struct{ subject, item string }
 	later := map[key]Item{}
 	for _, item := range after {
@@ -519,7 +453,7 @@ func compare(before, after []Item, pages bool) (losses, left []Loss, compared in
 		switch {
 		case a.Runs == 0 || b.Runs == 0:
 			loss.Why = missing
-		case pages && a.Pages > (1+tenth)*b.Pages && a.Pages > b.Pages+pagesMargin:
+		case a.Pages > (1+tenth)*b.Pages && a.Pages > b.Pages+pagesMargin:
 			loss.Why = morePages
 		case a.Median > (1+tenth)*b.Median && a.Median > b.Median+medianMargin:
 			loss.Why = longer
@@ -531,9 +465,34 @@ func compare(before, after []Item, pages bool) (losses, left []Loss, compared in
 	return losses, left, compared
 }
 
+func uncompared(all, kept []Item, left []Loss) (out []string) {
+	type key struct{ subject, item string }
+	compared := map[key]bool{}
+	for _, item := range kept {
+		compared[key{item.Subject, item.Item}] = true
+	}
+	for _, one := range left {
+		compared[key{one.Subject, one.Item}] = false
+	}
+	had, lost, largest := map[string]int{}, map[string]int{}, map[string]bool{}
+	for _, item := range all {
+		had[item.Subject]++
+		if !compared[key{item.Subject, item.Item}] {
+			lost[item.Subject]++
+			largest[item.Subject] = largest[item.Subject] || item.Largest
+		}
+	}
+	for _, subject := range slices.Sorted(maps.Keys(had)) {
+		if largest[subject] || 2*lost[subject] > had[subject] {
+			out = append(out, subject)
+		}
+	}
+	return out
+}
+
 // Fewer are the lists that return over a tenth fewer rows on the second clone than in the first
 // half, summed over the same items. A list without such an item is one of them, so with no first half
-// each list is.
+// each list is. A write returns no rows, so it never is.
 func Fewer(first, second []Item) []string {
 	then, now, both := map[string]int64{}, map[string]int64{}, map[string]bool{}
 	items := map[[2]string]bool{}
@@ -542,6 +501,9 @@ func Fewer(first, second []Item) []string {
 	}
 	subjects := map[string]bool{}
 	for _, item := range second {
+		if item.Write {
+			continue
+		}
 		subjects[item.Subject] = true
 		if items[[2]string{item.Subject, item.Item}] {
 			both[item.Subject] = true

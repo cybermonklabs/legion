@@ -40,7 +40,7 @@ func indexesOf(ctx context.Context, db *pgx.Conn) ([]string, error) {
 
 func drop(ctx context.Context, db *pgx.Conn, indexes []string) error {
 	for _, index := range indexes {
-		if _, err := db.Exec(ctx, `drop index `+pgx.Identifier{"public", index}.Sanitize()); err != nil {
+		if _, err := db.Exec(ctx, `drop index if exists `+pgx.Identifier{"public", index}.Sanitize()); err != nil {
 			return Fail("dropping an index", err)
 		}
 	}

@@ -22,8 +22,8 @@ import (
 )
 
 // Cluster says how a run in the cluster starts, moves and stops its servers, all of it by the
-// commands of cluster.sh. In each argument {name}, {warm}, {hour}, {address}, {clone}, {secret},
-// {commit}, {image} and {public} stand for those of the hour, of the clone, of the build and of the list of public projects.
+// commands of cluster.sh. In each argument {name}, {warm}, {hour}, {address}, {clone}, {copy},
+// {secret}, {commit}, {image} and {public} stand for those of the hour, of the clone, of the build and of the list of public projects.
 type Cluster struct {
 	Script     []string                                 `json:"script"`
 	Kubectl    []string                                 `json:"kubectl"`
@@ -34,8 +34,7 @@ type Cluster struct {
 	Database   string                                   `json:"database"`
 	SSLMode    string                                   `json:"sslmode"`
 	Public     string                                   `json:"public"`
-	Early      string                                   `json:"early_minutes"`
-	Result     string                                   `json:"result"`
+	Results    [2]string                                `json:"results"`
 	Up         []string                                 `json:"up"`
 	Start      []string                                 `json:"start"`
 	Load       []string                                 `json:"load"`
@@ -81,27 +80,35 @@ type There struct {
 	Unknown      []int64
 	Settled      time.Duration
 	Indexed      time.Duration
+	CloseRepair  bool
 	Warm, Hourly time.Duration
 	LoadWithin   time.Duration
 	Runs         int
 	Deferred     time.Duration
 	StillPublic  func(ctx context.Context, address, list string, until time.Time) error
+	Family       func(method, path string) Route
 	LookEvery    time.Duration
 	Issue, UID   string
 
 	clone   clone
 	config  *pgx.ConnConfig
+	picks   *Picks
+	stored  [2]parts
 	distant *Distant
 	started bool
 	serving bool
 	build   Build
 	carried map[Build]bool
+	learnt  map[Build]bool
 	dropped []string
 	verbs   int
 	run     string
 }
 
-type clone struct{ name, address, user, password, id, secret, machine string }
+type clone struct {
+	name, address, user, password, id, secret, machine string
+	ready                                              time.Time
+}
 
 func (c Cluster) complete(needed []Build) error {
 	for _, one := range []struct {
@@ -110,7 +117,7 @@ func (c Cluster) complete(needed []Build) error {
 	}{
 		{"script", len(c.Script) > 0}, {"kubectl", len(c.Kubectl) > 0}, {"namespace", c.Namespace != ""}, {"lock", c.Lock != ""}, {"lost", len(c.Lost) > 0},
 		{"secrets", c.Secrets[0] != "" && c.Secrets[1] != ""}, {"database", c.Database != ""}, {"sslmode", c.SSLMode != ""},
-		{"public", c.Public != ""}, {"result", c.Result != ""}, {"up", len(c.Up) > 0}, {"start", len(c.Start) > 0},
+		{"public", c.Public != ""}, {"results", c.Results[0] != "" && c.Results[1] != "" && c.Results[0] != c.Results[1]}, {"up", len(c.Up) > 0}, {"start", len(c.Start) > 0},
 		{"load", len(c.Load) > 0}, {"roll", len(c.Roll) > 0}, {"down", len(c.Down) > 0}, {"api", c.API != ""}, {"worker", c.Worker != ""},
 		{"server", c.Server != ""}, {"window", c.Window != ""}, {"judge", len(c.Judge) > 0}, {"report", c.Report != ""},
 		{"attend", len(c.Attend) > 0}, {"work", path.IsAbs(c.Work)},
@@ -121,6 +128,9 @@ func (c Cluster) complete(needed []Build) error {
 	}
 	if c.Lock == sharedLock {
 		return Refuse("-cluster-file names the lock that the runs of every issue share, so the program could not tell its own")
+	}
+	if c.API == c.Worker {
+		return Refuse("-cluster-file names one deployment as the api and as the worker, and the control has to stop the workers alone")
 	}
 	for _, build := range needed {
 		if image := c.Images[build]; image.Commit == "" || image.Image == "" {
@@ -197,8 +207,8 @@ func notThere(err error) bool {
 
 // Rights writes, reads and deletes a ConfigMap and asks for both Secrets, which need not be there yet.
 func (t *There) Rights(ctx context.Context) error {
-	name := t.Result + "-try"
-	if err := t.put(ctx, name, []byte("tried")); err != nil {
+	name := t.Results[0] + "-try"
+	if err := t.put(ctx, name, map[string][]byte{"record": []byte("tried")}); err != nil {
 		return Fail("writing a ConfigMap", err)
 	}
 	if _, err := t.got(ctx, "get", "configmap", name, "-o", "json"); err != nil {
@@ -215,16 +225,13 @@ func (t *There) Rights(ctx context.Context) error {
 	if _, err := t.got(ctx, "get", "configmap", t.Public, "-o", "name"); err != nil && !notThere(err) {
 		return Fail("asking for the list of the public projects", err)
 	}
-	if _, _, err := t.Minutes(ctx, ""); err != nil {
-		t.Log.Say("the minutes of the clones cannot be read now", Failure("why", err))
-	}
 	return nil
 }
 
-func (t *There) put(ctx context.Context, name string, content []byte) error {
+func (t *There) put(ctx context.Context, name string, content map[string][]byte) error {
 	object, err := json.Marshal(map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": name, "namespace": t.Namespace},
-		"binaryData": map[string][]byte{"record": content},
+		"binaryData": content,
 	})
 	if err != nil {
 		return Fail("the ConfigMap", err)
@@ -232,41 +239,9 @@ func (t *There) put(ctx context.Context, name string, content []byte) error {
 	return t.kubectl(ctx, bytes.NewReader(object), io.Discard, "apply", "--server-side", "--force-conflicts", "-f", "-")
 }
 
-// InConfigMap keeps the record of a run in the ConfigMap of its result.
-type InConfigMap struct{ *There }
-
-// Read gives the record, or an empty one where there is no ConfigMap yet.
-func (c InConfigMap) Read(ctx context.Context) (record Record, err error) {
-	raw, err := c.got(ctx, "get", "configmap", c.Result, "-o", "json")
-	if notThere(err) {
-		return Record{}, nil
-	}
-	if err != nil {
-		return Record{}, Fail("the ConfigMap of the result", err)
-	}
-	var object struct {
-		BinaryData map[string][]byte `json:"binaryData"`
-	}
-	if err := json.Unmarshal(raw, &object); err != nil {
-		return Record{}, Fail("the ConfigMap of the result", err)
-	}
-	return record, decode(object.BinaryData["record"], &record)
-}
-
-// Write replaces the record.
-func (c InConfigMap) Write(ctx context.Context, record Record) error {
-	raw, err := encode(record)
-	if err != nil {
-		return err
-	}
-	if err := c.put(ctx, c.Result, raw); err != nil {
-		return Fail("the ConfigMap of the result", err)
-	}
-	return nil
-}
-
-// Clone waits for the Secret of the half and checks the clone that it names.
-func (t *There) Clone(ctx context.Context, half int) (string, error) {
+// Clone waits for the Secret of the half. It is gone where an earlier pod has seen it, and for the first
+// half where that of the second clone is there already.
+func (t *There) Clone(ctx context.Context, half int, seen string) (Cloned, error) {
 	secret := t.Secrets[half-1]
 	for told := false; ; told = true {
 		found, err := t.read(ctx, secret)
@@ -275,29 +250,34 @@ func (t *There) Clone(ctx context.Context, half int) (string, error) {
 			break
 		}
 		if !notThere(err) {
-			return "", Fail("the Secret "+Word(secret), err)
+			return Cloned{}, Fail("the Secret "+Word(secret), err)
+		}
+		if seen != "" {
+			return Cloned{}, ErrGone
+		}
+		if half == 1 {
+			_, err := t.got(ctx, "get", "secret", t.Secrets[1], "-o", "name")
+			if err == nil {
+				return Cloned{}, ErrGone
+			}
+			if !notThere(err) {
+				return Cloned{}, Fail("the Secret "+Word(t.Secrets[1]), err)
+			}
 		}
 		if !told {
 			t.Log.Say("waiting for the clone", Name("secret", Word(secret)))
 		}
 		if err := pause(ctx, lookForClone); err != nil {
-			return "", err
+			return Cloned{}, err
 		}
 	}
 	config, err := t.address(t.clone)
 	if err != nil {
-		return "", err
+		return Cloned{}, err
 	}
-	t.config, t.started, t.serving, t.build, t.carried, t.distant = config, false, false, "", map[Build]bool{}, nil
-	expected := t.Expected
-	if t.clone.machine != "" {
-		expected.Given = t.clone.machine
-	}
-	return t.clone.id, t.on(ctx, func(db *pgx.Conn) error { return expected.Ready(ctx, t.Log, db) })
+	t.config, t.picks, t.started, t.serving, t.build, t.carried, t.learnt, t.distant, t.dropped = config, nil, false, false, "", map[Build]bool{}, nil, nil, nil
+	return Cloned{Name: t.clone.name, Copy: t.clone.id, Machine: t.clone.machine, Ready: t.clone.ready}, nil
 }
-
-// Name is how the files with the minutes of the processors name the clone of the half.
-func (t *There) Name() string { return t.clone.name }
 
 func (t *There) read(ctx context.Context, secret string) (clone, error) {
 	raw, err := t.got(ctx, "get", "secret", secret, "-o", "json")
@@ -310,8 +290,8 @@ func (t *There) read(ctx context.Context, secret string) (clone, error) {
 	if err := json.Unmarshal(raw, &object); err != nil {
 		return clone{}, Refuse("the Secret of the clone is no object")
 	}
-	found := clone{secret: secret}
-	said := map[string]*string{"name": &found.name, "address": &found.address, "user": &found.user, "password": &found.password, "copy_id": &found.id}
+	found, ready := clone{secret: secret}, ""
+	said := map[string]*string{"name": &found.name, "address": &found.address, "user": &found.user, "password": &found.password, "copy_id": &found.id, "ready_at": &ready}
 	if t.MachineKey != "" {
 		said[t.MachineKey] = &found.machine
 	}
@@ -321,6 +301,9 @@ func (t *There) read(ctx context.Context, secret string) (clone, error) {
 			return clone{}, Refuse("the Secret of the clone lacks " + Word(key))
 		}
 		*to = string(value)
+	}
+	if found.ready, err = time.Parse(time.RFC3339, ready); err != nil {
+		return clone{}, Refuse("the Secret of the clone does not say when its copy was ready")
 	}
 	return found, nil
 }
@@ -333,19 +316,25 @@ func (t *There) on(ctx context.Context, do func(*pgx.Conn) error) error {
 	return onDatabase(ctx, t.config, do)
 }
 
-// Answers says whether the clone of a half can be reached.
-func (t *There) Answers(ctx context.Context, half int) bool {
+// Stands says why the clone of the half cannot be reached, and ErrGone where its Secret is no more.
+func (t *There) Stands(ctx context.Context, half int) error {
 	found, err := t.read(ctx, t.Secrets[half-1])
+	if notThere(err) {
+		return ErrGone
+	}
 	if err != nil {
-		return false
+		return Fail("the Secret "+Word(t.Secrets[half-1]), err)
 	}
 	config, err := t.address(found)
-	return err == nil && onDatabase(ctx, config, func(*pgx.Conn) error { return nil }) == nil
+	if err != nil {
+		return err
+	}
+	return onDatabase(ctx, config, func(*pgx.Conn) error { return nil })
 }
 
 func (t *There) filled(args []string, build Build, more ...string) []string {
 	fill := strings.NewReplacer(append([]string{
-		"{address}", t.clone.address, "{clone}", t.clone.name, "{secret}", t.clone.secret, "{public}", t.publicFile(),
+		"{address}", t.clone.address, "{clone}", t.clone.name, "{copy}", t.clone.id, "{secret}", t.clone.secret, "{public}", t.publicFile(),
 		"{commit}", t.Images[build].Commit, "{image}", t.Images[build].Image,
 	}, more...)...)
 	out := make([]string, len(args))
@@ -369,8 +358,8 @@ func (t *There) call(ctx context.Context, name Word, args []string) error {
 	return process.Wait(ctx)
 }
 
-// Serve starts the original build on the clone.
-func (t *There) Serve(ctx context.Context) error { return t.serve(ctx, Original) }
+// Serve starts the run's pods and then the build, which migrates the clone first.
+func (t *There) Serve(ctx context.Context, build Build) error { return t.serve(ctx, build) }
 
 func (t *There) serve(ctx context.Context, build Build) error {
 	if !t.started {
@@ -512,7 +501,7 @@ func (t *There) searched(ctx context.Context) error {
 		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
 			return err
 		}
-		return Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Repair: t.Indexed, Every: searchedEvery})
+		return Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair})
 	})
 }
 
@@ -566,7 +555,7 @@ func (t *There) attend(ctx context.Context) error {
 		return Fail("starting the measuring", err)
 	}
 	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks"), path.Join(work, "attendant.pid")}, Out: t.Out}
-	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString()}, nil)
+	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString(), Ready: t.clone.ready, Picks: t.picks}, nil)
 	return err
 }
 
@@ -735,11 +724,45 @@ func (p inPod) Get(ctx context.Context, name string) ([]byte, bool, error) {
 	return nil, false, Fail("reading a file between the two pods", err)
 }
 
-// Faults compares the rows with the graph.
-func (t *There) Faults(ctx context.Context) (int64, error) { return Faults(ctx, t.Log, t.config) }
+// Use gives the run the items that an earlier one has chosen, or none.
+func (t *There) Use(picks *Picks) { t.picks = picks }
 
-// Alone measures without any server of the run, so that no worker adds its pages.
-func (t *There) Alone(ctx context.Context, build Build) ([]Item, error) {
+// Picks are the items that the run measures.
+func (t *There) Picks() *Picks { return t.picks }
+
+// Fair refuses a clone on which a measurement would mean nothing.
+func (t *There) Fair(ctx context.Context) error {
+	expected := t.Expected
+	expected.Given = cmp.Or(t.clone.machine, expected.Given)
+	return t.on(ctx, func(db *pgx.Conn) error { return expected.Fair(ctx, t.Log, db) })
+}
+
+// Repair runs a file that repairs rows of the clone.
+func (t *There) Repair(ctx context.Context, file string) (changed map[string]int64, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { changed, err = repair(ctx, t.Log, db, file); return err })
+	return changed, err
+}
+
+// Behind gives the tables whose rows wait for a build's own work.
+func (t *There) Behind(ctx context.Context) (all []Waiting, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { all, err = Behind(ctx, db); return err })
+	return all, err
+}
+
+// Going counts the short answers that the clone holds.
+func (t *There) Going(ctx context.Context) (rows int64, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { rows, err = StillGoing(ctx, db); return err })
+	return rows, err
+}
+
+// Faults compares a part of the comments, and every row of the smaller tables, with the graph.
+func (t *There) Faults(ctx context.Context, percent int) (int64, error) {
+	return Faults(ctx, t.Log, t.config, percent)
+}
+
+// Alone measures without any server of the run, so that no worker adds its pages. In the control the
+// servers without a worker stay, since a start would bring the workers back.
+func (t *There) Alone(ctx context.Context, build Build, only ...Word) ([]Item, error) {
 	if err := t.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db, t.dropped...) }); err != nil {
 		return nil, err
 	}
@@ -748,20 +771,40 @@ func (t *There) Alone(ctx context.Context, build Build) ([]Item, error) {
 			return nil, err
 		}
 	}
-	if err := t.quiet(ctx); err != nil {
-		return nil, err
+	if len(t.dropped) == 0 {
+		t.serving = false
+		if err := t.quiet(ctx, t.API, t.Worker); err != nil {
+			return nil, err
+		}
 	}
-	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build, Runs: t.Runs}, nil)
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build, Runs: t.Runs, Only: only}, nil)
+	if answer.Picks != nil {
+		t.picks = answer.Picks
+	}
 	return answer.Items, err
 }
 
-func (t *There) deployments() []string {
-	return slices.Compact([]string{t.API, t.Worker})
+func (t *There) learn(ctx context.Context, build Build) error {
+	if t.learnt[build] {
+		return nil
+	}
+	if t.serving {
+		t.serving = false
+		if err := t.quiet(ctx, t.API, t.Worker); err != nil {
+			return err
+		}
+	}
+	if _, err := t.distant.Ask(ctx, Asking{Do: DoLearn, Build: build}, nil); err != nil {
+		return err
+	}
+	if t.learnt == nil {
+		t.learnt = map[Build]bool{}
+	}
+	t.learnt[build] = true
+	return nil
 }
 
-func (t *There) quiet(ctx context.Context) error {
-	t.serving = false
-	names := t.deployments()
+func (t *There) quiet(ctx context.Context, names ...string) error {
 	if _, err := t.got(ctx, append([]string{"scale", "deployment", "--replicas=0"}, names...)...); err != nil {
 		return Fail("stopping the servers", err)
 	}
@@ -780,10 +823,10 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 			return Hour{}, err
 		}
 	}
-	if _, err := t.distant.Ask(ctx, Asking{Do: DoLearn, Build: build}, nil); err != nil {
+	if err := t.learn(ctx, build); err != nil {
 		return Hour{}, err
 	}
-	if err := t.serve(ctx, build); err != nil {
+	if err := t.serveAgain(ctx, build); err != nil {
 		return Hour{}, err
 	}
 	if err := t.public(ctx, t.LoadWithin+t.Warm+t.Hourly); err != nil {
@@ -792,16 +835,17 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	of := []string{"{name}", name, "{warm}", t.Warm.String(), "{hour}", longFor(name, t.Hourly).String()}
 	in := func(text string) string { return t.filled([]string{text}, build, of...)[0] }
 	var loaded error
-	answer, err := t.distant.Ask(ctx, Asking{Do: DoHour, Build: build, Name: name, Server: t.Server, Window: in(t.Window)}, func(ctx context.Context) error {
-		loaded = t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...))
-		return nil
+	hour, err := withSpeed(ctx, t.Log, t.config, func() (Hour, error) {
+		answer, err := t.distant.Ask(ctx, Asking{Do: DoHour, Build: build, Name: name, Server: t.Server, Window: in(t.Window)}, func(ctx context.Context) error {
+			loaded = t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...))
+			return nil
+		})
+		if answer.Hour == nil {
+			return Hour{}, errors.Join(err, Refuse("the hour gave nothing"))
+		}
+		return *answer.Hour, err
 	})
-	t.serving = false
-	if answer.Hour == nil {
-		return Hour{}, errors.Join(err, Refuse("the hour gave nothing"))
-	}
-	hour := *answer.Hour
-	if err != nil {
+	if t.serving = false; err != nil {
 		return hour, err
 	}
 	if loaded != nil {
@@ -812,8 +856,20 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 		hour.Broken = cmp.Or(hour.Broken, said(err))
 		return hour, nil
 	}
-	hour.With(t.Log, report)
+	hour.With(t.Log, report, t.Family)
 	return hour, nil
+}
+
+func (t *There) serveAgain(ctx context.Context, build Build) error {
+	if t.serving && t.build == build {
+		return nil
+	}
+	dropped := t.dropped
+	t.dropped = nil
+	if err := t.serve(ctx, build); err != nil || len(dropped) == 0 {
+		return err
+	}
+	return t.Drop(ctx, dropped)
 }
 
 func (t *There) judged(ctx context.Context, judge []string, report string) (Judged, error) {
@@ -835,15 +891,34 @@ func (t *There) judged(ctx context.Context, judge []string, report string) (Judg
 	return Judged{}, Refuse("the judge wrote no report")
 }
 
-// Roll moves the servers to a later build, which migrates the clone first, while somebody writes.
-func (t *There) Roll(ctx context.Context, to Build) (Waits, error) {
-	if t.build == "" {
-		t.build = Original
+// Held asks the build that serves for the rows of each item.
+func (t *There) Held(ctx context.Context) (Before, error) {
+	if err := t.serve(ctx, t.build); err != nil {
+		return Before{}, err
 	}
-	if !t.serving {
-		if err := t.serve(ctx, t.build); err != nil {
-			return Waits{}, err
-		}
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoHeld, Server: t.Server}, nil)
+	if err != nil {
+		return Before{}, err
+	}
+	if answer.Held == nil {
+		return Before{}, Refuse("nobody says what the clone holds")
+	}
+	return *answer.Held, nil
+}
+
+// Changed asks the build that serves now.
+func (t *There) Changed(ctx context.Context, before Before) ([]ItemOf, error) {
+	if err := t.serve(ctx, t.build); err != nil {
+		return nil, err
+	}
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoChanged, Server: t.Server, Held: &before}, nil)
+	return answer.Changed, err
+}
+
+// Roll moves the servers to a later build, which migrates the clone first, while somebody writes.
+func (t *There) Roll(ctx context.Context, from, to Build) (Waits, error) {
+	if err := t.serve(ctx, from); err != nil {
+		return Waits{}, err
 	}
 	if err := t.public(ctx, verbTakes); err != nil {
 		return Waits{}, err
@@ -884,7 +959,7 @@ func (t *There) versions() string {
 
 // Settle waits until the worker has copied the old messages, where this build copies any.
 func (t *There) Settle(ctx context.Context) error {
-	return t.on(ctx, func(db *pgx.Conn) error { return Settle(ctx, t.Log, db, t.Settled) })
+	return t.on(ctx, func(db *pgx.Conn) error { return Settle(ctx, t.Log, db, t.Settled, settledEvery) })
 }
 
 // Analyze reads the statistics anew.
@@ -898,8 +973,20 @@ func (t *There) Indexes(ctx context.Context) (all []string, err error) {
 	return all, err
 }
 
-// Drop drops these indexes.
+// Drop learns what the build sends while the indexes are there, and drops them once no worker runs.
 func (t *There) Drop(ctx context.Context, indexes []string) error {
+	if err := t.serve(ctx, t.build); err != nil {
+		return err
+	}
+	if err := t.learn(ctx, t.build); err != nil {
+		return err
+	}
+	if err := t.serve(ctx, t.build); err != nil {
+		return err
+	}
+	if err := t.quiet(ctx, t.Worker); err != nil {
+		return err
+	}
 	t.dropped = indexes
 	return t.on(ctx, func(db *pgx.Conn) error { return drop(ctx, db, indexes) })
 }
@@ -913,6 +1000,6 @@ func (t *There) Down(ctx context.Context) error {
 		}
 		return t.clear(ctx)
 	}
-	t.started, t.serving = false, false
+	t.started, t.serving, t.build, t.distant, t.carried, t.learnt, t.dropped = false, false, "", nil, map[Build]bool{}, nil, nil
 	return t.call(context.WithoutCancel(ctx), "down", t.filled(t.Cluster.Down, ""))
 }

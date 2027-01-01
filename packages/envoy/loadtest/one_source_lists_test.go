@@ -22,7 +22,7 @@ func TestEachListOfTheOneSourceRunCountsForAFamilyOfTheJudge(t *testing.T) {
 			continue
 		}
 		call := list.Request(onesource.Target{ID: "0197c5a4-1111-7abc-8def-0123456789ab", Who: "somebody@example.invalid"}, onesource.Times{Newest: time.Now(), Since: time.Now()})
-		if familyOfRequest(call.Method, strings.Replace(call.Path, "//", "/a-run/", 1)) == "" {
+		if familyOfRequest(call.Method, strings.Replace(call.Path, "//", "/a-run/", 1)).Family == "" {
 			t.Errorf("%s: %s %s is in no family", list.Name, call.Method, call.Path)
 		}
 	}
@@ -43,7 +43,7 @@ func TestTheListsCommandEndsWithTheStatusOfItsResult(t *testing.T) {
 		"-head", "fill", "-skip-deletion", "-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program}
 	for _, want := range []int{0, onesource.PartFailed, onesource.NotJudged} {
 		record := filepath.Join(dir, fmt.Sprint("record-", want))
-		half := onesource.Record{First: &onesource.FirstHalf{Ended: &ended}, Second: &onesource.SecondHalf{Ended: &ended, Result: &onesource.Result{Exit: want, NotPassed: []string{"why"}}}}
+		half := onesource.Record{&onesource.Half{Ended: &ended}, &onesource.Half{Ended: &ended, Result: &onesource.Result{Exit: want, NotPassed: []string{"why"}}}}
 		if err := onesource.InFile(record).Write(t.Context(), half); err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestARequestCountsForTheFamilyOfItsRoute(t *testing.T) {
 		{"POST", "/api/v1/issues/ACME-12/comments/", ""},
 		{"GET", "/api/v1/nowhere", ""},
 	} {
-		if got := familyOfRequest(c.method, c.path); got != c.want {
+		if got := familyOfRequest(c.method, c.path).Family; got != c.want {
 			t.Errorf("%s %s counts for %q; want %q", c.method, c.path, got, c.want)
 		}
 	}

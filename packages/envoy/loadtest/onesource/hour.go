@@ -26,7 +26,7 @@ type known struct {
 	like       Sent
 	newer      Newer
 	asked      []Asked
-	families   map[string]string
+	takes      map[string]Taken
 }
 
 func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) {
@@ -38,7 +38,7 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, o.close(ctx)) }()
-	k := &known{tap: o.tap, statements: map[string][]string{}, families: map[string]string{}, like: o.like}
+	k := &known{tap: o.tap, statements: map[string][]string{}, takes: map[string]Taken{}, like: o.like}
 	note := func(name Word, sent []Sent, plans map[string]Plan) {
 		k.fixed = append(k.fixed, sent...)
 		for id := range plans {
@@ -48,10 +48,23 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		}
 		slices.Sort(k.statements[string(name)])
 	}
-	belongs := func(name Word, call Call) {
-		if s.Family != nil {
-			k.families[string(name)] = s.Family(call.Method, call.Path)
+	routeOf := func(call Call) Route {
+		if s.Family == nil {
+			return Route{}
 		}
+		return s.Family(call.Method, call.Path)
+	}
+	parts := map[string][]Taken{}
+	adds := func(one Asked, got Seen) error {
+		taken, err := o.TakesRead(ctx, one, got)
+		if err != nil {
+			return err
+		}
+		if one.List.Statement == "" {
+			taken.Route = routeOf(one.List.Request(one.Target, s.chosen.Times))
+		}
+		parts[string(one.List.Name)] = append(parts[string(one.List.Name)], taken)
+		return nil
 	}
 	k.asked = slices.Clone(s.chosen.Asked)
 	withRuns, err := o.withRuns(ctx, k.asked)
@@ -65,21 +78,52 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 	for _, one := range withRuns {
 		got := seen[one.key()]
 		note(one.List.Name, got.Sent, got.Plans)
-		if one.List.Statement == "" {
-			belongs(one.List.Name, one.List.Request(one.Target, s.chosen.Times))
+		if err := adds(one, got); err != nil {
+			return nil, err
 		}
 	}
+	for _, list := range Others(s.chosen.Reader) {
+		mine := slices.DeleteFunc(slices.Clone(s.chosen.Others), func(one Asked) bool { return one.List.Name != list.Name })
+		seen, err := o.See(ctx, mine)
+		if err != nil || len(mine) == 0 {
+			s.Log.Say("nobody knows what this route of the load sends, so each statement of the hour speaks for its family", Name("route", list.Name), Failure("why", err))
+			continue
+		}
+		for _, one := range mine {
+			if err := adds(one, seen[one.key()]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for name, all := range parts {
+		taken := together(all, slices.Repeat([]float64{1 / float64(len(all))}, len(all)))
+		taken.Route = all[0].Route
+		k.takes[name] = taken
+	}
 	for _, write := range Writes() {
-		calls, err := write.Make(ctx, o.shop, warmRuns)
+		calls, err := write.Make(ctx, o.shop, warmRuns+o.Runs)
 		if err != nil {
 			return nil, Fail("getting ready for "+write.Name, err)
 		}
-		sent, explained, err := o.SeeWrite(ctx, o.shop, write, calls)
+		sent, explained, err := o.SeeWrite(ctx, o.shop, write, calls[:warmRuns])
 		if err != nil {
 			return nil, err
 		}
 		note(write.Name, sent, byID(explained))
-		belongs(write.Name, calls[0])
+		next := calls[warmRuns:]
+		taken, err := o.Takes(ctx, func(ctx context.Context) error {
+			answer, err := o.Client.Do(ctx, next[0])
+			if err == nil {
+				o.shop.Made(next[0], answer)
+				next = next[1:]
+			}
+			return err
+		})
+		if err != nil {
+			return nil, Fail(write.Name, err)
+		}
+		taken.Route = routeOf(calls[0])
+		k.takes[string(write.Name)] = taken
 	}
 	newer, passes, err := s.innerSent(ctx, build, o)
 	if err != nil {
@@ -91,6 +135,7 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 			return nil, Fail(name, err)
 		}
 		note(name, sent, byID(explained))
+		k.takes[string(name)] = Seen{Plans: byID(explained), Calls: callsIn(explained)}.takes()
 	}
 	k.newer = newer
 	if _, err := o.shop.Clean(ctx); err != nil {
@@ -205,7 +250,7 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 		return Hour{}, Fail("starting the load", err)
 	}
 	beside := &Beside{
-		Log: s.Log, Database: s.Database, Paces: s.paces(k, client, shop, direct, streams, pacing), Statements: k.statements,
+		Log: s.Log, Database: s.Database, Paces: s.paces(k, client, shop, direct, streams, pacing), Statements: k.statements, Every: true,
 		Passes: []string{string(overduePass)}, Processors: pacing.Processors, Five: pacing.Five, Journal: journal, Now: s.Now, Cut: cut,
 		Plans: func(ctx context.Context) ([]Explained, error) { return replay.Run(ctx, false) },
 	}
@@ -222,9 +267,9 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 	adding.Wait()
 	err = errors.Join(err, Untaken(ctx, s.Log, db))
 	hour.Build = string(build)
-	hour.Families = k.families
+	hour.Requests = k.takes
 	judged, finished := load.Finish(ctx)
-	hour.With(s.Log, judged)
+	hour.With(s.Log, judged, s.Family)
 	if finished != nil && hour.Broken == "" {
 		hour.Broken = said(finished)
 	}

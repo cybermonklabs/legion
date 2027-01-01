@@ -13,119 +13,59 @@ const (
 	subject = "inbox"
 )
 
-type hourCase struct {
-	value, pages, exec, read, lock float64
-	plan                           string
-}
-
-func hourOf(c hourCase) onesource.Hour {
-	if c.plan == "" {
-		c.plan = "Limit(Index Scan asks asks_open)"
-	}
-	return onesource.Hour{
-		Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: c.value, Requests: 1000}},
-		Statements: map[string]map[string]onesource.Statement{subject: {"1": {
-			Use: onesource.Use{Calls: 100, ExecMs: 100 * c.exec, ReadMs: 100 * c.read, LockMs: 100 * c.lock, Pages: 100 * c.pages}, Plans: []string{c.plan},
-		}}},
-	}
-}
-
 func hoursOf(values ...float64) []onesource.Hour {
 	var out []onesource.Hour
 	for _, value := range values {
-		out = append(out, hourOf(hourCase{value: value, pages: 100, exec: 10}))
+		out = append(out, onesource.Hour{
+			Numbers:  []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value, Requests: 1000}},
+			Every:    map[string]onesource.Statement{"1": {Use: onesource.Use{Calls: 100, ExecMs: 1000, Pages: 10000}, Plans: []string{"Limit"}}},
+			Requests: map[string]onesource.Taken{subject: {Calls: map[string]float64{"1": 1}}},
+		})
 	}
 	return out
 }
 
-func TestTheShortCourseJudgesOneHourOrTheMedianOfTheThreeAfterIt(t *testing.T) {
+func TestTheMedianOfTheThreeRunsIsHeldAgainstTheLimit(t *testing.T) {
 	t.Parallel()
-	cold := hourOf(hourCase{value: 900, pages: 110, exec: 60, read: 40, lock: 9})
-	uncounted := hourOf(hourCase{value: 900})
-	uncounted.Statements = map[string]map[string]onesource.Statement{subject: {"1": {Plans: cold.Statements[subject]["1"].Plans}}}
-	for _, tc := range []struct {
-		name  string
-		hours []onesource.Hour
-		pass  bool
-		by    string
-		first string
+	broken := onesource.Hour{Numbers: hoursOf(1)[0].Numbers, Broken: "the load ended early"}
+	kept := hoursOf(200, 200, 200)
+	for _, c := range []struct {
+		name           string
+		original, head []onesource.Hour
+		pass           bool
+		by             string
 	}{
-		{"one hour at the limit", hoursOf(300), true, "one hour", ""},
-		{"one hour over it", hoursOf(300.1), false, "one hour", ""},
-		{"a cold first hour", append([]onesource.Hour{cold}, hoursOf(250, 400, 299)...), true, "later hours", "only the reads from disk"},
-		{"a cold first hour and a median over the limit", append([]onesource.Hour{cold}, hoursOf(250, 400, 301)...), false, "later hours", "only the reads from disk"},
-		{"a good first hour, judged by the later ones all the same", hoursOf(200, 310, 320, 200), false, "later hours", ""},
-		{"more pages in the first hour", append([]onesource.Hour{hourOf(hourCase{value: 900, pages: 111, exec: 10})}, hoursOf(1, 1, 1)...), false, "later hours", "more pages"},
-		{"more work in the first hour", append([]onesource.Hour{hourOf(hourCase{value: 900, pages: 100, exec: 61, read: 40, lock: 9})}, hoursOf(1, 1, 1)...), false, "later hours", "worked over a tenth longer"},
-		{"another plan in the first hour", append([]onesource.Hour{hourOf(hourCase{value: 900, pages: 100, exec: 10, plan: "Seq Scan asks"})}, hoursOf(1, 1, 1)...), false, "later hours", "another plan"},
-		{"no statement known for a first hour too long", append([]onesource.Hour{{Numbers: cold.Numbers}}, hoursOf(1, 1, 1)...), false, "later hours", "no statement is known"},
-		{"no statement counted in a first hour too long", append([]onesource.Hour{uncounted}, hoursOf(1, 1, 1)...), false, "later hours", "no statement is known"},
-		{"a later hour that broke off", append(hoursOf(400), onesource.Hour{Numbers: cold.Numbers, Broken: "the load ended early"}), false, "no value", "another plan"},
+		{"the median is the limit", kept, hoursOf(300, 900, 1), true, "the median of the three runs against its limit"},
+		{"the median is over it", kept, hoursOf(300.1, 900, 1), false, "the median of the three runs against its limit"},
+		{"a run of the head broke off", kept, append(hoursOf(1, 1), broken), false, "not each of the three runs"},
+		{"the head ran two times", kept, hoursOf(1, 1), false, "not each of the three runs"},
+		{"the head keeps it, and a run of the original build broke off", append(hoursOf(1, 1), broken), hoursOf(1, 1, 1), true, "the median of the three runs against its limit"},
+		{"the head misses it, and a run of the original build broke off", append(hoursOf(900, 900), broken), hoursOf(900, 900, 900), false, "not each of the three runs"},
+		{"both builds miss it, and a request takes the same", hoursOf(301, 301, 1), hoursOf(900, 900, 900), true, "what the statements of one request take together"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := onesource.JudgeShort(onesource.Hour{}, tc.hours)
-			if len(got) != 1 {
-				t.Fatalf("%d verdicts; want 1", len(got))
-			}
-			if got[0].Pass != tc.pass || !strings.Contains(string(got[0].By), tc.by) || !strings.Contains(string(got[0].First), tc.first) || (tc.first == "") != (got[0].First == "") {
-				t.Errorf("the verdict is %+v; want pass %v by %q, first %q", got[0], tc.pass, tc.by, tc.first)
-			}
-		})
+		got := onesource.JudgeRuns(c.original, c.head)
+		if len(got) != 1 || got[0].Pass != c.pass || got[0].Open || !strings.Contains(string(got[0].By), c.by) {
+			t.Errorf("%s: %+v; want pass %v by %q", c.name, got, c.pass, c.by)
+		}
 	}
 }
 
-func TestTheLongerCourseHoldsAMissedLimitAgainstTheOriginalBuild(t *testing.T) {
+func TestTheShareOfErrorsMayBeATenthOverThatOfAnOriginalBuildThatMissesItsLimit(t *testing.T) {
 	t.Parallel()
-	other := func(value float64) onesource.Hour {
-		return hourOf(hourCase{value: value, pages: 100, exec: 10, plan: "Seq Scan asks"})
+	of := func(share float64) []onesource.Hour {
+		one := onesource.Hour{Errors: []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001, Value: share}}}
+		return []onesource.Hour{one, one, one}
 	}
-	for _, tc := range []struct {
-		name     string
-		original []float64
-		head     []onesource.Hour
-		pass     bool
-		by       string
-	}{
-		{"kept, and the head's six hours keep it", []float64{200, 210, 220}, hoursOf(200, 400, 290, 290, 310, 290, 290), true, "later hours"},
-		{"kept, and the median of the six is over it", []float64{200, 210, 220}, hoursOf(200, 299, 299, 299, 302, 302, 302), false, "later hours"},
-		{"missed, and the median of the six within the spread and the tenth", []float64{400, 420, 440}, hoursOf(420, 460, 460, 460, 460, 460, 460), true, "original build misses"},
-		{"missed, and the median of the six over the spread", []float64{410, 420, 430}, hoursOf(420, 441, 441, 441, 441, 441, 441), false, "original build misses"},
-		{"missed, and the median of the six over the tenth, inside a wide spread", []float64{320, 420, 520}, hoursOf(420, 463, 463, 463, 463, 463, 463), false, "original build misses"},
-		{"missed, and the first three are quick, but the median of the six is over the spread", []float64{400, 420, 440}, hoursOf(420, 430, 430, 430, 600, 600, 600), false, "original build misses"},
-		{"missed, and two of the six are too long", []float64{400, 420, 440}, hoursOf(420, 430, 600, 430, 430, 600, 430), true, "original build misses"},
-		{"missed, and the two hours in the middle have a mean within the spread", []float64{400, 420, 440}, hoursOf(420, 430, 430, 430, 480, 480, 480), true, "original build misses"},
-		{"missed, a plan changed, and the last three are too long", []float64{400, 420, 440}, append(hoursOf(420, 430, 430, 430), other(600), other(600), other(600)), false, "last three alone"},
-		{"missed, a plan changed, and the last three are not", []float64{400, 420, 440}, append(hoursOf(420, 600, 600, 600), other(430), other(430), other(430)), true, "last three alone"},
-		{"kept, a plan changed, and the last three keep it", []float64{200, 200, 200}, append(hoursOf(200, 600, 600, 600), other(299), other(299), other(299)), true, "last three alone"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := onesource.JudgeLonger(onesource.Hour{}, hoursOf(tc.original...), tc.head)
-			if len(got) != 1 || got[0].Pass != tc.pass || !strings.Contains(string(got[0].By), tc.by) {
-				t.Errorf("the verdict is %+v; want pass %v by %q", got, tc.pass, tc.by)
-			}
-		})
+	for _, c := range []struct {
+		original, head float64
+		pass           bool
+	}{{0.0005, 0.001, true}, {0.0005, 0.0011, false}, {0.002, 0.0022, true}, {0.002, 0.0023, false}} {
+		if got := onesource.JudgeErrors(of(c.original), of(c.head)); len(got) != 1 || got[0].Pass != c.pass {
+			t.Errorf("%v with the original build and %v with the head: %+v; want %v", c.original, c.head, got, c.pass)
+		}
 	}
-}
-
-func TestAFirstHourTooLongFailsTheLongerCourseUnlessOnlyTheColdDatabaseMadeIt(t *testing.T) {
-	t.Parallel()
-	originalFirst := onesource.Hour{Fives: map[string][]float64{number: {500, 400, 299, 301, 200}}}
-	original := hoursOf(400, 420, 440)
-	later := hoursOf(420, 420, 420, 420, 420, 420)
-	cold := hourOf(hourCase{value: 900, pages: 109, exec: 100, read: 90})
-	got := onesource.JudgeLonger(originalFirst, original, append([]onesource.Hour{cold}, later...))[0]
-	if !got.Pass || !strings.Contains(string(got.First), "only the reads from disk") || got.OriginalFirstMinutes != 15 || got.Spread != 40 || got.Original != 420 {
-		t.Errorf("a cold first hour is judged %+v; want a pass, 15 minutes over the limit with the original build, a spread of 40 on 420", got)
-	}
-	slow := hourOf(hourCase{value: 900, pages: 100, exec: 100})
-	if got := onesource.JudgeLonger(originalFirst, original, append([]onesource.Hour{slow}, later...))[0]; got.Pass {
-		t.Errorf("a first hour that works ten times longer is judged %+v; want a failure", got)
-	}
-	usual := onesource.JudgeLonger(originalFirst, original, append(hoursOf(455), later...))[0]
-	if !usual.Pass || usual.First != "" {
-		t.Errorf("a first hour within the margin is judged %+v; want a pass with no word about it", usual)
+	if got := onesource.JudgeErrors(of(0), of(0)[:2]); len(got) != 1 || got[0].Pass {
+		t.Errorf("a run without a share of errors: %+v", got)
 	}
 }
 
@@ -156,17 +96,6 @@ func TestPartThreeNamesAnItemThatIsClearlyDearer(t *testing.T) {
 	}
 	if len(left) != 1 || left[0].Subject != "changed" {
 		t.Errorf("part 3 leaves out %+v; want the one item whose rows changed", left)
-	}
-	losses, left, _ = onesource.CompareTimes(before, after)
-	if len(left) != 1 || left[0].Subject != "changed" {
-		t.Errorf("the comparison at one age leaves out %+v; want the one item whose rows changed", left)
-	}
-	named = nil
-	for _, loss := range losses {
-		named = append(named, loss.Subject)
-	}
-	if want := []string{"over both times", "gone", "new"}; !slices.Equal(named, want) {
-		t.Errorf("the comparison at one age names %q; want %q", named, want)
 	}
 }
 
@@ -205,13 +134,8 @@ func TestAListHasClearlyFewerRowsOverATenthFewerOnTheSameItems(t *testing.T) {
 	}
 }
 
-func TestANumberThatKeepsItsLimitByLessThanATenthIsNarrow(t *testing.T) {
+func TestTheMedianIsTheMiddleOfTheValues(t *testing.T) {
 	t.Parallel()
-	for value, want := range map[float64]bool{270: false, 270.1: true, 300: true, 300.1: false} {
-		if got := (onesource.Number{Limit: 300, Value: value}).Narrow(); got != want {
-			t.Errorf("%v of 300 is narrow: %v; want %v", value, got, want)
-		}
-	}
 	for want, values := range map[float64][]float64{2: {3, 1, 2}, 2.5: {4, 1, 2, 3}, 0: nil} {
 		if got := onesource.Median(values); got != want {
 			t.Errorf("the median of %v is %v; want %v", values, got, want)
@@ -221,65 +145,24 @@ func TestANumberThatKeepsItsLimitByLessThanATenthIsNarrow(t *testing.T) {
 
 func TestAFamilyThatNoHourMeasuredFails(t *testing.T) {
 	t.Parallel()
-	const never, once = "p95 of the routes of shares, read", "p95 of the routes of comments, read"
-	hour := func(others ...onesource.Number) onesource.Hour {
-		one := hoursOf(200)[0]
-		one.Numbers, one.Unread = append(one.Numbers, others...), []string{never}
-		return one
-	}
-	measured := hour(onesource.Number{Name: once, Limit: 300, Value: 1})
-	measured.Unread = append(measured.Unread, once)
-	for name, got := range map[string][]onesource.Verdict{
-		"one hour":                          onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{hour()}),
-		"three more hours":                  onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{hour(), hour(), hour(), hour()}),
-		"the longer course":                 onesource.JudgeLonger(hour(), []onesource.Hour{hour(), hour(), hour()}, []onesource.Hour{hour(), hour(), hour(), hour()}),
-		"the original build alone lacks it": onesource.JudgeLonger(hour(), []onesource.Hour{hour(), hour(), hour()}, []onesource.Hour{hoursOf(200)[0], hoursOf(200)[0], hoursOf(200)[0], hoursOf(200)[0]}),
-	} {
-		var failed []string
-		for _, one := range got {
-			if !one.Pass {
-				failed = append(failed, one.Number+": "+string(one.By))
-			}
+	const never = "p95 of the routes of shares, read"
+	lacking := func() []onesource.Hour {
+		hours := hoursOf(200, 200, 200)
+		for i := range hours {
+			hours[i].Unread = []string{never}
 		}
-		if len(got) != 2 || !slices.Equal(failed, []string{never + ": no hour measured it"}) {
+		return hours
+	}
+	for name, got := range map[string][]onesource.Verdict{
+		"both builds lack it": onesource.JudgeRuns(lacking(), lacking()), "the original build lacks it": onesource.JudgeRuns(lacking(), hoursOf(1, 1, 1)), "the head lacks it": onesource.JudgeRuns(hoursOf(1, 1, 1), lacking()),
+	} {
+		if len(got) != 2 || got[0].Number != never || got[0].Pass || got[0].By != "no run measured it" || !got[1].Pass {
 			t.Errorf("%s: %+v; want one failure, by the family that nobody measured", name, got)
 		}
 	}
-	if got := onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{measured}); len(got) != 3 || !got[1].Pass {
-		t.Errorf("a family with a number in the same hour: %+v", got)
-	}
-}
-
-func TestANumberThatAnHourLacksFails(t *testing.T) {
-	t.Parallel()
-	const more = "family p95"
-	with := func(value float64) onesource.Hour {
-		hour := hoursOf(200)[0]
-		hour.Numbers = append(hour.Numbers, onesource.Number{Name: more, Subject: "family", Limit: 300, Value: value})
-		return hour
-	}
-	without := hoursOf(200)[0]
-	originals := []onesource.Hour{with(1), with(1), with(1)}
-	for _, c := range []struct {
-		name string
-		got  []onesource.Verdict
-		pass bool
-	}{
-		{"the one hour of the head lacks it", onesource.JudgeShort(with(1), []onesource.Hour{without}), false},
-		{"the head's first hour lacks it", onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{without, with(1), with(1), with(1)}), false},
-		{"a later hour of the head lacks it", onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{with(1), with(1), without, with(1)}), false},
-		{"every hour has it", onesource.JudgeShort(with(1), []onesource.Hour{with(1), with(1), with(1), with(1)}), true},
-		{"longer, the head never has it", onesource.JudgeLonger(with(1), originals, []onesource.Hour{without, without, without, without}), false},
-		{"longer, the first hour lacks it", onesource.JudgeLonger(with(1), originals, []onesource.Hour{without, with(1), with(1), with(1)}), false},
-		{"longer, the original build lacks it once", onesource.JudgeLonger(with(1), []onesource.Hour{with(1), without, with(1)}, []onesource.Hour{with(1), with(1), with(1), with(1)}), false},
-		{"longer, every hour has it", onesource.JudgeLonger(with(1), originals, []onesource.Hour{with(1), with(1), with(1), with(1)}), true},
-	} {
-		if len(c.got) != 2 {
-			t.Errorf("%s: %d verdicts; want one for each of the two numbers", c.name, len(c.got))
-			continue
-		}
-		if !c.got[0].Pass || c.got[1].Number != more || c.got[1].Pass != c.pass || !c.pass && !strings.Contains(string(c.got[1].By), "no value") {
-			t.Errorf("%s: %+v", c.name, c.got)
-		}
+	once := lacking()
+	once[1].Numbers = append(once[1].Numbers, onesource.Number{Name: never, Limit: 300, Value: 1})
+	if got := onesource.JudgeRuns(lacking(), once); len(got) != 2 || got[1].Number != never || got[1].Pass || got[1].By == "no run measured it" {
+		t.Errorf("a family that one of the head's runs measured: %+v; want a failure by the two others", got)
 	}
 }

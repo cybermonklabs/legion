@@ -176,6 +176,8 @@ func TestTheFactsOfTheGraphAreThoseThatTheServerShows(t *testing.T) {
 		{set(keptComment, "anchored_to", "to_id = 'ONE/c.md'"), keptComment, "anchor"},
 		{`delete from graph_tuples where from_id = '` + keptComment + `' and not asserted`, keptComment, "document"},
 		{`delete from graph_nodes where id = '` + otherComment + `'`, otherComment, "node"},
+		{node(keptComment, `state = 'gone'`), keptComment, "node"},
+		{node(keptRun, `attributes = attributes || '{"source": "going_requests"}'`), keptRun, "node"},
 		{node(keptAsk, `made_by = '{"kind": "session", "id": "another"}'`), keptAsk, "author"},
 		{node(keptAsk, `made_at = made_at - interval '1 microsecond'`), keptAsk, "created_at"},
 		{without(keptAsk, "answer_state"), keptAsk, "state"},
@@ -308,6 +310,48 @@ func TestAKeyOfAnAnswerThatNobodyKnowsIsLost(t *testing.T) {
 		lost, err := onesource.Lost(context.Background(), k, func() {})
 		if err != nil || len(lost) != want || want > 0 && (lost[0].ID != keptAsk || !slices.Equal(lost[0].Fields, []string{"answer.(a key that this program does not know)"})) {
 			t.Errorf("an answer with %s: %+v, %v; want %d lost", more, lost, err, want)
+		}
+	}
+}
+
+func TestAnAnswerThatIsNoObjectIsLost(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: s.Log}, Saver: *s.Saver, Builds: []onesource.Build{"older", "head"}}
+	const unknown = ".(a key that this program does not know)"
+	for _, c := range []struct{ column, id, value, field string }{
+		{"answer", keptAsk, `"a-planted-word"`, "answer" + unknown},
+		{"answer", keptAsk, `["a-planted-word"]`, "answer" + unknown},
+		{"resolution", openAsk, `"a-planted-word"`, "resolution" + unknown},
+	} {
+		mustExec(t, s.conn, noRows+keptRows+`update asks set `+c.column+` = '`+c.value+`' where id = '`+c.id+`'; delete from graph_tuples where from_id = '`+c.id+`' and kind <> 'followed_by'`)
+		lost, err := onesource.Lost(t.Context(), k, func() {})
+		if err != nil || len(lost) != 1 || lost[0].ID != c.id || !slices.Equal(lost[0].Fields, []string{c.field}) {
+			t.Errorf("%s with %s: %+v, %v; want %s of one row lost", c.column, c.value, lost, err, c.field)
+		}
+	}
+}
+
+func TestEachColumnOfATableThatGoesIsComparedOrMadeFromOthers(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	rows, err := s.conn.Query(t.Context(), `select table_name::text, column_name::text from information_schema.columns where table_schema = 'public' and table_name in ('ask_followers', 'going_events')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type name struct{ Table, Column string }
+	columns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[name])
+	if err != nil || len(columns) < 10 {
+		t.Fatalf("%d columns, %v", len(columns), err)
+	}
+	for _, one := range append(columns, name{"asks", "answer"}) {
+		if why := onesource.WhyGone(one.Table, one.Column); why == "nothing" {
+			t.Errorf("the run would fail at %s.%s, which nobody compares", one.Table, one.Column)
+		}
+	}
+	for _, one := range []name{{"ask_followers", "more"}, {"going_events", "node_kind"}, {"asks", "project_key"}} {
+		if why := onesource.WhyGone(one.Table, one.Column); why != "nothing" {
+			t.Errorf("%s.%s passes with %q; want it named", one.Table, one.Column, why)
 		}
 	}
 }

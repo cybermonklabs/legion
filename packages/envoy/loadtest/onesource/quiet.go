@@ -318,20 +318,16 @@ func (l *Log) Say(what Word, fields ...Field) {
 	l.write(line.String())
 }
 
-// Step writes the line by which the Job that makes the clones follows a half. That Job reads no
-// other field and counts no line that has one. exit is the status with which the program ends where a
-// half came to its end and a part of it did not pass.
+// Step writes the line by which the Job that makes the clones follows a half. Behind state=ended and
+// state=failed that Job takes exit= and then seconds=, each of which may be missing, and it refuses a
+// line with anything else there. This one has neither: both stand in the line of the log before it.
 func (l *Log) Step(run Word, state State, took time.Duration, exit int) {
-	line := fmt.Sprintf("loadtest-step/1 run=%s step=lists state=%s", run, state)
-	if exit != 0 {
-		line += fmt.Sprintf(" exit=%d", exit)
-	}
 	if state != Started {
-		line += fmt.Sprintf(" seconds=%d", int64(took.Round(time.Second)/time.Second))
+		l.Say("a half comes to its last line", Name("run", run), Name("state", Word(state)), Count("exit", exit), Count("seconds", int64(took.Round(time.Second)/time.Second)))
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.write(line + "\n")
+	l.write(fmt.Sprintf("loadtest-step/1 run=%s step=lists state=%s\n", run, state))
 }
 
 func (l *Log) write(line string) {

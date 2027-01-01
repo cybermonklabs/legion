@@ -45,7 +45,7 @@ var lockStrength = []string{
 }
 
 const (
-	heldLocks = `select distinct c.relname::text, l.mode, (select coalesce(max(version), 0) from public.schema_migrations) from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	heldLocks = `select distinct c.relname::text, l.mode, (select count(*) from public.schema_migrations) from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		join pg_class c on c.oid = l.relation and c.relkind in ('r', 'p') and c.relnamespace = 'public'::regnamespace
 		where l.locktype = 'relation' and l.granted and l.database = (select oid from pg_database where datname = current_database()) and a.application_name like '` + migrating + `%'`
 	waitingLocks = `select a.application_name like '` + migrating + `%', extract(epoch from clock_timestamp() - l.waitstart)::float8, coalesce(c.relname::text, l.locktype)
@@ -61,7 +61,7 @@ func Watch(ctx context.Context, config *pgx.ConnConfig) (func() (Watched, error)
 	if err != nil {
 		return nil, err
 	}
-	w := &watcher{since: map[Held]time.Time{}, strongest: map[string]Held{}}
+	w := &watcher{known: []int64{}, since: map[Held]time.Time{}, strongest: map[string]Held{}}
 	if err := w.versions(ctx, db, false); err != nil {
 		return nil, err
 	}
@@ -109,13 +109,13 @@ func (w *watcher) close(version int64) {
 
 type watcher struct {
 	seen      Watched
-	known     int64
+	known     []int64
 	since     map[Held]time.Time
 	strongest map[string]Held
 }
 
 func (w *watcher) versions(ctx context.Context, db *pgx.Conn, note bool) error {
-	rows, err := db.Query(ctx, `select version from public.schema_migrations where version > $1 order by version`, w.known)
+	rows, err := db.Query(ctx, `select version from public.schema_migrations where version <> all($1) order by version`, w.known)
 	if err != nil {
 		return err
 	}
@@ -126,8 +126,9 @@ func (w *watcher) versions(ctx context.Context, db *pgx.Conn, note bool) error {
 	if note && len(versions) > 0 {
 		w.close(versions[len(versions)-1])
 	}
+	w.known = append(w.known, versions...)
 	for _, version := range versions {
-		if w.known = version; note {
+		if note {
 			w.seen.Versions = append(w.seen.Versions, Version{version, time.Now()})
 		}
 	}
@@ -144,15 +145,15 @@ func (w *watcher) look(ctx context.Context, db *pgx.Conn) error {
 		return err
 	}
 	var table, mode string
-	var newest int64
+	var recorded int
 	var seen []Held
-	if _, err := pgx.ForEachRow(rows, []any{&table, &mode, &newest}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&table, &mode, &recorded}, func() error {
 		seen = append(seen, Held{Table: table, Mode: mode})
 		return nil
 	}); err != nil {
 		return err
 	}
-	if newest > w.known {
+	if recorded > len(w.known) {
 		if err := w.versions(ctx, db, true); err != nil {
 			return err
 		}

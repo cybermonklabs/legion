@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -329,6 +330,57 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	var made int
 	if err := bench.DB.QueryRow(ctx, `select count(*) from heavy`).Scan(&made); err != nil || made != 6 {
 		t.Errorf("%d rows, %v; want one for each request and none by a plan", made, err)
+	}
+}
+
+func TestATriggerAtTheEndOfATransactionMakesARequestDearer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, _ := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
+	if err := bench.Listen(ctx, 300*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	hours := func() []onesource.Hour {
+		taken, err := bench.Takes(ctx, func(ctx context.Context) error {
+			_, err := bench.Client.Do(ctx, onesource.Call{Method: http.MethodPost, Path: "/light"})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if taken.RequestMs <= 0 {
+			t.Errorf("one request took %v ms", taken.RequestMs)
+		}
+		hour := onesource.Hour{Numbers: []onesource.Number{{Name: number, Subject: subject, Value: 1}}, Requests: map[string]onesource.Taken{subject: taken}}
+		return []onesource.Hour{hour, hour, hour}
+	}
+	before := hours()
+	mustExec(t, bench.DB, `create constraint trigger at_the_end after insert on light deferrable initially deferred for each row execute function read_all()`)
+	after := hours()
+	var pages float64
+	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	if got := onesource.JudgeRuns(before, before)[0]; !got.Pass {
+		t.Errorf("the same request against itself: %+v", got)
+	}
+	got := onesource.JudgeRuns(before, after)[0]
+	if got.Pass || got.Open || len(got.Requests) != 1 || got.Requests[0].PagesHead-got.Requests[0].PagesOriginal < pages {
+		t.Fatalf("a trigger that reads %v pages at the end: %+v; want a request that is dearer by them", pages, got)
+	}
+	var named []string
+	for _, pair := range got.Requests[0].Differ {
+		if pair.Head != nil && pair.Head.Pages >= pages {
+			named = append(named, string(pair.Why))
+		}
+	}
+	if !slices.Equal(named, []string{"only the head sends it"}) {
+		t.Errorf("the statement of the trigger is named by %q in %+v", named, got.Requests[0].Differ)
 	}
 }
 

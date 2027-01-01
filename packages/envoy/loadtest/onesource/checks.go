@@ -23,14 +23,14 @@ type Expected struct {
 }
 
 // SilentLogs are the settings of the log of a masked copy on Cloud SQL.
-var SilentLogs = silent(map[string]string{"log_min_messages": "log"})
+var SilentLogs = silent(nil)
 
 // SilentServer are the settings of the log of a masked copy on a PostgreSQL of our own.
 var SilentServer = silent(map[string]string{"log_parameter_max_length": "0", "log_parameter_max_length_on_error": "0"})
 
 func silent(more map[string]string) map[string]string {
 	all := map[string]string{
-		"log_error_verbosity": "terse", "log_min_error_statement": "panic",
+		"log_error_verbosity": "terse", "log_min_error_statement": "panic", "log_min_messages": "log",
 		"log_statement": "none", "log_min_duration_statement": "-1", "log_min_duration_sample": "-1", "log_transaction_sample_rate": "0",
 		"debug_print_parse": "off", "debug_print_rewritten": "off", "debug_print_plan": "off",
 		"auto_explain.log_min_duration": "-1", "pgaudit.log": "none",
@@ -46,18 +46,37 @@ func encrypted(config *pgx.ConnConfig) error {
 	return nil
 }
 
+const countsUtility = "pg_stat_statements.track_utility"
+
 const (
 	sizeAtLeast   = 0.9
 	searchedStill = 2 * time.Minute
 	searchedEvery = 10 * time.Second
 	indexedStill  = 10 * time.Minute
+	indexedMost   = 4 * time.Hour
+	settledEvery  = time.Minute
 )
 
-// Ready refuses a clone that is no fair place for a measurement, or whose log would hold a row.
+// Ready refuses a copy that holds short answers already, and one that is not Fair.
 func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
+	if err := e.Fair(ctx, log, db); err != nil {
+		return err
+	}
+	going, err := StillGoing(ctx, db)
+	if err != nil {
+		return err
+	}
+	if going != 0 {
+		return Refuse("the copy holds short answers, whose nodes the scrub did not change with them")
+	}
+	return nil
+}
+
+// Fair refuses a clone that is no fair place for a measurement, or whose log would hold a row.
+func (e Expected) Fair(ctx context.Context, log *Log, db *pgx.Conn) error {
 	settings := map[string]string{}
 	rows, err := db.Query(ctx, `select name, setting from pg_settings where name = any($1)`,
-		append([]string{"shared_buffers", "effective_cache_size", "track_io_timing", "max_worker_processes"}, slices.Collect(keysOf(e.Logs))...))
+		append([]string{"shared_buffers", "effective_cache_size", "track_io_timing", "max_worker_processes", countsUtility}, slices.Collect(keysOf(e.Logs))...))
 	if err != nil {
 		return Fail("the settings of the clone", err)
 	}
@@ -90,13 +109,6 @@ func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
 	if settings["track_io_timing"] != "on" && !e.Bare {
 		return Refuse("track_io_timing is off, so nobody could tell the time of reading from the disk")
 	}
-	going, err := StillGoing(ctx, db)
-	if err != nil {
-		return err
-	}
-	if going != 0 {
-		return Refuse("the copy holds short answers, whose nodes the scrub did not change with them")
-	}
 	if e.Bare {
 		return nil
 	}
@@ -105,6 +117,9 @@ func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
 	}
 	if _, err := Counted(ctx, db, []int64{0}); err != nil {
 		return Fail("the counts of the statements, which each hour of load reads", err)
+	}
+	if settings[countsUtility] != "on" {
+		return Refuse(countsUtility + " is not on, so nobody could tell what a commit takes")
 	}
 	return nil
 }
@@ -196,9 +211,12 @@ func Searched(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Dur
 }
 
 // IndexWait says how long Indexed waits. The rows that wait for an index may not stay as many for
-// Still. A build of one release also writes each window of the meanings again: only a measurement
-// waits for that, for at most Repair, and with no Repair it is only said.
-type IndexWait struct{ Still, Repair, Every time.Duration }
+// Still, and have to be done within Most where it is set. A build of one release also writes each window of the meanings again: only a measurement
+// waits for that, for at most Repair, or closes it with Close, and with neither it is only said.
+type IndexWait struct {
+	Still, Most, Repair, Every time.Duration
+	Close                      bool
+}
 
 var ownBlocks = []Word{"ask_block_state", "comment_block_state", "message_block_state"}
 
@@ -209,6 +227,11 @@ func Indexed(ctx context.Context, log *Log, db *pgx.Conn, wait IndexWait) error 
 		step     = "the index of the blocks"
 		saidOnce = 5 * time.Minute
 	)
+	if wait.Close {
+		if err := CloseRepair(ctx, log, db); err != nil {
+			return err
+		}
+	}
 	began, said := time.Now(), time.Time{}
 	least, fell := int64(math.MaxInt64), began
 	for {
@@ -243,6 +266,8 @@ func Indexed(ctx context.Context, log *Log, db *pgx.Conn, wait IndexWait) error 
 			return nil
 		case owed > 0 && time.Since(fell) >= wait.Still:
 			return Refuse("the rows that wait for the index of their blocks no longer fall:" + behind)
+		case owed > 0 && wait.Most > 0 && waited >= wait.Most:
+			return Refuse("rows still waited for the index of their blocks when the time was over:" + behind)
 		case owed == 0 && waited >= wait.Repair:
 			return Refuse("the build still wrote the windows of the meanings again when the time was over")
 		}
