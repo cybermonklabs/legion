@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, page, read, receipt, start } from "../../test/native/session-judge/cases";
+import { Bench, copy, ID, list, page, read, receipt, start } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import type { SessionItem, SessionRequest } from "../../test/native/session-judge/types";
 
@@ -109,6 +109,56 @@ test("the end waits for an older sign-in after try again to the newer one, and n
     else b.answer(newer, { status: "no_list", last_write: null });
     b.send(end);
     expect(b.judge.faults.includes(signIn)).toBe(isEarly);
+  }
+});
+
+const newRights = "end: the end goes out before the answer to a list for new rights that a receipt waits for";
+const listsFor: SessionRequest = {
+  verb: "list",
+  request: {
+    start: false,
+    base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+    add: [],
+    remove: [],
+    saved: [],
+    whole: false,
+    new_session: false,
+  },
+};
+
+function endsUnderNewRights(isConfirmed: boolean): { readonly b: Bench; readonly call: number } {
+  const b = handlesOne();
+  if (isConfirmed) confirms(b, b.send(receipt(1, { ...handled, message_id: ID(1) })));
+  b.judge.newRights();
+  b.judge.connects(b.now);
+  const call = b.send(listsFor);
+  ends(b);
+  return { b, call };
+}
+
+test("the end waits for a list for new rights where a receipt waits for the first page, and not where none does", () => {
+  for (const isConfirmed of [false, true]) {
+    const { b } = endsUnderNewRights(isConfirmed);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(idle)).toBe(isConfirmed);
+    b.send(end);
+    expect(b.judge.faults.includes(newRights)).toBe(!isConfirmed);
+  }
+});
+
+test("the end goes with any other answer to that list than stored, and waits for the receipt after stored", () => {
+  for (const [result, isOwed] of [
+    [{ status: "stored", list, added: [], refused: [] }, true],
+    [{ status: "no_list", last_write: null }, false],
+    [{ status: "changed", context_id: "context", list }, false],
+  ] as const) {
+    const { b, call } = endsUnderNewRights(false);
+    b.answer(call, result);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(idle)).toBe(!isOwed);
+    b.send(end);
+    expect(b.judge.faults.includes(newRights)).toBe(false);
+    expect(b.judge.faults.includes(early)).toBe(isOwed);
   }
 });
 

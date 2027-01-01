@@ -14,6 +14,7 @@ import { Transport } from "./transport";
 import type {
   Clock,
   Delivery,
+  Entry,
   Fault,
   Frame,
   LiveFault,
@@ -201,8 +202,10 @@ export class SessionService {
     return this.#fanout.store(session, message)?.seq;
   }
 
-  copyAgain(session: string, id: string): void {
-    if (this.#fanout.copyAgain(session, id) === undefined) throw new Error("no list to copy by");
+  copyAgain(session: string, id: string): bigint {
+    const copy = this.#fanout.copyAgain(session, id);
+    if (copy === undefined) throw new Error("no list to copy by");
+    return copy.seq;
   }
 
   storeGap(
@@ -240,6 +243,10 @@ export class SessionService {
     } = {}
   ): SessionMailPageGap {
     return this.#ledger.note(session, options);
+  }
+
+  entries(session: string, from = 0): Entry[] {
+    return structuredClone((this.#state.mailboxes.entries.get(session) ?? []).slice(from));
   }
 
   list(session: string) {

@@ -219,12 +219,28 @@ const (
 	hearsNoTryThatItGaveUp                 = "lets the sign-in wait for the newest try of a list"
 	readsNoFurtherAtTheEnd                 = "reads no further page for a refusal while the session ends"
 	endsBeforeAPageForARefusal             = "ends beside a refusal while no page of the connection has come"
+	endsBeforeThePageAfterADroppedOne      = "drops a page for a sign-in, and ends beside the receipt that waits for the next one"
+	readsForTheEndAtOnce                   = "drops a page for a sign-in, and reads it once more beside that sign-in once the session ends"
+	readsTwiceForTheEnd                    = "reads a dropped page beside the sign-in as the session ends, and once more after its answer"
+	readsNothingBehindALostSignIn          = "drops a page for a sign-in, and reads nothing at the end while that sign-in has no answer"
+	waitsForTheListOfItsRights             = "waits at the end for the list under new rights, if a receipt needs the page behind it"
+	waitsOnForTheListOfItsRights           = "waits at the end for the list under new rights, until the bound where it has no answer"
+	waitsForItsRightsWithoutAReceipt       = "waits at the end for the list under new rights, although no receipt needs a page"
+	waitsOnAfterTheAnswerToItsRights       = "waits at the end for the list under new rights to be stored, also once it had another answer"
+	readsForTheEndWithoutItsRights         = "reads a first page for a receipt as the session ends, although its list under new rights was not stored"
+	readsForTheEndWithoutAList             = "reads a first page for a receipt as the session ends, although no list stands"
 	waitsWithItsPresenceForTheMail         = "holds its regular heartbeat back while only the mail has to wait"
 	waitsForTheRegularBeatAfterAWait       = "sends its next heartbeat only at the regular time after one was refused with a wait"
 	waitsOutALongWaitWithItsBeats          = "waits out a wait of minutes that a refused heartbeat has named"
+	carriesTheWaitOfABeatOver              = "waits out over a new connection the wait that a refused heartbeat has named"
 	beatsWithinANamedWait                  = "sends its next heartbeat before the wait is over that a refused one has named"
 	hearsOlderTriesOnTheMailbox            = "takes from the answer to an older try which mailbox there is"
 	readsTwiceForAnOldWord                 = "reads twice for a word on another mailbox from before the present one"
+	asksBehindACompletion                  = "asks the host for its topics only once the save is through that a recovery is over"
+	takesTheListBehindACompletion          = "takes a changed list as it is once the save is through that a recovery is over"
+	silentBehindACompletion                = "takes a changed list as it is once the save is through that a recovery is over, and says nothing of a missing topic"
+	asksBesideAnOldCompletion              = "asks the host for its topics after no_list while the save is out that an older recovery is over"
+	signsInForNamesOnItsOldList            = "signs in for the names of replaced sessions on its old list, although the same heartbeat names another log"
 	readsAnewForAnotherLog                 = "reads its mailbox anew after the sign-in for another log, and drops live copies until that page"
 	readsAnewAtEachSignIn                  = "reads its mailbox anew after each sign-in, and drops live copies until that page"
 	readsAnotherMailboxAtOnce              = "reads at once after an answer that it cannot read, if another mailbox has come meanwhile"
@@ -323,6 +339,9 @@ const (
 	comparesWithASavedListAlone            = "compares only where the host has a saved list"
 	dropsPagesForASignIn                   = "drops a page for a sign-in that no_list did not ask for"
 	losesTheGapsOfADroppedPage             = "drops a page for a sign-in, and gives its gaps only if a later page names them"
+	keepsTheGapsOfADroppedPage             = "keeps the gaps of each page that it drops, and gives them once a later page has gone past them"
+	givesADroppedGapWithTheNextPage        = "drops a page for a sign-in, and gives its gaps with the next page, whatever that one says"
+	givesADroppedGapOnTheNextConnection    = "drops a page for a sign-in, and gives its gaps also on the next connection"
 	neverTellsOfAStandstill                = "never tells of a standstill"
 	countsOnEachConnection                 = "counts a standstill anew on each connection"
 	listsAfterTheEnd                       = "sends a list after the end of the session"
@@ -343,6 +362,12 @@ const (
 	forgetsWhatItHasHeardOf                = "forgets a message that only a dropped page or a dropped live copy has shown"
 	passesADroppedCopyUnderATakenNumber    = "names a place above a dropped copy whose number another message had before"
 	letsAnOlderPageTakeANumber             = "lets a page from before a dropped copy give its number to another message"
+	letsALiveCopyTakeANumber               = "takes the number of a dropped copy for free once a live copy shows another message there"
+	letsAnEntryHoldNothing                 = "holds no place for the entry of fan-out that a live copy brings"
+	passesAGapOfADroppedPage               = "names a place above a gap that only a dropped page has named"
+	waitsForGoodAtATakenNumber             = "holds its place at a number that a live copy has shown since, and never reads for it"
+	keepsTheNumberOfAnothersCopy           = "keeps the number of a live copy whose stored subject is another session's"
+	looksAtTheHeadersAlone                 = "takes a live copy by its headers alone, whatever subject it was stored under"
 	holdsOnlyTheHighestNumber              = "holds its place only for the highest number of a message that it has dropped twice"
 	settlesAWordByAnEarlierPage            = "takes a page for the answer to a word that came after its read had gone out"
 	readsForGoodForAnotherMailbox          = "reads again and again for a number of a mailbox that was not the present one"
@@ -604,7 +629,6 @@ var flaws = []flaw{
 	{name: startsAnewAfterTheWholeList, statement: "waits", says: "before its time", script: "the list is lost a second time", call: "list 5", fault: "answer_lost"},
 	{name: forgetsAPutOffGap, statement: "gap", says: "the host does not get gap", script: "a gap is put off with an old message, and the next page is late"},
 	{name: knowsADroppedGap, statement: "gap", says: "the host does not get gap", script: "a copy is gone on the page that was out when it came"},
-	{name: losesTheGapThatItDropsForAWord, statement: "gap", says: "the host does not get gap 00000000000000000000000000000001", script: "a gap is on a page whose reading begins anew, and no later page names it"},
 	{name: neverGivesAgain, statement: "put off", says: "the host does not get", script: "the host is not ready"},
 	{name: forgetsAnEarlierStay, statement: "put off", says: "the host does not get m1", script: "a mailbox comes back with an open message", call: "give 1", fault: "host_not_now"},
 	{name: readsAnewAfterEachNotNow, statement: "read", says: "while the host has not got m7", script: "put off"},
@@ -658,6 +682,8 @@ var flaws = []flaw{
 	{name: waitsOverAConnectionAfterNoList, statement: "sign-in", says: "no list goes out, and mail has said", script: "the mail says that there is no list, and the connection breaks in the pause"},
 	{name: dropsAnAbsenceItHadNoted, statement: "told", says: "changed_elsewhere", script: "another program ends a topic twice while a save waits"},
 	{name: savesAnOldCompletion, statement: "the mark", says: "the host saves that the list ask is over", script: "each change finds no list", call: "save 5", fault: "save_fails_long"},
+	{name: asksBesideAnOldCompletion, statement: "whole list", says: "that an older recovery is over", script: "the log and the list are lost while the end of a recovery waits for its save"},
+	{name: silentBehindACompletion, statement: "told", says: "taken off", script: "another program ends a topic while the end of a recovery waits for its save"},
 	{name: silentOnARestoration, statement: "told", says: "as taken on, want map[", script: "a lower list names a removal"},
 	{name: letsAnOldEndExplain, statement: "told", says: "as taken off, want map[", script: "an old end has no answer when another program ends the topic"},
 	{name: statesItsRightsInALoop, statement: "waits", says: "before its time", script: "other rights come before each try of a change"},
@@ -674,10 +700,10 @@ var flaws = []flaw{
 	{name: passesACopyUnderAGap, statement: "place", says: "which is neither handled nor refused", script: "a gap lies over a copy that is put off"},
 	{name: holdsWhatWaitsAtASignIn, statement: "given", says: "the reading has begun anew, and neither does the host get", script: "another log is named while a page waits behind a full row"},
 	{name: dropsWhatWaitsAtASignIn, statement: "given", says: "which the library has", script: "another log is named while a page waits behind a full row"},
-	{name: losesTheGapsOfADroppedPage, statement: "gap", says: "the host does not get gap 00000000000000000000000000000001", script: "a page goes for a sign-in, and no later page names its gap"},
-	{name: losesTheGapsOfADroppedPage, statement: "gap", says: "before gap 00000000000000000000000000000001", script: "a page goes for a sign-in, and no later page names its gap", call: "mail 3", fault: "page_says_more"},
-	{name: dropsAPageForASignInForGood, statement: "given", says: "neither does the host get gap", script: "the log is lost while a follow waits for its save", call: "list 4", fault: "answer_unavailable"},
-	{name: dropsAPageForASignInForGood, statement: "given", says: "neither does the host get gap", script: "a page goes for a sign-in, and no later page names its gap", call: "mail 1", fault: "answer_malformed"},
+	{name: givesADroppedGapWithTheNextPage, statement: "gap", says: "the host gets gap 00000000000000000000000000000002, which no page has brought", script: "the log is lost while a follow waits for its save", call: "mail 4", fault: "page_says_more"},
+	{name: givesADroppedGapOnTheNextConnection, statement: "gap", says: "the host gets gap 00000000000000000000000000000001, which no page has brought", script: "a page goes for a sign-in, and no later page names its gap", call: "mail 3", fault: "connection_breaks"},
+	{name: dropsAPageForASignInForGood, statement: "read", says: "no read goes out", script: "the log is lost while a follow waits for its save", call: "list 4", fault: "answer_unavailable"},
+	{name: dropsAPageForASignInForGood, statement: "read", says: "no read goes out", script: "a page goes for a sign-in, and no later page names its gap", call: "mail 1", fault: "answer_malformed"},
 	{name: readsOnePageAfterASignIn, statement: "given", says: "neither does the host get m17 nor does a read go out", script: "another log is named while a page waits behind a full row", call: "mail 3", fault: "page_says_more"},
 	{name: holdsReceiptsForARecovery, statement: "place", says: "no receipt names the place", script: "the mail has to wait after a recovery"},
 	{name: waitsForASlotAtAnotherMailbox, statement: "read", says: "a live copy names another mailbox", script: "the mailbox of before comes back while the row is full"},
@@ -769,6 +795,7 @@ var flaws = []flaw{
 	{name: takesAFollowForAnExcuse, statement: "told", says: "changed_elsewhere", script: "a follow waits while another program takes the topic off"},
 	{name: goesBackAtALiveCopy, statement: "read", says: "no read goes out, though the library is at", script: "a late copy leads back to the old mailbox", call: "live 1", fault: "live_late"},
 	{name: readsTwiceForAnOldWord, statement: "read", says: "goes out without a reason", script: "the mailbox comes back while a page is on its way", call: "heartbeat 1", fault: "answer_late"},
+	{name: signsInForNamesOnItsOldList, statement: "sign-in", says: "has a base true", script: "a page is dropped for another log, and no later page names its gap", call: "heartbeat 2", fault: "answer_lost"},
 	{name: readsAnewAtEachSignIn, statement: "given", says: "the host does not get", script: "the records come back older", call: "mail 2", fault: "answer_malformed"},
 	{name: readsEachMailboxAtOnce, statement: "waits", says: "before its time", script: "a heartbeat hears of a newer message while the read for another mailbox is out", call: "mail 4", fault: "answer_unreadable"},
 	{name: tellsAGapAgain, statement: "gap", says: "which no page has brought or which it has saved", script: "a gap comes back while a read is owed"},
@@ -801,10 +828,24 @@ var flaws = []flaw{
 	{name: hearsNoTryThatItGaveUp, statement: "sign-in", says: "has start false, and a sign-in is owed", script: "the first try of a list is answered after the sign-in is owed"},
 	{name: readsNoFurtherAtTheEnd, statement: "read", says: "though the last page was not the end", script: "the session ends, and only the second page shows the refused message"},
 	{name: endsBeforeAPageForARefusal, statement: "end for good", says: "goes out, and the refusal of m1 has no answer", script: "the session ends without a connection, and no page has shown the refused message yet"},
+	{name: endsBeforeThePageAfterADroppedOne, statement: "end for good", says: "goes out, and no receipt has named m1", script: "the session ends while the sign-in for another log is out"},
+	{name: endsBeforeThePageAfterADroppedOne, statement: "end for good", says: "goes out, and no receipt has named m1", script: "the session ends while the second sign-in for another log is out"},
+	{name: endsBeforeThePageAfterADroppedOne, statement: "stop", says: "before the bound is over, and no receipt has named m1", script: "the program stops just after a new connection"},
+	{name: readsNothingBehindALostSignIn, statement: "end for good", says: "no read goes out for the page that the receipt for m1 needs", script: "the session ends while the sign-in for another log is out", call: "list 2", fault: "answer_lost"},
+	{name: readsTwiceForTheEnd, statement: "sign-in", says: "goes out, and the sign-in is not stored", script: "the session ends while the sign-in for another log is out"},
+	{name: readsTwiceForTheEnd, statement: "read", says: "goes out without a reason", script: "the session ends while the second sign-in for another log is out"},
+	{name: waitsForItsRightsWithoutAReceipt, statement: "end for good", says: "the end of the list does not go out", script: "the session ends while a sign-in is slow"},
+	{name: waitsOnAfterTheAnswerToItsRights, statement: "end for good", says: "the end of the list does not go out", script: "the session ends while the list under new rights is out, and another program has changed it"},
+	{name: waitsOnAfterTheAnswerToItsRights, statement: "end for good", says: "the end of the list does not go out", script: "the session ends while the list under new rights is out", call: "list 2", fault: "answer_unavailable"},
+	{name: readsForTheEndWithoutItsRights, statement: "sign-in", says: "goes out, and the sign-in is not stored", script: "the session ends while the list under new rights is out, and another program has changed it"},
+	{name: listsAfterTheEnd, statement: "end for good", says: "goes out after the host ended the session", script: "the session ends while the list under new rights is out, and another program has changed it"},
+	{name: readsForTheEndWithoutAList, statement: "sign-in", says: "goes out, and the sign-in is not stored", script: "the session ends where no receipt can go"},
+	{name: endsBesideTheReceipts, statement: "end for good", says: "goes out, and no receipt has named m1", script: "the session ends while the read under another log is out"},
 	{name: waitsWithItsPresenceForTheMail, statement: "heartbeat", says: "no heartbeat goes out in its time", script: "the mail has to wait for ten minutes, and the presence goes on"},
 	{name: waitsForTheRegularBeatAfterAWait, statement: "heartbeat", says: "no heartbeat goes out in its time", script: "one after the other", call: "heartbeat 2", fault: "answer_unavailable"},
 	{name: waitsForTheRegularBeatAfterAWait, statement: "heartbeat", says: "no heartbeat goes out in its time", script: "a heartbeat is refused with a wait of five minutes"},
 	{name: waitsOutALongWaitWithItsBeats, statement: "heartbeat", says: "no heartbeat goes out in its time", script: "a heartbeat is refused with a wait of five minutes"},
+	{name: carriesTheWaitOfABeatOver, statement: "heartbeat", says: "goes out before the presence of its connection", script: "a gap is put off with an old message, and the next page is late", call: "heartbeat 1", fault: "answer_unavailable"},
 	{name: beatsWithinANamedWait, statement: "waits", says: "before its time", script: "one after the other", call: "heartbeat 2", fault: "answer_unavailable"},
 	{name: silentAboutABadHeartbeat, statement: "standstill", says: "the host does not hear that the service called heartbeat malformed", script: "one after the other", call: "heartbeat 1", fault: "answer_malformed"},
 	{name: neverNamesHandled, statement: "handled", says: "names nothing as handled", script: "answers out of order"},
@@ -894,8 +935,29 @@ var flaws = []flaw{
 	{name: forgetsWhatItHasHeardOf, statement: "place", says: "of which the library has heard as 41", script: "a late page shows what a later one did not have"},
 	{name: passesADroppedCopyUnderATakenNumber, statement: "place", says: "passes m3, of which the library has heard as 41", script: "a refused message has the number of another one", call: "mail 2", fault: "answer_unavailable"},
 	{name: letsAnOlderPageTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a page shows another message under the number of a dropped copy"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a damaged copy is dropped, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a copy without an id is dropped, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a copy of an older list is dropped, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a copy of another log is dropped, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m3, of which the library has heard as 42", script: "a copy behind a hole is dropped, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a copy is dropped before the first page, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m3, of which the library has heard as 41", script: "a copy is dropped while the reading begins anew, and an old one comes under its number", call: "mail 4", fault: "answer_slow"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m3, of which the library has heard as 41", script: "a copy of the mailbox before is dropped, and an old one comes under its number", call: "mail 4", fault: "answer_slow"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m3, of which the library has heard as 42", script: "a copy is dropped while more is to come, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m19, of which the library has heard as 58", script: "a copy is dropped behind the rest of a page, and an old one comes under its number", call: "mail 3", fault: "answer_slow"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m3, of which the library has heard as 42", script: "a copy is dropped beside one that was put off, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m18, of which the library has heard as 57", script: "a copy is dropped beside sixteen open ones, and an old one comes under its number", call: "mail 2", fault: "answer_slow"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, which the host has under the number 41", script: "a copy of an open message is dropped, and an old one comes under its number"},
+	{name: letsALiveCopyTakeANumber, statement: "place", says: "passes m2, of which the library has heard as 41", script: "a copy of a refused message is dropped, and an old one comes under its number"},
+	{name: letsAnEntryHoldNothing, statement: "place", says: "passes m2, of which the library has heard as 41", script: "an entry of fan-out is dropped, and an old copy comes under its number"},
+	{name: passesAGapOfADroppedPage, statement: "place", says: "of which the library has heard as 41, and the host has not got it", script: "a dropped page names a gap, and an old copy comes under its number"},
+	{name: waitsForGoodAtATakenNumber, statement: "place", says: "the place is 40 in the end", script: "a second word for another mailbox comes while a read is out"},
+	{name: waitsForGoodAtATakenNumber, statement: "read", says: "has gone over m2", script: "an entry of fan-out is dropped, and an old copy comes under its number", call: "mail 2", fault: "answer_lost"},
+	{name: waitsForGoodAtATakenNumber, statement: "read", says: "though the reading begins anew", script: "the host refuses a message late, and an old copy has come under its number"},
+	{name: looksAtTheHeadersAlone, statement: "live", says: "the host gets m2, which neither a page nor a live copy has brought that counts", script: "a copy of another session's mailbox"},
 	{name: holdsOnlyTheHighestNumber, statement: "place", says: "passes m3, of which the library has heard as 41", script: "a refused message comes back under a number of its own", call: "mail 2", fault: "answer_unavailable"},
 	{name: passesACallOfTheMailboxBefore, statement: "place", says: "which the host has under the number 41", script: "a mailbox comes back whose page passes an open message"},
+	{name: passesACallOfTheMailboxBefore, statement: "place", says: "passes m1, which the host has under the number 41", script: "a page shows another message under the number of a dropped copy", call: "give 1", fault: "host_waits"},
 	{name: goesByAnOldWish, statement: "told", says: "as taken off, want map[notifications.dispatch.issue.ACME.ACME-3.>:changed_elsewhere]", script: "an old wish does not explain a later change"},
 	{name: givesARefusedMessageAgain, statement: "once", says: "which it has finished", script: "a refused message comes back after a restore"},
 	{name: forgetsASignInForAnotherAnswer, statement: "end for good", says: "goes out while the sign-in has no answer", script: "a call is too large beside a newer sign-in"},
