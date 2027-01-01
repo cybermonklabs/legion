@@ -457,6 +457,10 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_list_counted_test": _part(
+        ["one_list_counted"],
+        check = _SKIPS_CHECK,
+    ),
     "one_source_test": _part(
         ["one_source"],
         limit = _SHORT,
