@@ -3,7 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
-import { artifactQueryOptions, inboxKey } from "../../api/queries";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -49,14 +49,14 @@ import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
-import { answerAskInput, keptAnswerText } from "./answer-ask";
+import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { useAskSubmitGuard } from "./second-press";
+import { readAfterRefusal, useAskSubmitGuard } from "./second-press";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -155,11 +155,11 @@ function askEdited(error: Error): boolean {
   return error instanceof ApiError && error.code === "ASK_EDITED";
 }
 
-function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
-  for (const { artifact_id } of approvalDocuments(approval)) {
+function readRequestAgain(queryClient: QueryClient, ask: Ask, sent: string | null): void {
+  for (const { artifact_id } of approvalDocuments(ask.approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
-  void queryClient.invalidateQueries({ queryKey: inboxKey });
+  readAfterRefusal(queryClient, ask.id, sent);
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -339,7 +339,7 @@ export function ApprovalRequestReview({
       if (showFormRefusal(queryClient, requestRefusalKey(pressed.id), error, at, shown)) return;
       if (!askEdited(error)) return;
       settlePress(at);
-      readRequestAgain(queryClient, pressed.approval);
+      readRequestAgain(queryClient, pressed, pressed.edited_at);
     },
     onKeptRefusal: (error, row) => {
       showKeptRefusal({
@@ -351,7 +351,7 @@ export function ApprovalRequestReview({
         versions,
       });
       if (askEdited(error) && writes.once(row, "for its refusal")) {
-        readRequestAgain(queryClient, ask.approval);
+        readRequestAgain(queryClient, ask, versionItNamed(writes.requestOf(row)?.body, ask));
       }
     },
     onKeptSuccess: (answered, write, { body }) => {

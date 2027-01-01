@@ -182,7 +182,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		Dir:        ".",
 		SigningKey: memoryTestSigningKey,
 		Env:        environment,
-		Without:    append(hookSettingNames(), "DISPATCH_TEST_HOOKS"),
+		Without:    hookSettingNames(),
 		BeforeStart: func(command *exec.Cmd, port int) {
 			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
 			h.drainBeforeStart(t, server.base)

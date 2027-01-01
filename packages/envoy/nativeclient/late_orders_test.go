@@ -36,15 +36,18 @@ type known struct {
 	either  bool
 	by      string
 	kept    int
+	read    time.Time
+	readOn  *connection
+	isSlow  bool
 }
 
 func (k *known) names(c *lateCall, epoch uint64, holder string) {
 	switch {
 	case epoch > k.top:
-		*k = known{top: epoch, holder: holder, asked: c.q.At, over: holder == nobodyKnown, by: c.q.Verb}
+		*k = known{top: epoch, holder: holder, asked: c.q.At, over: holder == nobodyKnown, by: c.q.Verb, read: k.read, readOn: k.readOn}
 	case epoch == 0 && c.knew != k.top, epoch != 0 && epoch < k.top, c.q.At.Before(k.asked), holder == mineKnown && k.over:
 	default:
-		k.holder, k.asked, k.over, k.by = holder, c.q.At, k.over || holder != mineKnown, c.q.Verb
+		k.holder, k.asked, k.over, k.by, k.isSlow = holder, c.q.At, k.over || holder != mineKnown, c.q.Verb, false
 	}
 }
 
@@ -96,6 +99,7 @@ func (k *known) takes(t testing.TB, c *lateCall, isLast bool) {
 			k.names(c, a.HolderEpoch, a.Holder.Session)
 		}
 		k.asks = time.Time{}
+		k.read, k.readOn, k.isSlow = time.Now(), c.conn, c.isSlow
 	case native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRelease:
 		switch text := string(c.raw); {
 		case strings.Contains(text, `"`+native.RoleEndResultSuperseded+`"`):
@@ -132,6 +136,7 @@ type lateCall struct {
 	comes  chan struct{}
 	served bool
 	rights int
+	isSlow bool
 }
 
 type lateOrder struct {
@@ -146,6 +151,10 @@ type lateOrder struct {
 	held     []*lateCall
 	count    map[string]int
 	known    known
+	isLost   bool
+	claimed  time.Time
+	beat     time.Time
+	look     *lateCall
 	until    time.Time
 	rights   int
 	atMost   time.Duration
@@ -169,7 +178,13 @@ func (c lateConnection) Send(subject string, header nats.Header, body []byte, id
 	c.o.mu.Lock()
 	defer c.o.mu.Unlock()
 	p, err := c.connection.Send(subject, header, body, id)
-	if err != nil || strings.Split(subject, ".")[3] == native.HeartbeatVerb {
+	if strings.Split(subject, ".")[3] == native.HeartbeatVerb {
+		if c.o.beat = time.Now(); c.o.look != nil && c.o.beat.Sub(c.o.look.q.At) < time.Second {
+			c.o.look.isSlow = true
+		}
+		return p, err
+	}
+	if err != nil {
 		return p, err
 	}
 	return c.o.goes(c.connection), nil
@@ -182,6 +197,14 @@ func (o *lateOrder) goes(conn *connection) *latePending {
 		o.lets = q.Epoch
 	}
 	c := &lateCall{q: q, name: fmt.Sprintf("%s %d", q.Verb, o.count[q.Verb]), number: o.count[q.Verb], knew: o.known.top, conn: conn, comes: make(chan struct{}), rights: o.rights}
+	switch q.Verb {
+	case native.RoleCallVerbClaim:
+		o.claimed = q.At
+	case native.RoleCallVerbRead:
+		if o.look = nil; o.isLost && o.known.readOn == conn && q.At.Sub(o.claimed) >= 12*time.Minute && q.At.Sub(o.known.read) >= 5*time.Minute {
+			c.isSlow, o.look = q.At.Sub(o.beat) < time.Second, c
+		}
+	}
 	how := quick
 	if n := o.calls.IntN(20); !o.flows {
 		switch {
@@ -419,7 +442,7 @@ func (o *lateOrder) finds(how string, wants bool, spokeAt, gaveUpAt int) string 
 		return "the role waits, and the host has heard nothing of it"
 	case !waits && last != nativeclient.WordLost:
 		return "the session does not hold the role, and the host last heard " + string(last)
-	case !waits && o.known.holder != nobodyKnown && o.known.holder != "" && o.known.holder != mineKnown && last == nativeclient.WordLost && lost[len(lost)-1].Holder != nil && lost[len(lost)-1].Holder.Session != o.known.holder:
+	case !waits && !(o.isLost && o.known.isSlow) && o.known.holder != nobodyKnown && o.known.holder != "" && o.known.holder != mineKnown && last == nativeclient.WordLost && lost[len(lost)-1].Holder != nil && lost[len(lost)-1].Holder.Session != o.known.holder:
 		return "the library was told by the answer to " + o.known.by + " of another holder than the host has heard of last"
 	case how == flowsLong && mine:
 		return "the session holds the role, and the library does not know it"
@@ -466,6 +489,11 @@ func playLateOrder(t testing.TB, seed uint64) (wrong, how string, trace []string
 			if asks := o.known.asks; w.Kind == nativeclient.WordLost && !asks.IsZero() && !isKept && time.Since(asks) <= max(0, o.known.within-time.Millisecond) && !(isNamed && time.Now().Before(o.until)) {
 				o.early = "the host hears of a loss by the refusal of an earlier try, and no read has said so"
 			}
+			isLoss := w.Kind == nativeclient.WordLost
+			if isLoss && o.isLost && o.known.isSlow {
+				o.early = "the host has not asked again for a role that it has lost, and hears of a holder that a slow look has named"
+			}
+			o.isLost = isLoss || o.isLost && (w.Kind == nativeclient.WordStill || w.Kind == nativeclient.WordMoves)
 		})
 	}
 	r.start(t)
@@ -494,7 +522,7 @@ func playLateOrder(t testing.TB, seed uint64) (wrong, how string, trace []string
 		e := may[draw.IntN(len(may))]
 		o.with(func() { o.says("%s", e.name) })
 		if spoken, says := strings.CutPrefix(e.name, "the host: "); says {
-			o.with(func() { o.known.kept = 0 })
+			o.with(func() { o.known.kept, o.isLost = 0, false })
 			if wants, spokeAt = spoken == wordClaim || spoken == wordForce, len(r.host.heard(reviewer)); !wants {
 				gaveUpAt = spokeAt
 			}
