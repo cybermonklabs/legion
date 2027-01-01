@@ -1125,6 +1125,7 @@ var RowSecurityClasses = RowSecurityList{
 	"agent_read_tokens":                        {Class: RowSecurityNone},
 	"applied_deliveries":                       {Class: RowSecurityNone},
 	"block_index_event_cursors":                {Class: RowSecurityNone, Surface: "content"},
+	"block_schema_baseline":                    {Class: RowSecurityNone, Surface: "content"},
 	"browser_principals":                       {Class: RowSecurityNone},
 	"ci_event_gaps":                            {Class: RowSecurityNone},
 	"ci_event_held":                            {Class: RowSecurityNone},
