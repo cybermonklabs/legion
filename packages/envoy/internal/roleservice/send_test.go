@@ -527,7 +527,8 @@ func TestARepeatLeavesNoCopyOfAMessageThatEnded(t *testing.T) {
 }
 
 // The first text is stored and stops before its outcome. It ends after the second text has looked for an
-// outcome and before that one is stored.
+// outcome and before that one is stored. Nobody hears that an id is taken while the text that was refused is still
+// stored, since a loss of the outcomes would hand that text out.
 func TestTheSecondTextUnderAnIdHearsThatTheIdIsTakenAndReachesNobody(t *testing.T) {
 	a := agent(sessionA)
 	for _, row := range []struct {
@@ -567,8 +568,12 @@ func TestTheSecondTextUnderAnIdHearsThatTheIdIsTakenAndReachesNobody(t *testing.
 					return do()
 				}))
 				second := s.send(sender, "m-1", nil)
-				if second.Result != rolelease.SendRefused || second.Reason != rolelease.SendKeyTaken || waiting(t, s) != left || unanswered != (left == 1) {
-					t.Errorf("the second text = %+v with %d copies, want key_taken and %d", second, waiting(t, s), left)
+				want := rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendKeyTaken}
+				if unanswered {
+					want = rolelease.SendAnswer{Result: rolelease.SendUnavailable, Reason: native.RoleUnavailableMaybeStored, RetryAfterMs: second.RetryAfterMs}
+				}
+				if second != want || waiting(t, s) != left || unanswered != (left == 1) {
+					t.Errorf("the second text = %+v with %d copies, want %+v and %d", second, waiting(t, s), want, left)
 				}
 				if s.read(a); len(s.copies) != 0 {
 					t.Errorf("the holder gets %+v, want nothing", s.copies)
@@ -576,8 +581,42 @@ func TestTheSecondTextUnderAnIdHearsThatTheIdIsTakenAndReachesNobody(t *testing.
 				if err := s.world.Engine().Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != row.notices {
 					t.Errorf("a pass leaves %d copies and %d notices (%v), want no copy and %d", waiting(t, s), len(notices(s)), err, row.notices)
 				}
+				if again := s.send(sender, "m-1", nil); again.Reason != rolelease.SendKeyTaken || waiting(t, s) != 0 {
+					t.Errorf("the second text sent again = %+v with %d copies, want key_taken and none", again, waiting(t, s))
+				}
 			})
 		}
+	}
+}
+
+// A repeat has found no outcome yet. Until it stores, the first try is delivered and confirmed, and the copy of
+// another text under the same id is stored and stays.
+func TestARepeatOfTheFirstTextHearsNotThatItsIdIsTaken(t *testing.T) {
+	s, a := plainScene(t), agent(sessionA)
+	s.holds(a)
+	other := s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		switch call.Name {
+		case "Mail.Put":
+			s.engine = s.world.Engine()
+			first := s.send(sender, "m-1", nil)
+			if s.read(a); first.Result != rolelease.SendDelivered || s.receipt(a).Result != native.RoleEndResultDone {
+				t.Errorf("the first try = %+v, want it delivered and confirmed", first)
+			}
+		case "Mail.End":
+			return errors.New("the store does not answer")
+		}
+		return do()
+	}))
+	s.engine = s.once("Mail.Put", func(put func() error) error {
+		s.engine = other
+		if s.send(sender, "m-1", inOtherWords); waiting(t, s) != 1 {
+			t.Errorf("the other text leaves %d copies, want one", waiting(t, s))
+		}
+		s.sent = map[string]sent{}
+		return put()
+	})
+	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendDelivered || waiting(t, s) != 0 {
+		t.Errorf("the repeat = %+v with %d copies, want delivered and none", got, waiting(t, s))
 	}
 }
 

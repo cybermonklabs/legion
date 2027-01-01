@@ -29,6 +29,8 @@ var errMaybeStored = errors.New("the message can be stored")
 // Send stores one message for a role and answers what became of it. It is ErrListenerServes if a
 // listener has to do it, and ErrInvalidSend if nobody can. A send that is unavailable for the reason
 // native.RoleUnavailableMaybeStored can have stored its message, and one without that reason has not.
+// It says that an id is taken only once the text that it refuses is stored no more: after a loss of the outcomes
+// the holder would else get a text whose sender heard that it was refused.
 func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest) (rolelease.SendAnswer, error) {
 	answer, err := e.send(ctx, by, ask)
 	switch {
@@ -105,9 +107,17 @@ func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m me
 	}
 	answer = decision.Answer
 	if decision.Record == nil {
+		taken := answer.Reason == rolelease.SendKeyTaken
+		if taken && in.Found {
+			if _, now, err := e.outcome(ctx, m.id); err != nil || now != revision {
+				return rolelease.SendAnswer{}, false, err
+			}
+		}
 		heard := answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable
 		if recorded.EndedIn(in.Mailbox) && (heard || in.Found) {
-			e.finish(ctx, group, role, m)
+			if err := e.finish(ctx, group, role, m); err != nil && taken {
+				return rolelease.SendAnswer{}, false, err
+			}
 		}
 		return answer, true, nil
 	}
@@ -155,10 +165,12 @@ func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy)
 	}
 }
 
-func (e *Engine) finish(ctx context.Context, group Group, role rolelease.Role, m message) {
-	if err := e.mail.Finish(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role, group.Side), rolemailbox.ID(m.id)); err != nil {
+func (e *Engine) finish(ctx context.Context, group Group, role rolelease.Role, m message) error {
+	err := e.mail.Finish(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role, group.Side), rolemailbox.ID(m.id))
+	if err != nil {
 		e.logger.WarnContext(ctx, "the end of a message waits for a later call", "role", role.Key(), "copy", m.id, "error", err)
 	}
+	return err
 }
 
 func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Two texts that are sent to a role under one id at the same moment get answers that hold. The one
+  that comes second hears `key_taken` only once nothing of it is stored, and `unavailable` with
+  `maybe_stored` until then. A repeat of the first one hears what became of it, and no longer that its
+  own id is taken.
+time: 2027-01-02T00:10:00Z
+custom:
+  Issue: INFRA-8535
