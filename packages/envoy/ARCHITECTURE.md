@@ -906,7 +906,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
   Each pass looks up the recipients of an event with no mark again, so if a publisher is killed between a send and its record and the route changes before the next pass, a late copy can follow a newer event to the same session.
   That ends once every waiting event has a mark.
-  The lookup path writes a recipient row only for a destination whose send NATS confirmed.
+  The lookup path writes a recipient row of a session only once NATS has confirmed its send.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
