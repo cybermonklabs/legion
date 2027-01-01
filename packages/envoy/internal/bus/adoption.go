@@ -115,7 +115,24 @@ func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jets
 		eventline.APIErrorCode("Client.ConsumerAdoptable", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		return fmt.Errorf("bus: read consumer %s: %w", name, response.Error)
 	}
-	why, err := adoptionRefusals(response.Config, create)
+	return adoptable(name, response.Config, create)
+}
+
+// SessionConsumerAdoptable says why no listener takes the consumer name as the session's own:
+// consumernames.ErrUnexpectedConsumer where a setting that no update changes is not as the listener creates
+// it. info is the server's answer about the consumer.
+func SessionConsumerAdoptable(sessionID, name string, info []byte) error {
+	var held struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(info, &held); err != nil {
+		return fmt.Errorf("bus: read the answer about consumer %s: %w", name, err)
+	}
+	return adoptable(name, held.Config, (&SessionConsumers{}).freshConfig(name, sessionID, 1, nil))
+}
+
+func adoptable(name string, held map[string]json.RawMessage, create jetstream.ConsumerConfig) error {
+	why, err := adoptionRefusals(held, create)
 	if err != nil {
 		return fmt.Errorf("bus: compare consumer %s with its family's create: %w", name, err)
 	}

@@ -241,6 +241,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a pod that has been ended", set: func(_ *testing.T, s *moveStand) { s.refuses("service_ended") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  service_ended: an operator has ended this pod, or the tokens of its account up to this one. Start the same command in another pod, or with a token made since\n"},
 		{name: "a word from later", set: func(_ *testing.T, s *moveStand) { s.refuses("after_lunch") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  after_lunch: the sign-in service refused the request with a word that this command does not know\n"},
 		{name: "a login without the right to the records", without: readsRecords, set: func(*testing.T, *moveStand) {}, want: unreadStays + "  no_right: bus: read stream KV_envoy_transfers's last message on $KV.envoy_transfers.ses_moved: the hub refused the call: " + readsRecords + "\n"},
+		{name: "a login without the right to write the records", without: "$KV." + native.TransfersBucket + ".>", set: func(*testing.T, *moveStand) {}, want: legacyStays + "  no_right: write the record: the hub refused the call: $KV.envoy_transfers.ses_moved\n"},
 		{name: "no bucket", set: func(t *testing.T, s *moveStand) {
 			if err := s.JS.DeleteKeyValue(native.TransfersBucket); err != nil {
 				t.Fatal(err)

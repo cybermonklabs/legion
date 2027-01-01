@@ -19,8 +19,10 @@ import (
 const (
 	session   = "ses_moved"
 	oldLogins = 12 * time.Minute
-	taken     = "notifications.github.example.app.pull.7"
-	malformed = "notifications.example.a..b"
+
+	callsOfARun = 5000
+	taken       = "notifications.github.example.app.pull.7"
+	malformed   = "notifications.example.a..b"
 )
 
 var (
@@ -68,6 +70,7 @@ type world struct {
 	lanes             map[string]sessionmove.Lane
 	placeErr, listErr error
 	changing          bool
+	misses            int
 	permitted         time.Time
 	listenerTakes     time.Duration
 	idsHanded         int
@@ -182,7 +185,9 @@ func (w *world) call(name string, do func()) error {
 		delete(w.befores, name)
 		do()
 	}
-	w.trace = append(w.trace, name)
+	if w.trace = append(w.trace, name); len(w.trace) > callsOfARun {
+		w.t.Fatalf("the run has not ended after %d calls and %s, and its last one was to %s", callsOfARun, w.clock.Now().Sub(morning), name)
+	}
 	if len(w.trace) != w.cutAt {
 		do()
 		return nil
@@ -264,6 +269,15 @@ func (r records) Write(_ context.Context, record native.Transfer, revision uint6
 	return stored, err
 }
 
+func (r records) Writable(_ context.Context, _ string) (err error) {
+	lost := r.call("ask for the right to write", func() {
+		if err = r.unreadable; err == nil && errors.Is(r.unwritten, sessionmove.ErrDenied) {
+			err = r.unwritten
+		}
+	})
+	return cmp.Or(lost, err)
+}
+
 type oldSide struct{ *world }
 
 func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, err error) {
@@ -288,7 +302,10 @@ func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, 
 }
 
 func (o oldSide) Gone(_ context.Context, _ string) (gone bool, err error) {
-	lost := o.call("ask whether the consumer is gone", func() { gone = !o.consumer })
+	lost := o.call("ask whether the consumer is gone", func() {
+		gone = !o.consumer || o.misses > 0
+		o.misses = max(o.misses-1, 0)
+	})
 	return gone && lost == nil, lost
 }
 

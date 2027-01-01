@@ -1080,8 +1080,8 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // SessionMove is the grant of the tool that moves one session from the old message path to the new
 // one. It writes the records of moves (native.TransfersBucket) and no other store. It reads those
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
-// consumer's info there, a session's selection record (consumernames.SessionBucket), its interests
-// and its known-session record. Each read is the leader's, since a move is decided on what the
+// consumer's info there, a session's selection record with the info of its store
+// (consumernames.SessionBucket), its interests and its known-session record. Each read is the leader's, since a move is decided on what the
 // stream holds now. It holds no consumer create, delete, pull or ack, no mailbox, no direct get and
 // no publish on a notification topic.
 func SessionMove() Permissions {
@@ -1090,6 +1090,7 @@ func SessionMove() Permissions {
 		jsAPI+"STREAM.INFO."+bus.Stream,
 		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+		jsAPI+"STREAM.INFO."+kvStream+consumernames.SessionBucket,
 	)
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)

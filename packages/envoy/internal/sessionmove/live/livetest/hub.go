@@ -56,16 +56,29 @@ func StartThree(t testing.TB) *Hub {
 	return serve(t, testnats.StartClusterConfig(t, 3, Config(t, "")).URL(), 3)
 }
 
+// StartOnDisk serves the same as Start from files, and the log's hold about 50,000 bytes each.
+func StartOnDisk(t testing.TB) (*Hub, *testnats.Server) {
+	t.Helper()
+	server, url := testnats.StartConfig(t, "jetstream {}\n"+Config(t, ""), []string{"-js"}, true)
+	return serveLog(t, url, func(log *nats.StreamConfig) { log.Storage, log.MaxBytes = nats.FileStorage, 100_000 }), server
+}
+
 func serve(t testing.TB, url string, copies int) *Hub {
+	t.Helper()
+	return serveLog(t, url, func(log *nats.StreamConfig) { log.Replicas = copies })
+}
+
+func serveLog(t testing.TB, url string, set func(log *nats.StreamConfig)) *Hub {
 	t.Helper()
 	s := Open(t, url)
 	log := s.LogConfig("log-one")
-	log.Replicas = copies
+	set(log)
+	copies := max(log.Replicas, 1)
 	if _, err := s.JS.AddStream(log); err != nil {
 		t.Fatal(err)
 	}
 	for _, bucket := range []string{native.TransfersBucket, consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
-		if _, err := s.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: copies}); err != nil {
+		if _, err := s.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: log.Storage, Replicas: copies}); err != nil {
 			t.Fatal(err)
 		}
 	}

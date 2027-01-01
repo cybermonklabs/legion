@@ -24,6 +24,7 @@ type story struct {
 	says   []string
 	check  func(t testing.TB, w *world, record native.Transfer)
 	noKept bool
+	unread bool
 	uncut  bool
 }
 
@@ -192,6 +193,13 @@ func stories() []story {
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
 				w.on(w.step(native.TransferStepOldSide), func() { w.placeErr = nil })
 			}},
+		{name: "the place can never be read again", side: legacy, unread: true, noKept: true, says: []string{"went back: legacy serves ses_moved, change 2\n", "  place: unknown"},
+			set: func(w *world) { w.on(w.step(native.TransferStepRead), w.turnsBack) }},
+		{name: "a listener died while it changed the consumer, and the log is restored without it", side: legacy, noKept: true, says: []string{"went back: ", "  place: unknown"},
+			set: func(w *world) {
+				w.on(w.step(native.TransferStepRead), func() { w.changing = true })
+				w.on(w.asks(legacy), func() { w.log, w.consumer = "log-two", false })
+			}},
 		{name: "a topic that only the old path serves comes in", side: legacy, says: []string{"went back: ", "only_old_path: the new path does not bring notifications.github.example.app.ci.> yet"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })
@@ -237,6 +245,21 @@ func stories() []story {
 				w.OldEnded = true
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })
 			}},
+		{name: "the old path has ended, and the topics cannot be read for 20 minutes", side: toSide, set: func(w *world) {
+			w.OldEnded = true
+			w.on(w.step(native.TransferStepRead), func() {
+				w.listErr = errDown
+				again := w.clock.Now().Add(20 * time.Minute)
+				w.on(func() bool { return !w.clock.Now().Before(again) }, func() { w.listErr = nil })
+			})
+		}},
+		{name: "the old path has ended, and the row of topics is damaged", side: toSide, needs: "topics_unread", set: func(w *world) {
+			w.OldEnded = true
+			w.on(w.step(native.TransferStepRead), func() { w.listErr = fmt.Errorf("the row ses_moved of envoy_interests: %w", sessionmove.ErrBadRow) })
+		}, person: func(w *world) { w.listErr = nil }},
+		{name: "a hub that once does not find the consumer", side: toSide, set: func(w *world) {
+			w.on(w.step(native.TransferStepDelete), func() { w.misses = 1 })
+		}},
 		{name: "a listener that deletes only after 40 minutes", side: toSide, set: func(w *world) { w.listenerTakes = 40 * time.Minute }},
 		{name: "a consumer that is made anew at the refusal", side: legacy, says: []string{"given up: "}, set: func(w *world) {
 			w.on(w.asks(toSide), func() { w.Offered = false })
@@ -310,7 +333,7 @@ func (s *story) finish(t testing.TB, w *world, gap time.Duration) output {
 			}
 			w.clock.Advance(gap)
 			if w.step(native.TransferStepRead)() && gap >= sessionmove.TimeToRead && !w.OldEnded {
-				s.side, s.check, s.needs, s.noKept = native.SideLegacy, nil, cmp.Or(s.ifBack, s.needs), !w.consumer && !w.noted
+				s.side, s.check, s.needs, s.noKept = native.SideLegacy, nil, cmp.Or(s.ifBack, s.needs), s.noKept || !w.consumer && !w.noted
 			}
 			continue
 		}
@@ -362,7 +385,7 @@ func (s story) requireOneSide(t testing.TB, w *world, out output) {
 		if s.check == nil {
 			s.check = startsAt(480, native.StartSourceServer, "")
 		}
-	} else if stands := w.consumer || w.noted; w.deletes > 0 || record.Kept != stands || stands == s.noKept {
+	} else if stands := !s.unread && (w.consumer || w.noted); w.deletes > 0 || record.Kept != stands || stands == s.noKept {
 		t.Errorf("the consumer or its note stands: %t, the record says so: %t, and the listener deleted it %d times", stands, record.Kept, w.deletes)
 	}
 	if newest := len(w.Changes) - 1; s.side == native.SideLegacy && newest >= 0 && w.clock.Now().Sub(w.Changes[newest].At) < w.OldLogins {

@@ -60,7 +60,7 @@ type run struct {
 	why      []Reason
 	behind   []behind
 	moved    bool
-	deleted  bool
+	misses   int
 	excused  time.Duration
 	told     string
 	unread   string
@@ -74,6 +74,10 @@ func (m Mover) Run(ctx context.Context, c Command) Result {
 	if !ok {
 		return *r.end(ctx, nil)
 	}
+	return r.start(ctx, path, refusal)
+}
+
+func (r *run) start(ctx context.Context, path Path, refusal *Refused) Result {
 	entry, err := r.awaitEntry(ctx)
 	r.stored, r.storedErr = entry, err
 	if err == nil && entry.Record.State == native.TransferOpen {
@@ -88,7 +92,7 @@ func (m Mover) Run(ctx context.Context, c Command) Result {
 		return r.refuse(ctx, recordFault(err))
 	case path.Link == "" && path.Path != PathNone:
 		return r.refuse(ctx, Reason{"sign_in_too_old", "the sign-in service does not name the link of its path. Update the service first"})
-	case c.Rewrite:
+	case r.Rewrite:
 		return r.rewrite(ctx, path, entry)
 	case entry.Damage != nil:
 		why, _ := r.damage(path, entry)
@@ -113,6 +117,13 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	case path.Path == string(native.SideNative) && agree:
 		return handedOver(entry.Record, nil)
 	case !agree || change != nil && change.Side == native.SideNative:
+		now, refusal, ok := r.awaitPath(ctx)
+		switch {
+		case !ok:
+			return *r.end(ctx, nil)
+		case refusal != nil || now.Path != path.Path || !reflect.DeepEqual(now.newest(), newest):
+			return r.start(ctx, now, refusal)
+		}
 		return r.refuse(ctx, Reason{"record_disagrees", fmt.Sprintf("the sign-in service names %s, and the record %s", changeWords(newest), changeWords(recorded(change)))})
 	}
 	var against []Reason
@@ -148,6 +159,9 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	if len(against) > 0 {
 		return r.refuse(ctx, against...)
 	}
+	if end := r.checkTheRight(ctx); end != nil {
+		return *end
+	}
 	if r.Check {
 		return Result{ExitDone, fmt.Sprintf("could start: %s serves %s. Nothing was written.\n  topics: %s\n", path.Path, r.Session, topicWords(list))}
 	}
@@ -166,7 +180,27 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	return r.goOn(ctx)
 }
 
+func (r *run) checkTheRight(ctx context.Context) *Result {
+	for r.Check {
+		err := r.Records.Writable(ctx, r.Session)
+		switch {
+		case err == nil:
+			return nil
+		case ctx.Err() != nil:
+			return r.end(ctx, nil)
+		case isRecordFault(err):
+			result := r.refuse(ctx, recordFault(err))
+			return &result
+		}
+		r.waits(ctx, "the records", err, retry)
+	}
+	return nil
+}
+
 func (r *run) takeOver(ctx context.Context) Result {
+	if end := r.checkTheRight(ctx); end != nil {
+		return *end
+	}
 	now := r.Clock.Now()
 	since := timeText(r.record.StepSince, now)
 	if r.Check {
@@ -327,11 +361,15 @@ func (r *run) back(ctx context.Context, why ...Reason) *Result {
 
 func (r *run) goForward(ctx context.Context) *Result {
 	old, err := r.OldSide.Look(ctx, r.Session)
-	if err == nil {
+	over := timeIsOver(r.record, r.now())
+	switch {
+	case err != nil:
+	case over && errors.Is(old.ListErr, ErrBadRow):
+		return r.end(ctx, &Reason{"topics_unread", fmt.Sprintf("%v. The old path has ended, so there is no way back. Repair the row, then run the same command again", old.ListErr)})
+	case over:
 		err = old.ListErr
-	}
-	if err == nil && !timeIsOver(r.record, r.now()) {
-		err = old.PlaceErr
+	default:
+		err = cmp.Or(old.ListErr, old.PlaceErr)
 	}
 	if err != nil {
 		r.waits(ctx, "the old side", err, retry)
@@ -350,16 +388,21 @@ func (r *run) goForward(ctx context.Context) *Result {
 func (r *run) awaitDelete(ctx context.Context) *Result {
 	gone, err := r.OldSide.Gone(ctx, r.Session)
 	if err != nil {
+		r.misses = 0
 		r.waits(ctx, "the old side", err, retry)
 		return nil
 	}
 	if !gone {
+		r.misses = 0
 		r.tell("for the listener to delete the old consumer. This has no time limit.")
 		r.pause(ctx, pollOldSide)
 		return nil
 	}
-	if !r.deleted {
-		r.deleted = true
+	switch r.misses++; r.misses {
+	case 1:
+		r.pause(ctx, pollOldSide)
+		return nil
+	case 2:
 		r.say("consumer", "deleted")
 	}
 	outcome, ok := r.ask(ctx, native.SideNative)
@@ -437,7 +480,9 @@ func (r *run) standsOnOldSide(ctx context.Context) (stands, ok bool) {
 		old, err := r.OldSide.Look(ctx, r.Session)
 		switch err := cmp.Or(err, old.PlaceErr); {
 		case errors.Is(err, ErrChanging):
-			return true, true
+			return old.Log == r.record.Log, true
+		case old.PlaceErr != nil && timeIsOver(r.record, r.now()):
+			return false, true
 		case err != nil:
 			r.waits(ctx, "the old side", err, retry)
 			return false, false
@@ -478,6 +523,9 @@ func (r *run) rewrite(ctx context.Context, path Path, entry Entry) Result {
 		return r.refuse(ctx, recordFault(err))
 	case err != nil:
 		return r.refuse(ctx, Reason{"old_side_unread", err.Error()})
+	}
+	if end := r.checkTheRight(ctx); end != nil {
+		return *end
 	}
 	if r.Check {
 		return Result{ExitDone, fmt.Sprintf("could write the record of %s anew: %s serves it. Nothing was written.\n", r.Session, native.SideLegacy)}
