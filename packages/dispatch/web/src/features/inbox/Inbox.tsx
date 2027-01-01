@@ -1944,8 +1944,7 @@ function InboxBody({
     openItemClosed: openAskClosed,
     opensUnlisted: false,
     ownPage,
-    paneClassName:
-      show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : undefined,
+    paneClassName: show === "done" ? "[&_[data-ask-result]_time]:whitespace-nowrap" : undefined,
     readingHead: inboxRowOf,
     readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
     ready: restoredPath === undefined && !threadRowsPending,

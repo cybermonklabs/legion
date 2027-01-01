@@ -477,7 +477,7 @@ A migration that replaces the function of an older trigger must keep its test of
 
 Never delete the record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
 `dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
-Until that refill finishes, the coverage routes of a switched database answer `503 SEARCH_COVERAGE_NOT_FILLED`.
+Until that refill finishes, the coverage route of a switched database answers `503 SEARCH_COVERAGE_NOT_FILLED`.
 No serving process clears the activation of a switched database.
 
 **Rolling back a switched database.**
@@ -838,6 +838,9 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+For a reader who does not see every row, a line of a status comment about an issue of a project that the reader does not see counts as a missing line, in the kept counts and in the live count alike: the count takes the status comment's words from its text without its hidden parts (`StatusCommentCountedSQL`), and the words that stand in for those parts count nowhere.
+It reads the text again only for a status comment that holds a picked word and a word of a hidden project's key, or any picked word where a hidden project's key makes no word; the server and a reader who sees every row send the statements without this step.
+It reads the keys of the projects that the reader does not see as the tables' owner, under the rule that resolves what a caller sees, because the row policies hide such a project from a request, and the count takes the keys as parameters.
 While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`RelatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
 That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
 It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).

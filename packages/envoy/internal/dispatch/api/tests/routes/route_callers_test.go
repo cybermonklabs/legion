@@ -181,7 +181,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		versions []string
 		change   func(*core.RouteRowForTest)
 	}{
-		{"a row file's row with no rule", "POST /search-records/{id}/opened-hits", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = core.CallerRuleForTest{} }},
+		{"a row file's row with no rule", "POST /delivery-rank", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) { row.Caller = core.CallerRuleForTest{} }},
 		{"a keyed write that admits no credential", "POST /going-requests", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
 		}},
