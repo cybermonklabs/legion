@@ -51,6 +51,7 @@ import {
 } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
+import { borrowedFollows } from "./borrowed-follows";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { cardIdentity } from "./host-records";
 import { createMailHarness, type MailHarnessHost } from "./mail-harness";
@@ -1876,6 +1877,37 @@ describe("task subagents on the native path", () => {
       expect(word).toBe("handled");
       expect(mail).toEqual([]);
       expect(host.shown("words for the earlier child")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a running subagent keeps its topic where the next conversation loses the same one from its list",
+    inRow(async () => {
+      const { host, envoy } = await start("subagent-kept");
+      const { relay, child } = subagentOf(RECORDED_SESSION);
+      await relay.subscribe(child, [TOPIC]);
+      await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "new");
+      await until(
+        "the next session to open its mail",
+        rowProbe(() => envoy.libraries.length === 2)
+      );
+      await settle();
+      const other = "notifications.team.beta";
+      await host.follow(other);
+      const borrowed = borrowedFollows(host.journal().rows, NEXT_SESSION).bySubagents;
+      const listed = async (topics: readonly string[], listSeq: bigint) => {
+        await envoy.library.save({
+          list: { ...FIRST_LIST, topics, at: { ...FIRST_LIST.at, listSeq } },
+        });
+        await host.callTool("envoy_list", {});
+        return followsIn(host.journal().rows)?.topics;
+      };
+      const lists = [await listed([TOPIC], 1n), await listed([], 2n)];
+      expect({ borrowed, lists, kept: [...child.topics.keys()] }).toEqual({
+        borrowed: [],
+        lists: [[other, TOPIC], [other]],
+        kept: [TOPIC],
+      });
     })
   );
 

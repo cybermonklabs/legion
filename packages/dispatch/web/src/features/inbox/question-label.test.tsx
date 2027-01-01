@@ -15,7 +15,7 @@ import {
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import type { OwnedAsk } from "./ask-name";
