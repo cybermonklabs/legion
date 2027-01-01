@@ -299,6 +299,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		credential := *src.Credential
 		credential.Scopes = slices.Clone(src.Credential.Scopes)
 		credential.Projects = slices.Clone(src.Credential.Projects)
+		credential.LostProjects = slices.Clone(src.Credential.LostProjects)
 		if src.Credential.CI != nil {
 			run := *src.Credential.CI
 			credential.CI = &run
@@ -309,6 +310,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 		viewer := *src.Viewer
 		viewer.Sees = slices.Clone(src.Viewer.Sees)
 		viewer.Lists = slices.Clone(src.Viewer.Lists)
+		viewer.Issued = slices.Clone(src.Viewer.Issued)
 		buf.actor.Viewer = &viewer
 	}
 	return &buf.actor

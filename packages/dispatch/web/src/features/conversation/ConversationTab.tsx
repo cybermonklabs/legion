@@ -1,10 +1,5 @@
-import { Button } from "@legion/design/ui";
-import {
-  type MutationKey,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { Button, type Segment } from "@legion/design/ui";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -24,23 +19,20 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { JumpToLatest } from "../../components/JumpToLatest";
+import { SegmentedControl } from "../../components/SegmentedControl";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
-import { textMutedOnCanvas, textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  secondaryButtonBorder,
-  surfaceMutedBg,
   textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
@@ -59,7 +51,7 @@ import {
   DrawnTurns,
   type TurnShared,
 } from "./ConversationTurns";
-import { type ReplyTarget, replyParentOf } from "./composer-model";
+import { issueComposerKey, type ReplyTarget, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -86,6 +78,7 @@ import { MentionComposer } from "./MentionComposer";
 import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
+import { useIssueDocumentQuote } from "./useQuoteIntake";
 
 interface ConversationTabProps {
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
@@ -97,11 +90,11 @@ interface ConversationTabProps {
   visible: boolean;
 }
 
-const FILTERS: readonly { readonly label: string; readonly value: ConversationFilter }[] = [
+const FILTERS = [
   { label: "All", value: "all" },
   { label: "Open", value: "open" },
   { label: "Closed", value: "closed" },
-];
+] as const satisfies readonly Segment<ConversationFilter>[];
 
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
@@ -113,7 +106,7 @@ export const ConversationTab = memo(function ConversationTab({
   visible,
 }: ConversationTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const sendKey = useMemo<MutationKey>(() => ["conversation-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, false), [issueKey]);
   const { sending: composerSending, sendingNow } = useSending(sendKey);
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
@@ -181,6 +174,11 @@ export const ConversationTab = memo(function ConversationTab({
     owner: { issueKey, kind: "issue" },
     sendKey,
     sendingNow,
+  });
+  const documentQuote = useIssueDocumentQuote(issueKey, false, () => {
+    if (!visible || loading) return false;
+    if (phone.id !== undefined) phone.hide();
+    return true;
   });
   const [openThreads, setOpenThreads] = useState<ReadonlySet<string>>(() => new Set());
   const setThreadOpen = useCallback((id: string, open: boolean) => {
@@ -296,8 +294,10 @@ export const ConversationTab = memo(function ConversationTab({
   }, threadComposerClosed);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
+  const footerReply = documentQuote.active ? null : replyTo;
   const beginReply = (target: ReplyTarget): boolean => {
     if (sendingNow()) return false;
+    documentQuote.end();
     const reply = redirectedReplyTarget(store, sendKey, target);
     setReplyTo(reply);
     return reply.id === target.id;
@@ -377,7 +377,7 @@ export const ConversationTab = memo(function ConversationTab({
     !follow.atTop &&
     !follow.newestCardOnScreen &&
     shown.length > 0;
-  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
 
@@ -506,8 +506,8 @@ export const ConversationTab = memo(function ConversationTab({
       expanded: comment !== undefined && openThreads.has(comment.root.id),
       hideReplyComposer:
         comment !== undefined &&
-        replyTo?.parentKind === "comment" &&
-        replyTo.id === comment.root.id,
+        footerReply?.parentKind === "comment" &&
+        footerReply.id === comment.root.id,
       isPhoneViewport,
       issueKey,
       item,
@@ -541,56 +541,44 @@ export const ConversationTab = memo(function ConversationTab({
               box="conversation-composer"
               closed={isClosed}
               docked
-              intake={phone.dockedIntake}
+              intake={documentQuote.active ? undefined : phone.dockedIntake}
+              key={documentQuote.active ? "document-comment" : "issue-comment"}
               listed={listed}
-              mutationKey={sendKey}
+              mutationKey={documentQuote.active ? documentQuote.key : sendKey}
               notice={parkedNotice}
               onCancelReply={() => setReplyTo(null)}
-              onClose={() => setReplyTo(null)}
+              onClose={() => {
+                if (documentQuote.active) documentQuote.end();
+                else setReplyTo(null);
+              }}
               onSent={() => {
-                setReplyTo(null);
+                if (!documentQuote.active) setReplyTo(null);
                 setOwnSendCount((count) => count + 1);
               }}
               owner={{ issueKey, kind: "issue" }}
-              replyKept={replyKept}
-              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
-              replyTo={replyTo}
+              quoteVisible={visible && phoneThread === undefined}
+              replyKept={!documentQuote.active && replyKept}
+              replyParent={replyParentOf(footerReply, commentRows, messages.data ?? [])}
+              replyTo={footerReply}
             />
           </div>
           {}
           <div className="flex items-center justify-end">
-            <fieldset
-              aria-label="Conversations"
-              className={`flex rounded-md border ${secondaryButtonBorder}`}
-            >
-              {FILTERS.map(({ label, value }) => (
-                <button
-                  aria-pressed={filter === value}
-                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-                    filter === value
-                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
-                      : textSecondaryOnCanvas
-                  }`}
-                  key={value}
-                  onClick={() => setFilter(value)}
-                  type="button"
-                >
-                  {label}
-                </button>
-              ))}
-            </fieldset>
+            <SegmentedControl
+              label="Conversations"
+              onChange={setFilter}
+              parts={FILTERS}
+              value={filter}
+            />
           </div>
           {}
           {jumpShown ? (
-            <button
-              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToLatest}
+            <div
+              className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-page-bar) [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
               ref={jumpRef}
-              type="button"
             >
-              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+              <JumpToLatest fresh={unreadCount} jump={follow.jumpToLatest} />
+            </div>
           ) : null}
           {}
           {phoneThread === undefined ? commentsFailure : null}

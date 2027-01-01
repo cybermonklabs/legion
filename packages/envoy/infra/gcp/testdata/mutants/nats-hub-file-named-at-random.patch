@@ -11,12 +11,12 @@
  	"fmt"
  	"math"
  	"math/big"
-@@ -463,7 +464,7 @@
+@@ -557,7 +558,7 @@
+ 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
  	}
- 	holder := hubfile.SharedConfigMapName(s.name)
  	if auth.Layout != natslayout.StepNone {
 -		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
 +		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf+"# "+rand.Text()+"\n")); err != nil {
  			return clusteredHubSettings{}, err
  		}
- 		holder = s.fileConfigMap
+ 	}

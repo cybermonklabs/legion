@@ -282,7 +282,7 @@ func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id s
 }
 
 // RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
-// read resolves what the caller sees itself, and leaves out nothing while every project is public.
+// read resolves what the caller sees itself, and leaves out nothing for a full member while every project is public.
 func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
 	missing := core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
 	var started goingrun.Run

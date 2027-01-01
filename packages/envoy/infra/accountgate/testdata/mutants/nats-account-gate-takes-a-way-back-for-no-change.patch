@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -52,7 +52,7 @@
+@@ -54,7 +54,7 @@
  }
  
  func (p Passed) sees(hub *appsv1.StatefulSet) bool {
@@ -11,15 +11,15 @@
 +	return p.UID == string(hub.UID)+hub.Status.UpdateRevision
  }
  
- var accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
+ var (
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -59,7 +59,7 @@
+@@ -64,7 +64,7 @@
  }
  
- func (g gate) passed(hub *appsv1.StatefulSet) Passed {
--	passed := Passed{UID: string(hub.UID), Generation: hub.Generation}
-+	passed := Passed{UID: string(hub.UID) + hub.Status.UpdateRevision}
+ func (g gate) passed(hub *appsv1.StatefulSet, run string) Passed {
+-	passed := Passed{UID: string(hub.UID), Generation: hub.Generation, Run: run}
++	passed := Passed{UID: string(hub.UID) + hub.Status.UpdateRevision, Run: run}
  	if g.request.Stores != nil {
  		passed.Stores = *g.request.Stores
  	}
