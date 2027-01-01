@@ -98,16 +98,14 @@ func TestAStoredPassBehindABusyPullRequestStillJudgesItsWholeBatch(t *testing.T)
 
 func TestAStoredPassGoesOnWithWhatABusyPullRequestKeptFromIt(t *testing.T) {
 	t.Parallel()
-	p := startBusyStoredPass(t, 2333, 2331, 2332, 2333, 2334, 2335)
-	testwait.Eventually(t, "the pass to store the two rows before the busy pull request", func() bool { return p.checked() == 2 })
+	p := startBusyStoredPass(t, 2335, 2331, 2332, 2333, 2334, 2335, 2336)
+	testwait.Eventually(t, "the pass to store the four rows before the busy pull request", func() bool { return p.checked() == 4 })
 	beside, err := p.pool.Begin(p.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, number := range []int{2334, 2335} {
-		if err := LockPullRequestHead(p.ctx, beside, "acme/gadgets", number); err != nil {
-			t.Fatalf("take the head of #%d while the pass waits for another one: %v", number, err)
-		}
+	if err := LockPullRequestHead(p.ctx, beside, "acme/gadgets", 2336); err != nil {
+		t.Fatalf("take the head of #2336 while the pass waits for #2335: %v", err)
 	}
 	if err := errors.Join(beside.Rollback(p.ctx), p.holder.Commit(p.ctx)); err != nil {
 		t.Fatal(err)
@@ -117,6 +115,34 @@ func TestAStoredPassGoesOnWithWhatABusyPullRequestKeptFromIt(t *testing.T) {
 	}
 	if rows := p.checked(); rows != len(p.numbers) {
 		t.Errorf("the pass judged %d of %d rows, want all in the same run", rows, len(p.numbers))
+	}
+}
+
+func TestAStoredPassJudgesEachRowOnceInPortions(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	storeFirstSourceDelivery(t, m.ctx, m.pool, 1, firstSourcePull{title: "feat: walked", branch: "topic", commits: []string{"Do the work"}, merged: true}, nil)
+	if _, err := m.pool.Exec(m.ctx, `
+		insert into delivery_pull_requests
+		select (jsonb_populate_record(first, jsonb_build_object('number', next, 'url', replace(first.url, '/1', '/' || next)))).*
+		from delivery_pull_requests first, generate_series(2, $1) next
+	`, 2*attributionPortion+1); err != nil {
+		t.Fatal(err)
+	}
+	attributor := NewAttributor()
+	judged := &queryCount{sql: attributor.batchQuery}
+	if _, err := attributor.AttributePullRequests(m.ctx, storetest.Traced(t, m.pool, judged, nil), m.broker, AttributionResolveBatch); err != nil {
+		t.Fatal(err)
+	}
+	var rows, largest int
+	if err := m.pool.QueryRow(m.ctx, `
+		select sum(rows), max(rows) from (select count(*) as rows from delivery_pull_requests where attribution_checked_at is not null group by attribution_checked_at) portion
+	`).Scan(&rows, &largest); err != nil {
+		t.Fatal(err)
+	}
+	if rounds := judged.seen.Load(); rounds != 3 || rows != 2*attributionPortion+1 || largest != attributionPortion {
+		t.Errorf("the pass stored %d rows in %d rounds, at most %d in one, want %d rows in 3 rounds of at most %d",
+			rows, rounds, largest, 2*attributionPortion+1, attributionPortion)
 	}
 }
 

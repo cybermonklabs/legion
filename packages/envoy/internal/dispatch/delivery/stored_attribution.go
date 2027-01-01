@@ -14,20 +14,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const attributionPortion = 100
+
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (changed int64, err error) {
 	ctx = store.WithBackgroundPass(ctx)
-	besideBusy := false
+	if err := pool.QueryRow(ctx, `
+		select count(*) from (select from delivery_pull_requests where attribution_title_keys is not null limit $1) stored
+	`, limit).Scan(&limit); err != nil {
+		return 0, fmt.Errorf("count the stored pull requests of a pass: %w", err)
+	}
 	for limit > 0 {
-		stored, left, err := a.attributeUpTo(ctx, pool, broker, limit, besideBusy)
-		if err != nil {
-			return changed, fmt.Errorf("attribute stored pull requests: %w", err)
+		rounds, portion := 1, min(limit, attributionPortion)
+		limit -= portion
+		for ; rounds > 0; rounds-- {
+			stored, left, err := a.attributeUpTo(ctx, pool, broker, portion)
+			if err != nil {
+				return changed, fmt.Errorf("attribute stored pull requests: %w", err)
+			}
+			changed += stored
+			if left > 0 {
+				rounds, portion = left+1, 1
+			}
 		}
-		changed, limit, besideBusy = changed+stored, left, left > 0
 	}
 	return changed, nil
 }
 
-func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int, oneWrite bool) (changed int64, left int, err error) {
+func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (changed int64, left int, err error) {
 	var moved, finalized []model.Event
 	var writes storedRowWrites
 	err = pool.InBackground(ctx, store.BackgroundStep{
@@ -39,9 +52,6 @@ func (a *Attributor) attributeUpTo(ctx context.Context, pool *store.Pool, broker
 				return err
 			}
 			batch := len(judged)
-			if oneWrite {
-				most = 1
-			}
 			if most > 0 {
 				judged = upToLocks(judged, most)
 			}
