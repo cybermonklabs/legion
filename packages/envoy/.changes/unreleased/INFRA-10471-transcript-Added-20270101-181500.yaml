@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `GET /api/v2/agents/{session_id}/transcript` answers a page of a session's conversation, back from
+  the cursor in `before`. The live view gives the newest part of the conversation and the first
+  cursor, and each page gives the next one in `earlier`. It takes the place of
+  `GET /api/v2/agents/{session_id}/stream/history`, which stays for now, and answers the same query
+  with the same page. Three refusals have other codes there: a `session_id` that is no UUID, and a
+  `before` that is absent or empty, are `400 INVALID_INPUT`, and one of more than 256 bytes is
+  `400 CAP_EXCEEDED`.
+time: 2027-01-01T18:15:00Z
+custom:
+  Issue: INFRA-10471

@@ -92,6 +92,7 @@ go_library(
         "route_api_v2_access_projects_{key}_repositories+get.go",
         "route_api_v2_agents_states+get.go",
         "route_api_v2_agents_{session_id}_stream_history+get.go",
+        "route_api_v2_agents_{session_id}_transcript+get.go",
         "route_api_v2_agents_{session_id}_unsubscribe-requests+get.go",
         "route_api_v2_agents_{session_id}_unsubscribe-requests_{event_id}_report+put.go",
         "route_api_v2_credential-grants+get.go",

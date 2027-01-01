@@ -21,6 +21,11 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		FromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
 		Status:     http.StatusServiceUnavailable, ReadOnlyRefused: true,
 	},
+	"GET /api/v2/agents/{session_id}/transcript": {
+		Target:     "/api/v2/agents/" + apitest.PlannerSessionID + "/transcript?before=probe",
+		FromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
+		Status:     http.StatusServiceUnavailable, ReadOnlyRefused: true,
+	},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
