@@ -177,9 +177,16 @@ func TestARefusedWaitGivesNoOtherAnswerToAResultOrAVerifiedClose(t *testing.T) {
 	if refusals := string(registry.Text(accesslog.OverloadRefusalsMetric)); !strings.Contains(refusals, counted) {
 		t.Errorf("the refusals read\n%s\nwant the line %s", refusals, counted)
 	}
-	beforeExactBranch(nil)
 
-	apitest.RequireEachWaitRefused(t, rig.Handler, http.StatusOK, closes)
+	apitest.RequireEachWaitRefused(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refused := connwait.RefusedWaitOf(r.Context())
+		beforeExactBranch(func() {
+			if refused.Reached() {
+				t.Errorf("the close asked GitHub for a branch after a wait for a connection was refused")
+			}
+		})
+		rig.Handler.ServeHTTP(w, r)
+	}), http.StatusOK, closes)
 }
 
 func TestAnApprovalRequestWhoseWaitIsRefusedOpensNoAsk(t *testing.T) {
@@ -326,7 +333,7 @@ func TestAKeyedWriteThatStoresNothingCanBeSentAgainAfterARefusedWait(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := apitest.CaptureDebugLog(t)
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 			issue := apitest.CreateListedIssues(t, handler, "CORE", 1)[0]
 			apitest.WantStatus(t, "give the issue its title",
 				apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Kept"}, "alice"), http.StatusOK)
@@ -349,11 +356,9 @@ func TestAKeyedWriteThatStoresNothingCanBeSentAgainAfterARefusedWait(t *testing.
 					return
 				}
 				apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
-				again := testwait.Until(t, "the key of "+what+" to be free", func() (*httptest.ResponseRecorder, bool) {
-					sent := httptest.NewRecorder()
-					handler.ServeHTTP(sent, send())
-					return sent, sent.Code != http.StatusConflict
-				})
+				apitest.AwaitFreedKeys(t, database, "the key of "+what+" to be free")
+				again := httptest.NewRecorder()
+				handler.ServeHTTP(again, send())
 				apitest.WantStatus(t, what+", sent again under its key", again, row.want)
 			})
 			for _, line := range apitest.ErrorLines(logged) {

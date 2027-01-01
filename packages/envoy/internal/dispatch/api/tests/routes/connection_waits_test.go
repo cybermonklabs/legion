@@ -4,10 +4,12 @@ package routes_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,10 +89,8 @@ func TestAKeyedWriteRefusedAfterItsClaimCanBeSentAgainUnderItsKey(t *testing.T) 
 			testwait.Span(t, keyedWaits.Later/2, "the release of the key begins to wait for its connection")
 			limits.Advance(longerThanARequestFreesItsKey)
 			release()
-			again := testwait.Until(t, "the key of the refused write to be free", func() (*httptest.ResponseRecorder, bool) {
-				sent := send()
-				return sent, sent.Code != http.StatusConflict
-			})
+			apitest.AwaitFreedKeys(t, rig.Database, "the key of the refused write to be free")
+			again := send()
 			if again.Code != http.StatusCreated {
 				t.Errorf("the write sent again once one connection was free: status=%d body=%s, want 201", again.Code, again.Body.String())
 			}
@@ -125,12 +125,27 @@ func TestAKeyKeepsNoAnswerOfAWriteThatPassedOverItsRefusedWait(t *testing.T) {
 		t.Fatal("the write waited for no connection")
 	}
 	apitest.RequireTryAgain(t, "the write that answered something else after its refused wait", first.Result(), apicode.DatabaseBusy)
-	again := testwait.Until(t, "the key of the refused write to be free", func() (*httptest.ResponseRecorder, bool) {
-		sent := rig.Send(t, "a", nil, "alice", key)
-		return sent, sent.Code != http.StatusConflict
-	})
+	apitest.AwaitFreedKeys(t, rig.Database, "the key of the refused write to be free")
+	again := rig.Send(t, "a", nil, "alice", key)
 	if again.Code != http.StatusCreated {
 		t.Errorf("the write sent again under its key: status=%d body=%s, want 201", again.Code, again.Body)
+	}
+}
+
+func TestAWriteThatConflictsAnswersARefusedWaitAndLogsNoOtherError(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	path := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, "FULL", "An issue that no attempt changes") + "/status-change"
+	apitest.ArmConflict(t, handler, http.MethodPost, path, "every", store.BeforeFirstWrite, "")
+	apitest.RequireEachWaitRefused(t, handler, apicode.WriteConflict.Status(), func(nth int) *http.Request {
+		request := apitest.NewDispatchRequest(t, http.MethodPost, path, map[string]any{"status": "in_progress"}, "alice")
+		request.Header.Set("Idempotency-Key", fmt.Sprintf("conflicts-%d", nth))
+		return request
+	})
+	for _, line := range apitest.ErrorLines(logged) {
+		if !strings.Contains(line, "code=WRITE_CONFLICT") {
+			t.Errorf("a write that met another and was then refused its wait logged %q", line)
+		}
 	}
 }
 

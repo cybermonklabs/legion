@@ -23,6 +23,12 @@ func RefuseWait(ctx context.Context, nth int) (context.Context, *RefusedWait) {
 	return context.WithValue(ctx, refusedWaitKey{}, refused), refused
 }
 
+// RefusedWaitOf is the wait that RefuseWait refuses under ctx, or nil where none is.
+func RefusedWaitOf(ctx context.Context) *RefusedWait {
+	refused, _ := ctx.Value(refusedWaitKey{}).(*RefusedWait)
+	return refused
+}
+
 // Waits is how many bounded waits the request has begun. An nth of 0 refuses none of them.
 func (r *RefusedWait) Waits() int { return int(r.waits.Load()) }
 
@@ -30,6 +36,6 @@ func (r *RefusedWait) Waits() int { return int(r.waits.Load()) }
 func (r *RefusedWait) Reached() bool { return r.waits.Load() >= r.nth }
 
 func (w *Wait) refusedForTest() bool {
-	refused, _ := w.Value(refusedWaitKey{}).(*RefusedWait)
+	refused := RefusedWaitOf(w)
 	return refused != nil && !w.timing.Unbounded() && refused.waits.Add(1) == refused.nth
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func KeyedRequest(t testing.TB, handler http.Handler, method, target string, body any, login, key string) *httptest.ResponseRecorder {
@@ -49,6 +50,16 @@ func CountRequestKeys(t *testing.T, database *store.Store) int {
 		t.Fatalf("count request keys: %v", err)
 	}
 	return count
+}
+
+// AwaitFreedKeys waits until no request holds a key. The end of a key's lease frees none, so the wait
+// gives up on a request that left its key held.
+func AwaitFreedKeys(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int64, bool) {
+		held := CountRows(t, database, `select count(*) from request_keys where leased_at is not null`)
+		return held, held == 0
+	})
 }
 
 func Replayed(response *httptest.ResponseRecorder) bool {
