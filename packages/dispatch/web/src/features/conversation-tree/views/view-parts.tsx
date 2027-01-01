@@ -182,7 +182,7 @@ export function Item({
       <OpenLink
         className={BULLET_LINK}
         id={row.id}
-        label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
+        label={VIEW_WORDS.open(firstLineIn(tree, row, 60))}
       >
         <BulletMark
           hollow={isProposalKind(row.kind) && row.state === "proposed"}

@@ -27,8 +27,9 @@ const (
 )
 
 type failedDeletes struct {
-	mu  sync.Mutex
-	ids map[string]struct{}
+	mu   sync.Mutex
+	ids  map[string]struct{}
+	owed map[string]uint64
 }
 
 func (f *failedDeletes) keep(sessionID string) {
@@ -44,6 +45,31 @@ func (f *failedDeletes) forget(sessionID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.ids, sessionID)
+	delete(f.owed, sessionID)
+}
+
+func (f *failedDeletes) keepOwed(sessionID string, owed uint64) {
+	if owed == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.owed == nil {
+		f.owed = map[string]uint64{}
+	}
+	f.owed[sessionID] = owed
+}
+
+func (f *failedDeletes) forgetOwed(sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.owed, sessionID)
+}
+
+func (f *failedDeletes) owedOf(sessionID string) uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.owed[sessionID]
 }
 
 func (f *failedDeletes) take(n int) []string {
@@ -68,6 +94,7 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 		return
 	}
 	names := m.failed.take(sessionConsumerSweepCap)
+	defer m.looks.keepThroughDelete(names...)()
 	for i, sessionID := range names {
 		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil) == consumerNotTried {
 			for _, left := range names[i:] {
@@ -126,6 +153,11 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // whose read of the session's record did not answer, or whose delete call failed, keeps the
 // consumer's name for a retry by name with no list in the holder-owned sweep loop
 // (failedDeletes, retryFailedDeletes).
+//
+// A delete that brought no answer can still have been made, and the retry then finds no consumer.
+// So what the consumer owed its session is kept with the name, and the retry that finds none counts
+// it as expired, once. A retry that finds the session registered again counts nothing: the session
+// resumes at the floor the delete recorded and gets those messages.
 //
 // Under the session's lock the bucket is read again (listenerDeps.sessions), and only
 // nats.ErrKeyNotFound - no record for the session at all - lets the delete through. A record
@@ -214,6 +246,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
+	defer m.looks.keepThroughDelete(sessionID)()
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
@@ -249,11 +282,20 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			m.failed.keep(sessionID)
 			return consumerUnread
 		}
+		if m.looks.remembers(sessionID) {
+			listed = nil
+		}
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
 		m.settleLateAnswers(locked, sessionID, evidence)
-		if deleted.Deleted {
+		switch {
+		case deleted.Deleted:
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
 			endedByLapse(sessionID, absent)
+		case err != nil:
+			m.failed.keepOwed(sessionID, deleted.Owed)
+		default:
+			m.outcomes.expired(sessionID, expirySessionGone, m.failed.owedOf(sessionID))
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
@@ -278,6 +320,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		for {
 			repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: deleted.Floor, created: deleted.CreatedAt}, repairAfterDelete)
 			created = created || repair.created
+			if repair.gone {
+				m.looks.forget(sessionID)
+			}
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
 				break
 			}
@@ -310,7 +355,8 @@ func newFinishedDeletes(ctx context.Context, m *sessionDelivery, sessions *sessi
 	return &finishedDeletes{ctx: ctx, delivery: m, sessions: sessions}
 }
 
-func (f *finishedDeletes) finished(sessionID string) {
+func (f *finishedDeletes) finished(sessionID string, owed uint64) {
+	f.delivery.outcomes.expired(sessionID, expirySessionGone, owed)
 	f.running.Add(1)
 	go func() {
 		defer f.running.Done()

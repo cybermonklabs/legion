@@ -1,0 +1,26 @@
+{
+  "action": "opened",
+  "number": 43,
+  "pull_request": {
+    "number": 43,
+    "title": "Exercise same-named checks",
+    "body": "Exercise distinct workflow results through session delivery.",
+    "html_url": "https://example.invalid/example-org/example-repo/pull/43",
+    "user": { "login": "octocat" },
+    "head": {
+      "sha": "3333333333333333333333333333333333333333",
+      "ref": "same-named-checks",
+      "repo": { "full_name": "example-org/example-repo" }
+    },
+    "base": { "ref": "main" },
+    "state": "open",
+    "merged": false,
+    "updated_at": "2026-09-07T04:00:00Z"
+  },
+  "sender": { "login": "octocat", "type": "User" },
+  "repository": {
+    "name": "example-repo",
+    "full_name": "example-org/example-repo",
+    "owner": { "login": "example-org" }
+  }
+}
