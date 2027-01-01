@@ -72,12 +72,15 @@ const (
 )
 
 func MountRow(row core.RouteRow) []core.ApiRoute {
-	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	if !row.HasCases() {
+		row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	}
 	routes := make([]core.ApiRoute, 0, 3)
 	mount := func(version core.ApiVersion, method, pattern string) {
 		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true, OfRow: core.RowAddress{Method: row.Method, Pattern: row.Pattern}}
 		mounted.Method, mounted.Pattern = method, pattern
 		mounted.BodyLimit = row.BodyLimitForAPI()
+		mounted.MountCases()
 		if version == core.ApiV1 {
 			mounted.Successor = core.Successor{Method: row.Method, Pattern: row.Pattern}
 		}

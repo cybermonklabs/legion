@@ -397,6 +397,7 @@ const passBase = "pass (a): each answer is the base's"
 type callerRun struct {
 	capture  bool
 	moved    func(callerSend) callerSend
+	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
 	want     map[callerRow]callerAnswer
@@ -462,7 +463,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 			NamedCaller: reply.caller,
 		}
-		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && run.moved == nil {
+		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && run.moved == nil && !run.switched {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}

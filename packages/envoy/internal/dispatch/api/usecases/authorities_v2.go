@@ -87,8 +87,8 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
-		case rule.Where.Name == "" || len(rule.Scopes) == 0:
-			fault = "names no member or key, or no scope"
+		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
+			fault = "names no member or key, or not one of a scope and Anyone"
 		case rule.Absent && (rule.Where.In != core.PartQueryForAPI || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
 		case rule.Where.In == core.PartQueryForAPI:

@@ -133,27 +133,28 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			computations[row.Row.Method+" "+row.Row.Pattern] = true
 		}
 		for _, route := range requestkit.MountRow(row.Row) {
-			route.Ref = row.Ref
+			route.SetRef(row.Ref)
 			routes = append(routes, route)
 		}
 	}
-	for index, route := range routes {
-		routes[index].StoresNothing = route.Kind == core.KindComputationForAPI ||
+	for route := range core.AnsweringRoutes(routes) {
+		route.StoresNothing = route.Kind == core.KindComputationForAPI ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if route.Sight == core.SightProjectSettingsForAPI {
-			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == core.AsOfAnswersForAPI {
-			routes[index].Description += core.AsOfDescription(route.Read, route.AbsentFields)
+			route.Description += core.AsOfDescription(route.Read, route.AbsentFields)
 		}
 		if requestkit.CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
-			routes[index].Description += apiaccess.ControllerRuleText
+			route.Description += apiaccess.ControllerRuleText
 		}
 	}
-	if faults := asks.ApprovePolicyFaults(routes); len(faults) > 0 {
+	judged := core.RoutesAndEntries(routes)
+	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
 		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := apiaccess.DelegationPolicyFaults(routes); len(faults) > 0 {
+	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
 		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
 	return routes, s.mountBrokerReplays(routes)

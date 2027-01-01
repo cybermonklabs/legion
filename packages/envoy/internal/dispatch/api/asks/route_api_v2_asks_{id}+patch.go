@@ -44,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: displaymodel.AskEditV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
 		},
-		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
+		Authorities: append(core.AnyoneChanges("question", "options", "multiple", "urgency", "delete_count", "words_revision"), askAskedOfAuthority),
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
