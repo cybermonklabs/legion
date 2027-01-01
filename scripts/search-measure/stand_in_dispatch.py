@@ -4,7 +4,8 @@ A test gives it a table: each path beside the rows of its list, the members of i
 bytes of its file version. The table for the issue list names its project, as
 `/api/v2/issues?project=ALPHA`. The stand-in answers a target from that table by the rules the
 server keeps, so a caller that reads one page of a longer list, sends a key the route does not
-declare, leaves out the include a member needs, or asks a route of another version is seen to.
+declare, leaves out the include a member needs, excludes a member it then uses, or asks a route of
+another version is seen to.
 """
 
 import hashlib
@@ -23,6 +24,7 @@ class _Route:
     keys: frozenset = frozenset()
     include: dict = field(default_factory=dict)
     most: int = 200
+    exclude: dict = field(default_factory=dict)
 
     def serves(self, path):
         return re.fullmatch(re.sub(r"\{\w+\}", "[^/]+", self.path), path)
@@ -33,7 +35,8 @@ _ROUTES = (
     _Route("/api/v2/projects", keys=_LIST),
     _Route("/api/v2/projects/{key}/artifacts", "PROJECT_NOT_FOUND", _LIST),
     _Route("/api/v2/issues", keys=_LIST | {"project", "continuation", "page_token"}, most=250),
-    _Route("/api/v2/issues/{key}", "ISSUE_NOT_FOUND", frozenset({"include"}), {"children": ("children",)}),
+    _Route("/api/v2/issues/{key}", "ISSUE_NOT_FOUND", frozenset({"include", "exclude"}), {"children": ("children",)},
+           exclude={"artifacts": ("artifacts",)}),
     _Route("/api/v2/issues/{key}/artifacts", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/comments", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/asks", "ISSUE_NOT_FOUND", _LIST),
@@ -64,6 +67,13 @@ def _asked(target):
             next((route for route in _ROUTES if route.serves(parts.path)), None))
 
 
+def _members(target, key):
+    """The members an include or an exclude names: a key given twice names those of both, and an
+    empty member is one that no route declares."""
+    return {member for name, value in parse_qsl(urlsplit(target).query, keep_blank_values=True) if name == key
+            for member in value.split(",")}
+
+
 def refusal(target):
     """The status and the body that refuse a GET of target whatever the server holds, else None."""
     path, query, route = _asked(target)
@@ -73,6 +83,9 @@ def refusal(target):
         return 400, problem(400, "QUERY_KEY_UNKNOWN")
     if path == "/api/v2/search-results" and not query.get("project", "-").strip():
         return 400, problem(400, "INVALID_PROJECT")
+    if any(not _members(target, key) <= declared.keys()
+           for key, declared in (("include", route.include), ("exclude", route.exclude))):
+        return 400, problem(400, "INVALID_QUERY")
     return None
 
 
@@ -89,10 +102,9 @@ def serve(table, target):
         return _page(route, path, held, query)
     if isinstance(held, bytes):
         return 200, held, None
-    asked = set(query.get("include", "").split(",")) - {""}
-    if not asked <= route.include.keys():
-        return 400, problem(400, "INVALID_QUERY"), None
+    asked, excluded = _members(target, "include"), _members(target, "exclude")
     left_out = {member for name, members in route.include.items() if name not in asked for member in members}
+    left_out |= {member for name in excluded for member in route.exclude[name]}
     return 200, {member: value for member, value in held.items() if member not in left_out}, None
 
 
@@ -111,16 +123,19 @@ def _page(route, path, rows, query):
 
 
 class V2Reads:
-    """The client a program reads with, answered from a table. reads holds each path without its query."""
+    """The client a program reads with, answered from a table. reads holds each path without its query,
+    targets each path with it."""
 
     base = "https://example.invalid"
 
     def __init__(self, routes=None):
         self.routes = {} if routes is None else routes
         self.reads = []
+        self.targets = []
 
     def _read(self, target):
         self.reads.append(urlsplit(target).path)
+        self.targets.append(target)
         status, body, following = serve(self.routes, target)
         if status != 200:
             raise DispatchRefused(status, json.dumps(body), body["code"])

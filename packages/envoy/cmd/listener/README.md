@@ -688,8 +688,8 @@ A rollback that stops every pod of this build before starting the old one avoids
 ## Without the grant: no-lease mode
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
-That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
-The hand-back and ledger keys are reserved:
+That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
+The hand-back, standby and ledger keys are reserved:
 this build writes and reads the lease key and the renewal keys ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.

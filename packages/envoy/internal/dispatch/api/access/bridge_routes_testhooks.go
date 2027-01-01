@@ -7,6 +7,8 @@ package access
 
 const AsOfCallerRowForTest = AsOfCallerRow
 
+var ErrCheckPastBoundForTest = ErrCheckPastBound
+
 var EventLogRecordVisibilityForTest = eventLogRecordVisibility
 
 var MarkPathIDHiddenForTest = markPathIDHidden

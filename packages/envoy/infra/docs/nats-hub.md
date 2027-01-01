@@ -1153,12 +1153,14 @@ image runs as an unprivileged user.
 The hub runs one listener for machine `<h>`, so `<h>` has no standby: while the listener restarts, or while a new VM boots, `<h>`'s durable holds its deliveries until the listener is back.
 The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
 which is for a machine's delivery lease, the hand-back marks of its stopping pods,
+the standby marks of its pods that delivered without a lease,
 its delivery ledger and the failed renewals of role claims that its pods share.
 The listener opens the bucket for its delivery lease and those renewal failures;
-the hand-back mark and ledger keys are reserved.
+the hand-back mark, standby mark and ledger keys are reserved.
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
 `handback.listener-<machine id>.*` (the lease's hand-back marks),
+`standby.listener-<machine id>.*` (the standby marks of a listener that delivered without a lease),
 `delivery.listener-<machine id>.*.*` (the delivery ledger)
 and `renewal.listener-<machine id>.*` (the renewal failures, which the role grant guard of each
 pod reads)
