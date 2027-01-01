@@ -696,10 +696,10 @@ core.DefineInput version none
 core.DefineInput words[] none
 documents.deleteMarkInput action none
 issues.deliveryRankOrderRequest issues[] issue
-issues.deliveryRankRequest holding[] issue
-issues.deliveryRankRequest returned[] issue
-issues.deliveryRankRequest starting[] issue
-issues.deliveryRankRequest waiting[] issue
+issues.DeliveryRankRequest holding[] issue
+issues.DeliveryRankRequest returned[] issue
+issues.DeliveryRankRequest starting[] issue
+issues.DeliveryRankRequest waiting[] issue
 delivery.deliverySettingsInput actor.act.agent none
 delivery.deliverySettingsInput actor.act.run none
 delivery.deliverySettingsInput actor.act.scopes[] none
