@@ -32,7 +32,7 @@ type StagingReads interface {
 	// the commit sha of repo, each run and attempt once: it lists the jobs of each attempt of each
 	// Actions run of the commit, and keeps the run and attempt of a job whose check_run_url names one
 	// of checks. A check run no job names, such as one another App posted, gives none.
-	ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []int64) ([]GroupRun, error)
+	ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []StagingCheck) ([]GroupRun, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.

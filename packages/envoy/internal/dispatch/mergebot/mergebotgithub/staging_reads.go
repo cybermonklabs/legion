@@ -147,9 +147,13 @@ func (r Reads) ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[
 // A check run that no job names, such as one another App posted, gives none. Each attempt carries
 // its own conclusion where it completed: the run's for the newest, and GitHub's read of the attempt
 // (delivery.FetchMergeGroupAttempt) for an earlier one.
-func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []int64) ([]mergebot.GroupRun, error) {
+func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
 	if len(checks) == 0 {
 		return nil, nil
+	}
+	ids := make([]int64, len(checks))
+	for i, check := range checks {
+		ids[i] = check.ID
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -173,7 +177,7 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 			if err != nil {
 				return nil, err
 			}
-			if slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool { return job.CheckRunID > 0 && slices.Contains(checks, job.CheckRunID) }) {
+			if slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool { return job.CheckRunID > 0 && slices.Contains(ids, job.CheckRunID) }) {
 				found := mergebot.GroupRun{ID: run.RunID, Attempt: attempt, HeadSHA: sha}
 				ended := run
 				if attempt != last {

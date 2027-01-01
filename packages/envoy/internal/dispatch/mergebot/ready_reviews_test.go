@@ -68,8 +68,8 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 			mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews}},
 		{"GitHub reports approval but a required check failed", func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.Rules.Reviews = rules
-			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
+			observedCheck(p, "review-status").Conclusion = "FAILURE"
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "review-status"}},
 	})
 	t.Run("a required check named Legion merge order with no run at its head", func(t *testing.T) {
 		p := readyPull(7, 1)
@@ -109,7 +109,7 @@ func TestMergeBotReadyHoldsEveryReviewRule(t *testing.T) {
 			p.GitHubReadiness.Rules = nil
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergewindow.UnreadReviewRules}},
 		{"the review rules not read and a required check failed", func(p *mergewindow.PullRequest) {
-			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
+			observedCheck(p, "review-status").Conclusion = "FAILURE"
 			p.GitHubReadiness.Rules = nil
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergewindow.UnreadReviewRules}},
 		{"required reviewers required", observedReview(mergewindow.ReviewRules{Approvals: 1, RequiredReviewers: true}, "REVIEW_REQUIRED"), mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},

@@ -66,15 +66,15 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			})
 		}, mergebot.LeftOut{}},
 		{"a failed ci-ok the repository does not require", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.GitHubReadiness.Rules.Required = []string{"pr-title", "legion-verdict"}
+			p.GitHubReadiness.Rules.Required = []string{"pr-title", "review-status"}
 			observedCheck(p, mergebot.CIOKCheck).Conclusion = "FAILURE"
 		}, mergebot.LeftOut{}},
 		{"a required check that has not passed", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			removeObservedCheck(p, "legion-verdict")
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
+			removeObservedCheck(p, "review-status")
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "review-status"}},
 		{"a failed required check", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
+			observedCheck(p, "review-status").Conclusion = "FAILURE"
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "review-status"}},
 		{"a missing pr-title at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			removeObservedCheck(p, "pr-title")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "pr-title"}},
@@ -163,7 +163,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 	broken := map[int]func(*mergewindow.PullRequest){
 		21: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "REVIEW_REQUIRED" },
 		22: func(p *mergewindow.PullRequest) { removeObservedCheck(p, mergebot.CIOKCheck) },
-		23: func(p *mergewindow.PullRequest) { removeObservedCheck(p, "legion-verdict") },
+		23: func(p *mergewindow.PullRequest) { removeObservedCheck(p, "review-status") },
 		24: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting },
 		25: func(*mergewindow.PullRequest) {},
 		26: func(p *mergewindow.PullRequest) { p.Draft = true },
@@ -203,7 +203,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		{Number: 11, Reason: mergebot.LeftOutBeyondSize},
 		{Number: 21, Reason: mergebot.LeftOutNotApproved},
 		{Number: 22, Reason: mergebot.LeftOutCIOKNotPassed},
-		{Number: 23, Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"},
+		{Number: 23, Reason: mergebot.LeftOutCheckNotPassed, Check: "review-status"},
 		{Number: 24, Reason: mergebot.LeftOutNotMergeable},
 		{Number: 26, Reason: mergebot.LeftOutDraft},
 		{Number: 27, Reason: mergebot.LeftOutIssueResultsNotPassed},
@@ -247,7 +247,7 @@ func TestMergeBotUsesGitHubRequiredChecksRatherThanTheWindowsApprovalCheck(t *te
 			observedCheck(p, mergebot.CIOKCheck).Conclusion = "NEUTRAL"
 		}, mergebot.LeftOut{}},
 		{"window accepted a skipped required check", func(p *mergewindow.PullRequest) {
-			observedCheck(p, "legion-verdict").Conclusion = "SKIPPED"
+			observedCheck(p, "review-status").Conclusion = "SKIPPED"
 		}, mergebot.LeftOut{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

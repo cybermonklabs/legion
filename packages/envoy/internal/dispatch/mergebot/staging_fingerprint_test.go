@@ -92,6 +92,41 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 	}
 }
 
+// A GitHub-tested push whose listed checks passed keeps its completed run while its verdict waits
+// for the window to judge a changed input, also once both check waits from the run's completion
+// have ended: the bot starts no replacement and records no lost work (merge-bot.md, the verdict
+// waits and the stall bounds still apply). Only evidence of a failure that the bot cannot read
+// becomes lost work at the end of the wait. The push then passes on the window's judgment.
+func TestStagingAVerdictWaitingForTheWindowKeepsItsRunPastTheCheckWaits(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	if _, err := r.p.Exec(t.Context(), `update merge_window_passes set pending='new-window-input',completed='' where repo=$1`, stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	r.g.jobs[100] = greenStagingJobs()
+	for range 2 {
+		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	}
+	s := r.first(t)
+	if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 {
+		t.Fatalf("control: staging = %+v; want a completed push whose verdict waits for the window", s)
+	}
+	r.ageCompletion(t, s, 21)
+	for range 2 {
+		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	}
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(st.Cancels) != 0 {
+		t.Fatalf("staging = %+v; want the completed run kept for the window's judgment past both check waits, with no new push", st)
+	}
+	r.readiness.Evaluation.InputFingerprint = "new-window-input"
+	r.step(t)
+	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+		t.Fatalf("staging = %+v; want a pass on the window's judgment", st)
+	}
+}
+
 func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModeStage)

@@ -352,7 +352,7 @@ func TestStagingUnreadableChecksAfterCompletionHaveNoResult(t *testing.T) {
 // actionsRunsRefused is GitHub refusing every read of the Actions runs behind failed checks.
 type actionsRunsRefused struct{ mergebot.StagingReads }
 
-func (actionsRunsRefused) ActionsRunsOfChecks(context.Context, string, string, []int64) ([]mergebot.GroupRun, error) {
+func (actionsRunsRefused) ActionsRunsOfChecks(context.Context, string, string, []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
 	return nil, errors.New("the runs of the commit are unreadable")
 }
 

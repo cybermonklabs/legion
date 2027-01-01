@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 type deletedStagingRun struct{ *stagingReads }
@@ -119,8 +121,8 @@ var runListingNotFound = errors.New("GET /repos/acme/widgets/actions/workflows/c
 
 // The checks of a staging's list at its commit decide it where the bot cannot see its push run
 // (spec R21): GitHub cannot list the runs, or lists none. Checks that all passed pass it with no
-// run. A check that failed on the staging's first push fails it. An earlier push of the same
-// commit leaves its checks there, so on a later push only a pass decides without the run.
+// run. A check that failed fails it, on a later push too: that push's checks leave out the earlier
+// push's (pushChecks), so only the push's own failure decides it.
 func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 	t.Parallel()
 	t.Run("passed_checks_pass_an_unlisted_run", func(t *testing.T) {
@@ -165,6 +167,24 @@ func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 		r.atStagingCommit(passingChecks(), verdictStatus)
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
 			t.Fatalf("staging = %+v; want the second push passed once its checks passed", s)
+		}
+	})
+	t.Run("a_later_push_fails_on_its_own_failed_status", func(t *testing.T) {
+		// The first push has no result, as above. The second push's own status fails, set after
+		// that push was intended: it fails the group as on a first push, and the commit is not
+		// tested a third time.
+		t.Parallel()
+		r := newStagingRig(t)
+		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
+		checks := passingChecks()
+		checks[0].Conclusion = "cancelled"
+		r.atStagingCommit(checks, verdictStatus)
+		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 {
+			t.Fatalf("control: staging = %+v; want the first push with no result, and a second push", s)
+		}
+		r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: verdictStatus.Context, State: "failure", At: time.Now().Add(time.Minute)})
+		if s := r.steps(t, 2); s.Verdict == "" || s.Verdict == mergebot.StagingPassed || s.Verdict == mergebot.StagingCancelledThrice || len(s.Pushes) != 2 {
+			t.Fatalf("staging = %+v; want the group failed on its second push's own failed status", s)
 		}
 	})
 }

@@ -505,29 +505,35 @@ func landingRigOn(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *lan
 
 func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	var stacks [][]int
-	if len(layers) > 1 {
-		for i := range r.group.Members {
-			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
-				r.group.Members[i].Lower = r.group.Members[i-1].Number
-			}
-		}
-		base := r.group.BaseSHA
-		for i, n := range layers {
-			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
-			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
-			if i > 0 {
-				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
-			}
-			setStagingGitHubInputs(pr, base)
-			pr.GitHubReadiness.Rules.Ref = botBranch
-			base = pr.Head
-		}
-		stacks = append(stacks, layers)
-		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
-		r.recordGroup(t)
+	return passedLanding(t, r, stackLayersOn(t, r, layers...)...)
+}
+
+// stackLayersOn makes layers, where they are two or more, one GitHub stack of r's group, each layer
+// on the one below it, and gives that stack for wireLandingGitHub; fewer layers make none.
+func stackLayersOn(t *testing.T, r *stagingRig, layers ...int) [][]int {
+	t.Helper()
+	if len(layers) < 2 {
+		return nil
 	}
-	return passedLanding(t, r, stacks...)
+	for i := range r.group.Members {
+		if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
+			r.group.Members[i].Lower = r.group.Members[i-1].Number
+		}
+	}
+	base := r.group.BaseSHA
+	for i, n := range layers {
+		pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
+		pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
+		if i > 0 {
+			pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
+		}
+		setStagingGitHubInputs(pr, base)
+		pr.GitHubReadiness.Rules.Ref = botBranch
+		base = pr.Head
+	}
+	r.b.Stacks = mergebot.Stacks{stagingRepo: true}
+	r.recordGroup(t)
+	return [][]int{layers}
 }
 
 func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub) {
