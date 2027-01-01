@@ -17,8 +17,8 @@ import (
 
 // TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider sends through the API as a person without a project, and
 // reads under the row policy: the broadcast's own routes are closed to everybody while a project is private, so their
-// answer says nothing about the row. The control takes away the trigger by which a message passes its receiver's project
-// on to its broadcast.
+// answer says nothing about the row. The control takes away the trigger by which a broadcast's comment passes its
+// receiver's project on to its broadcast.
 func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@example.com"
@@ -69,7 +69,7 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T
 		t.Error("a member of the private project does not find the broadcast to its agent")
 	}
 
-	apitest.SeedExec(t, f.Database, "take the insert's trigger away", `drop trigger zz_row_security_propagate_insert on messages`)
+	apitest.SeedExec(t, f.Database, "take the insert's trigger away", `drop trigger zz_row_security_propagate_insert on comments`)
 	if !finds(send(), outsider) {
 		t.Error("control: without the insert's trigger an outsider still does not find the broadcast, so another rule hides it")
 	}
