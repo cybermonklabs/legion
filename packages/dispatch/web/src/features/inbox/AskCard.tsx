@@ -1,3 +1,4 @@
+import type { AskRead, InboxRow, OpenAskOwner } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 import {
   Component,
@@ -10,9 +11,7 @@ import {
   useMemo,
   useState,
 } from "react";
-
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
@@ -116,6 +115,7 @@ interface AskCardParts {
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   documentLink?: boolean;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
@@ -154,6 +154,7 @@ export const AskCard = memo(function AskCard({
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
   documentLink = true,
   showHighUrgency = false,
   onAnswered,
@@ -174,6 +175,7 @@ export const AskCard = memo(function AskCard({
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
+    listedThread,
     onAnswered,
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
@@ -228,6 +230,7 @@ export const AskCard = memo(function AskCard({
           controls={referencesPanelId}
           count={referencedByCount}
           expanded={referencesOpen}
+          look={head === undefined ? "link" : "quiet"}
           onToggle={() => setReferencesOpen((open) => !open)}
         />
         {referencesOpen ? (

@@ -141,6 +141,7 @@ go_test(
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
+        "actor_start_parity_test.go",
         "addresses_test.go",
         "agent_argv_omp_test.go",
         "agent_dirs_test.go",
@@ -370,6 +371,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/rolestart",

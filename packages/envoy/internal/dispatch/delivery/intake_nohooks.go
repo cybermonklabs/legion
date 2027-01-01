@@ -5,9 +5,13 @@ package delivery
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 type intakeHooks struct{}
+
+func (*intakeHooks) aroundTake(holdClock clock.Bounded) clock.Bounded { return holdClock }
 
 func (*intakeHooks) runAfterHoldSchedule(_, _, _ *time.Duration) {}
 
@@ -31,17 +35,19 @@ func (*intakeHooks) runAfterRecordWatchAttach() {}
 
 type ciIntakeHooks struct{}
 
-func (*ciIntakeHooks) runBeforeCommit() error { return nil }
+func (*ciIntakeHooks) runBeforeCommit(err error) error { return err }
 
-func (*ciIntakeHooks) runBeforeFetchRecord() error { return nil }
+func (*ciIntakeHooks) aroundFetchRecord(record func() error) func() error { return record }
 
 func (*ciIntakeHooks) runAfterFetch(context.Context, int, error) {}
+
+func (*ciIntakeHooks) afterClockRead(now time.Time) time.Time { return now }
 
 func (*ciIntakeHooks) runAfterBatch(int) {}
 
 func (*ciIntakeHooks) runAfterWatch() {}
 
-func (*ciIntakeHooks) runBeforeCreate() error { return nil }
+func (*ciIntakeHooks) aroundCreate(create func() error) func() error { return create }
 
 type deliveryHooks struct{}
 

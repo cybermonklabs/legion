@@ -37,9 +37,10 @@
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them, and MainEagerBuilt (or RunEagerBuilt) makes each Built
 // it names, with the Built that each one's From field names where that is not Template1.
-// RunBesideFrom also makes the Filled templates it names beside the parallel tests, from the
-// first test that asks for one, and a test that asks for one before it is made waits for it in a
-// wait the case cap charges to no case. Any other template is made by the first test that asks.
+// RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
+// RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
+// one before it is made waits for it in a wait the case cap charges to no case. Any other template
+// is made by the first test that asks.
 //
 // Before that, Main and Run take the binary's slots of the server's test connection budget
 // (testdb.MainSlots): Dispatch test binaries sharing one Postgres server and one slot directory
@@ -381,6 +382,10 @@ func throughStoreUnder(databaseURL string, locking pgmigrate.Locking, write func
 // listed on the template as fill returns: noSessionLeftOpen waits for them to end rather than take
 // them for sessions fill left open.
 //
+// A server that fill stops can leave a connection in the making that no caller waits for any more.
+// A pool that closes meanwhile breaks it off, and no hook tells its backend, so the record would
+// miss it. So fillThroughStore closes the store once its pools make no connection.
+//
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
 // from the configuration of throughStore's, with the record added. The pools the given store
@@ -450,6 +455,12 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		database.FileSearch = store.FileSearchAll
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
+			making := fmt.Sprintf("the connections that the pools of Filled %q's store were making as its Fill returned to be made", key)
+			if waited := testwait.InHelper("storetest", making, func() bool {
+				return !slices.ContainsFunc(database.Pool.Stats(), func(pool store.PoolStats) bool { return pool.Stat.ConstructingConns() > 0 })
+			}); waited != nil {
+				err = errors.Join(err, waited)
+			}
 			open, takenOut := held.split()
 			if open > 0 {
 				go database.Pool.Close()
@@ -1190,6 +1201,8 @@ func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
 // session would bury the key.
 const leftOpenQueryShown = 200
 
+const leftOpenGrace = 5 * time.Second
+
 // noSessionLeftOpen answers an error where a Filled's Fill, whose key is key, returned leaving a
 // session connected to its template, the database template names. Postgres refuses to clone a
 // database another session is connected to: each clone waits five seconds for the session to end,
@@ -1206,8 +1219,9 @@ const leftOpenQueryShown = 200
 // closed, and of those the Fill took out of them and closed (fillThroughStore), which Postgres can
 // still list for a moment. It waits through testwait (InHelper, whose one bound is the binary's
 // deadline less testwait's margin) until none of them is listed, which comes true as soon as
-// Postgres has ended them; any session listed then is one the Fill left open, and it fails at
-// once.
+// Postgres has ended them. Any other session has leftOpenGrace to end: a pool that closes cancels
+// the connections it is still opening, and those are in no record. One listed after that is one
+// the Fill left open.
 //
 // Only a Fill supplies the backend identifiers to this check. It cannot tell a migration
 // backend that is still ending from a connection the migration left open. It would fail
@@ -1220,10 +1234,11 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 	defer connection.Release()
 	var sessions []templateSession
 	var readErr error
+	graceEnds := time.Now().Add(leftOpenGrace)
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
 	if err := testwait.InHelper("storetest", what, func() bool {
 		sessions, readErr = templateSessions(context.Background(), connection, template)
-		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
+		return readErr != nil || len(sessions) == 0 || time.Now().After(graceEnds) && !slices.ContainsFunc(sessions, func(session templateSession) bool {
 			return slices.Contains(closed, session.pid)
 		})
 	}); err != nil {
@@ -1706,14 +1721,14 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 	return runPackage(0, 0, func(int) int { return run() }, beforeTests(nil, nil, built))
 }
 
-// runPackage is what Run, RunProcesses, RunEager, RunEagerFrom, RunEagerBuilt and RunBesideFrom
-// do: before run, where a test could ask for a database (eagerServer), the take of the binary's
-// slots for its tests and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots),
-// which ends the binary with 1 where MainSlots refuses the run, and makeTemplates where it is
-// given; then run, given the processes the take allows; then the wait for the templates made
-// beside the tests (besideTemplates.end), the drops of the binary's own templates beside its
-// databases', but for one still being made, the wait for all of them under the teardown's bound,
-// and the listing of the server's templates.
+// runPackage is what Run, RunProcesses, RunEager, RunEagerFrom, RunEagerBuilt, RunBesideFrom and
+// RunFromBeside do: before run, where a test could ask for a database (eagerServer), the take of
+// the binary's slots for its tests and up to most Dispatch processes, no fewer than fewest
+// (testdb.MainSlots), which ends the binary with 1 where MainSlots refuses the run, and
+// makeTemplates where it is given; then run, given the processes the take allows; then the wait
+// for the templates made beside the tests (besideTemplates.end), the drops of the binary's own
+// templates beside its databases', but for one still being made, the wait for all of them under
+// the teardown's bound, and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, makeTemplates func(raw string, atOnce int)) int {
 	shared.main = true
 	observeRequests()
@@ -2111,6 +2126,7 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 	}
 	config.RuntimeParams["application_name"] = application
 	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	return config, nil
 }
 
@@ -2119,6 +2135,7 @@ func closeWithin(conn *pgx.Conn) {
 	closing, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = conn.Close(closing)
+	advisorystore.ReportClosed(conn)
 }
 
 func databaseURL(server url.URL, database string) string {

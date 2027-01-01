@@ -9,14 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
-		Judge: &core.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
+		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns},
+		Read:       core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
+		Judge:      &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
@@ -58,12 +62,28 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"posts and asks do not count, and a node the caller cannot see is not counted; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
-			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon, " +
-			"for a caller who does not see every project the newest one about projects they see, " +
+			"daemon, state is null where the daemon does not record the issue, read is the newest read of the daemon, " +
+			"{at, ok, error}, for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
-			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
-			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
+			"run, and grows with each write of a run that stores something new; a write sent again leaves it. " +
+			"In state, phase_since is when Dispatch stored the phase, and phase_start_seen is false where that phase is " +
+			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
+			"has one; slot is the index of the slot the issue holds, or null; waiting_line is {place, length}, place " +
+			"counted from 1 and length the number of issues in the daemon's waiting line, or null where that line does " +
+			"not name the issue; blocked_by lists the issues that block it in the daemon's order, [] when none, and needs " +
+			"is the same list: for a parent in awaiting_children they are the daemon's open child issues, not blocker " +
+			"links; and waiting_on is what the issue waits on from a person, {kind, ask, artifact_id, gate_version, " +
+			"since, answered_at, answered_by}, each member but kind absent where the daemon wrote none. waiting_on is " +
+			"null when there is no wait, and also when what the daemon stored does not decode or names no kind, which " +
+			"Dispatch logs with the issue key. For a caller who does not see every project, blocked_by and needs " +
+			"leave out each issue that they cannot see; place and length in waiting_line count only the issues that " +
+			"they can see; waiting_on is null when the question or the document that it names is one that they " +
+			"cannot see; and the error of a read that failed is one fixed sentence, which does not give the " +
+			"daemon's error. A project that names no daemon is not refused: its issue answers " +
+			"configured false, state null and read null, whatever rows an earlier daemon left, and its runs_revision. " +
+			"The read gives " + apiissues.CheckInMemberText + " (check_in is also the member of the issue lists' include=check_in " +
+			"and of the answer of a PATCH of check_in); and " + apiissues.CheckInRemindersText + ". " +
+			"Each of the two reads check_ins only when include= names it. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
@@ -77,7 +97,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Each list is empty when it has no entries." +
 			" A plan task's needs leaves out each need of an issue the caller cannot see, and is null if the plan did not " +
 			"record its dependencies." +
-			apiissues.ChildStartWaitText +
+			" For a Todo child in a listed Legion tree, include=legion also returns start_wait " +
+			"alongside the issue's status. It names what keeps the child from starting, " +
+			"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
+			"capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
+			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
@@ -87,7 +111,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&Server{Server: s}).getIssueV2,
-		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
+		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Query:        apiissues.IssueReadV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
 		AbsentFields: apiissues.IssueReadAbsentFields(),
