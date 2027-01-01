@@ -266,6 +266,7 @@ const tablesIfPresent = [
   "refs_result_forms_owed",
   "refs_one_source_owed",
   "refs_one_source_seed_owed",
+  "merge_bot_build_journal",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -277,6 +278,7 @@ const tablesIfPresent = [
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
+  "merge_bot_target_report_chunks",
   "merge_bot_tells",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
@@ -286,6 +288,7 @@ const tablesIfPresent = [
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
   "merge_bot_runner_event_positions",
+  "pull_request_commit_read_heads",
 ];
 
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;

@@ -196,8 +196,8 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
       await expect(question).toHaveAttribute("data-tree-parent", `comment/${post.id}`);
       await expect(question).toHaveAttribute("data-tree-here", "");
       await expect(tree.locator("[data-tree-here]")).toHaveCount(1);
-      await expect(question.locator("[data-tree-fields]")).toContainText("unanswered");
-      await expect(question.locator("[data-tree-fields]")).not.toContainText("Architect");
+      await expect(question.locator("[data-tree-label] [data-node-state]")).toHaveText("Open");
+      await expect(question.locator("[data-tree-label]")).not.toContainText("Architect");
       await question.locator("[data-tree-bullet]").click();
       const head = page.locator("[data-tree-menu-head]");
       await expect(head, "the menu's head names the session").toContainText("Architect");
@@ -230,7 +230,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     expect(await optionBoxes(question), "a second pick moves nothing").toEqual(before);
     await question.getByRole("radio", { name: "Write order" }).click();
     await expect(field, "a press on an option does not send the answer").toBeVisible();
-    await expect(question.locator("[data-tree-decision]")).toHaveCount(0);
+    await expect(question.locator('[data-tree-label] [data-node-state="answered"]')).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
     await field.fill(WORDS.answer);
@@ -242,7 +242,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     );
     expect(answered.answer?.selected).toEqual(["Write order"]);
     expect(answered.answer?.text).toBe(WORDS.answer);
-    await expect(question.locator("[data-tree-decision]")).toHaveText("decided");
+    await expect(question.locator("[data-tree-label] [data-node-state]")).toHaveText("Answered");
     await expect(rowOf(page, `ask/${firstAsk}/answer`)).toContainText("Write order");
   });
 
@@ -315,7 +315,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await act(row, "Reject").click();
     await expect(row).toHaveAttribute("data-tree-state", "rejected");
     await expect(row).toBeVisible();
-    await expect(row.locator('[data-tree-state="rejected"]')).toHaveText("rejected");
+    await expect(row.locator("[data-tree-label] [data-node-state]")).toHaveText("Rejected");
     await expect(row.getByRole("button", { name: /^(Accept|Edit|Reject)$/ })).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(liveField(page)).toBeFocused();

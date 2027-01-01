@@ -37,7 +37,7 @@ func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 
 func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 	r, g := newLandingRig(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if !landed(t, r) {
 		t.Fatalf("control: land did not land the group: merges=%v staging=%+v", g.merges(), r.first(t))
 	}
@@ -115,7 +115,7 @@ func TestMergeBotLandStagesAgainWhatPassedInDrain(t *testing.T) {
 func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 4
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("setup merges = %v", got)
 	}
@@ -246,7 +246,7 @@ func TestMergeBotDrain(t *testing.T) {
 		})
 		t.Run("cutover_finished", func(t *testing.T) {
 			r, g := newLandingRig(t)
-			r.step(t)
+			r.landSteps(t, g, 4)
 			if !landed(t, r) {
 				t.Fatalf("control: land did not land the group: merges=%v staging=%+v", g.merges(), r.first(t))
 			}
@@ -430,7 +430,7 @@ func TestMergeBotDrain(t *testing.T) {
 		}
 		r, g := landingRigOn(t, r, 2, 3)
 		g.pending = 1 << 20
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || requestStatus(g, "request-1") != mergebot.StackMergePending {
 			t.Fatalf("control: the finished cutover's landing left no stack merge call pending: merges %v", got)
 		}
@@ -770,7 +770,7 @@ func TestMergeBotDrain(t *testing.T) {
 			}
 			return pull, nil
 		}}
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if !sawMerge || !failedTop || requestStatus(g, "request-1") != mergebot.StackMergePending {
 			t.Fatalf("control: immediate recovery saw merge=%t and failed top read=%t, calls %v", sawMerge, failedTop, g.calls)
 		}
@@ -885,7 +885,7 @@ func TestMergeBotDrain(t *testing.T) {
 		}
 		r, g := landingRigOn(t, r, 2, 3)
 		g.pending = 1 << 20
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if requestStatus(g, "request-1") != mergebot.StackMergePending {
 			t.Fatalf("control: the landing after the first drain left no stack merge call pending: merges %v", g.merges())
 		}
@@ -948,8 +948,8 @@ type landingLostCheckReply struct {
 	hideAccepted bool
 }
 
-func (g *landingLostCheckReply) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	id, err := g.landingGitHub.PostCheck(ctx, repo, post)
+func (g *landingLostCheckReply) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	id, err := g.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
 	if err != nil {
 		return id, err
 	}
@@ -995,13 +995,18 @@ func recordStackTopPush(t *testing.T, r *stagingRig, former, newHead string, fro
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("record top layer's former head: %d rows, err=%v", tag.RowsAffected(), err)
 	}
+	for i := range r.readiness.Snapshot.PullRequests {
+		if p := &r.readiness.Snapshot.PullRequests[i]; p.Number == 3 {
+			p.Head = newHead
+		}
+	}
 }
 
 func pendingStack(t *testing.T) (*stagingRig, *landingGitHub) {
 	t.Helper()
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 1 << 20
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || requestStatus(g, "request-1") != mergebot.StackMergePending ||
 		g.check("head-2") != "success" || g.check("head-3") != "success" {
 		t.Fatalf("control: no stack merge call is pending with its successes standing: merges %v, calls %v", got, g.calls)
@@ -1089,8 +1094,8 @@ type landingLostStackAfterLowerMerge struct {
 	commit string
 }
 
-func (g *landingLostStackAfterLowerMerge) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
-	id, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows)
+func (g *landingLostStackAfterLowerMerge) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	id, err := g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows)
 	if err != nil {
 		return id, err
 	}
