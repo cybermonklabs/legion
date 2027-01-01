@@ -5927,6 +5927,57 @@ tests:
       - {eval_time: 1m30s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_hub_refused, exp_alerts: []}
 
+  - name: 'envoy_fanout_hub_unlisted: one replica meets the new build of the mailboxes servers'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_unlisted{servers="log",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_unlisted{servers="mailboxes",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_unlisted{servers="mailboxes",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 1x19'
+    promql_expr_test:
+      - expr: 'max by (servers) (envoy_fanout_hub_unlisted)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{servers="log"}'
+            value: 0
+          - labels: '{servers="mailboxes"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_hub_unlisted
+        exp_alerts:
+          - exp_labels: {servers: mailboxes}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+      - eval_time: 10m
+        alertname: envoy_fanout_hub_unlisted
+        exp_alerts:
+          - exp_labels: {servers: mailboxes}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+
+  - name: 'envoy_fanout_hub_unlisted: every build is listed'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_unlisted{servers="log",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: 'max by (servers) (envoy_fanout_hub_unlisted)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{servers="log"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 1m30s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+
   - name: 'envoy_fanout_slice_untaken: no process can take slice 3'
     interval: 30s
     input_series:

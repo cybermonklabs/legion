@@ -443,6 +443,16 @@ rules:
         value: 0
         reason: The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect.
 
+  - name: envoy_fanout_hub_unlisted
+    owner: fanout
+    summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+    expr: max by (servers) (envoy_fanout_hub_unlisted) > ${unlisted}
+    for: 1m
+    params:
+      unlisted:
+        value: 0
+        reason: The gauge changes only when fan-out opens its next connections, at most every 10 minutes, so it says what build the servers run and no passing fault.
+
   - name: envoy_fanout_slice_untaken
     owner: fanout
     summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.

@@ -60,6 +60,7 @@ Otherwise it answers 503, and its body names the login and the refusal, the key,
 | `envoy_fanout_slice_untaken` | 1 while no process can take a slice |
 | `envoy_fanout_openings_refused_total` | Tries to open the connections of a login that failed, by reason |
 | `envoy_fanout_hub_refused` | 1 while the last try met a build of the NATS server that is not permitted |
+| `envoy_fanout_hub_unlisted` | 1 while the newest connections to a set of servers met a build that `natsversion` doesn't list with `fix-numbered-old-block-get` |
 | `envoy_fanout_silent_connections_total` | Connections that were ended because their server answered no ping |
 | `envoy_fanout_quiet_copies_setting` | `ENVOY_FANOUT_QUIET_COPIES` |
 | `envoy_fanout_quiet_copies_limit` | How many copies for quiet sessions may be open at once now: the setting, or one where the build of the mailboxes' server forbids more |

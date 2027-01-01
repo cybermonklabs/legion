@@ -5,6 +5,8 @@ body: |-
   - `envoy-infra fanout sign` no longer takes a server from the lead when that server alone has another noted
     message.
   - A replica of `envoy-fanout` is not ready until it has proven its own liveness key.
+  - Fan-out copies mail on a build of the NATS server that isn't listed too, and the new gauge
+    `envoy_fanout_hub_unlisted` and its alert say so.
   - The alert for a slice that stands still goes on while the slice changes hands, and the one for lost claims
     counts whole losses.
 time: 2027-01-01T18:15:00Z
