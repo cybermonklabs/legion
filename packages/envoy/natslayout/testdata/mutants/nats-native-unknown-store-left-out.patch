@@ -5,11 +5,11 @@
 # must fail: TestAnUnknownStoreStopsTheNativeLayout/flow-control
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -235,8 +235,6 @@
+@@ -233,8 +233,6 @@
  			}
  			n.service(n.account(stream), to, entry, response)
  			takesInfo = takesInfo || strings.HasPrefix(entry, jsAPI)
--		case HolderAt(StepContainment, stream) == "":
+-		case !standsOnTodaysServers(stream):
 -			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))
  		}
  	}

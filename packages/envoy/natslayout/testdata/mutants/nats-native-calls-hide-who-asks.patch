@@ -3,7 +3,7 @@
 # must fail: TestNativeLayoutIsTheReviewedOne/who-asks
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -164,7 +164,7 @@
+@@ -162,7 +162,7 @@
  	for a := range n.accounts {
  		for i := range n.accounts[a].ServiceImports {
  			imported := &n.accounts[a].ServiceImports[i]

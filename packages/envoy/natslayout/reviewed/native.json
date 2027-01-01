@@ -12,13 +12,6 @@
           ]
         },
         {
-          "stream": "ENVOY_ROLE_MAILBOXES",
-          "subjects": [
-            "notifications.envoy.mailbox.role.*.*.*",
-            "notifications.envoy.mailbox.role.hold.barrier"
-          ]
-        },
-        {
           "stream": "ENVOY_ROLE_MAILBOXES_0",
           "subjects": [
             "notifications.envoy.mailbox.role.0.*.*.*",
@@ -237,12 +230,6 @@
     {
       "from": "MAILBOXES",
       "to": "ROLE",
-      "subject": "notifications.envoy.mailbox.role.*.*.*",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "ROLE",
       "subject": "notifications.envoy.mailbox.role.0.*.*.*",
       "answers": "one"
     },
@@ -262,24 +249,6 @@
       "from": "MAILBOXES",
       "to": "ROLE",
       "subject": "notifications.envoy.mailbox.role.3.*.*.*",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "ROLE",
-      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "ROLE",
-      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "ROLE",
-      "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES",
       "answers": "one"
     },
     { "from": "STORE", "to": "FANOUT", "subject": "$JS.API.INFO", "answers": "read" },
@@ -343,12 +312,6 @@
       "from": "MAILBOXES",
       "to": "STEPDOWN",
       "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "STEPDOWN",
-      "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES",
       "answers": "one"
     },
     {
@@ -629,6 +592,20 @@
       "local": "envoy.audit.store"
     }
   ],
+  "families_here_alone": [
+    {
+      "pattern": "notifications.envoy.mailbox.role.*.hold.barrier",
+      "writers": ["held-operator"],
+      "class": "never-joins",
+      "except": [],
+      "writer_accounts": ["MAILBOXES"],
+      "capture_account": "MAILBOXES"
+    }
+  ],
+  "exceptions_here_alone": [
+    { "pattern": "notifications.envoy.mailbox.>", "except": ["notifications.envoy.mailbox.role.*.hold.barrier"] },
+    { "pattern": "notifications.envoy.mailbox.role.>", "except": ["notifications.envoy.mailbox.role.*.hold.barrier"] }
+  ],
   "families": [
     {
       "pattern": "notifications.envoy.mailbox.>",
@@ -658,7 +635,7 @@
     {
       "pattern": "notifications.envoy.mailbox.role.hold.barrier",
       "writer_accounts": ["MAILBOXES"],
-      "capture_account": "MAILBOXES"
+      "capture_account": ""
     },
     {
       "pattern": "notifications.envoy.fanout.>",
