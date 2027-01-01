@@ -54,6 +54,7 @@ type bootConfig struct {
 	SuggestionOutcomePeriod  time.Duration
 	HNSWFreezeThreshold      int64
 	HNSWFreezeInterval       time.Duration
+	HNSWFreezeLockTimeout    time.Duration
 	ProcessHeartbeat         time.Duration
 	SearchFillReadTimeout    time.Duration
 	SearchFillLockTimeout    time.Duration
@@ -67,6 +68,7 @@ type bootConfig struct {
 	HTTPWholeAnswerBound     time.Duration
 	ShutdownProbe            time.Duration
 	BootProbe                time.Duration
+	StopGrace                time.Duration
 	SearchFillReleaseTimeout time.Duration
 	RateReadingBeforeReset   time.Duration
 	GitHubRatePublishPeriod  time.Duration

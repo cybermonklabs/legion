@@ -166,6 +166,7 @@ var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind
 // position that is not placed with no rows, and arguments sends it with no kind, which no arm of
 // candidates reads.
 func (s *StoreSource) place(ctx context.Context, positions []Position) error {
+	defer access.Span(ctx)()
 	var kinds, ids []string
 	for _, p := range positions {
 		owner := branchOwner{p.Kind, p.ID}
