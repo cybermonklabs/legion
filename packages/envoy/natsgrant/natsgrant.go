@@ -1463,9 +1463,9 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly three grants, RoleStorage, RoleService and
-// Fanout, with the allows of their builders in the same order and at least their denies, and in no other
-// grant: Topology's is reported (IsTopology).
+// where p has none. It passes over LoginSubject in exactly four grants, RoleStorage, RoleService,
+// CatchupAnswer and Fanout, with the allows of their builders in the same order and at least their
+// denies, and in no other grant: Topology's is reported (IsTopology).
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false

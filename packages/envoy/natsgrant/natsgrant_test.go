@@ -658,6 +658,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
+		{"catchup-answer", natsgrant.CatchupAnswer(), natsgrant.CatchupAnswerInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
 		{"fanout", natsgrant.Fanout(), natsgrant.FanoutInbox, nil},
@@ -1071,6 +1072,7 @@ func TestNamesSystemSubject(t *testing.T) {
 			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
 			"RoleService()":   {"$SYS.REQ.USER.INFO"},
 			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
+			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
 			"Fanout()":        {"$SYS.REQ.USER.INFO"},
 			"Topology()":      {"$SYS.REQ.USER.INFO"},
 		}[name]
@@ -1085,10 +1087,10 @@ func TestNamesSystemSubject(t *testing.T) {
 		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || name == "Topology()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
-	for name, grant := range map[string]natsgrant.Permissions{"role storage": natsgrant.RoleStorage(), "fan-out": natsgrant.Fanout()} {
-		grant.Publish = append(grant.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
-		_, found := natsgrant.NamesSystemSubject(grant)
-		require.True(t, found, "the %s grant with another system request passes", name)
+	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer(), "Fanout()": natsgrant.Fanout()} {
+		widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+		_, found := natsgrant.NamesSystemSubject(widened)
+		require.True(t, found, "%s with another system request passes", name)
 	}
 	_, found := natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
 	require.False(t, found, "the role storage grant with the denies of its hub is refused")

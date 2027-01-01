@@ -61,6 +61,7 @@ go_test(
         "isolation_test.go",
         "presence_row_test.go",
         "readers_test.go",
+        "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "waiting_items_row_test.go",

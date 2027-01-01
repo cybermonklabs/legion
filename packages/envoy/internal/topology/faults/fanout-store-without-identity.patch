@@ -1,12 +1,14 @@
 diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topology.go
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -377,7 +377,7 @@
- // its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
- // store made again from the one it replaced. Config does not hold the identity.
+@@ -407,8 +407,8 @@
  func (s Store) CarriesStreamID() bool {
--	return s.Name() == "KV_"+PrivateProjectsBucket || s.Name() == "KV_"+native.FanoutBucket
-+	return s.Name() == "KV_"+PrivateProjectsBucket || s.Name() == native.FanoutBucket
- }
- 
- func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
+ 	switch s.Name() {
+ 	case "KV_" + PrivateProjectsBucket,
+-		"KV_" + SessionRecordsBucket,
+-		"KV_" + native.FanoutBucket:
++		"KV_" + SessionRecordsBucket,
++		native.FanoutBucket:
+ 		return true
+ 	}
+ 	return false

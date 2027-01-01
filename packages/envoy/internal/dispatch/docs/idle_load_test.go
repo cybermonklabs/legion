@@ -368,7 +368,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	go func() {
 		wrote <- joinedWrite(service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)
-			waiting <- tx.Conn().PgConn().PID()
+			waiting <- store.BackendPID(tx)
 			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
 			return err
 		})
@@ -885,12 +885,12 @@ func TestACompactionOutwaitsItsFoldSlot(t *testing.T) {
 }
 
 type slowlyComputedChecks struct {
-	StoredOrderDB
+	store.Snapshots
 	compute func()
 }
 
-func (db slowlyComputedChecks) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := db.StoredOrderDB.BeginTx(ctx, options)
+func (db slowlyComputedChecks) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.Snapshots.Snapshot(ctx)
 	return slowlyComputedTx{tx, db.compute}, err
 }
 

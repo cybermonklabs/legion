@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -847,55 +846,91 @@ func TestTheCatchupSessionExportAnswersThroughCLIENTS(t *testing.T) {
 	require.Equal(t, catchupSessionThreshold, threshold)
 }
 
-// Only Serving's live frames reach a session: rendered with a fixture live pattern, a frame
-// published in SERVING reaches a session's subscription in CLIENTS, while the same frame sent as a
-// request from CATCHUP_STORE and from FANOUT comes back as the server's no-responders status, which
-// it sends only where no subscription of that account, an export's among them, takes the frame;
-// rendered with no pattern, a frame from SERVING comes back the same way.
-func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
+func TestOnlyStoredMailboxFramesReachTheirSession(t *testing.T) {
 	t.Parallel()
-	const live = "envoy.catchup.v1.*.live.>"
-	frame := native.CatchupPrefix + "p1.live.frame"
-	in := productionInputs(t, nil)
-	in.CatchupLiveSubjects = []string{live}
-	frames := natsgrant.Permissions{Publish: []string{native.CatchupPrefix + ">"}, Subscribe: []string{"_INBOX.>"}}
-	publisherIn := func(account string) *rigStatic {
-		return &rigStatic{name: "fixture-frames-" + strings.ToLower(account), account: account, grant: frames}
+	const livePattern = native.SessionLivePrefix + ">"
+	for _, step := range layoutSteps {
+		for _, crossing := range []string{"production", "missing_crossing", "crossing_from_serving"} {
+			t.Run(string(step)+"/"+crossing, func(t *testing.T) {
+				t.Parallel()
+				h := newRigHub(t, step)
+				l := h.layout(t, nil)
+				holder := holderOf(t, l, native.MailboxStream)
+				if crossing != "production" {
+					exporter := layoutAccount(t, &l, holder)
+					exporter.StreamExports = slices.DeleteFunc(exporter.StreamExports, func(e natslayout.StreamExport) bool { return e.Subject == livePattern })
+					clients := layoutAccount(t, &l, natslayout.ClientsAccount)
+					clients.StreamImports = slices.DeleteFunc(clients.StreamImports, func(i natslayout.StreamImport) bool { return i.Subject == livePattern })
+					if crossing == "crossing_from_serving" {
+						layoutStreamImport(t, &l, natslayout.ClientsAccount, natslayout.ServingAccount, livePattern, natslayout.SameName())
+					}
+				}
+				contextID := strings.Repeat("a1", 32)
+				liveA, err := native.SessionLiveSubject("ses_a", contextID)
+				require.NoError(t, err)
+				liveB, err := native.SessionLiveSubject("ses_b", contextID)
+				require.NoError(t, err)
+				mailA, err := native.SessionMailboxSubject("ses_a", contextID)
+				require.NoError(t, err)
+				mailB, err := native.SessionMailboxSubject("ses_b", contextID)
+				require.NoError(t, err)
+				session := func(id string) *rigStatic {
+					grant, err := natsgrant.NativeSession(id, contextID)
+					require.NoError(t, err)
+					return &rigStatic{name: id, account: natslayout.ClientsAccount, grant: grant}
+				}
+				a, b := session("ses_a"), session("ses_b")
+				admin := adminIn(holder)
+				s := startRigServer(t, "layout-mailbox-live", "", withStatic(t, h.text(t, l), admin, a, b))
+				store := connectStatic(t, s.url, admin)
+				clientA, clientB := connectStatic(t, s.url, a), connectStatic(t, s.url, b)
+				subA, err := clientA.SubscribeSync(liveA)
+				require.NoError(t, err)
+				subB, err := clientB.SubscribeSync(liveB)
+				require.NoError(t, err)
+				require.NoError(t, clientA.FlushWithContext(rigContext(t)))
+				require.NoError(t, clientB.FlushWithContext(rigContext(t)))
+				before := clientB.LastError()
+				_, err = clientB.SubscribeSync(liveA)
+				require.NoError(t, err)
+				requireNewViolation(t, clientB, before, "Subscription", liveA)
+				mailboxes, err := rigJetStream(t, store.Conn).CreateStream(rigContext(t), jetstream.StreamConfig{
+					Name: native.MailboxStream, Subjects: []string{native.SessionMailboxPrefix + ">"},
+					Storage: jetstream.MemoryStorage,
+					RePublish: &jetstream.RePublish{
+						Source: native.SessionMailboxPrefix + ">", Destination: native.SessionLivePrefix + ">",
+					},
+				})
+				require.NoError(t, err)
+				for _, message := range []struct{ mailbox, body string }{{mailA, "mail for a"}, {mailB, "mail for b"}} {
+					sequence := storeOn(t, store.Conn, message.mailbox, message.body)
+					stored, err := mailboxes.GetMsg(rigContext(t), sequence)
+					require.NoError(t, err)
+					require.Equal(t, message.mailbox, stored.Subject)
+					require.Equal(t, message.body, string(stored.Data))
+				}
+				requireRefusedPublish(t, clientA, liveA, "", []byte("session-forged frame"))
+				for _, receiver := range []struct {
+					sub  *natsgo.Subscription
+					live string
+					body string
+				}{{subA, liveA, "mail for a"}, {subB, liveB, "mail for b"}} {
+					if crossing == "production" {
+						frame, err := receiver.sub.NextMsgWithContext(rigContext(t))
+						require.NoError(t, err, "the stored mailbox copy reached no session")
+						require.Equal(t, receiver.live, frame.Subject)
+						require.Equal(t, receiver.body, string(frame.Data))
+					}
+				}
+				testwait.Span(t, noAnswer, "a refused or misrouted live frame must not reach either session")
+				for _, sub := range []*natsgo.Subscription{subA, subB} {
+					pending, _, err := sub.Pending()
+					require.NoError(t, err)
+					require.Zero(t, pending, "a session received another session's mail or a forged frame")
+				}
+			})
+		}
 	}
-	publishers := map[string]*rigStatic{}
-	var added []*rigStatic
-	for _, account := range []string{natslayout.ServingAccount, natslayout.CatchupStoreAccount, natslayout.FanoutAccount} {
-		publishers[account] = publisherIn(account)
-		added = append(added, publishers[account])
-	}
-	session := &rigStatic{name: "fixture-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
-	r := startStepRig(t, natslayout.StepFirstHold, &in, "", append(added, session)...)
-	client := static(t, r.s.url, session.name, session.seed)
-	sub, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
-	require.NoError(t, err)
-	require.NoError(t, client.FlushWithContext(testnats.Context(t)))
-	for _, account := range []string{natslayout.CatchupStoreAccount, natslayout.FanoutAccount} {
-		t.Run(strings.ToLower(account), func(t *testing.T) {
-			requireNoRespondersTo(t, static(t, r.s.url, publishers[account].name, publishers[account].seed).Conn, frame, []byte(account))
-		})
-	}
-	serving := static(t, r.s.url, publishers[natslayout.ServingAccount].name, publishers[natslayout.ServingAccount].seed)
-	require.NoError(t, serving.Publish(frame, []byte(natslayout.ServingAccount)))
-	require.NoError(t, serving.Flush())
-	msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
-	require.NoError(t, err, "Serving's frame reached no session")
-	require.Equal(t, natslayout.ServingAccount, string(msg.Data))
-
-	t.Run("no-pattern", func(t *testing.T) {
-		none := newRigHub(t, natslayout.StepFirstHold)
-		publisher := publisherIn(natslayout.ServingAccount)
-		s := startRigServer(t, "layout-no-live", "", withStatic(t, none.text(t, none.layout(t, nil)), publisher, session))
-		client := static(t, s.url, session.name, session.seed)
-		_, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
-		require.NoError(t, err)
-		require.NoError(t, client.FlushWithContext(testnats.Context(t)))
-		requireNoRespondersTo(t, static(t, s.url, publisher.name, publisher.seed).Conn, frame, []byte("no pattern"))
-	})
 }
 
 func apiTarget(subject string) (streamAt, consumerAt int) {
@@ -947,8 +982,9 @@ func occupantRequests(step, account string) []string {
 }
 
 var unreviewedOperations = map[string][]string{
-	natslayout.ClientsAccount: {"CONSUMER.DELETE"},
-	natslayout.FanoutAccount:  {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.ClientsAccount:      {"CONSUMER.DELETE"},
+	natslayout.CatchupStoreAccount: {"STREAM.INFO", "STREAM.MSG.GET", "DIRECT.GET"},
+	natslayout.FanoutAccount:       {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
 }
 
 func importOperations(step, account string) []string {
@@ -1587,7 +1623,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
-		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || slices.Contains(natsgrant.CICopyAdvisories(), local) {
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || strings.HasPrefix(local, native.SessionLivePrefix) || slices.Contains(natsgrant.CICopyAdvisories(), local) {
 			return instance(local)
 		}
 		return ""
@@ -1604,6 +1640,9 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 	}
 	for _, f := range reviewed.Families() {
 		sends = append(sends, writerSubjects(t, step, f, account)...)
+	}
+	if account == natslayout.CatchupStoreAccount {
+		sends = append(sends, slices.Sorted(maps.Keys(catchupPublishes))...)
 	}
 	if account == natslayout.FanoutAccount {
 		for _, subject := range natsgrant.Fanout().Publish {
