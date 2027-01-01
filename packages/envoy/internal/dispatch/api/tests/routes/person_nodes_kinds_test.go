@@ -1,4 +1,6 @@
-package refs_test
+//go:build testhooks
+
+package routes_test
 
 import (
 	"slices"
