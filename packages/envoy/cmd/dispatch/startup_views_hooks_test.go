@@ -59,7 +59,7 @@ func TestALoginWithoutTheRightsOfTheRelayFindsNobody(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(views.Close)
-	source := acpview.New(acpview.OverRelay(views.Dial, answersOverACP{}), agentstream.NewMemory(), clock.Real())
+	source := acpview.New(acpview.OverRelay(views.Dial, answersOverACP{}, clock.Real()), agentstream.NewMemory(), clock.Real())
 	t.Cleanup(source.Close)
 	stop, err := source.Subscribe(agent, func(agentstream.Frame) {})
 	if err != nil {
@@ -122,7 +122,7 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(closeViews)
-	views := acpview.OverRelay(dial, answersOverACP{})
+	views := acpview.OverRelay(dial, answersOverACP{}, clock.Real())
 	for server, session := range map[*testnats.Granted]string{first: onFirst, native: onNative} {
 		beside := testnats.Connect(t, server.AdminURL)
 		go func() {

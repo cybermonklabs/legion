@@ -255,7 +255,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	agents := core.AgentsDeps(input.AgentsDepsInput)
 	if directory != nil && input.AgentRelay != nil {
-		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory), agents.AgentStream, cmp.Or(input.Clock, clock.Real()))
+		clk := cmp.Or(input.Clock, clock.Real())
+		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory, clk), agents.AgentStream, clk)
 	}
 	gitHub, err := apigithub.NewGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
