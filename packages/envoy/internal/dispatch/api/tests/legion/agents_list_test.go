@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -429,28 +430,33 @@ func TestTheAgentsListRefusesABadQuery(t *testing.T) {
 		names[index] = fmt.Sprintf("ses-%d", index)
 	}
 	long := strings.Repeat("s", core.KnownSessionIDMax+1)
-	for query, want := range map[string]apicode.Code{
-		"ids=" + strings.Join(names, ","):                             apicode.CapExceeded,
-		"ids=" + strings.Join(names[:100], ",") + "&role=" + listRole: apicode.CapExceeded,
-		"ids=":                              apicode.InvalidInput,
-		"ids=" + listRunning + ",":          apicode.InvalidInput,
-		"ids=" + long:                       apicode.CapExceeded,
-		"ids=" + listRunning + ",,x":        apicode.InvalidInput,
-		"role=":                             apicode.InvalidInput,
-		"role=" + long:                      apicode.CapExceeded,
-		"include=turns":                     apicode.InvalidQuery,
-		"include=pod":                       apicode.InvalidInput,
-		"include=pod&role=" + listRole:      apicode.InvalidInput,
-		"id=" + listRunning:                 apicode.QueryKeyUnknown,
-		"ids=" + listRunning + "&limit=201": apicode.InvalidLimit,
+	type refusal struct {
+		code  apicode.Code
+		input string
+	}
+	pastBound, unknownKey := refusal{code: apicode.CapExceeded}, refusal{code: apicode.QueryKeyUnknown}
+	invalid := func(input string) refusal { return refusal{apicode.InvalidInput, input} }
+	for query, want := range map[string]refusal{
+		"ids=" + strings.Join(names, ","):                             pastBound,
+		"ids=" + strings.Join(names[:100], ",") + "&role=" + listRole: pastBound,
+		"ids=":                              invalid("ids"),
+		"ids=" + listRunning + ",":          invalid("ids"),
+		"ids=" + long:                       pastBound,
+		"ids=" + listRunning + ",,x":        invalid("ids"),
+		"role=":                             invalid("role"),
+		"role=" + long:                      pastBound,
+		"include=turns":                     invalid("include"),
+		"include=pod":                       invalid("include"),
+		"include=pod&role=" + listRole:      invalid("include"),
+		"after=x&sort=-last_seen":           invalid("after"),
+		"after=x&offset=1":                  invalid("after"),
+		"id=" + listRunning:                 unknownKey,
+		"ids=" + listRunning + "&limit=201": invalid("limit"),
 	} {
 		response := rig.Read(t, "/api/v2/agents?"+query, "")
-		if response.Code != http.StatusBadRequest {
-			t.Errorf("GET /api/v2/agents?%.60s: %d %.300s, want 400 %s", query, response.Code, response.Body, want.Name())
-			continue
-		}
-		if code, text := testserver.RefusalOf(t, response); code != want.Name() {
-			t.Errorf("GET /api/v2/agents?%.60s: %s %q, want %s", query, code, text, want.Name())
+		got := apitest.DecodeBody[routing.InputRefusedBody](t, response)
+		if response.Code != http.StatusBadRequest || got.Code != want.code.Name() || got.Input != want.input {
+			t.Errorf("GET /api/v2/agents?%.60s: %d %.300s, want 400 %s with the input %q", query, response.Code, response.Body, want.code.Name(), want.input)
 		}
 	}
 	names[0], names[1], names[2] = listRunning, "no%20session", "a%07b"

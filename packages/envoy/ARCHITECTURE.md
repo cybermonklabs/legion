@@ -1300,12 +1300,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
   A route follows the cases unless it has a file there or in `going/`, which has the routes that go, so a new route follows by itself; the server reads the two folders (package `v2routes`), because one function can serve an old route and one that follows, as the decoder of a request does.
-  A code that old routes keep names the code of the case as its partner, where it is declared (`apicode.Code.Partner`), and the form of the answer picks one of the two: `refusalform.V2Cases` is the form of a route that follows the cases, as each address under `/api/internal` does.
+  A code that old routes keep names the code of the case as its partner, where it is declared (`apicode.Code.Partner`), and the form of the answer picks one of the two: `refusalform.V2Cases` is the form of a route that follows the cases.
   There `apirefusal` sends the partner, and the OpenAPI document names it, so the function refuses with one code and never asks where it is served.
   A value that does not fit is then `INVALID_INPUT`, whose member `input` is the query key or the path of the body's member as the caller sent it: a place that refuses with a code of that partner names it with `core.InputErrorf`.
   At every other route, which is an old one, the code goes out as it is; `v2routes.SharedLayerRefusals` lists the ones of the layers before a handler.
   A refusal that is kept for a repeat comes back with the code that it was given first, also at the other address of its route.
-  A layer outside the routes, such as the answer after a panic, takes its form from the path alone (`apirefusal.FormOfPath`), which tells no old route from one that follows, so a code that such a layer answers can have a partner only once that function can.
   An old form at an address that stays, with no refusal of its own to list, has a file with the one line `shared layers`.
   So the file of an old route goes once its row declares the codes of the cases, and the layers follow with it.
   `internal/dispatch/api/testdata/v2-refusal-codes-beside/` has an empty file for each code that stands beside the cases, because a caller does something else next; the file's folder is a group, which says what.
@@ -1606,6 +1605,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
   The boundary writes that 500 and the read deadline's 503 through `internal/dispatch/apirefusal`, in the form of the request's path, because it stands outside the routes and sees no route's form.
+  The path (`routing.FormOfPath`) tells no old route from one that follows the cases, so a code that has a partner goes out there as it is.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).

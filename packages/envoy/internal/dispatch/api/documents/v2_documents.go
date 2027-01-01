@@ -533,7 +533,7 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[artifactSubscribersV2Query](r).Position(apicode.InvalidQuery)
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

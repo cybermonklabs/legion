@@ -8,9 +8,9 @@ DELETE /api/v2/artifacts/{id}
 DELETE /api/v2/comments/{id}
 DELETE /api/v2/issues/{key}/check-in
 GET /api/v2
-GET /api/v2/agents
 GET /api/v2/agents/{session_id}/answers
 GET /api/v2/agents/{session_id}/check-ins
+GET /api/v2/artifacts/{id}
 GET /api/v2/artifacts/{id}/versions
 GET /api/v2/asks
 GET /api/v2/asks/{id}/rewrite

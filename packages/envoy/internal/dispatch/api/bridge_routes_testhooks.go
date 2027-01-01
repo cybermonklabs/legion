@@ -152,10 +152,6 @@ func SharedLayerCodesForTest(route core.ApiRoute) []apicode.Code {
 	return layerCodes(mountedPolicy(route), routeFactsOf(route))
 }
 
-var ServerReadV2QueryForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
-	return usecases.Of(s.Server).ReadV2Query(decoder, handler)
-}
-
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return usecases.Of(s.Server).ReadV2Body(decoder, handler)
 }

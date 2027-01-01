@@ -264,9 +264,9 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, going []string, liste
 //
 // The test says nothing of two kinds of route. An address under /api/internal is left out: a code there
 // goes out as its partner too, and one that has none goes out as it is, since a call for our own
-// programs promises no other client anything. For a row that the decoder does not read (RouteRow.OfINFRA979),
-// it judges the declared refusals alone: most of these rows declare none and have no file, and their
-// layers keep their codes.
+// programs promises no other client anything. For a row that the decoder does not read
+// (RouteRow.Undecoded), it judges the declared refusals alone, since the layers of such a row keep
+// their codes.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
 	beside, _ := codesBeside(t, os.DirFS("../../testdata"))

@@ -1,14 +1,15 @@
 kind: Changed
 body: |-
-  Fifteen /api/v2 routes refuse a request in the codes of the one list also where the refusal comes
+  Sixteen /api/v2 routes refuse a request in the codes of the one list also where the refusal comes
   before the route's own work. A value that does not fit, in the query or in the body, is 400
   INVALID_INPUT in place of INVALID_QUERY, INVALID_LIMIT, INVALID_AS_OF, INVALID_JSON, NUL_CHARACTER
   and the like, and its new member `input` names the query key or the member of the body. A comment
   that no route of the server answers is 404 COMMENT_NOT_FOUND at GET /api/v2/comments/{id}, in
-  place of 403 THREAD_FORBIDDEN. The routes are GET /api/v2/me, /openapi, /schema, /definitions,
-  /artifacts/{id}, /asks/{id}, /comments/{id}, /definitions/{id}, /issues/{key},
-  /issues/{key}/check-in, /issues/{key}/check-in/reminders and /projects/{key}/access, and DELETE
-  /api/v2/me/push-subscriptions/{id}, /priorities/{id} and /tokens/{id}. A Dispatch-Test-Model header
+  place of 403 THREAD_FORBIDDEN. The routes are GET /api/v2/me, /openapi, /schema, /agents,
+  /definitions, /asks/{id}, /comments/{id}, /definitions/{id}, /issues/{key},
+  /issues/{key}/check-in, /issues/{key}/check-in/reminders and /projects/{key}/access, DELETE
+  /api/v2/me/push-subscriptions/{id}, /priorities/{id} and /tokens/{id}, and PATCH
+  /api/v2/agents/{session_id}. A Dispatch-Test-Model header
   that the server does not serve is 400 INVALID_INPUT, with the header's name in `input`, in place of
   TEST_MODEL_REFUSED at every /api/v2 route that asks a model for a person: POST /definitions, PUT
   /asks/{id}/rewrite, POST /asks/{id}/rewrites and POST /asks/{id}/instructed-rewrites. POST
