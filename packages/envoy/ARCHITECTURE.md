@@ -821,7 +821,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Another agent can answer or report a failure in the place of the one that was asked.
   A reader who may not see that other agent gets `the delivery failed` for its words, in the attempt, in its event and in the kept answer of one more attempt, and a null `reply_id` in the attempt and that kept answer.
   On an issue the reason goes by the agent that was asked alone, since what another agent says there goes by the issue.
-  The answers of a session are the exception: they close only for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
+  The answers of a session are the exception: they close for a session that `session_projects`, `session_reached_projects` or a credential that it used (`agent_sessions`) places in a private project hidden from the reader, and never for the session itself.
   For a limited member each other project that they don't see counts too, unless the session also works in a project of theirs (`access.HiddenSessionClause`).
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
@@ -1419,7 +1419,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
   An unlocked parent-key read relies on the source's change to stamp the row again, and the generator refuses such a source whose keys can change where nothing does that.
-  The separate claimant check (`unnamedHolderStep`) leaves an issue source unfinished while a session holds its issue and no agent source was stored.
+  The separate claimant check (`unnamedHolder`) closes an issue source while a session holds its issue and no agent source was stored.
   A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
   The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys.
 
@@ -1522,7 +1522,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A new attempt, after a conflict in the database, reads again and can find it.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
-  A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+  A transaction appending events for several owners takes all their locks with `store.LockOwners` or `events.Broker.LockOwners` before it changes or locks a row, so concurrent writers take locks in the same order and no other write waits for a row behind a busy owner.
   A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
@@ -1566,6 +1566,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The refusal of an ended credential then says nothing about the caller that the request was admitted as (`core.ForgetEndedCaller`): it is what the credential's next request gets.
   An outage ends no credential, so its refusal keeps what it says about that caller.
   The same holds for a run report or launch after its GitHub waits (`RecheckBrokerWriter`), and for an open socket or event stream.
+  A launch asks this before its transaction opens; the question before its commit is a separate one.
   A socket or an event stream also stops once the broker's answer gives its token other rights than it was admitted with.
 
 - Before a request's first storing write takes a connection, one shared check resolves its credential again if the last resolution was more than one second ago.
@@ -1892,7 +1893,10 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  No server runs a statement as `dispatch_app` or `dispatch_open`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  One read runs on a server's request pool: which events of a page the reader of a live socket may see, for a reader who does not see every row (`hiddenEvents`).
+  Every other statement runs on the system pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  The two pools divide the shared pool between them (`store.divideShared`).
+  Where the database has no role of requests that row security holds, a server starts without a request pool while row security is off and nobody is limited, and refuses to start in every other state (`openRequestStore`, `cmd/dispatch/startup_database.go`).
   `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
   Each transaction on such a pool asks the database for its role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`).
   While the row security switch is on, or a person is limited, it gets `dispatch_app`.
@@ -2239,7 +2243,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - For a request's write and for a document's settlement, a commit that is not proven to have stored nothing (`store.CommitStoredNothing`) fails each document room that it wrote or flushed.
   A repair that was put into the open room and then not stored fails or closes that room, also where its transaction rolled back before the commit.
-  Any other commit of theirs that stored nothing, and any other rollback of theirs before the commit, gives back the rooms' writer slots and fails no room.
+  Any other commit of theirs that stored nothing, and any other rollback of theirs before the commit, gives back the rooms' writer slots and fails no room, except that a background settlement that fails three times in a row fails its room.
   A room's own append of a browser's updates fails or closes its room whenever its commit fails, also when that commit stored nothing.
   A failed room is evicted, and the next access loads the stored state.
   A new attempt waits, with no transaction open, for the rooms that the last one failed.
@@ -2375,7 +2379,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
 - The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
-  A change that no event tells, such as the version of the Verification that a head's set names, counts too: a transaction also ends between two heads once it stored 500 such rows, since one that always needed longer than a step may keep its issue would never be stored.
+  A change that no event tells, such as the version of the Verification that a head's set names, counts too: without a task workflow, a transaction also ends between two heads once it stored 500 such rows, since one that always needed longer than a step may keep its issue would never be stored.
+  With a task workflow, such rows end no transaction: a pass can stop counting between two transactions of a settle, and a task that runs on that pass would be told that it was lost.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
   Without a task workflow, a transaction ends only where another event follows or between two heads, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
@@ -2671,7 +2676,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An older server deletes the comment and leaves the check-in, so after the next upgrade a thread deleted during a rollback keeps its check-in in the state it had, active or paused, until its owner removes it.
   The session reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`), which starts the next interval.
   The session must be able to read the issue to list its check-in or record its reminder.
-  No plugin in this release makes these calls, so no session is reminded by itself.
+  The `pi-envoy` plugin uses these routes in the Oh My Pi terminal session that the check-in names.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
   Any reader of the issue can read the newest 200 reminders at `GET /api/v2/issues/{key}/check-in/reminders`, where each reminder's `text` holds the person's prompt.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
@@ -3642,6 +3647,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each listener reads the mark's time by its own clock: for one that runs ahead of the writer's the mark ends early by the difference, so it can drop such a frame at its next delivery although the registration can still run, while one that runs behind only makes frames wait longer.
 
 - While a project is private, a person who may not see it finds no agent that worked there, by the pairs of session and project in `session_projects` (`access.SessionClause`).
+  `session_projects` and `session_reached_projects` are closed to a request, so the server asks about an agent as the tables' owner and gets back ids or a yes or no alone (`store.OwnerReadsAccess`).
+  The statement that lists an agent's answers asks about more agents while it runs, where the role cannot change, so there the function `dispatch_session_hidden` reads the tables (`access.HiddenSessionOfRequestClause`).
   Two triggers write the pairs, from the actor of an event and the issue, project or document in its columns.
   So two kinds of acts leave no pair: an act of an agent for its person, whose actor is the person and which names the agent only in `actor.act.session`, and a `step.recorded` or `plan.recorded`, which has no issue, project or document in its columns.
   The one on `issue_sessions` runs once for each issue and session, and takes the project from the issue's key, whose prefix `issues_key_has_project_prefix` holds to the issue's project.
@@ -3686,6 +3693,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement answers for all events of a page that need it (`hiddenEvents`, `internal/dispatch/api/access/live_events.go`), and a view that gets no answer ends, so no event is left out in silence.
   The one exception is a `plan.recorded` that does not decode: a reader who may not see every row does not get it, and only the server's log says so.
   The server cannot take out of such a plan what that reader may not see, and a view that ended there would meet the same event again each time its page subscribed again.
+  For a reader who does not see every row that statement runs on the request pool, where the row policies can leave an event out of the answer: an event without an answer there counts as hidden.
+  On the system pool an event without an answer ends the view.
   The replay and the catch-up read and count their events as the server, and leave out what the reader may not see only after that, so a hidden newest event costs a reader none of the older ones.
   A reader read before a project was made does not have it, so the view reads its reader again at its start and at each `project.created`, or it would leave out a new public project.
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
@@ -3826,13 +3835,54 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The relay cuts a mention, a direct message and each copy of a broadcast by the same rule (`agentFrame`, `internal/dispatch/api/conversations/session_audience_frame.go`): it asks before each send, after the claim of the attempt is committed, and the read of the attempt says whether any project is private.
 
 - While a project is private or being prepared to be private (`store.HiddenProjectSQL`), each copy of an item that Dispatch sends to one agent or one role names the hidden projects that protect the item, in the event's member `protected_projects` (`contracts.ProtectedProjectsField`, `access.ProtectedProjectsSQL`).
-  The list is sorted and holds the event's own project too where that one is hidden; an item that no hidden project protects has no such member.
+  The list is sorted and holds the event's own project too where that one is hidden.
   The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, of the `messages` row for a message, without what its attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
   A mention in a comment that has no stored `comment.created` event goes by the comment's own project alone.
   A row for readers of every project (`store.EveryProjectTarget`), such as a reply that quotes Dispatch's own note about an undelivered event, names each hidden project.
   A row whose projects are not all decided goes out with those that are known.
   The list is of the moment of the send, so a retry and a role copy that is kept again read it anew: the outbox reads it with its events, the relay with the claim of the attempt (`agentFrame`), and a Define with the claim of its question (`ClaimSideQuestion`).
-  A copy on the topic of an issue, a document or a project has no such member.
+  A copy on the topic of an issue, a document or a project names no hidden project, because the topic's own project decides who reads it.
+
+- A copy of something that a limited member wrote also has the login entry, at the end of the list, and also while no project is private (`access.LoginProjectsSQL`, `ProtectedProjects.LoginEntry`).
+  Its project is the one in which the thing stands, public or not.
+  For a thing of no project, such as a direct message, the entry names each project that its writer sees, and where several limited members stand behind it, each project that all of them see.
+  Dispatch writes `login:` alone where no project is left to name, and where the keys would be too many.
+  A copy for a session, one for a role and one on the topic of an issue, a document or a project all have the entry.
+  The writer of a user's event is that user, and the writer of a session's event is the owner of the session, so an event of a session without an owner has no entry (`access.WriterLoginsSQL`).
+  An edit counts for the person who edited.
+  `events.caused_by` stores the logins of the people who stand behind an event beside its author (`model.Actor.After`), and one limited member among them or the author gives its copies the entry.
+  An event that Dispatch writes itself after a person's write, such as a note on an undelivered post, keeps `system` as its author and stores that person there.
+  An event that saves the edits of several people, such as one of a document's version or of a question reworded in it, shows one editor and stores the others there, and so does the notice of an edit.
+  A version that an accepted suggestion makes stores the author of the suggestion there too, and an approval that is carried to a new version stays the approver's and stores the authors of that version.
+  A controller's feed has the database as its author, so it goes by who wrote the event that its `write.event_id` names, and by the people stored there.
+  An event behind which nobody else stands, such as one of a timer or of CI, stores none.
+  An event about a question carries the words of several people: who asked, who changed the question's words last, who answered or closed the question, and whose answer was replaced.
+  A comment in its thread and a mention there carry the question beside the comment.
+  An event that shows a post which another person wrote carries the words of that person too, and of who changed the post last: the comment or the suggestion that somebody resolved or opened again, and the comment or the message that a reply quotes.
+  `access.WordsSQL` finds both for a question, a comment and a message, and reads the change only where the post has one.
+  One limited member among all those people gives the copies the entry (`access.ShownJoin` and `access.LoginsSQL`).
+  The session that asked the question, or that wrote the post, is the exception, because it has its own words already: its copy goes by who wrote the event and by the words of the others, such as a person who changed its question (`ProtectedProjects.For`).
+  Words count as the session's own only where Dispatch has tied the session to the person under whom they stand (`access.SessionOfPersonSQL`), because a token can name a session that is not its owner's.
+  Words in the session's name under another person, and those of a session that is tied to nobody, count as that person's words, also in the copy of the session.
+  Where a full member's answer replaces a limited member's, the copy of the session that asked has no entry and leaves the replaced answer out (`model.WithoutPreviousAnswer`).
+
+- What a limited member writes is stored whether or not an agent gets it, and the answer of the write counts no agent that cannot get it.
+  Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
+  Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
+  Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
+  A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
+  A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/comment_delivery.go`).
+  The role's copy says the same whoever holds the role, so the holder's own words are no exception there.
+  Where a login of the holder named one of the projects, the attempt names the holder and its state as for a full member.
+  Where none did, the attempt names nobody: it reads as kept for the role, or it fails as for a role that no session holds.
+  Where the role service delivers, it has judged the login of the holder itself, so the attempt names the session that the service reached.
+  `GET /api/v2/settings/new-issue` leaves the session out for a limited member whose messages do not reach it (`access.SessionLoginClause`).
+
+- The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
+  An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
+  The answers to the agent's own questions go by who answered, and by who changed the question last where another person did.
+  The cursor of the list goes by the same rule: an event that Dispatch has not sent yet holds it back only for an agent that gets the item of the event.
+  The statement tests this for every agent, also while no project is private, and for no browser.
 
 - While a project is private, Rewrite and Define give their model no word that the reader asked about in it, unless the text is of that project itself, because other people read what Rewrite writes, and Define builds the same record (`store.ReaderWords`).
   A word whose project is not known stays out while any project is private.
@@ -4735,7 +4785,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A transaction that `store.Pool` begins (`Begin`, `BeginTx`) records whether it wrote, and it hands out no connection.
   A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.BackendPID`, `store.TxStatus` or `store.ConnClosed`.
+  A request's write transaction has no entry point but this type.
+  Outside the store, only background work and a document room's append of a browser's updates write on a raw connection.
   The mark of a request's `Idempotency-Key` commits only with a transaction whose record holds a write.
+  The mark asks PostgreSQL for the transaction's id, and it reads no lock table.
   The step of the Legion fence does not follow the record: it asks PostgreSQL whether the transaction wrote, so a transaction that keeps only a request's own books is fenced too.
   A write beside the request that must leave its key unmarked begins under `store.AsideFromRequest`, since otherwise a repeat can be told that a write landed which nobody made.
   The record comes from the texts of the statements, so no statement goes out on a connection where Postgres would run something else for its text, because of a setting or of a statement that an earlier borrower prepared: a connection that the store lent raw serves no transaction again, unless its holder gave it back as new.
