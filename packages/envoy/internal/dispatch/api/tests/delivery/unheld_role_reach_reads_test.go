@@ -118,27 +118,31 @@ func TestAnAnswerKeepsEveryPartyItNamesWhenAReachReadFails(t *testing.T) {
 }
 
 // A comment attempt resumes from its stored row where its resolution was written and its send was
-// never recorded, and the stored failure says only what the writer was told, which the writer rule's
-// refusal and a role's own no-holder answer share word for word. The rule is therefore asked again
-// as such an attempt resumes: carol's resumed attempt carries the refusal with the mark that holds
-// it back from every send, where bob's, resumed from the same stored row, carries the stored
-// failure unmarked, so an attempt for a role nobody holds still reaches the role service.
+// never recorded, and the stored failure says only what the writer was told, which Dispatch's own
+// refusals of a Legion role and a role's own no-holder answer share word for word. Each check is
+// therefore asked again as such an attempt resumes: carol's resumed attempt for the reviewer of
+// PRIV-1, which she does not see, carries the writer rule's refusal with the mark that holds it back
+// from every send, and so does bob's for the reviewer of TEST-999999, an issue Dispatch does not
+// hold, so no Legion role Dispatch holds. Bob's, resumed from the same stored row as carol's,
+// carries the stored failure unmarked, so an attempt for a role nobody holds still reaches the role
+// service.
 func TestAResumedAttemptForARoleAsksTheWriterRuleAgain(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewQueueingListener(t, apitest.PrivateAndPublicHolders())
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
 	apitest.SeedRestrictedCarol(t, handler, database, deps)
 	served := testserver.DirectServer(deps)
-	stored := listenerwire.NoRoleHolderError(privateReachRole)
-	target := conversations.ResolvedMention{Target: "role:" + privateReachRole, Delivery: "aside"}
 	for _, row := range []struct {
-		writer string
-		held   bool
+		writer, role string
+		held         bool
 	}{
-		{writer: "bob"},
-		{writer: apitest.RestrictedCarol, held: true},
+		{writer: "bob", role: privateReachRole},
+		{writer: apitest.RestrictedCarol, role: privateReachRole, held: true},
+		{writer: "bob", role: "legion-test-test-999999-reviewer", held: true},
 	} {
-		t.Run(row.writer, func(t *testing.T) {
+		t.Run(row.writer+" to "+row.role, func(t *testing.T) {
+			stored := listenerwire.NoRoleHolderError(row.role)
+			target := conversations.ResolvedMention{Target: "role:" + row.role, Delivery: "aside"}
 			pending := &model.CommentDelivery{Delivery: "aside", ResolveError: &stored}
 			resumed, failure := api.ServerMentionResolutionForForTest(served, t.Context(),
 				*conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: row.writer}}), target, pending)
