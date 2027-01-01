@@ -234,8 +234,11 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
     });
     await test.step(`${size.width} px, nobody busy, a program scrolls beside the tree`, async () => {
       letGo = Promise.withResolvers<void>();
+      const treeRead = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/tree`
+      );
       await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      await expect(edit).toBeVisible();
+      await treeRead;
       await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
       await page.evaluate(scrollBesideTheTree);
       await page.waitForTimeout(100);
