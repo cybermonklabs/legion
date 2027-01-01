@@ -440,6 +440,24 @@ func TestALandingWaitsForAValidGitWorkerAnswer(t *testing.T) {
 	}
 }
 
+func TestALandingReadsStackChangedFilesOnceBeforePreflight(t *testing.T) {
+	w := newWaitingLanding(t, 2, 1, 2)
+	reads := map[int]int{}
+	w.b.StagingGitHub = changeHook{landingGitHub: w.g, onChanges: func(number int) error {
+		reads[number]++
+		return nil
+	}}
+	builder := w.b.Builder
+	w.b.Builder = landingWorkerHook{builder, func(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+		if !maps.Equal(reads, map[int]int{1: 1, 2: 1}) {
+			t.Errorf("changed-files reads before the worker = %v, want one per layer", reads)
+		}
+		return builder.Stage(ctx, req)
+	}}
+	w.step(t)
+	w.requireMerges(t, "after the preflight", "merge-async #2 head-2")
+}
+
 // The journal holds the refusals with their times, so a bot that restarts after one calls again a
 // minute after that refusal, and counts the call as the second.
 func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
