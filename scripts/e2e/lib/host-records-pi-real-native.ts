@@ -18,7 +18,7 @@ const PROJECT = "NAT";
 /** How long a repeated message gets to show. */
 const QUIET_MS = 10_000;
 /** The listener gives a direct message for a session on native back to the stream for 60 s, and then ends it. */
-const LATE_COPY_MS = 90_000;
+export const LATE_COPY_MS = 90_000;
 /** How long the turn that holds the waiting message goes on after the move began. */
 const TURN_BESIDE_THE_MOVE_MS = 60_000;
 /** The move waits up to 12 minutes for the old logins to end, and then for the listener to delete its consumer. */
@@ -467,6 +467,20 @@ async function registersForThePodOf(services: string, host: PiHost, session: str
   );
   if (signedIn.code !== 0) throw new Refusal(`The new conversation is not registered at the broker: ${signedIn.err.slice(0, 800)}`);
   return Number(JSON.parse(signedIn.out).registeredAt);
+}
+
+/** Registers a session of no host at the broker, and sends each body to the listener with the session's own token. */
+export async function registersAStranger(scenarios: PiScenarios, host: PiHost, session: string, bodies: readonly Json[]): Promise<readonly { readonly status: number; readonly text: string }[]> {
+  const services = scenarios.rig.realServices!;
+  const token = join(host.dir, `machine-token-of-${session}`);
+  const signedIn = await ran([process.execPath, join(import.meta.dir, "host-records-real-sign-in.ts"), services, session, token]);
+  if (signedIn.code !== 0) throw new Refusal(`The other session is not registered at the broker: ${signedIn.err.slice(0, 800)}`);
+  const file = join(host.dir, "bodies-of-a-stranger.json");
+  writeFileSync(file, JSON.stringify(bodies), { mode: 0o600 });
+  const sent = await ran([process.execPath, join(import.meta.dir, "host-records-signed-caller.ts"), servicesOf(scenarios).broker, session, token, `${scenarios.rig.listener}/v1/messages/send`, file]);
+  rmSync(token, { force: true });
+  if (sent.code !== 0) throw new Refusal(`The other session could not ask the listener: ${sent.err.slice(0, 1_200)}`);
+  return JSON.parse(sent.out) as readonly { readonly status: number; readonly text: string }[];
 }
 
 const NAMED_IN_THE_LOG = /no registration for this pod's session ([0-9a-f-]{36}) yet/g;

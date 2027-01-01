@@ -32,7 +32,7 @@ export function piRows(raw: string, session: string): Json[] {
 }
 /** Whether a message tells the agent that it may be a repeat. */
 export function saysItMayBeARepeat(words: string): boolean {
-  return /\bThis may be a repeat: the session ended before it could tell\b/.test(words);
+  return /\bThis may be a repeat: (?:you or another session may have handled this message already|the session ended before it could tell)\b/.test(words);
 }
 
 /** The text of the notices that the plugin keeps for the agent and has not handed over yet. */

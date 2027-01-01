@@ -18,7 +18,7 @@ import {
 import type { Scenarios } from "./host-records-scenarios";
 
 const MAY_BE_A_REPEAT =
-  "This may be a repeat: the session ended before it could tell whether you had this message.";
+  "This may be a repeat: you or another session may have handled this message already.";
 /** The plugin gives Claude Code up 10 s to 25 s after its last question. A request that it never took ends after 30 s. */
 const GIVEN_UP_BY_MS = 28_000;
 const NEXT_HAND_OVER_MS = 45_000;

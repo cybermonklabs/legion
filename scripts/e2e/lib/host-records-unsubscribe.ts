@@ -47,7 +47,7 @@ export const formsOf = (issue: string): string[] => [topicOf(issue), topicOf(iss
 
 export async function askToEnd({ relay, session }: Follower, issue: string): Promise<void> {
   const answer = await fetch(
-    `${relay.rig.dispatch}/api/v1/issues/${issue}/subscribers/${session}`,
+    `${relay.rig.dispatch}/api/v2/issues/${issue}/subscribers/${session}`,
     {
       method: "DELETE",
       headers: { "X-Dispatch-User": PERSON },

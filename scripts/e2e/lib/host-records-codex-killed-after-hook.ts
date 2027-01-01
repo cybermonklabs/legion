@@ -9,7 +9,7 @@ import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { record, until } from "./host-records-runtime";
 
 const MAY_BE_A_REPEAT =
-  "This may be a repeat: the session ended before it could tell whether you had this message.";
+  "This may be a repeat: you or another session may have handled this message already.";
 const QUIET_MS = 15_000;
 
 /** Whether the plugin's hook took the message and noted that it had written its whole output. */

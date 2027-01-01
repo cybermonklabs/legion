@@ -28,7 +28,7 @@ const AWAY_QUIET_MS = 10_000;
 const CARD = /^envoy:$/m;
 /** The last line of a message that the agent may have had before a crash. */
 const MAY_BE_A_REPEAT =
-  "This may be a repeat: the session ended before it could tell whether you had this message.";
+  "This may be a repeat: you or another session may have handled this message already.";
 export const tag = (name: string): string => `HOST-RECORDS-${name}-${randomUUID()}`;
 const header = (delivery: Json, name: string): string => [delivery.headers[name]].flat()[0];
 

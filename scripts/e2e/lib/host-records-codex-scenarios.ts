@@ -810,7 +810,7 @@ export class CodexScenarios {
         cards[0]!
           .trimEnd()
           .endsWith(
-            "This may be a repeat: the session ended before it could tell whether you had this message."
+            "This may be a repeat: you or another session may have handled this message already."
           ),
       `A side question that a kill cut does not show once, with the line that it may be a repeat: ${JSON.stringify(cards)}`
     );
