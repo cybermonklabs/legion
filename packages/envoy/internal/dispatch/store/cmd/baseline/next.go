@@ -253,7 +253,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
 
 	version := c.version(set)
-	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, guards: guards, dumped: dumpedBlocks})
+	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped})
 	if errors.As(err, new(undecided)) {
 		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide))
 	}
@@ -276,7 +276,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	if newest.Name != name {
 		return c.refuse(stopped(fmt.Errorf("the checkout got the baseline %s during the replays, and the proof is of the newest one", newest.Name)))
 	}
-	p := &proof{log: verdicts{c.stdout}, server: c.server, repo: c.repo, head: proved, scratch: filepath.Join(scratch, "proof")}
+	p := &proof{log: verdicts{c.stdout}, server: c.server, repo: c.repo, head: proved, lists: shipped, scratch: filepath.Join(scratch, "proof")}
 	findings, err := p.prove(ctx, []pgmigrate.Migration{newest})
 	if err != nil {
 		return c.refuse(stopped(fmt.Errorf("the proof of the new baseline stopped: %w", err)))

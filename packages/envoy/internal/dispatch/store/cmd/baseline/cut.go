@@ -29,8 +29,7 @@ type cutInputs struct {
 	repo          string
 	from, release string
 	cut, version  int
-	guards        []guard
-	dumped        []guard
+	lists         declarations
 }
 
 func baselineName(version int) string {
@@ -90,7 +89,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	makers, others, last, roles := byPlace(source, in.cut, in.guards)
+	makers, others, last, roles := byPlace(source, in.cut, in.lists.guards)
 	making, err := guardStatements(source, in.cut, makers)
 	if err != nil {
 		return "", err
@@ -103,11 +102,10 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if _, err := guardStatements(source, in.cut, in.dumped); err != nil {
+	if _, err := guardStatements(source, in.cut, in.lists.dumped); err != nil {
 		return "", err
 	}
-	declared := slices.Concat(in.guards, in.dumped)
-	revokes, err := decidedRevokes(source, in.cut, declared, roles)
+	revokes, err := decidedRevokes(source, in.cut, in.lists.all(), roles)
 	if err != nil {
 		return "", err
 	}
