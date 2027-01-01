@@ -182,6 +182,7 @@ func (d *batchedDocument) requireIndexed(t *testing.T, what string) {
 func (d *batchedDocument) requireIndexOfOnePass(t *testing.T, what string, edited bool) {
 	t.Helper()
 	d.requireIndexed(t, what)
+	storetest.StoreRowsWhole(t, d.database)
 	keepRows(t, d.database, d.id, "batches", indexRows)
 	restoreRows(t, d.database, d.id, "before", indexRows)
 	between, size, batches := d.between, d.passing.blockBatchSize, d.batches
@@ -454,6 +455,9 @@ func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
 	t.Parallel()
 	database, service := batchService(t)
 	batchesOfATextThatAnotherBlockHeld(t, database, service)
+	if t.Failed() {
+		return
+	}
 	inBatches := 0
 	for run := range batchedRuns {
 		if randomBatches(t, database, service, run) {
