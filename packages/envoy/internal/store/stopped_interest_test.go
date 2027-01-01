@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -137,6 +138,50 @@ func TestCIFollowerLookupIncludesStoppedRowsAndFencesTheLatestWrite(t *testing.T
 	}
 	if live := reg.Match("m1", subject); len(live) != 0 {
 		t.Fatalf("live-roster control did not miss the stopped session: %+v", live)
+	}
+}
+
+func TestARowThatTheLeaderCannotReadCountsAsAnyCIFollowerUntilItIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	const unread = "ses_unread"
+	row := func(id string, topics ...string) string {
+		return string(interestFixture(t, id, Interest{SessionID: id, MachineID: "m1", UpdatedAt: time.Now().UnixMilli(), Topics: topics}, time.Now))
+	}
+	damaged := row(unread, "notifications.github.acme.widgets.ci.>")
+	conn := kvwatchtest.StartDamagedBucket(t, bus.InterestBucket, damaged,
+		[2]string{"ses_before", row("ses_before", stoppedTestTopic)}, [2]string{unread, damaged}, [2]string{"ses_after", row("ses_after", stoppedTestTopic)})
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage}); err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	ctx := testwait.Context(t)
+	reg, err := Open(ctx, conn, WithReplicas(1), WithInterestScanIdleTimeout(time.Second))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	if err := reg.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("wait for the registry's copies beside the damaged row: %v", err)
+	}
+	const subject = "notifications.github.acme.widgets.ci.workflow_job.completed"
+	if got, err := reg.CaughtUpInterest(ctx, subject); err != nil || !got {
+		t.Errorf("beside a row that cannot be read, a CI subject has a follower %t (%v), want true", got, err)
+	}
+	if err := js.PurgeStream("KV_" + bus.InterestBucket); err != nil {
+		t.Fatalf("remove the damaged row: %v", err)
+	}
+	kv, err := js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if _, err := kv.Put(unread, []byte(row(unread, stoppedTestTopic))); err != nil {
+		t.Fatalf("write the removed row again: %v", err)
+	}
+	if got, err := reg.CaughtUpInterest(ctx, subject); err != nil || got {
+		t.Errorf("once the row is written again and follows no CI, a CI subject has a follower %t (%v), want false", got, err)
 	}
 }
 

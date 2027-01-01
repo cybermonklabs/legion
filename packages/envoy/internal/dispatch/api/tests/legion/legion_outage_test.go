@@ -331,7 +331,7 @@ func TestAnOutageEndLocksItsIssueBeforeItsProject(t *testing.T) {
 			 where a.datname = current_database() and a.query like '%owner_lock%' and $1::int = any(pg_blocking_pids(a.pid))
 			   and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted
 			     and l.classid = (hashtext('dispatch-issue-dependencies-deployment')::bigint & 4294967295)::oid
-			     and l.objid = 0 and l.objsubid = 2)`, int(store.BackendPID(held))).Scan(&writes); err != nil {
+			     and l.objid = 0 and l.objsubid = 2)`, int(store.ConnForTest(held).PgConn().PID())).Scan(&writes); err != nil {
 			t.Fatalf("read the writes that wait for %s: %v", opened.Issue, err)
 		}
 		return writes, writes == 1

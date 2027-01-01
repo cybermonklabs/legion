@@ -53,3 +53,11 @@ func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
 func FailedTxResultsForTest(err error) pgx.BatchResults {
 	return (*Attempt)(nil).results(pgx.FailedBatchResults(&pgx.Batch{}, err))
 }
+
+// BackendPID is the backend process id, or zero when tx has no connection.
+func BackendPID(tx pgx.Tx) uint32 {
+	if conn := pgxConnOf(tx); conn != nil {
+		return conn.PgConn().PID()
+	}
+	return 0
+}

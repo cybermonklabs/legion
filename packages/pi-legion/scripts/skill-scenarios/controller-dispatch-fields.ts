@@ -621,10 +621,17 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
     fields: exclusions(
-      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
-      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
+      [
+        "check_in.session_id",
+        "attribution or recipients (the agent session that the check-in reminds)",
+      ],
+      [
+        "check_in.thread_id",
+        "references to other records (a comment of the thread the check-in takes)",
+      ],
+      ["check_in.state", "state or routing tags (active or paused)"]
     ),
   },
   {

@@ -266,7 +266,7 @@ func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 				var takes []lockTake
 				for _, link := range inOrder(`hashtextextended('external-link:' || name, 0)`, "acme/reserved#1", "acme/reserved#2", "acme/reserved#3") {
 					takes = append(takes, func(ctx context.Context, tx pgx.Tx) error {
-						_, err := advisorystore.LockExternalLink(link).Exec(ctx, tx)
+						_, err := advisorystore.TakeOf(&advisorystore.ExternalLink, advisorystore.Exclusive, advisorystore.Transaction, link).Exec(ctx, tx)
 						return err
 					})
 				}

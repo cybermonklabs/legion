@@ -88,6 +88,13 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
+func (orders rankOrders) feedBeside(project string) core.ControllerFeed {
+	if !slices.ContainsFunc(orders.projects, func(moved string) bool { return moved != project }) {
+		return core.ControllerFeed{}
+	}
+	return core.ControllerFeed{Projects: append(slices.Clone(orders.projects), project)}
+}
+
 const RankRevisionQuery = `select revision from delivery_rank_project_revisions where project_key = $1`
 
 func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
