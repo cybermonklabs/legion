@@ -21,7 +21,7 @@ import (
 
 const (
 	expiryWalkBatch     = 256
-	expiryWalkReadAhead = bus.StoredReadsAtOnce
+	expiryWalkReadAhead = 1
 	expiryFrontPatience = 2 * time.Minute
 
 	expiryDeletedListed = 1 << 16
