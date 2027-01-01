@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -1038,11 +1039,13 @@ func (f *replaySocketFailure) breakConnection(conn *pgx.Conn, sql string) {
 	case "begin":
 		matches = sql == "begin isolation level read committed"
 	case "activation":
-		matches = sql == `select pg_advisory_xact_lock_shared($1, $2)`
+		activation, _ := advisorystore.LockLegionFenceActivation().SQL()
+		matches = sql == activation
 	case "registry":
 		matches = strings.Contains(sql, "from server_processes") && strings.Contains(sql, "server_process_fence_protocols")
 	case "gate":
-		matches = sql == `select pg_advisory_xact_lock($1, hashtext($2::text))`
+		gate, _ := advisorystore.LockLegionFenceGate("").SQL()
+		matches = sql == gate
 	}
 	if !matches || f.fired {
 		return
