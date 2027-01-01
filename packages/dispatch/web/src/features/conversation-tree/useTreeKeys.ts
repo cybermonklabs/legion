@@ -4,7 +4,6 @@ import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
-import { ROW_ATTRIBUTE } from "./row-name";
 import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
@@ -43,8 +42,6 @@ export interface TreeKeys {
 
 const OWN_CONTROL =
   'a[href], button, input, select, textarea, summary, [role="link"], [role="button"]';
-
-const ROW_LINK = 'a[href], [role="link"]';
 
 function onOwnControl(): boolean {
   const active = document.activeElement;
@@ -105,14 +102,6 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   const clearWords = () => {
     const { acts, selected } = keys();
     if (selected !== null) acts.say(selected, undefined);
-  };
-  const rowLinks = (): HTMLElement[] => {
-    const { list, selected } = keys();
-    if (selected === null || list === null) return [];
-    const row = [...list.querySelectorAll<HTMLElement>(`[${ROW_ATTRIBUTE}]`)].find(
-      (each) => each.getAttribute(ROW_ATTRIBUTE) === selected
-    );
-    return row === undefined ? [] : [...row.querySelectorAll<HTMLElement>(ROW_LINK)];
   };
   return [
     {
@@ -217,20 +206,6 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       keys: "End",
       label: "Last row",
       run: () => step(Number.MAX_SAFE_INTEGER),
-    },
-    {
-      effect: "moves the reader",
-      id: "tree-next-link",
-      keys: "f",
-      label: "Next link in the row",
-      palette: false,
-      run: () => {
-        const links = rowLinks();
-        const active = document.activeElement;
-        const at = active instanceof HTMLElement ? links.indexOf(active) : -1;
-        links[(at + 1) % links.length]?.focus();
-      },
-      when: () => rowLinks().length > 0,
     },
     {
       effect: "moves the reader",
