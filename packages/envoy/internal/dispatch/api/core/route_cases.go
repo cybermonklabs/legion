@@ -22,8 +22,8 @@ type Cases map[string]Case
 // its own method and pattern stay its name inside the server. Path names, for each wildcard of
 // that pattern, the field of the request that holds its value. A wildcard that the route's own
 // pattern has too needs no line. Takes are the fields of the route's By that a request of this case
-// sends for the choice alone: the field of CaseBy, and the one that CaseBySent names the case by,
-// need no line. Any other field of By that the entry doesn't read is refused and not left out.
+// sends and that the entry doesn't declare, whose parameters TakenParameters gives its handler: the
+// field of CaseBy, and the one that CaseBySent names the case by, need no line. Any other field of By that the entry doesn't read is refused and not left out.
 type Case struct {
 	Entry RouteRow          `json:"-" dispatch:"private"`
 	Path  map[string]string `json:"-" dispatch:"private"`

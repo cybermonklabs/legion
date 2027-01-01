@@ -767,10 +767,17 @@ const ArtifactUploadPreconditionText = "To replace a document, precondition {doc
 const replacementTokenText = "The first upload under a name needs no precondition. One under a name that the owner already holds, a document, a file or " +
 	"an image, names as precondition {document} the token of the version it replaces (multipart takes the same JSON in the precondition field): " +
 	"for a document the token that GET /api/v2/artifacts/{id}?include=text answers, and for a file or an image the one that " +
-	"GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 answers on its version. One that names none is 428 PRECONDITION_REQUIRED and writes nothing. " +
+	"GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 answers on its version. One that names none is 428 PRECONDITION_REQUIRED and writes nothing: " +
+	"the refusal names the version that stands, who wrote it and when, and the read that answers its token. " +
 	"Dispatch checks the token under the write lock, so of two uploads that name one token one is stored. " +
-	"Where Dispatch holds no token, an upload names none: over a document outside the Proof schema, over a file version stored without a hash, " +
-	"and over a file that a Markdown upload turns into the issue's plan or verification. " + UploadPreconditionRefusalText
+	"Two uploads name none. A session whose credential proves its id names none over a file or an image whose newest version it made, " +
+	"and over a document whose text nobody else has ever changed, by an edit, an answer to a question in it or any other act. " +
+	"Where Dispatch holds no token, nobody names one: over a document outside the Proof schema, and over a file version stored without a hash. " +
+	"The answer gives as version.token the token of what the upload stored, for the next upload to name. " + UploadPreconditionRefusalText
+
+const freeNameText = "free_name=true stores the upload as a new artifact that replaces nothing, for what is pasted or attached: " +
+	"where the owner already holds the name, a removed artifact included, the upload takes the first free one, image-2.png and then image-3.png for image.png, and the answer names it. " +
+	"Beside a precondition it is 400 INVALID_QUERY. A name that Dispatch keeps for a document of the issue is refused as it is without free_name."
 
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
 	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
@@ -902,7 +909,16 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	input.NeedsToken = r.Context().Value(overItsToken{}) != nil
+	if r.Context().Value(overItsToken{}) != nil {
+		input.NeedsToken = true
+		if input.FreeName, err = freeNameAsked(r); err == nil {
+			err = documentkit.FreeNameRefusal(input)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
 }
 
@@ -955,6 +971,7 @@ func (s *Server) uploadRowV2(ctx context.Context, q core.Queryer, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
+	version.Authors = core.VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
 	return ArtifactUploadV2{Artifact: row, Version: version}, nil
 }
 

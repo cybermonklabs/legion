@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type createArtifactV2Query struct {
@@ -18,13 +20,35 @@ type createArtifactV2Query struct {
 	Agent       string `query:"agent"`
 	DryRun      bool   `query:"dry_run"`
 	NewDocument bool   `query:"new_document"`
+	FreeName    bool   `query:"free_name"`
 }
 
 type ownerlessDryRunQuery struct {
 	NewDocument bool `query:"new_document"`
 }
 
-const noOwner = "none"
+const (
+	noOwner          = "none"
+	freeNameQueryKey = "free_name"
+)
+
+func uploadsBy() core.CaseChoice {
+	by := core.CaseBySentOr(noOwner, "issue", "project", "agent")
+	by.Fields = append(slices.Clone(by.Fields), freeNameQueryKey)
+	return by
+}
+
+func ofAnOwner(entry core.RouteRow, wildcard, field string) core.Case {
+	return core.Case{Entry: entry, Path: map[string]string{wildcard: field}, Takes: []string{freeNameQueryKey}}
+}
+
+func freeNameAsked(r *http.Request) (bool, error) {
+	asked, present, valid := apiform.QueryBool(core.TakenParameters(r), freeNameQueryKey, false, false)
+	if present && !valid {
+		return false, core.InputErrorf(freeNameQueryKey, apicode.InvalidQuery, "free_name must be true or false")
+	}
+	return asked, nil
+}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	documents := &Server{Server: s}
@@ -32,10 +56,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/artifacts", Versions: core.OnlyV2ForAPI,
 		Description: "Upload a document, a file or an image to exactly one owner, which the query names, so that an upload the caller may not make is refused " +
 			"before its body is read: issue=<key>, project=<key> for what no issue holds, or agent=<session id> for a conversation, which holds files and images only and " +
-			"which a session's own credential reaches as its own alone. " + ArtifactUploadText + " " + replacementTokenText + " " + artifactUploadRoleText + " " +
+			"which a session's own credential reaches as its own alone. " + ArtifactUploadText + " " + replacementTokenText + " " + freeNameText + " " + artifactUploadRoleText + " " +
 			ArtifactUploadAnswerText + " " + ArtifactUploadRefusals("") + " " + DocumentLiveRefusalText +
 			" 409 ISSUE_CLOSED for a closed issue, 404 ISSUE_NOT_FOUND for an issue and 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller may not see. " +
-			fmt.Sprintf("dry_run=true writes nothing and answers 200 with what the same upload would store: kind, with the markdown of a document (doc), or the mime type of a file or an image. "+
+			fmt.Sprintf("dry_run=true writes nothing and answers 200 with what the same upload would store: kind, with the markdown of a document (doc), or the mime type of a file or an image, and with free_name=true the name that the upload would take. "+
 				"It needs no owner, and then no name, and a credential that may only compute may ask it. Without an owner, new_document=true judges the text as that of a new document, and otherwise "+
 				"as the most permissive replacement, one over a document that already holds what the text holds. With an owner, the name decides that, and the dry run is refused as the upload is for a "+
 				"closed issue, for the name, for precondition and delete_count, and for a caller who may not write the issue's plan; new_document is refused there. Each refusal of a document's text carries the response header %s, valued %s, and no other refusal does.", contracts.TextRefusalHeader, documentkit.TextRefusalMark),
@@ -50,16 +74,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals:    []apicode.Refusal{{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired}},
 		RefusalForm: core.RefusalProblem,
-		By:          core.CaseBySentOr(noOwner, "issue", "project", "agent"),
+		By:          uploadsBy(),
 		Cases: core.Cases{
-			"issue":   {Entry: overTheTokenRead(issueUploadRow(s)), Path: map[string]string{"key": "issue"}},
-			"project": {Entry: overTheTokenRead(projectUploadRow(s)), Path: map[string]string{"key": "project"}},
-			"agent":   {Entry: overTheTokenRead(conversationUploadRow(s)), Path: map[string]string{"session_id": "agent"}},
+			"issue":   ofAnOwner(overTheTokenRead(issueUploadRow(s)), "key", "issue"),
+			"project": ofAnOwner(overTheTokenRead(projectUploadRow(s)), "key", "project"),
+			"agent":   ofAnOwner(overTheTokenRead(conversationUploadRow(s)), "session_id", "agent"),
 		},
 		DryRun: core.Cases{
-			"issue":   {Entry: documents.issueDryRunRow(), Path: map[string]string{"key": "issue"}},
-			"project": {Entry: documents.projectDryRunRow(), Path: map[string]string{"key": "project"}},
-			"agent":   {Entry: documents.agentDryRunRow(), Path: map[string]string{"session_id": "agent"}},
+			"issue":   ofAnOwner(documents.issueDryRunRow(), "key", "issue"),
+			"project": ofAnOwner(documents.projectDryRunRow(), "key", "project"),
+			"agent":   ofAnOwner(documents.agentDryRunRow(), "session_id", "agent"),
 			noOwner:   {Entry: documents.ownerlessDryRunRow()},
 		},
 	}
