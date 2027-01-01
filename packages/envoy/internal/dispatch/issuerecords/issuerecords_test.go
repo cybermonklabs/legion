@@ -400,6 +400,15 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			hidden: `{"check_issue":"OPEN-2","check_block_id":"c-serves"}`,
 		},
 		{
+			name: "a result that replaces an earlier one, as an earlier build stored it", eventType: "result.superseded",
+			stored: `{"result_id":"` + openResult + `","supersedes":"` + shutResult + `","check_block_id":"b-unit","commit_sha":"` + testedCommit + `"}`,
+			hidden: `{"result_id":"` + openResult + `","supersedes":"` + shutResult + `","check_block_id":"b-unit"}`,
+		},
+		{
+			name: "a result that replaces an earlier one", eventType: "result.superseded",
+			stored: `{"result_id":"` + openResult + `","supersedes":"` + shutResult + `","check_block_id":"b-unit"}`,
+		},
+		{
 			name: "a document by agents of a hidden and a visible project", eventType: "artifact.created",
 			stored: `{"artifact":{"slug":"plan-md","created_by":{"kind":"session","id":"planner","project":"SHUT"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,
 			hidden: `{"artifact":{"slug":"plan-md","created_by":{"kind":"system","id":"dispatch"},"deleted_by":{"kind":"session","id":"planner","project":"MORE"}}}`,

@@ -66,6 +66,7 @@ import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
+import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskReplyWritesContext,
@@ -73,12 +74,7 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-  useSendFormRef,
-} from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -87,7 +83,8 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard } from "./second-press";
+import { useAskSubmitGuard, useHeldPress } from "./second-press";
+import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
@@ -393,6 +390,11 @@ export function AskReplyComposer({
   const held = useHeldThroughAnswer(sending);
   const replyHeld = () => held || sendingNow();
   const { press } = useAskSubmitGuard(ask.id);
+  const heldPress = heldPressWords(useHeldPress(ask.id), {
+    changes: false,
+    documents: [],
+    kind: ask.kind === "approval" ? "request" : "question",
+  });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
   const replySent = useReplySent(
@@ -426,6 +428,7 @@ export function AskReplyComposer({
       {question.reads}
       <AskAnswerArea
         draft={draft.text}
+        heldPress={heldPress}
         keySends="reply"
         onDraftChange={setDraft}
         readOnly={held}
@@ -519,6 +522,8 @@ export function AskReplyComposer({
     </form>
   );
 }
+
+export const AFTER_RULED_THREAD = `[:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:border-t [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:pt-4 ${borderDefault}`;
 
 export interface AskThreadProps {
   ask: Ask;
@@ -619,16 +624,14 @@ export function AskThread({
   );
   const bare = replies.length === 0 && (held || composer === null);
   const inFlow = held ? null : composer;
+  const ruled = !((embedded && !framed) || bare);
 
   return (
     <section
       aria-label="Replies"
-      className={
-        (embedded && !framed) || bare
-          ? "space-y-3"
-          : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
-      }
+      className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
       data-ask-thread=""
+      data-ask-thread-ruled={ruled ? "" : undefined}
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
