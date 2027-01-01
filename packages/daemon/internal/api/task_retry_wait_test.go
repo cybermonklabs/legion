@@ -30,7 +30,7 @@ type retryWaitAuthority struct {
 
 type retryWaitEnd struct {
 	id          string
-	proof       report.TaskWaitProof
+	end         report.TaskWaitEnd
 	launchEnded bool
 }
 
@@ -43,18 +43,18 @@ func (a *retryWaitAuthority) WorkflowSnapshot(ctx context.Context, issue string)
 	return snapshot, err
 }
 
-func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, proof report.TaskWaitProof) (report.TaskWait, error) {
-	launches, err := a.st.TaskLaunches(ctx, issue, proof.Task)
+func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, end report.TaskWaitEnd) (report.TaskWait, error) {
+	launches, err := a.st.TaskLaunches(ctx, issue, end.Task)
 	if err != nil {
 		return report.TaskWait{}, err
 	}
-	ended := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == proof.Launch && l.EndedAt != nil })
+	ended := slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool { return l.Launch == end.Launch && l.EndedAt != nil })
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.refuses != nil {
 		return report.TaskWait{}, a.refuses
 	}
-	a.ended = append(a.ended, retryWaitEnd{id: id, proof: proof, launchEnded: ended})
+	a.ended = append(a.ended, retryWaitEnd{id: id, end: end, launchEnded: ended})
 	a.wait.Current = false
 	now := time.Now()
 	a.wait.EndedAt = &now
@@ -148,10 +148,10 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	proof := saved.TaskWaitProof()
 	proof.Session = worker.session
-	want := []retryWaitEnd{{id: waitID, proof: proof}}
+	want := []retryWaitEnd{{id: waitID, end: report.TaskWaitEnd{TaskWaitProof: proof}}}
 	if got := authority.ends(); recorder.Code != http.StatusAccepted || !slices.Equal(got, want) || !slices.Equal(woken, []string{issue}) {
 		t.Fatalf("the retry of %s, whose launch 1 declared the wait %s, = %d %s; it ended the waits %+v and read the tasks of %v again; "+
-			"want 202, the wait ended under launch 1's proof while that launch still stood, and %s read again",
+			"want 202, the wait ended under launch 1's proof and with no reason while that launch still stood, and %s read again",
 			worker.token, waitID, recorder.Code, recorder.Body, got, woken, issue)
 	}
 }
