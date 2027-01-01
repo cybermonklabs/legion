@@ -3,8 +3,9 @@
 -- Sets comment_id on each stored row of event_recipients that the deletion pass could delete, a
 -- role's or one of no person's words, where its event is about a comment. Those rows are of about
 -- the last day, because the pass has deleted the older ones. It is a statement of its own, after
--- 20270101061117, so that it does not run under that migration's lock on the table, and no row falls between
--- the two: the trigger of that migration gives each later row its value.
+-- 20270101061117, so that it does not run under that migration's lock on the table. The trigger of that
+-- migration gives each later row its value. Until this statement commits, the pass of an older build can
+-- still delete a stored row, as it could before.
 --
 -- The rows of a person's words to a session keep a null comment_id. No pass deletes them, with an id
 -- or without, and no reader needs it yet.

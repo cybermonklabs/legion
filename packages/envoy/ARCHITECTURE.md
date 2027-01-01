@@ -763,7 +763,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The lookup path writes a recipient row only for a destination whose send NATS confirmed.
   Where a fast batch's answer is that confirmation, it writes the row only while the batch's take still holds the publisher hold, since a later take may have sent the event again.
   Each row of an event about a comment stays for good, whoever wrote the comment.
-  A day and an hour after the event, the maintenance pass deletes each other row that no person's words made, each other role's row, and each mark.
+  Once an event is published and a day and an hour old, the maintenance pass deletes each other row that no person's words made, each other role's row, and each mark.
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
