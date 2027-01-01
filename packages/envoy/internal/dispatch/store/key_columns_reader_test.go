@@ -78,17 +78,6 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		applyTook := time.Since(applyStart)
 		applyTotal += applyTook
 		applies = append(applies, timedStep{migration.Name, applyTook})
-		// CONTROL, reverted in the next commit: 080300 (the first of its run) and 080307 (inside a run) each add a key
-		// column that comes without dispatch_reader's right; 080241, not named, takes one away before 080300, which the
-		// census must not blame on 080300.
-		switch migration.Name {
-		case "20261229080241_queue_trigger_owners.up.sql":
-			execScript(t, t.Context(), st, "control", "revoke select (commit_keys) on public.pull_request_heads from dispatch_reader")
-		case "20261229080300_role_holder_revision_keys.up.sql":
-			execScript(t, t.Context(), st, "control", "revoke select (project_key) on public.issue_role_holder_revisions from dispatch_reader")
-		case "20261229080307_check_result_supersession_keys.up.sql":
-			execScript(t, t.Context(), st, "control", "revoke select (project_key) on public.check_result_supersessions from dispatch_reader")
-		}
 		if !judged(i) && !judged(i+1) {
 			continue
 		}
