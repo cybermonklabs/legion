@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,9 +19,18 @@ import (
 
 // TestContractOutputScripts runs the c-contract-output scenarios of testdata/script: help_* for
 // parts (1) and (2), completion_* for part (3) and output_* for parts (4) and (5).
+// help_reads.txtar there is c-contract-reads, which TestContractReads runs.
 func TestContractOutputScripts(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("testdata", "script", "*.txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = slices.DeleteFunc(files, func(file string) bool { return filepath.Base(file) == "help_reads.txtar" })
+	if len(files) == 0 {
+		t.Fatal("testdata/script holds no c-contract-output scenario: UNKNOWN")
+	}
 	clitest.Scripts(t, cmdtest.Build(t, "envoy", "testhooks"), testscript.Params{
-		Dir: filepath.Join("testdata", "script"),
+		Files: files,
 		Cmds: map[string]func(*testscript.TestScript, bool, []string){
 			"envoy-exit":   envoyExit,
 			"envoy-timed":  envoyTimed,
