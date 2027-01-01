@@ -33,14 +33,26 @@ type agentStreamHistoryResponse struct {
 }
 
 func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
+	s.relayHistoryPage(w, r, apicode.SessionIDInput, apicode.InvalidQuery, apicode.InvalidQuery)
+}
+
+func (s *Server) getAgentTranscript(w http.ResponseWriter, r *http.Request) {
+	s.relayHistoryPage(w, r, apicode.InvalidInput, apicode.InvalidInput, apicode.CapExceeded)
+}
+
+func (s *Server) relayHistoryPage(w http.ResponseWriter, r *http.Request, invalidSession, invalidCursor, longCursor apicode.Code) {
 	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
 	if problem != "" {
-		core.WriteError(w, r, apicode.SessionIDInput, problem)
+		core.WriteError(w, r, invalidSession, problem)
 		return
 	}
 	before := core.V2Query[agentStreamHistoryQuery](r).Before
+	if len(before) > contracts.AgentStreamHistoryCursorBytes {
+		writeInvalidHistoryCursor(w, r, longCursor)
+		return
+	}
 	if !agentstream.ValidHistoryCursor(before) {
-		writeInvalidHistoryCursor(w, r)
+		writeInvalidHistoryCursor(w, r, invalidCursor)
 		return
 	}
 	source := s.Deps.AgentStream
@@ -99,8 +111,8 @@ func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 	core.WriteError(w, r, apicode.AgentHistoryNoAnswer, "the session did not answer with a valid history page")
 }
 
-func writeInvalidHistoryCursor(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("before must be a nonempty cursor of at most %d UTF-8 bytes", contracts.AgentStreamHistoryCursorBytes))
+func writeInvalidHistoryCursor(w http.ResponseWriter, r *http.Request, code apicode.Code) {
+	core.WriteError(w, r, code, fmt.Sprintf("before must be a nonempty cursor of at most %d UTF-8 bytes", contracts.AgentStreamHistoryCursorBytes))
 }
 
 func optsInToUnsupportedProbe(r *http.Request) bool {

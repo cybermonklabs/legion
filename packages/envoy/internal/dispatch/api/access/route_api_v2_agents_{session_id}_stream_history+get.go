@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: agentStreamHistoryResponse{},
 			NoETag: "Each read relays a request to the live session, which a 304 would send as well, " +
 				"and Dispatch keeps nothing of the page it relays, so no cache may keep it either " +
-				"(private, no-store, getAgentStreamHistory).",
+				"(private, no-store, relayHistoryPage).",
 		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
