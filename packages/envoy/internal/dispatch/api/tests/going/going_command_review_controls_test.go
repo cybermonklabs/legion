@@ -1132,7 +1132,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 	}
 	live := headerRun(apitest.CommandWitnessAlice, "A live header run.")
 	expired := headerRun(apitest.CommandWitnessAlice, "An expired header run.")
-	facts.Exec(t, f.Db.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
+	facts.Exec(t, f.Db.Pool, `update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
 	other := headerRun(apitest.CommandWitnessBob, "Another person's header run.")
 
 	send := func(signIn func(*http.Request), key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []string) {
@@ -1255,7 +1255,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	ending, expiry, verifies := expiringSessionCookie(t, f.AliceCookie, 3*time.Second)
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < (select lease.ends_at from going_requests lease where")
+		return strings.Contains(data.SQL, "select author, now() < (select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease")
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

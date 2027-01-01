@@ -29,7 +29,8 @@ import (
 var goingRequestColumns = `id, author, project, words, created_at, ` + goingLeaseEnd("going_request_facts.id") + ` as ends_at`
 
 func goingLeaseEnd(request string) string {
-	return `(select lease.ends_at from going_requests lease where lease.id = (` + request + `)::uuid)`
+	return `(select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease
+		join going_request_facts node on node.id = lease.id::text where lease.id = (` + request + `)::uuid)`
 }
 
 const goingEventColumns = `sequence, name, data`
@@ -112,7 +113,8 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	`, id, credential, access.TokenMark(caller)))
 }
 
-// readLiveGoingRun is the run id names as a write made for it reads it (WithinGoingRun): its
+// ReadLiveGoingRun reads the author of run id, for a write made for the run (WithinGoingRun), and whether the run is
+// live: its lease, renewed or its first, ends ahead, and it stored no ending.
 func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var stored []byte
@@ -288,8 +290,8 @@ func (s *Server) runLease() time.Duration {
 }
 
 var goingRunRenewal = `
-	update going_requests r set ends_at = clock_timestamp() + make_interval(secs => $2)
-	where r.id = $1::uuid and r.ends_at > clock_timestamp() and ` + graphstore.RunEndingSQL("r.id") + ` is null`
+	update going_requests r set lease_ends_at = clock_timestamp() + make_interval(secs => $2)
+	where r.id = $1::uuid and ` + goingLeaseEnd("r.id") + ` > clock_timestamp() and ` + graphstore.RunEndingSQL("r.id") + ` is null`
 
 func renewGoingRun(ctx context.Context, pool *store.Pool, id string, lease time.Duration) (bool, error) {
 	tx, err := pool.Begin(ctx)
@@ -442,7 +444,7 @@ var goingOverdueRuns = `
 	from going_request_facts r
 	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
-	order by r.ends_at, r.id
+	order by ` + goingLeaseEnd("r.id") + `, r.id
 	limit $2`
 
 func SweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) error {

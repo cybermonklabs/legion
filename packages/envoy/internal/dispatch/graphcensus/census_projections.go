@@ -102,21 +102,21 @@ var projections = []projection{{
 	name:     graphstore.KindInteraction,
 	nodeKind: graphstore.KindInteraction,
 	table:    "going_requests",
-	note: "one node per row; the digest is the row's author, project, words and created_at, the source" +
+	note: "one node per row; the digest is the row's author, project, words, created_at and ends_at, the source" +
 		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
-		" made_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference. The row's ends_at is the run's lease, which the server answering it renews, so the node's" +
-		" ends_at, the lease the run was asked with, is no part of either digest",
+		" made_at, ends_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
+		" no difference",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
 		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
-		           || '|' || '` + graphstore.SourceGoingRequests + `'
+		           || '|' || r.ends_at::text || '|' || '` + graphstore.SourceGoingRequests + `'
 		           || '|' || ` + statedLinks(authoredLink("r.author")) + `)
 		from going_requests r`,
 	nodes: `
 		select n.id, md5(n.made_by::text || '|' || coalesce(n.project_key, '')
 		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeWords + `', '')
 		                 || '|' || n.made_at::text
+		                 || '|' || coalesce((n.attributes->>'` + graphstore.AttributeEndsAt + `')::timestamptz::text, '')
 		                 || '|' || coalesce(n.attributes->>'` + graphstore.AttributeSource + `', '')
 		                 || '|' || ` + currentLinks(graphstore.KindInteraction, kindIn("t.kind", runLinkKinds)) + `)
 		from graph_nodes n where n.kind = '` + graphstore.KindInteraction + `'`,

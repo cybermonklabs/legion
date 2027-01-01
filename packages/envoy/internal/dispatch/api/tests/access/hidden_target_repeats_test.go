@@ -265,7 +265,7 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())
 		}
 	}
-	facts.Exec(t, rig.Database.Pool, `update going_requests set ends_at = now() where id = $1`, run)
+	facts.Exec(t, rig.Database.Pool, `update going_requests set lease_ends_at = now() where id = $1`, run)
 	again, missing := rig.SendWrite(write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
 	if missing.Code != http.StatusBadRequest || !apitest.Replayed(missing) {
 		t.Fatalf("the repeat for a missing ask answers %d %s, want its kept 400", missing.Code, missing.Body.String())

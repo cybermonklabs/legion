@@ -4,18 +4,23 @@ package going_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func startCommandCall(t *testing.T, words string) testserver.CommandCallRun {
@@ -38,6 +43,74 @@ func startCommandCall(t *testing.T, words string) testserver.CommandCallRun {
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	run, step := apitest.ClaimCommandRows(t, client, id, []int{0})
 	return testserver.CommandCallRun{W: w, Issue: issue, Id: id, Path: path, Client: client, Run: run, Step: step}
+}
+
+func harbourSessions(count int) string {
+	rows := make([]string, count)
+	for n := range count {
+		rows[n] = fmt.Sprintf(`{"session_id":"ses-%03d","title":"Harbour crew %d","last_seen":%d}`, n, n, 10000-n)
+	}
+	return "[" + strings.Join(rows, ",") + "]"
+}
+
+func TestAMessageRowNamesASessionBeyondTheFirstTwoHundredThatItsPersonSees(t *testing.T) {
+	t.Parallel()
+	listener, _ := apitest.SessionsListener(t, harbourSessions(250))
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), EnvoyURL: listener})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	message := func(session string) agentwire.PlanChange {
+		return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: apitest.CommandJSON(t, map[string]any{
+			"method": http.MethodPost, "path": "/api/v2/issues/" + issue + "/messages",
+			"body": map[string]any{"body": "Please check the timetable again.", "delivery": "steer", "target": "session:" + session},
+		})}
+	}
+	path, _ := w.Propose(t, "Tell the crew to check the timetable again", message("ses-005"), message("ses-240"))
+	rows := w.ReadPlan(t, path).Rows
+	if len(rows) != 2 {
+		t.Fatalf("the plan holds %d rows, want the two messages", len(rows))
+	}
+	for at, title := range []string{"Harbour crew 5", "Harbour crew 240"} {
+		if says := rows[at].Says; !strings.HasPrefix(says, "Message to “"+title+"” on "+issue+" · as a steer") {
+			t.Errorf("message row %d says %q; want it to name the session %s by its title", at, says, title)
+		}
+	}
+}
+
+func TestTheNewWordsOfACommentAreNoAddressOfTheRowsReadsNorInTheLog(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) { options.Logger = logger })
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	made := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "The ferry leaves at nine."}, "")
+	if made.Code != http.StatusCreated {
+		t.Fatalf("comment on %s: %d %s", issue, made.Code, made.Body)
+	}
+	comment := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, made).ID
+	const marker = "Marker sentence: the ferry now leaves at ten past nine."
+	change := agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: apitest.CommandJSON(t, map[string]any{
+		"method": http.MethodPut, "path": "/api/v2/comments/" + comment + "/body", "body": map[string]any{"body": marker},
+	})}
+	path, _ := w.Propose(t, "Rewrite the comment", change)
+	w.ReadPlan(t, path)
+	inProcess, err := url.Parse(api.ServerDepsForTest(w.Server).Origins.Canonical())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := 0
+	for _, line := range apitest.AccessLines(t, logged) {
+		if strings.Contains(line, "Marker") {
+			t.Errorf("the log holds the new words of the comment: %s", line)
+		}
+		if accesslogtest.Field(line, "host") == inProcess.Host {
+			inner++
+			t.Logf("a read of the plan in the log: %s %s", accesslogtest.Field(line, "route"), accesslogtest.Field(line, "path"))
+		}
+	}
+	if inner == 0 {
+		t.Fatal("no read of the plan reached the log, so this test could not see one")
+	}
 }
 
 func TestADispatchCallRowLandsOnceUnderItsRequestKey(t *testing.T) {
@@ -229,13 +302,27 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 	t.Parallel()
 	c, comment := startCommentEdit(t)
 	edits := c.EditBeforeTheWrite(t, comment, "Alice's later words.")
-	c.CarryOut(t, c.Step)
+	row := c.Run.Rows[0]
+	_, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+		Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
 	if body := c.CommentBody(t, comment); edits.Load() != 1 || body != "Alice's later words." {
 		t.Fatalf("after %d edits the comment holds %q, want the words written after the check kept", edits.Load(), body)
 	}
-	plan := c.W.ReadPlan(t, c.Path)
-	if row := plan.Rows[0]; row.State != "failed" || row.Reason != apiMoveGoing.GoingRowMovedWordsForTest {
-		t.Fatalf("the row reads %s (%q), want it failed because the comment changed after the approval", row.State, row.Reason)
+	fresh := c.W.ReadPlan(t, c.Path)
+	var now struct{ Body string }
+	if row := fresh.Rows[0]; fresh.State != "waiting" || row.State != "waiting" || json.Unmarshal(row.Before, &now) != nil || now.Body != "Alice's later words." {
+		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again and showing the comment's words now", fresh.State, row.State, row.Before)
+	}
+	apitest.RequireCommandStatus(t, "approve the edit over the words now", c.W.Review(t, c.Path, fresh, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	again := c
+	again.Run, again.Step = apitest.ClaimCommandRows(t, c.Client, c.Id, []int{0})
+	if answer := again.CarryOut(t, again.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the edit approved again answered %d %s, want it written past the refusal its first send kept", answer.Status, answer.Body)
+	}
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if body := c.CommentBody(t, comment); err != nil || len(landings) != 1 || body != "New words." {
+		t.Fatalf("the comment holds %q with %d landings (%v), want the row's words written once", body, len(landings), err)
 	}
 
 	undone, comment := startCommentEdit(t)

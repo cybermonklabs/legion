@@ -141,7 +141,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 		if err != nil {
 			return Plan{}, false, changeError(i, row.Tool, err)
 		}
-		if !SameBefore(row.Observation, shown) {
+		if !SameBefore(row.Observation, shown) || row.Also != shown.Also {
 			fresh.Rows[i].Observation = shown
 			changed = true
 		}

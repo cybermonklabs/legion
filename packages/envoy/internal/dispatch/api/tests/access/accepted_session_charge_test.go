@@ -1011,7 +1011,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			repeat(t, change(), http.StatusInternalServerError)
 		})
 		t.Run("its own run ended", func(t *testing.T) {
-			facts.Exec(t, stored.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
+			facts.Exec(t, stored.Pool, `update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid`, run)
 			repeat(t, change(), http.StatusNotFound)
 		})
 	})
