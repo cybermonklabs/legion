@@ -849,15 +849,15 @@ func TestOnlyTheOutsideHolderReturnsItsFailedSourceTaskCI(t *testing.T) {
 }
 
 type outsideTaskCICopies struct {
-	sameUpdatePullEnvelopes
+	testserver.CapturedEnvelopes
 }
 
 func (p *outsideTaskCICopies) PublishStoredEachWithin(_ context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
-	p.published = append(p.published, item)
+	p.Published = append(p.Published, item)
 	if published != nil {
 		published(item.Topic, false, false, 0)
 	}
-	return uint64(len(p.published)), nil
+	return uint64(len(p.Published)), nil
 }
 
 func deliverOutsideTaskCIFailure(t *testing.T, source testserver.TaskWorkflowRig, repo string, number int, head, job string, runID int64) {
@@ -893,7 +893,7 @@ func deliverOutsideTaskCIFailure(t *testing.T, source testserver.TaskWorkflowRig
 		id := uuid.NewString()
 		apitest.PostSignedDelivery(t, route, secret, delivery.event, id, raw, nil)
 		var matched []contracts.Envelope
-		for _, envelope := range publisher.published {
+		for _, envelope := range publisher.Published {
 			if envelope.DedupeKey == contracts.GithubCICopyDedupeKey(id) {
 				matched = append(matched, envelope)
 			}

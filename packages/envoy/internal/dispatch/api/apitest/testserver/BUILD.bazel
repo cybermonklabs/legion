@@ -58,6 +58,7 @@ go_library(
         "broker_token.go",
         "broker_token_approve.go",
         "caller_introspection.go",
+        "captured_envelopes.go",
         "check_states.go",
         "check_states_ci.go",
         "check_states_former_heads.go",
