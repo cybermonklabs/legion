@@ -954,6 +954,34 @@ export class CodexHost {
     await freeze(engine);
     return engine;
   }
+  /** What the plugin's servers of this Codex have on disk about roles and sessions, and their lines in Codex's own text logs. */
+  private pluginState(): Json {
+    const below = (directory: string): string[] =>
+      existsSync(directory)
+        ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
+            entry.isDirectory() ? below(join(directory, entry.name)) : entry.isFile() ? [join(directory, entry.name)] : []
+          )
+        : [];
+    const files = below(this.stateDir).map((path) => path.slice(this.stateDir.length + 1));
+    const logs = ["log", "logs"].flatMap((name) => below(join(this.codexHome, name)));
+    return {
+      at: Date.now(),
+      files,
+      told: Object.fromEntries(
+        files
+          .filter((name) => /(?:role|codex-sessions|codex-servers)/.test(name) && name.endsWith(".json"))
+          .slice(0, 60)
+          .map((name) => [name, present(join(this.stateDir, name)).slice(0, 1_000)])
+      ),
+      home: readdirSync(this.codexHome),
+      logs: logs.map((path) => path.slice(this.codexHome.length + 1)),
+      said: logs
+        .flatMap((path) => present(path).split("\n"))
+        .filter((line) => /envoy(?:-channel)?:/.test(line))
+        .slice(-200)
+        .map((line) => line.slice(0, 400)),
+    };
+  }
   async capture(label: string): Promise<void> {
     const target = join(this.dir, label);
     mkdirSync(target, { recursive: true, mode: 0o700 });
@@ -967,6 +995,7 @@ export class CodexHost {
       copyFileSync(this.recordsPath, join(target, "records.jsonl"));
     const events = join(this.proofDir, "events.jsonl");
     if (existsSync(events)) copyFileSync(events, join(target, "events.jsonl"));
+    writeFileSync(join(target, "plugin-state.json"), JSON.stringify(this.pluginState(), null, 2), { mode: 0o600 });
     for (const rollout of this.allRollouts())
       copyFileSync(rollout.path, join(target, basename(rollout.path)));
     record(join(this.dir, "captures.jsonl"), {

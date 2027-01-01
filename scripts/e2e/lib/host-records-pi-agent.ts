@@ -118,7 +118,7 @@ const argv = [
   "--no-rules",
   "--no-lsp",
   "--no-title",
-  "--no-skills",
+  ...(launch.skills ? [] : ["--no-skills"]),
   "--tools",
   ["envoy_subscribe", "envoy_role_set", ...launch.tools].join(","),
   ...[...launch.extensionsBefore, plugin].flatMap((path: string) => ["--extension", path]),

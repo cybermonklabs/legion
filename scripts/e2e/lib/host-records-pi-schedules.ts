@@ -35,6 +35,7 @@ import {
 import { killInTheSave } from "./host-records-pi-kill-in-save";
 import { toldOnReturn } from "./host-records-pi-gap";
 import { piBehindAPicture } from "./host-records-pi-behind-a-picture";
+import { piCompactionMeetsAMessage } from "./host-records-pi-compaction";
 import { piClearDropsACard, piEscapeMeetsACard, piStopMeetsACard, piStopMeetsACardBesideAJob, piStopMeetsACardThatWorksOn, piStopTakesACardBack, piStopWhileAJobRuns } from "./host-records-pi-card-at-a-stop";
 import { piCorrectedThenStopped } from "./host-records-pi-corrected-stop";
 import {
@@ -320,6 +321,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "stop", name: "a-clear-drops-a-card", placement: ["local"], run: piClearDropsACard },
   { case: "stop", name: "meets-a-card-beside-a-job", placement: ["local"], run: piStopMeetsACardBesideAJob },
   { case: "stop", name: "while-a-job-runs", placement: ["local"], run: piStopWhileAJobRuns },
+  { case: "stop", name: "a-compaction-meets-a-message", placement: ["local"], run: piCompactionMeetsAMessage },
   {
     case: "stop",
     name: "corrected-then-stopped",

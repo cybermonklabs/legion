@@ -40,6 +40,8 @@ export type PiStart = {
   listener?: string;
   /** The tools of Oh My Pi itself that the agent has besides the plugin's. */
   tools?: readonly string[];
+  /** The agent finds the skills under its own directory. */
+  skills?: boolean;
 };
 /** A save into a session's journal that PostgreSQL holds. */
 export interface SaveHold {
@@ -57,6 +59,7 @@ export class PiHost extends Host {
   /** Extensions that Oh My Pi loads before the plugin, from the next start on. */
   extensionsBefore: readonly string[] = [];
   private readonly tools: readonly string[];
+  private readonly skills: boolean;
   private locks = 0;
   constructor(
     rig: PiRig,
@@ -74,6 +77,7 @@ export class PiHost extends Host {
     this.environment = start.environment ?? {};
     this.listener = start.listener ?? rig.listener;
     this.tools = start.tools ?? [];
+    this.skills = start.skills === true;
   }
   podEnvironment(): string[] {
     return [];
@@ -89,6 +93,7 @@ export class PiHost extends Host {
       plugin,
       extensionsBefore: this.extensionsBefore,
       tools: this.tools,
+      skills: this.skills,
       omp,
       natives,
       pin,
