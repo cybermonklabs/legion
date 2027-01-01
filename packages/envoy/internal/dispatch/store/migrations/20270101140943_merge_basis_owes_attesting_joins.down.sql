@@ -21,4 +21,4 @@ begin
   ) owed;
   return null;
 end $$;
-delete from schema_migrations where version = 20270101125620;
+delete from schema_migrations where version = 20270101140943;

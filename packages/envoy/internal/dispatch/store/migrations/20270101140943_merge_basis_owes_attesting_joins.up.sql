@@ -1,4 +1,4 @@
--- 20270101125620_merge_basis_owes_attesting_joins.up.sql
+-- 20270101140943_merge_basis_owes_attesting_joins.up.sql
 --
 -- A move of a repository's protected base owes the check states of each issue with an open pull request on
 -- that base and a stored task input (check_states_owe_merge_basis). Before this file it owed only an issue with
