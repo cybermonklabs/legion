@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A reranked search converts each hit's text only up to its first 65,536 characters, as a block's rank does, and cuts a longer document's, file's or issue's text before its first `:::ask`, so less of a long file is converted, no passage past that bound goes to the reranker, and the cut leaves no ask open, whatever its label or attributes.
+  The read that tests whether the caller can read the projects of the keys in a search that could be reranked now counts in the request's access time.
+time: 2026-12-31T01:28:59Z
+custom:
+  Issue: INFRA-5540

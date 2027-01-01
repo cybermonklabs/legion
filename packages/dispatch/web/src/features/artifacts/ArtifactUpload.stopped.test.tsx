@@ -636,6 +636,7 @@ test("an upload the reader stopped says what Upload does, staged and let go", as
     expect(screen.getByRole("alert").textContent).toBe(
       stoppedWriteNote("the upload of notes.md", "stored", {
         anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
+        stopped: new SendStoppedError(),
       })
     );
   } finally {
