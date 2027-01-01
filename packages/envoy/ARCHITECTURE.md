@@ -210,12 +210,24 @@ The four share one module, which pins their dependency versions, and one image; 
   The gap has the earliest time of what the reader may know of; where that is nothing, or the move's record names another move by then, `move_lost` goes out without one.
   Where the move's record is gone, nobody can tell any more what was lost, so the gap goes to every reader and begins 72 hours before the page, or earlier.
   Where that record cannot be read or does not say how the move ended, or one of its losses cannot be judged now, `move_lost` stays for a later page, and until then the mailbox of a replaced session counts as unfinished.
+  While `move_lost` stands, a heartbeat's answer says `given_again` about once in ten minutes, as it does for a copy that can still come late.
   A copy that its reader's rights hide is passed, and the record keeps its number: whoever reads the mailbox of a replaced session next hears once that mail may be missing, without a look at that copy, and until then that mailbox counts as unfinished.
   A copy that a page has told as missing is still asked for until its 72 hours are over, whatever receipt comes, since a server that was down can bring it: until then the mailbox of a replaced session counts as unfinished, and the session's own mail does not wait for it.
   Whoever goes by the list of a replaced session reads that session's record before the copy of its list, since its sign-in writes the record first and the list last: so a write that rests on an older list fails at the record.
   The name of a replaced session leaves the record only once two looks, 60 seconds apart, have found its mailbox finished or read by another session, since a server that led the stores before can still answer with older values, or where 1,000 newer names leave it no room.
   Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
+
+- When a session wakes over a handover, its sign-in reads the record of the former reader once, and notes as `former_handled` the highest number of the log that this reader has handled or has confirmed in its own mailbox.
+  Where that record cannot be read, the sign-in is `unavailable`.
+  An event of a topic has the same number of the log in each mailbox, so the session's own copy of one at or below `former_handled` says `maybe` where it would say `no`: the former reader can have handled the event in another mailbox.
+  A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of another log counts for nothing.
+  `maybe` is no proof: the former reader can still have an event below that number open, or may never have got it.
+  `no` is none either, since a message that the former reader had handled counts only once the service has its receipt.
+  Apart from copies that name the session, at most 16 such messages reach both agents without a word.
+  Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
+  What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
+  `former_handled` goes out once the session's own place has reached it.
 
 - A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
@@ -258,7 +270,9 @@ The four share one module, which pins their dependency versions, and one image; 
   So a question asks each server from its lowest number up, the first answer without a copy ends that server's turn, and what it has shown before that still counts.
   A question ends 0.3 seconds before its asker goes, so that what it has found by then still reaches the session.
   A copy is lost without a wait where all three servers have shown that; where one has not been asked it waits for ten minutes.
-  A number that was told as missing is asked for once a minute at most, when its session asks for mail, and never by a heartbeat: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
+  A number that was told as missing is asked for once a minute at most, and only when its session asks for mail: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
+  A heartbeat asks no server for it, but while such a number can still come, its answer says `given_again` about once in ten minutes, so that a session without new mail asks for it too.
+  Which heartbeat that is follows from the session's id and the clock: each replica names the same one, no store keeps anything for it, and the sessions take turns.
 
 - Four duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
@@ -1562,6 +1576,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The access log tells this deadline from a client's close by the context's cause, and an error line that a client's close skips is skipped for it too (`accesslog.ClosedByClient`, and `store.EndedByClient` where the code holds no response).
 
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
+  The boundary writes that 500 and the read deadline's 503 through `internal/dispatch/apirefusal`, in the form of the request's path, because it stands outside the routes and sees no route's form.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
@@ -2022,6 +2037,19 @@ The four share one module, which pins their dependency versions, and one image; 
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
   These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
+
+- A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
+  An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
+  That holds while every project is public too, in each answer about an issue and in a kept answer that is repeated.
+  The lists of an issue's events and an events view empty an `issue.*` event in the same way: its `changed` still says that the priorities changed.
+  The rule `idle` of a closed pull request still says that the issue has a priority; neither says which.
+  No copy of an issue's event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.
+  The `/api/v2` issue list filters by what its reader reads, so `advances=none` keeps every issue for a limited member and any other value keeps none.
+  A limited member's write of an issue leaves the issue's own priorities as they are, whatever it names, and so does their undo of a command run.
+  The priorities that an issue takes from its parent follow the parent, also when a limited member moves the issue.
+  A plan stored while its person was a full member goes out without the priorities in what it shows once they are a limited member (`PlanBackend.ReleaseRow`, `PlanBackend.TellKeptForAPI`).
+  The ids that the plan's own arguments name stay.
+  An issue's own rank, P0 to P3, is no strategic priority, and every reader of the issue reads it.
 
 - A document write hands its parsed tree and prepared task-run metadata to version recording in the same document-serialized transaction.
   Recording parses neither the new text nor an earlier version's.
@@ -2778,6 +2806,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Writers that share a lock hold each other up only where one of them stands at that lock.
   A write that needs several locks has a place at each of them while it waits for one, but only for the first 10 s of its request's waits (`store.TurnLimits.Release`).
   After that it keeps its place at the busy lock alone, in memory and in Postgres, and takes the others anew once that one is free, so that one stuck issue does not stop the writes of free ones.
+  Where it needs a lock alone that others may share, it leaves Postgres's line for that lock and tries again until nobody has it, because its place there would stop all who share it.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
   `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
@@ -3736,6 +3765,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The registry of claims asks it before each read and each write of a claim (`store.Registry.GuardRoles`), so no route and no loop can forget it; a forward and a keep before each try, and each step of a sweep, ask it themselves, since they touch no claim.
   The listener reads the records on a timer and not by a watch: no event says that nothing has changed, and a listener that is cut off would go on serving.
   An answer serves for ten seconds, counted from the moment its read was sent, because a server that was cut off can give an old value.
+  "The hub has no such stores" is the one answer that silence does not end, as long as the listener has read neither record and still looks.
+  Only JetStream's meta leader can say it, and a stack that runs no role service must not stop its roles with that leader.
+  Silence is a question to which no word of the hub came, whatever ended the wait, or the hub's word that JetStream has no leader (`rolestore.Silent`).
+  Everything else is a sign and ends it for both records, also where silence follows it: no responder, a refused right, a store that is there without a leader, the other stores of the service, and a listener without any connection.
+  A sign stands for its own record until that record is read again as having no such stores.
+  The ten seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
+  Each store of the two is judged by itself, so silence from one hides no sign from the other.
+  An installation that is not finished keeps the ten seconds too.
+  A listener that goes by that answer shows no number of a record, so whoever moves a group sees it, and has to wait for it.
   The time between two looks counts from the start of a look, and a listener looks at once when it is connected again, so that no read that fails once stops a role.
   Two reads of one record can be under way at once; then the higher number counts, whichever was asked for later.
   "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
@@ -4067,7 +4105,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It builds a role's topic there too (`subjectnames.RoleTopic`), under the role's own project or `_` and never under the project of the issue that the message is about, because the listener refuses a Legion role under another project and takes any other role there for a different one.
   A copy's publication id and order key stay in the old form, because two builds that write different forms of one topic can run at once, and a second form there would send a copy twice or let a later message to the role overtake an earlier one.
   A role's kept lane stays in the old form too.
-  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  It keeps an issue's old and project names as two names: Dispatch publishes an issue's event once, under its project's name, and an event that an earlier build sent can have a copy recorded under each.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
   The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
@@ -4891,6 +4929,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 ## Delegated credentials
 
 - The answers to a sign-in and to an introspection name the token's rights in one object, `authority`: its scope, its projects, its owner, its binding and who stands behind it.
+  A session cannot introspect its own token, and it needs the object to send to a role.
   A session's subject for a role send holds a digest of it, and only the auth service knows all of it, so a client that guessed a part would publish on a subject that the hub does not grant.
   A program that is too old for its session's stored path gets no send at all.
   One function writes both answers (`oauthwire.Authority`) from the claims that the token was minted with, and the hub's grant is computed from the introspection, so the two cannot differ for one token.
@@ -4898,6 +4937,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `member` is therefore sent only to a client that asks for it in the token request (`envoy_member=true`), and the rights and the context id of every other token are without it.
   Its word, `full` or `limited`, is what the broker found about the person when it gave the token, and a sign-in at the hub takes it as it stands.
   The word ends with its token: when that expires, or as soon as Dispatch tells the broker that the person became a restricted member, whether the token names them or is held for them.
+  A machine that writes with the key that a person, or a person's machine, enrolled for the session has the word of that person, though its token does not name them.
+  A broker that has neither Dispatch to ask nor a Workspace domain to go by (`BROKER_PROJECT_ACCESS_URL`, `BROKER_SIGNIN_DOMAIN`) gives no word to a token of a person or of such a machine, so its session counts as limited.
+  So a machine that writes with a person's enrolled key acts on the word of its trade until its token ends.
+  It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
