@@ -57,7 +57,7 @@ func TestAnOpenAskIsAddressedToItsPersonWhileOthersMayAnswerIt(t *testing.T) {
 func TestAnAskSaysWhetherAnyoneHasAnsweredIt(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	open := askRead{ID: "a03", Question: "May the cutover wait for the window?", State: "open", CreatedAt: "2026-11-18T08:30:00Z"}
-	if words := open.whole("BIG-1203", "Planner of BIG-1203", now); !strings.Contains(words, "open: nobody has answered it yet") || strings.Contains(words, "answered by") {
+	if words := open.whole("BIG-1203", "Planner of BIG-1203", now); !strings.Contains(words, ", open, and nobody has answered it yet:") || strings.Contains(words, "answered by") {
 		t.Errorf("the open ask reads %q; want it to say that nobody has answered it yet", words)
 	}
 	var answered askRead
