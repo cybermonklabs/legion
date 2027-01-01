@@ -894,7 +894,7 @@ bun_test(
 bun_script_test(
     name = "census_structure",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     data = [
         ":all_files",
         "//packages/proof-editor:all_files",
@@ -923,7 +923,7 @@ bun_test(
 bun_script_test(
     name = "ratchets",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     data = [
         ":all_files",
         "//:.dependency-cruiser-known-feature-cycles.json",
@@ -940,7 +940,7 @@ bun_script_test(
 
 bun_test(
     name = "ratchets_test",
-    size = "medium",
+    size = "small",
     srcs = ["scripts/ratchets.test.ts"],
     bun_args = ["scripts/ratchets.test.ts"],
     data = [

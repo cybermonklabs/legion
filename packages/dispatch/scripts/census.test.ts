@@ -128,6 +128,37 @@ describe("the shims group", () => {
     expect(result.hits.map((hit) => hit.path)).toEqual([`${SRC}/zz-parts.ts`]);
   });
 
+  test("a name resolves to one file in TypeScript's order, so a sibling .ts takes the import() from a .tsx", async () => {
+    const root = repository({
+      [`${SRC}/api/client.ts`]: "export const api = 1;\n",
+      [`${SRC}/zz-parts.ts`]: "export const parts = 1;\n",
+      [`${SRC}/zz-parts.tsx`]: FORWARD,
+      [`${SRC}/zz-loader.ts`]: 'export const load = () => import("./zz-parts");\n',
+    });
+    const result = await shims.run(root);
+    expect(result.hits.map((hit) => hit.path)).toEqual([`${SRC}/zz-parts.tsx`]);
+    expect(result.notes).toEqual([]);
+  });
+
+  test("a JavaScript importer or a require() call is a static import, and import ( with a space loads", async () => {
+    const files = {
+      [`${SRC}/api/client.ts`]: "export const api = 1;\n",
+      [`${SRC}/zz-parts.ts`]: FORWARD,
+      [`${SRC}/zz-loader.ts`]: 'export const load = () => import ("./zz-parts");\n',
+    };
+    const loaded = await shims.run(repository(files));
+    expect(loaded.hits).toEqual([]);
+    expect(loaded.notes?.map((note) => note.path)).toEqual([`${SRC}/zz-parts.ts`]);
+    const importers: Record<string, string>[] = [
+      { [`${SRC}/zz-user.js`]: 'import { api } from "./zz-parts.js";\nexport const zz = api;\n' },
+      { [`${SRC}/zz-user.ts`]: 'export const zz = () => require("./zz-parts");\n' },
+    ];
+    for (const importer of importers) {
+      const result = await shims.run(repository({ ...files, ...importer }));
+      expect(result.hits.map((hit) => hit.path)).toEqual([`${SRC}/zz-parts.ts`]);
+    }
+  });
+
   test("an entry file of an exports map is none, and a pattern key is a hit that names the manifest and the key", async () => {
     const manifest = {
       name: "@legion/proof-editor",

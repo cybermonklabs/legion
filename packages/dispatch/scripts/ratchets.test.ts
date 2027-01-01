@@ -139,17 +139,19 @@ describe("judge", () => {
     const fresh = judge([read(null, [ONE])], []);
     expect(fresh.status).toBe(0);
     expect(fresh.lines).toContain("| zz-probe | zz | INFRA-1 | - | 1 | new |");
-    const gone = judge([read([], null)], []);
+    const gone = judge([read([ONE], null)], []);
     expect(gone.status).toBe(1);
     expect(gone.lines).toContain(
-      "fail (reader read nothing at the head): zz-probe: base 0 entries, head null"
+      "fail (reader read nothing at the head): zz-probe: base 1 entry, head null"
     );
   });
 
-  test("0 rules is UNKNOWN", () => {
-    const { status, lines } = judge([read([], []), read(null, null)], []);
-    expect(status).toBe(2);
-    expect(lines.at(-1)).toContain("UNKNOWN");
+  test("0 rules is UNKNOWN, also where the head reads nothing and the base read an empty list", () => {
+    for (const reads of [[read([], []), read(null, null)], [read([], null)]]) {
+      const { status, lines } = judge(reads, []);
+      expect(status).toBe(2);
+      expect(lines.at(-1)).toContain("UNKNOWN");
+    }
   });
 
   test("entriesOf refuses one rule and key given twice while an entry of them has a size", async () => {
@@ -264,8 +266,10 @@ describe("the readers", () => {
     ]);
   });
 
-  test("biome-limits: a file length with its ceiling as the size, a count as that many entries; null where absent", async () => {
+  test("biome-limits: each list under lint/biome-limits/, a file length with its ceiling as the size, a count as that many entries; null where absent", async () => {
     const root = scratch();
+    expect(await biomeLimits.read(root)).toBeNull();
+    write(root, { "lint/biome-limits/README.md": "no list\n" });
     expect(await biomeLimits.read(root)).toBeNull();
     write(root, {
       "lint/biome-limits/dispatch-web.json": JSON.stringify({
@@ -274,11 +278,21 @@ describe("the readers", () => {
           "complexity/noExcessiveCognitiveComplexity": { count: 2 },
         },
       }),
+      "lint/biome-limits/other.json": JSON.stringify({
+        "a.ts": { "style/noExcessiveLinesPerFile": { count: 1, lines: 600 } },
+      }),
     });
+    const web = "lint/biome-limits/dispatch-web.json:a.ts";
     expect(await biomeLimits.read(root)).toEqual([
-      { rule: "style/noExcessiveLinesPerFile", owner: null, key: "a.ts", size: 512 },
-      { rule: "complexity/noExcessiveCognitiveComplexity", owner: null, key: "a.ts#1" },
-      { rule: "complexity/noExcessiveCognitiveComplexity", owner: null, key: "a.ts#2" },
+      { rule: "style/noExcessiveLinesPerFile", owner: null, key: web, size: 512 },
+      { rule: "complexity/noExcessiveCognitiveComplexity", owner: null, key: `${web}#1` },
+      { rule: "complexity/noExcessiveCognitiveComplexity", owner: null, key: `${web}#2` },
+      {
+        rule: "style/noExcessiveLinesPerFile",
+        owner: null,
+        key: "lint/biome-limits/other.json:a.ts",
+        size: 600,
+      },
     ]);
   });
 
@@ -322,8 +336,14 @@ describe("the readers", () => {
         "// biome-ignore lint/correctness/useExhaustiveDependencies lint/a11y/noAutofocus: two",
         "",
       ].join("\n"),
-      "packages/dispatch/web/src/b.css":
-        "/* biome-ignore lint/style/noDescendingSpecificity: css */\n",
+      "packages/dispatch/web/src/b.css": [
+        "/* biome-ignore lint/style/noDescendingSpecificity: css */",
+        'a::after { content: "biome-ignore lint/complexity/noImportantStyles: string data"; }',
+        "b::after { content: '/* biome-ignore lint/complexity/noImportantStyles: quoted */'; }",
+        "",
+      ].join("\n"),
+      "packages/dispatch/web/src/c.json":
+        '{ "zz": "/* biome-ignore lint/style/noRestrictedImports: string data */" }\n',
       "packages/dispatch/notes.md": "biome-ignore lint/style/noRestrictedImports: not read\n",
     });
     const read = await biomeIgnore.read(root);

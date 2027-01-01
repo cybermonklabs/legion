@@ -228,6 +228,8 @@ function rowsOf({ name, base, head }: Read): Row[] {
 function failuresOf({ name, base, head }: Read, rows: readonly Row[], moved: boolean): string[] {
   if (base === null) return [];
   if (head === null) {
+    // A base that held no entry loses nothing; with no rows the run is UNKNOWN instead.
+    if (base.length === 0) return [];
     const entries = counted(base.length, "entry", "entries");
     return [`fail (reader read nothing at the head): ${name}: base ${entries}, head null`];
   }
