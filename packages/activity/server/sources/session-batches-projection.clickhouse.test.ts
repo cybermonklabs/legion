@@ -184,6 +184,9 @@ async function answer(
 /**
  * A read's rows, with the projections the server's query log says it used and the rows it read.
  * The log covers the reads inside a subquery that builds an IN set, which EXPLAIN does not expand.
+ * ClickHouse finishes an HTTP answer before it adds the read's QueryFinish row to its log, and it
+ * takes the read out of system.processes only after that row is added. So the log is flushed once
+ * the read has left system.processes, and then holds its row.
  */
 async function logged(
   sql: string,
@@ -192,6 +195,11 @@ async function logged(
 ) {
   const id = `activity-batches-${crypto.randomUUID()}`;
   const rows = await answer(sql, params, { ...settings, query_id: id });
+  while (
+    (await send(`SELECT count() FROM system.processes WHERE query_id = '${id}'`)).trim() !== "0"
+  ) {
+    // Each turn asks the server again; the read leaves its process list just after it answers.
+  }
   await send("SYSTEM FLUSH LOGS");
   const [entry] = (
     await send(

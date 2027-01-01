@@ -417,11 +417,14 @@ const coreSources = (tree: () => Record<string, string[]>): Sources => ({
  * One publish: the cut and the state of the store's rows. With `pullsFails` the Pulls step fails,
  * so the core publishes the generation without its write; without it, a publish that does not keep
  * the Pulls write fails with the surface's reason. The step's clock starts at the start of the
- * budget it runs in and moves on only by `readSeconds` at each read of listed pull requests, so
- * real time (a slow store or machine) never changes which reads the step makes. `tree` gives
- * the core's issue tree for the publish (each issue's ancestors), else the scenarios' tree. After
- * the publish the writer fills history in its wait until the fill is complete; `history: false`
- * skips that wait, and a number gives the wait that many milliseconds.
+ * budget it runs in and moves on only by `readSeconds` at each read of listed pull requests. Real
+ * time still ends each refresh and each wait at its budget's real deadline, and without
+ * `historyPulls` and `historyUnits` (`StepSizes`) the step sizes its history parts from the real time
+ * of its writes. So the time a read takes changes which reads the step makes only through those: a
+ * budget that passes its real deadline, or a learned part size. `tree` gives the core's issue tree
+ * for the publish (each issue's ancestors), else the scenarios' tree. After the publish the writer
+ * fills history in its wait until the fill is complete; `history: false` skips that wait, and a
+ * number gives the wait that many milliseconds.
  */
 export interface Step {
   state: string;
