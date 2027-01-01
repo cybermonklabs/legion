@@ -161,7 +161,7 @@ func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 	}
 	asked := maps.Clone(questions)
 	if words := a.searchWordsOffered(); len(a.request.Earlier) > 0 && len(words) > 1 {
-		asked[pickSearch] = choice(searchOptions(words), "Which words, searched on the web, best find what `request` needs from the web? Choose words that hold an `earlier` question only when `request` follows on from that question.")
+		asked[pickSearch] = choice(searchOptions(words), "%s %s", searchWordsAsked, earlierSearchRule)
 	}
 	if settle != nil {
 		for id, question := range settle.Questions {
