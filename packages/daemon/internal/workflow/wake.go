@@ -35,7 +35,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	name, readNamed := fact.Role, e.cfg.Pods.ClaimByToken
 	switch fact.Kind {
-	case intake.ListenerWakeAgent, intake.ListenerWakeFollowed:
+	case intake.ListenerWakeAgent, intake.ListenerWakeFollowed, intake.ListenerWakeReady:
 		name, readNamed = fact.Session, e.cfg.Pods.ClaimBySession
 	case intake.ListenerWakeRole:
 	default:
