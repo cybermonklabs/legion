@@ -106,11 +106,13 @@ type exampleCall struct {
 	stdin string
 }
 
-func newExampleCall(t *testing.T, work string) exampleCall {
+func newExampleCall(t *testing.T, work string, configured bool) exampleCall {
 	t.Helper()
 	r := exampleRig(t)
-	if err := os.WriteFile(filepath.Join(work, "envoy.json"), []byte(`{"envoy":{"url":"`+r.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
-		t.Fatal(err)
+	if configured {
+		if err := os.WriteFile(filepath.Join(work, "envoy.json"), []byte(`{"envoy":{"url":"`+r.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return exampleCall{rig: r, stdin: "hello"}
 }
@@ -137,7 +139,7 @@ type exampleRun struct {
 func runExample(t *testing.T, args []string) exampleRun {
 	t.Helper()
 	work, home := t.TempDir(), t.TempDir()
-	prepared := newExampleCall(t, work)
+	prepared := newExampleCall(t, work, true)
 	cmd := exec.Command(cmdtest.Build(t, "envoy", "testhooks"), args...)
 	cmd.Dir = work
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + t.TempDir(), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),

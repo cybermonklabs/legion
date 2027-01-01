@@ -90,6 +90,7 @@ type Declaration struct {
 	Errors       string
 	ExitCodes    []Exit
 	Authority    string
+	Right        Right
 	Examples     []Example
 	Marks        Marks
 	OutputSchema map[string]any
@@ -170,6 +171,9 @@ func (d Declaration) validate(cmd *cobra.Command) error {
 	case Resource, List, Composite, Stream, Interactive, Check, Bytes, Execution, Protocol, EntryPoint:
 	default:
 		return fmt.Errorf("%s: command kind %q is missing or unrecognized", cmd.CommandPath(), d.Kind)
+	}
+	if d.Right == "" {
+		return fmt.Errorf("%s: declares no right; declare the right it needs, or NoRight", cmd.CommandPath())
 	}
 	for _, section := range []struct{ name, text string }{
 		{"summary", cmd.Short}, {"usage", cmd.Use}, {"description", d.Description}, {"input", d.Input},

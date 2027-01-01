@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "legion-cli-catalogue/v1",
   "title": "legion-cli-catalogue/v1, from the parent's definition",
-  "description": "Written from /work/infra-3469/parent/cli-design.md lines 182, 184 and 475, spec.md lines 124, 126 and 180, and verification.md line 32 (v6 (4) and (5)). The parent names these members literally: contract_digest, build, writes, idempotent, entry_point, askgate and going. It names the others only as nouns (path, kind, source, arguments with their bindings, flags, exit codes, authority, examples, steps with their condition, client checks with the step they guard, the operation, the output schema); this schema writes those nouns in snake_case. The parent gives no closed member list, so other members are allowed. It gives no JSON form for going, so going is optional: a command with no exclusion and no relations leaves it out.",
+  "description": "Written from /work/infra-3469/parent/cli-design.md lines 182, 184 and 475, spec.md lines 124, 126 and 180, and verification.md line 32 (v6 (4) and (5)). The parent names these members literally: contract_digest, build, writes, idempotent, entry_point, askgate and going. It names the others only as nouns (path, kind, source, arguments with their bindings, flags, exit codes, authority, examples, steps with their condition, client checks with the step they guard, the operation, the output schema); this schema writes those nouns in snake_case. The parent gives no closed member list, so other members are allowed. It gives no JSON form for going, so going is optional: a command with no exclusion and no relations leaves it out. It requires right, which c-help-rights adds: each command names the right it needs, or none.",
   "type": "object",
   "required": [
     "schema",
@@ -38,6 +38,7 @@
         "flags",
         "exit_codes",
         "authority",
+        "right",
         "examples",
         "writes",
         "idempotent",
@@ -119,6 +120,10 @@
           }
         },
         "authority": {},
+        "right": {
+          "type": "string",
+          "minLength": 1
+        },
         "examples": {
           "type": "array",
           "minItems": 1

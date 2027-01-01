@@ -17,7 +17,7 @@ import (
 func declaration() clikit.Declaration {
 	return clikit.Declaration{
 		Kind: clikit.Resource, Source: "local", Description: "Send one item.", Input: "None.", Output: "The item.",
-		Fields: []string{"id", "name", "owner"}, Errors: "The server refused the item.", Authority: "The caller's credential.",
+		Fields: []string{"id", "name", "owner"}, Errors: "The server refused the item.", Authority: "The caller's credential.", Right: clikit.NoRight,
 		Examples:  []clikit.Example{{Command: "tool item send example", Class: "fake"}},
 		Arguments: []clikit.Argument{{Name: "ITEM", Binding: "item", Required: true, Description: "The item."}},
 		ExitCodes: []clikit.Exit{{Code: 75, Meaning: "The write may have landed."}},
