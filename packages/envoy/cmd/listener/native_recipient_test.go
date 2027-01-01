@@ -83,8 +83,8 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	rig.putListEntry(t, replaced, "INFRA", func(list *listentry.List) {
 		list.Topics, list.Handover = nil, &listentry.HandoverTo{To: successor, Since: 1, OfList: 1}
 	})
-	change := uint64(1)
-	rig.putListEntry(t, returned, "INFRA", func(list *listentry.List) { list.Ended, list.CameBy, list.LeftBy = "move", &change, &change })
+	came, left := uint64(1), uint64(2)
+	rig.putListEntry(t, returned, "INFRA", func(list *listentry.List) { list.Ended, list.CameBy, list.LeftBy = "move", &came, &left })
 	for _, sessionID := range []string{unreadable, unreadableAgent} {
 		rig.putRawListEntry(t, sessionID, nil, []byte("{"))
 	}
