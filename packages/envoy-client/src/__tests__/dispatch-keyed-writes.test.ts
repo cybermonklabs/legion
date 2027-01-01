@@ -365,7 +365,7 @@ describe("DispatchClient's writes", () => {
     await dispatch.removeMilestone("DSP-1", milestoneId, { actor });
     await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
-    await dispatch.getIssue("DSP-1");
+    await dispatch.getIssue("DSP-1", []);
     await dispatch.followCommentThread("comment-1", "session-1", actor);
     await dispatch.unfollowCommentThread("comment-1", "session-1", actor);
 
@@ -2347,7 +2347,7 @@ describe("DispatchClient's writes to an issue another write holds", () => {
         waitMs,
         readMs,
       });
-      if (readMs > 0) await dispatch.getIssue("DSP-1");
+      if (readMs > 0) await dispatch.getIssue("DSP-1", []);
 
       const error = await failure(dispatch.comment("DSP-1", comment));
 
