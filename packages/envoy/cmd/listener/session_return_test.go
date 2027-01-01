@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,9 +128,8 @@ func TestAPromiseFromBeforeASessionLeftBringsNoFinishedMailBack(t *testing.T) {
 	t.Parallel()
 	const session = "ses_promised_before_it_left"
 	rig, records := newReturnRig(t, session)
-	var open atomic.Uint64
 	standIn := startSessionStandIn(t, rig.url, session, func(frame relayedFrame) []string {
-		if frame.seq == open.Load() {
+		if frame.item.Topic == otherTopic {
 			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
@@ -166,8 +164,7 @@ func TestAPromiseFromBeforeASessionLeftBringsNoFinishedMailBack(t *testing.T) {
 		rig.requireSameConsumer(t, session, made)
 	}
 
-	unfinished, seq := rig.storeEvent(t, otherTopic)
-	open.Store(seq)
+	unfinished, _ := rig.storeEvent(t, otherTopic)
 	standIn.next(t, unfinished)
 	registers("epoch-3")
 	standIn.next(t, unfinished)
