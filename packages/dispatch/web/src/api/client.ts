@@ -1616,7 +1616,7 @@ export class DispatchApiClient {
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v2/me/agent-tokens/{id}", { id }, bounds);
+    await this.remove("/api/v2/tokens/{id}", { id }, bounds);
   }
 
   listUsers(): Promise<DispatchUser[]> {
