@@ -30,29 +30,21 @@ resolve_cluster() {
 	if [ -L "$data" ]; then
 		physical=$(realpath -P -- "$data" && printf .) ||
 			die "cannot resolve the physical directory of $data"
-		data=${physical%??}
-		case "$data" in
+		target=${physical%??}
+		case "$target" in
 		/ | "$init" | "$init"/* | "$aside" | "$aside"/* | "$broken" | "$broken"/*)
-			die "data directory $data overlaps a cluster staging path"
+			die "data directory $target overlaps a cluster staging path"
 			;;
 		esac
 		case "$dir/" in
-		"$data/"*) die "data directory $data contains the cluster directory $dir" ;;
+		"$target/"*) die "data directory $target contains the cluster directory $dir" ;;
 		esac
-		if [ -e "$data" ] && { [ ! -f "$data/PG_VERSION" ] || [ ! -f "$data/global/pg_control" ]; }; then
-			[ -d "$data" ] || die "data path $data is not a directory"
-			entries=$(find "$data" -mindepth 1 -maxdepth 1 -printf x -quit) ||
-				die "cannot inspect data directory $data"
-			[ -z "$entries" ] || die "data directory $data has contents but no complete PostgreSQL cluster"
+		if [ -e "$target" ] && { [ ! -f "$target/PG_VERSION" ] || [ ! -f "$target/global/pg_control" ]; }; then
+			[ -d "$target" ] || die "data path $target is not a directory"
+			entries=$(find "$target" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+				die "cannot inspect data directory $target"
+			[ -z "$entries" ] || die "data directory $target has contents but no complete PostgreSQL cluster"
 		fi
-	fi
-}
-
-rename_cluster_dir() {
-	if [ "$data" = "$dir/data" ]; then
-		mv -- "$1" "$2"
-	else
-		python3 -I -S -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2"
 	fi
 }
 
@@ -213,30 +205,29 @@ import os
 import subprocess
 import sys
 
-reader = subprocess.Popen(sys.argv[1:])
+reader = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 try:
-    sys.exit(reader.wait(timeout=5))
+    records, _ = reader.communicate(timeout=5)
 except subprocess.TimeoutExpired:
     reader.kill()
     os._exit(124)
+sys.stdout.buffer.write(records)
+sys.exit(reader.returncode)
 '
 
 # Each batch reads device and inode through the proc magic links with cached statx metadata.
 # It never opens paths taken from those links. The self link must succeed and every input must
 # have exactly one result. Only the two ordinary proc errors count as observed non-matches.
-# Bound each metadata call. Use a regular file so a stalled stat cannot hold the output pipe open.
+# The watchdog owns the reader's pipe, so a stalled stat cannot hold the caller's pipe open.
 # shellcheck disable=SC2016 # the batch's shell and awk expand their own arguments
 holders_batch='
 parser=$1
 watchdog=$2
 shift 2
-records=$(mktemp) || exit 255
-cleanup() { rm -f -- "$records"; }
-trap cleanup EXIT
 status=0
-LC_ALL=C python3 -I -S -c "$watchdog" stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@" > "$records" 2>&1 || status=$?
+records=$(LC_ALL=C python3 -I -S -c "$watchdog" stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@") || status=$?
 [ "$status" -le 1 ] || exit 255
-LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" < "$records" || exit 255
+printf "%s\n" "$records" | LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" || exit 255
 '
 # shellcheck disable=SC2016 # awk expands these field names
 holders_records='
@@ -380,7 +371,7 @@ start_cluster() {
 			--no-sync > "$log" 2>&1 ||
 			die "initdb failed; $log holds its output"
 		rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
-		rename_cluster_dir "$init" "$data" || die "moving the new cluster in $init to $data failed"
+		mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
 	fi
 	# A start interrupted after initdb may leave its trust-all pg_hba.conf behind, so replace
 	# it before every launch. The superuser must remain socket-only. A socket-only cluster
@@ -428,7 +419,7 @@ start() {
 			recovery_failed "$logged" || die "pg_ctl start failed; $log holds its output"
 			reason=$(tail -c "+$((logged + 1))" "$log" | grep -E 'FATAL|PANIC' | grep -v 'the database system is' | tail -n 1)
 			rm -rf -- "$broken" || die "removing $broken, which an earlier start left, failed"
-			rename_cluster_dir "$data" "$broken" || die "moving $data, whose crash recovery failed, aside to $broken failed"
+			mv -- "$data" "$broken" || die "moving $data, whose crash recovery failed, aside to $broken failed"
 			start_cluster || die "pg_ctl start of the new cluster failed; $log holds its output"
 		fi
 	fi
@@ -535,7 +526,7 @@ reset_locked() {
 	printf '%s\n' "$line"
 	rm -rf -- "$aside" "$broken" || die "reset: removing $aside and $broken, which an earlier reset or start left, failed"
 	if [ -e "$data" ]; then
-		rename_cluster_dir "$data" "$aside" || die "reset: moving $data aside to $aside failed"
+		mv -- "$data" "$aside" || die "reset: moving $data aside to $aside failed"
 	fi
 	start
 	rm -rf -- "$aside" ||

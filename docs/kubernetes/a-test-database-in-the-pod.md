@@ -172,12 +172,13 @@ Then:
   Its steps run in this order.
   It reads the 20 largest databases the cluster held, each with its owner and size, and the count and total size of any more, where the server answers, as the cluster's superuser over the socket, which a login out of connections leaves open to it.
   It counts every database but `template0` and `template1`, a database a role marked as a template among them, and gives the list 60 s: a list that takes longer, as one of thousands of databases may, fails, and the reset goes on.
-  It stops the server, fast and then immediate, and only where the pid `postmaster.pid` names is a process of the script's own mount namespace in the data directory, since a stale file may name any process of the container, a role's among them.
-  It waits up to 60 s until no process of the script's own mount namespace has the data directory as its working directory.
-  It counts that namespace's processes alone, since every backend runs there, and a role's process in a mount namespace of its own shows the data directory's path as its working directory when it works in a directory of its own mounted over its view of that path.
+  It stops the server, fast and then immediate, only when the process named by `postmaster.pid` has a working directory with the same device and inode as the data directory.
+  It waits up to 60 s for every process with that working directory to leave.
+  A process that sees a different directory mounted at the same path has a different device or inode.
   A process still there at that bound is named with the first 256 bytes of its command line, and the cluster is left where it is, so the next check under the floor tries again and a reset never moves or deletes what a process still holds.
   It then writes its line to the `roles` container's log (next bullet), so a reset whose new cluster fails to start, as its `initdb` does on a disk that went from 2 GiB free to nearly full within one check, still names what the old cluster held.
-  It deletes a `data.reset` an earlier reset left and a `data.broken` an earlier start left, and moves the data directory aside to `data.reset` in one rename.
+  It deletes a `data.reset` an earlier reset left and a `data.broken` an earlier start left, and renames the `data` entry to `data.reset`.
+  If `data` is a symbolic link, the rename moves the link and leaves its target in place.
   It makes and starts a new empty cluster as a pod's first `ensure` does, with the DSN's login, `vector` in `template1` and the DSN's database.
   Like every start, it runs `initdb` in `data.init`, beside the data directory, deleting first what a cut `initdb` left there, and renames the new cluster to the data directory only once `initdb` is done.
   That rename is what makes a cluster whole or absent: `initdb` writes `PG_VERSION` early (measured on PostgreSQL 18: 145 ms into a 3.1 s run), and a data directory holding the `PG_VERSION` of a cut `initdb` is one no later start makes a cluster in again.
