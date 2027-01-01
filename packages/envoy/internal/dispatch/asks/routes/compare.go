@@ -15,6 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+type comparisonKit interface {
+	MayOpen(r *http.Request, input CreateAskInput) error
+	ViewerNow(r *http.Request) (now model.Viewer, refusal, err error)
+	PostContext() context.Context
+}
+
 func (h *Routes) compare(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
 	verdict, err := h.verdict(r, owner, input, h.Clock.Now())
 	accesslog.NoteComparison(r.Context(), verdict.Waited.Attrs())

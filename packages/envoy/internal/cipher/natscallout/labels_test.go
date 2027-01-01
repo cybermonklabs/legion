@@ -183,9 +183,6 @@ func servicesOfEachKind(t *testing.T) ([]config.NATSService, map[string]identity
 	callers := map[string]identity.Caller{}
 	var rights []labelledRight
 	for _, kind := range config.NATSServiceKinds() {
-		if kind == config.NATSSessionWatch {
-			continue
-		}
 		entry := config.NATSService{
 			Kind: kind, MachineID: "example-machine", AllProjects: true,
 			Account: inCluster("system:serviceaccount:example-ns:Example-" + string(kind)),
@@ -216,9 +213,6 @@ func connectingAs(user, password string) func(t *testing.T, url string) (*nats.C
 	}
 }
 
-// Each connection the auth service admits carries the labels of the records behind its right: a
-// session's, ClickHouse's reader's and each service kind's that a hub with no layout step admits,
-// which is every kind but the session watch (TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader).
 func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 	t.Parallel()
 	sessions, rights := signInsOfEachKind(t)

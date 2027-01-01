@@ -31,6 +31,8 @@ type Routes struct {
 
 // Kit is what the routes take from the web server.
 type Kit interface {
+	comparisonKit
+
 	// Decode reads the JSON body of a request into input.
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
@@ -58,12 +60,10 @@ type Kit interface {
 	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
-	// Viewer is what the caller may see.
+	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
-	ViewerNow(r *http.Request) (now model.Viewer, refusal, err error)
-
-	MayOpen(r *http.Request, input CreateAskInput) error
-	PostContext() context.Context
+	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.
+	ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
 	// has refused the request, as it refuses with missing an ask that is not there.
@@ -90,9 +90,9 @@ type Kit interface {
 	RewriteModel(r *http.Request) (reviewer.Model, bool, error)
 	ReserveRewrite() (*duty.Reservation, error)
 
-	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
-	// a run began.
-	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+	// RunRewrite records that a person asked for a rewording by a method on a route, and starts the
+	// model where a run began.
+	RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model)
 
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
