@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
   Textarea,
+  TextButton,
 } from "@legion/design/ui";
 import {
   type KeyboardEvent,
@@ -1398,14 +1399,10 @@ function ApprovalLink({ mode }: { readonly mode: ApprovalMode }): ReactNode {
   return (
     <span className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`} data-plan-mode="" ref={place}>
       {reachable ? (
-        <button
-          className="cursor-pointer hover:underline"
-          onClick={() => approvalsTrigger(place.current)?.click()}
-          type="button"
-        >
+        <TextButton onClick={() => approvalsTrigger(place.current)?.click()} tone="inherit" wrap>
           {words}
           <span aria-hidden="true"> ›</span>
-        </button>
+        </TextButton>
       ) : (
         words
       )}
