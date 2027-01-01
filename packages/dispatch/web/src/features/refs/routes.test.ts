@@ -186,6 +186,32 @@ test("an item's document path names the document it belongs to, never the issue'
   );
 });
 
+test("an item's document path at a version names that version beside the item", () => {
+  const spec = {
+    issue_key: "CORE-1",
+    kind: "doc" as const,
+    primary: true,
+    project: "CORE",
+    session_id: null,
+    slug: "spec",
+  };
+  const projectDocument = { ...spec, issue_key: null, primary: false, slug: "handbook-md" };
+  const agentDocument = { ...spec, primary: false, session_id: "session-1", slug: "notes-md" };
+
+  expect(documentItemPath(spec, { id: "a1", kind: "ask" }, 3)).toBe(
+    "/issues/CORE-1/artifacts/spec?v=3&ask=a1"
+  );
+  expect(documentItemPath(spec, { blockID: "ship-it", id: "a1", kind: "ask" }, 3)).toBe(
+    "/issues/CORE-1/artifacts/spec?v=3#b-ship-it"
+  );
+  expect(documentItemPath(projectDocument, { id: "c3", kind: "comment" }, 2)).toBe(
+    "/projects/CORE/documents/handbook-md?version=2&comment=c3"
+  );
+  expect(documentItemPath(agentDocument, { id: "a1", kind: "ask" }, 4)).toBe(
+    "/agents/session-1/artifacts/notes-md?v=4&ask=a1"
+  );
+});
+
 test("every block link writes its id as encodeBlockId does, so `_` is %5F", () => {
   const notes = {
     issue_key: "CORE-1",

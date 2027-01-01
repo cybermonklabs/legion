@@ -342,6 +342,10 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "first-hold-private",
     "login-level-0",
     "login-level-1",
+    "login-level-2",
+    "login-level-3",
+    "login-level-4",
+    "login-level-5",
     "login-level-none",
     "login-level-none-queued",
     "no-callout-before-timeout",
@@ -1086,6 +1090,7 @@ tool_harness_test(
     src = "forced-order-module.test.sh",
     data = [
         "forced-order.sh",
+        "forced-order-run.sh",
         "go-test-report.sh",
     ],
     tags = ["block-network"],
