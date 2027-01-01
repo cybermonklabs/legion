@@ -460,6 +460,9 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.ci.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.ci.copies.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.ci.receipts.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_webhook_handled"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_webhook_handled"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_handled.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_listener.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
@@ -894,6 +897,9 @@ accounts {
       {"service": {"account": "STORE", "subject": "notifications.ci.>"}}
       {"service": {"account": "STORE", "subject": "envoy.ci.copies.>"}}
       {"service": {"account": "STORE", "subject": "envoy.ci.receipts.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_webhook_handled"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_webhook_handled"}}
+      {"service": {"account": "STORE", "subject": "$KV.envoy_webhook_handled.>"}}
       {"service": {"account": "LEGACY", "subject": "$KV.envoy_interests.>"}}
       {"service": {"account": "ROLECLAIMS", "subject": "$KV.envoy_roles.>"}}
       {"service": {"account": "LEGACY", "subject": "$KV.envoy_sessions.>"}}

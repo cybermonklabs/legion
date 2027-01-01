@@ -54,9 +54,15 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
+import { approvalDocuments } from "../doc/approval-documents";
 import { AskAnswerArea, AskAnswerNotes, type AskAnswerParts } from "../inbox/AskAnswerArea";
 import { AskReaches } from "../inbox/AskRecipients";
-import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import {
+  AFTER_RULED_THREAD,
+  askDocumentProject,
+  askUploadOwner,
+  UnsentBox,
+} from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
 import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
@@ -64,9 +70,11 @@ import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
+import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -369,6 +377,11 @@ export function AskBody({
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
   const versionHold = approvalFoot === undefined ? null : approvalHold;
+  const heldPressLine = heldPressWords(useHeldPress(displayedAsk.id), {
+    changes: reasonRequired,
+    documents: approvalDocuments(displayedAsk.approval),
+    kind: isApproval ? "request" : "question",
+  });
   const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
@@ -822,6 +835,7 @@ export function AskBody({
       {(answerText) => (
         <AskAnswerArea
           draft={answerText}
+          heldPress={heldPressLine}
           keySends={choiceShown || answerClosed ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
@@ -976,7 +990,7 @@ export function AskBody({
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
         {thread}
         {documents === undefined ? null : (
-          <div className="mt-4 min-w-0" data-ask-documents="">
+          <div className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`} data-ask-documents="">
             {documents}
           </div>
         )}
@@ -1314,7 +1328,11 @@ export function AskBody({
       {documents !== undefined
         ? [
             threadBlock,
-            <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
+            <div
+              className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`}
+              data-ask-documents=""
+              key="documents"
+            >
               {documents}
             </div>,
             inFoot ? turnRegion : null,

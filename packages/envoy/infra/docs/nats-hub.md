@@ -2470,7 +2470,22 @@ No create or update of the stream crosses, so `envoy-infra topology apply` and `
 After it, a user in `CLIENTS` reads the store's live configuration with `$JS.API.STREAM.INFO.KV_envoy_waiting_items`: `Measure`, or the cluster listener itself.
 An edge listener hands waiting items to cluster listeners through `CLIENTS`-local core requests on `envoy.waiting.edge.<machine id>.v1` (queue `envoy-waiting-edge`) and replies under `_INBOX_envoy._waiting_edge.<machine id>.>`, with no account import or export and no waiting-store grant on the edge user.
 [Waiting-items store](../../deploy/README.md#waiting-items-store) lists the steps and checks before a listener that uses the store is deployed.
-The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
+
+For installations with the legacy hub intake login, `INTAKE` has no JetStream.
+The two stores declared by `internal/intake/stores`, `ENVOY_INTAKE_DELIVERIES`
+and `OBJ_envoy_intake_bodies`, sit in `JETSTREAM` at the first hold and in
+`STORE` at the containment cut. The owning account exports the GitHub and Slack
+delivery publishes and body chunks and metadata to `INTAKE` alone at both
+steps. `INTAKE` imports these subjects and the store-specific JetStream calls
+under their original names.
+
+When cloud webhook intake is enabled, webhook listeners in `CLIENTS` use
+`envoy_webhook_handled` for delivery claims and handled IDs. The bucket sits in
+`JETSTREAM` at the first hold and in `STORE` at the containment cut. Use
+`--webhook-intake` to include it in `topology list`, `check` and `apply`. Follow
+the [cloud intake provisioning steps](../../deploy/README.md#cloud-webhook-intake)
+from the account that owns the bucket.
+
 `CATCHUP_STORE`, the read service's storage account, has no JetStream.
 A supplied `CatchupStorageCalls` row creates a same-name service import from the target store's account.
 Its own store, `KV_envoy_session_records`, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, with no storage route into `CLIENTS`.
@@ -2479,6 +2494,7 @@ Production supplies one row for each call that the grant of `catchup-store` publ
 `SERVING`, which holds `catchup-answer`, exports none of the addresses at which that login answers the sessions, so only the answering login still needs a hub with one account.
 At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
+
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
 
@@ -2850,6 +2866,12 @@ level. A level is a list of subjects, with the grants that are exempt from each.
 in at that level can publish on a subject of the list, except one with an exempt grant.
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
+
+The `delivery-pull-requests` durable needs the current Dispatch grant.
+Login level 5 guarantees that the other login grants cannot operate that durable.
+To raise the hub to level 5, deploy the `envoy-infra` release that holds its record and each auth service that offers level 5 before applying the new hub setting.
+A hub below level 5 can run the intake with the current Dispatch grant.
+Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.

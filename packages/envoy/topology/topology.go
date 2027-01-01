@@ -1,9 +1,7 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). A serving program makes four of them for itself where the
-// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the listener its state bucket, the
-// webhook listener the CI events stream with ClickHouse's durable and the merge-state bucket, and
-// Dispatch the webhook redelivery bucket. Each call to Declared returns fresh values that callers
-// may change.
+// source of its settings (Declared). Where ENVOY_STREAMS_OPERATOR_MADE is unset, serving programs
+// can make their own stores if the hub lacks them. Each call to Declared returns fresh values that
+// callers may change.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
@@ -56,6 +54,8 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
+	WebhookHandledBucket = "envoy_webhook_handled"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
 	// heartbeats (cmd/catchup) write it.
@@ -69,6 +69,24 @@ const RecoveryMetadataPrefix = "envoy_recovery."
 // ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
 // listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
 const ListenerStateMaxAge = 20 * time.Minute
+
+// WebhookHandledMaxAge is the interval in which HTTP and queue readers share completed delivery IDs.
+const WebhookHandledMaxAge = 72 * time.Hour
+
+// WebhookHandledMaxBytes bounds each file replica of WebhookHandledBucket.
+const WebhookHandledMaxBytes = 25 << 30
+
+// WebhookHandledConfig returns the bucket settings for both operator and listener provisioning.
+func WebhookHandledConfig(replicas int) *nats.KeyValueConfig {
+	return &nats.KeyValueConfig{
+		Bucket:   WebhookHandledBucket,
+		History:  1,
+		TTL:      WebhookHandledMaxAge,
+		Storage:  nats.FileStorage,
+		Replicas: replicas,
+		MaxBytes: WebhookHandledMaxBytes,
+	}
+}
 
 const measureSubjects = "envoy-measure.>"
 
@@ -137,6 +155,43 @@ type Reading struct {
 	Source      string
 	Query       string
 	EvaluatedAt time.Time
+}
+
+func webhookHandledLimit() *ByteLimit {
+	rate := Reading{
+		Value:       "123.322",
+		Source:      FromModel,
+		Query:       "(71 hours at 395,451 deliveries/hour across both relays plus one hour at 1,080 deliveries/s) / 259,200 s, rounded up. The measured peak is Cloud Monitoring run.googleapis.com/request_count (successful responses), dispatch://INFRA-7179/comment/1d02d612-c25f-4f7f-ba5f-afab8c96bd36. Charge both record types for every delivery.",
+		EvaluatedAt: time.Unix(1798688790, 0).UTC(),
+	}
+	return &ByteLimit{
+		Loads: []Load{
+			{
+				Kind: "GitHub or Slack delivery",
+				Size: Reading{
+					Value:       "362",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on a three-member NATS 2.15.4 cluster using the repeat guard: GitHub retryable record with both CI publication IDs and a 19-digit compare-and-set revision. The largest Slack record measured 209 bytes.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
+			},
+			{
+				Kind: "GitHub check_run readiness claim",
+				Size: Reading{
+					Value:       "220",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on the same cluster: retryable readiness record with a 19-digit compare-and-set revision.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
+			},
+		},
+		Multiplier: 1,
+		Budget:     WebhookHandledMaxAge,
+		Fill:       0.7,
+		Source:     "dispatch://INFRA-7056/spec@v40, R3 and the one-hour flood; 18,603,642,222 bytes per replica at the modeled load fit below 70% of 25 GiB. Discard new keeps existing records until they age out.",
+	}
 }
 
 func ciEventsLimit() *ByteLimit {
@@ -296,6 +351,13 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-7173",
 			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
 			Global: StandsInGlobal,
+		},
+		{
+			Bucket: WebhookHandledConfig(3),
+			Owner:  "dispatch://INFRA-7056",
+			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
+			Limit:  webhookHandledLimit(),
+			Global: NewInGlobal,
 		},
 		{
 			Stream: presenceStream(),

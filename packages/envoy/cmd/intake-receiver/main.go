@@ -14,12 +14,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 )
@@ -53,9 +52,8 @@ func failServeOnSIGUSR2(server *receiver.Server) {
 }
 
 var (
-	drainLimitBuild      string
-	storeCheckBoundBuild string
-	githubBoundBuild     string
+	drainLimitBuild  string
+	githubBoundBuild string
 )
 
 func buildDuration(name, value string, otherwise time.Duration) time.Duration {
@@ -131,7 +129,8 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
-	go func() { boot <- open(ctx, values, server, registry, logger) }()
+	counts := backlog.ForQueues(stdout, backlog.Receiver, values.QueueCI, values.QueueOther)
+	go func() { boot <- open(ctx, values, server, registry, logger, counts) }()
 	failed := false
 	listenerFailed := func(err error) {
 		logger.Error("receiver listener failed", "error", err)
@@ -171,93 +170,49 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	return 0
 }
 
-func dialOptions() []bus.DialOption {
-	return []bus.DialOption{bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground()}
-}
-
-func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
-	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, dialOptions()...)
+func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger, counts backlog.Report) error {
+	ci, err := queue.Open(ctx, values.QueueCI)
 	if err != nil {
-		return err
+		return fmt.Errorf("open CI intake queue: %w", err)
+	}
+	var other queue.Queue
+	closeQueues := func() error {
+		return errors.Join(closeQueue(other), closeQueue(ci))
 	}
 	keep := false
 	defer func() {
 		if !keep {
-			conn.Close()
+			_ = closeQueues()
 		}
 	}()
-	if err := awaitConnected(parent, conn); err != nil {
-		return fmt.Errorf("NATS connection: %w", err)
-	}
-	flushCtx, cancelFlush := context.WithTimeout(parent, 2*time.Second)
-	err = conn.FlushWithContext(flushCtx)
-	cancelFlush()
+	other, err = queue.Open(ctx, values.QueueOther)
 	if err != nil {
-		return fmt.Errorf("flush NATS connection: %w", err)
+		return fmt.Errorf("open other intake queue: %w", err)
 	}
-	storeCheckBound := buildDuration("storeCheckBoundBuild", storeCheckBoundBuild, 7*time.Second)
-	ctx, cancel := context.WithTimeout(parent, storeCheckBound)
-	defer cancel()
-	stopClose := context.AfterFunc(ctx, conn.Close)
-	defer stopClose()
-	js, err := bus.JetStreamOn(conn, nats.MaxWait(storeCheckBound))
+	served, err := receiver.New(receiver.Config{
+		GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret,
+		CI: ci, Other: other, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry,
+		GitHubBound: buildDuration("githubBoundBuild", githubBoundBuild, 0),
+		Backlog:     counts,
+	})
 	if err != nil {
 		return err
-	}
-	server.Waiting("waiting for intake stores and processor durables")
-	differences := registry.NewCounter(stores.DifferencesMetric, "Store settings that differ from the declared topology.")
-	if err := stores.Check(ctx, js, stores.Receiver, logger, differences); err != nil {
-		return err
-	}
-	store, err := receiver.NATSStore(js)
-	if err != nil {
-		return err
-	}
-	served, err := receiver.New(receiver.Config{GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret, Store: store, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry,
-		GitHubBound: buildDuration("githubBoundBuild", githubBoundBuild, 0)})
-	if err != nil {
-		return err
-	}
-	if !stopClose() {
-		return ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !server.Ready(served.Handler(), served.RefusedByServer, conn.IsConnected, func() error {
-		closed := conn.StatusChanged(nats.CLOSED)
-		defer conn.RemoveStatusListener(closed)
-		if conn.IsClosed() {
-			return nats.ErrConnectionClosed
-		}
-		if err := conn.Drain(); err != nil {
-			return err
-		}
-		<-closed
-		return conn.LastError()
-	}) {
+	if !server.Ready(served.Handler(), served.RefusedByServer, closeQueues) {
 		return context.Canceled
 	}
 	keep = true
 	return nil
 }
 
-func awaitConnected(ctx context.Context, conn *nats.Conn) error {
-	status := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-	defer conn.RemoveStatusListener(status)
-	for {
-		switch conn.Status() {
-		case nats.CONNECTED:
-			return ctx.Err()
-		case nats.CLOSED:
-			return errors.Join(nats.ErrConnectionClosed, conn.LastError())
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-status:
-		}
+func closeQueue(q queue.Queue) error {
+	if closer, ok := q.(io.Closer); ok {
+		return closer.Close()
 	}
+	return nil
 }
 
 func usage(w io.Writer) {

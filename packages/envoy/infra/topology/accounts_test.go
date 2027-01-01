@@ -91,7 +91,7 @@ func TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts(t *testing.T) {
 		_, err := h.admin.StreamInfo(stream, nats.Context(testwait.Context(t)))
 		require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	}
-	h.settle(t, waitingStreams...)
+	h.settle(t, append([]string{webhookHandledStream}, waitingStreams...)...)
 	requireRun(t, h.args("check"), owed)
 
 	gone := topology.FanoutLogReaders()[0]
@@ -104,10 +104,10 @@ func TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts(t *testing.T) {
 	still := waitingStreams[1:]
 	t.Setenv(newStoresInGlobal, topology.MeasureStream+","+waitingStream)
 	requireRun(t, h.args("apply"), slices.Concat([]string{madeWaiting}, linesOf(leftRow, still...), []string{madeRow(reader)}))
-	h.settle(t, still...)
+	h.settle(t, append([]string{webhookHandledStream}, still...)...)
 	t.Setenv(newStoresInGlobal, "")
 	requireRun(t, h.args("check"), linesOf(owedRow, still...))
-	requireRun(t, h.args("apply"), linesOf(leftRow, still...))
+	requireRun(t, h.args("apply", "--webhook-intake"), append([]string{madeRow("stream " + webhookHandledStream)}, linesOf(leftRow, still...)...))
 }
 
 // On a hub whose login is in an account of its own, apply makes every store with the setting unset. A
@@ -145,7 +145,7 @@ func TestTopologyApplyMakesEveryStoreInAnAccountOfTheHub(t *testing.T) {
 		require.Len(t, lines(stderr.String()), 1)
 		require.Contains(t, stderr.String(), natsgrant.LoginSubject)
 		require.Contains(t, stderr.String(), "treats this account as $G")
-		h.settle(t, waitingStreams...)
+		h.settle(t, append([]string{webhookHandledStream}, waitingStreams...)...)
 	}
 	requireRun(t, []string{"apply", "--servers", url, "--seed-file", seedFile}, linesOf(madeRow, waitingStreams...))
 }
