@@ -1169,7 +1169,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 	}
 	for _, path := range []string{"/api/v2/issues?project=" + project, "/api/v2/projects/" + project + "/issues"} {
 		var counts []int
-		for _, size := range []int{1, len(titles) - 1} {
+		for _, size := range []int{1, len(titles) - 1, len(titles)} {
 			target := apitest.WithQuery(path, "include=steps&limit="+strconv.Itoa(size))
 			counter.TakeBatched()
 			page := apitest.DecodeBody[struct {
@@ -1202,7 +1202,10 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			counts = append(counts, count)
 		}
 		if counts[0] == 0 || counts[0] != counts[1] {
-			t.Errorf("%s sent %v statements for one and %d mixed issues of %d, want the same nonzero number", path, counts, len(titles)-1, len(titles))
+			t.Errorf("%s sent %v statements for one and %d mixed issues of %d, want the same nonzero number", path, counts[:2], len(titles)-1, len(titles))
+		}
+		if counts[2] != counts[0]-1 {
+			t.Errorf("%s sent %d statements for the page that holds the whole list, want one less than the %d of a page with a next: it needs no count", path, counts[2], counts[0])
 		}
 	}
 }
