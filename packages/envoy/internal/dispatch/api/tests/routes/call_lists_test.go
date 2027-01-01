@@ -168,7 +168,7 @@ func TestAPlansWriteAtACaseIsAnsweredAsAtItsEntry(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, server, "PLANS", "Planned calls")
 	write := func(path string) (agentwire.CallAnswer, apicode.Code) {
 		t.Helper()
-		caller := core.ResolvedCaller{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true}
+		caller := core.ResolvedCaller{Actor: model.BrowserActor("alice"), Human: true}
 		answer, code, busy := going.Of(served.Server).ServeGoingWrite(t.Context(), caller, goingplan.Call{Method: http.MethodDelete, Path: path},
 			&core.GoingRouteMutation{Item: issue, Fields: []string{"claim"}, Sequence: new(0)})
 		if busy != 0 {
