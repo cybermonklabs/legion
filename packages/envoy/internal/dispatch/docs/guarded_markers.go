@@ -244,28 +244,13 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 	if !slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return len(update.guarded) > 0 }) {
 		return updates, nil
 	}
-	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's refused clients under its lock: %w", err)
+	from, err := readRefusedSuffixes(ctx, q, room)
+	if err != nil || len(from) == 0 {
+		return updates, err
 	}
-	refused := make(map[crdt.ClientID][]crdt.ClockRange)
-	from := make(map[crdt.ClientID]uint64)
-	for rows.Next() {
-		var client, clock int64
-		if err := rows.Scan(&client, &clock); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the document's refused clients: %w", err)
-		}
-		id := crdt.ClientID(uint64(client))
-		refused[id] = refusedSuffix(uint64(clock))
-		from[id] = uint64(clock)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
-	}
-	if len(refused) == 0 {
-		return updates, nil
+	refused := make(map[crdt.ClientID][]crdt.ClockRange, len(from))
+	for id, clock := range from {
+		refused[id] = refusedSuffix(clock)
 	}
 	kept := make([]BrowserUpdate, 0, len(updates))
 	for _, update := range updates {
