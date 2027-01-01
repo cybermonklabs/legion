@@ -426,9 +426,10 @@ start_envoy() {
       fail "the CI streams or Dispatch durables did not provision; see logs/ci-streams.log"
     ci_settings=(--env ENVOY_GITHUB_CI_COPIES=on --env ENVOY_CI_LANE=on)
   fi
-  start_held listener port_listener ENVOY_LISTEN_FD --host "$listener_host" --env 'PORT={port}' \
+  start_held listener port_listener ENVOY_LISTEN_FD \
     --setting "ENVOY_API_TOKEN=$(<"$work/envoy-token")" \
     --setting "ENVOY_GITHUB_WEBHOOK_SECRET=$(<"$work/webhook-secret")" \
+    --host "$listener_host" --env 'PORT={port}' \
     --env "LEGION_E2E_RUN=$work" --env "ENVOY_LISTEN_HOST=$listener_host" \
     --env "ENVOY_MACHINE_ID=legion-sna-$$" --env "NATS_URLS=nats://$nats_host:$port_nats" \
     --env ENVOY_WEBHOOKS=github --env "ENVOY_VERDICT_APP_ID=$review_app_id" \
