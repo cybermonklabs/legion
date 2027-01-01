@@ -13,23 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (l lockTrace) busyBesideDrops(standing map[string]standingRelation) string {
-	if len(l.first) != 1 || len(l.locks) == 1 {
-		return ""
-	}
-	var busy string
-	for name := range l.locks {
-		_, first := l.first[name]
-		if first == l.dropped[name] || first && !busyTable(standing[name].root) {
-			return ""
-		}
-		if first {
-			busy = name
-		}
-	}
-	return busy
-}
-
 // alone names what is wrong with the locks of a migration that ran alone.
 func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	roots := map[string]bool{}

@@ -141,6 +141,23 @@ func (l lockTrace) several(standing map[string]standingRelation) bool {
 	return several
 }
 
+func (l lockTrace) busyBesideDrops(standing map[string]standingRelation) string {
+	if len(l.first) != 1 || len(l.locks) == 1 {
+		return ""
+	}
+	var busy string
+	for name := range l.locks {
+		_, first := l.first[name]
+		if first == l.dropped[name] || first && !busyTable(standing[name].root) {
+			return ""
+		}
+		if first {
+			busy = name
+		}
+	}
+	return busy
+}
+
 // A lockProbe runs a migration alone and behind holders of its relations, and takes each run back.
 type lockProbe struct {
 	ctx    context.Context
