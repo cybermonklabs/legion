@@ -170,7 +170,7 @@ func TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: refs.BlockNodeKind, ID: dropped, Supertag: refs.BlockSupertag,
+		Type: graphstore.TypeBlock, ID: dropped,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateGone,
 		MadeAt: time.Now(), MadeBy: backfillActor, SourceEvent: graphstore.NoEvent,
 	}}, nil); err != nil {

@@ -32,8 +32,8 @@
 ["TestAskSubjectReadsAStoredAsk"]	300
 ["TestAuthor"]	300
 ["TestBlockQuestionReadsTheDecisionBlocksMarkdown"]	300
-["TestBuildRecordReadsEachThread"]	300
 ["TestBuildRecordReadsTheRecordBeforeTheText"]	300
+["TestBuildRecordReadsTheSubjectsDocument"]	300
 ["TestDefineAsksForTheWordsBeforeTheirMeaning"]	300
 ["TestDefineDefinesEachSelection"]	300
 ["TestDefineOfNothing"]	300

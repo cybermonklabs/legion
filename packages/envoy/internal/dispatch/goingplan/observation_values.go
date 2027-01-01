@@ -14,7 +14,6 @@ type issueProjection struct {
 	Components       *json.RawMessage `json:"components,omitempty"`
 	DueDate          **string         `json:"due_date,omitempty"`
 	ExternalLinks    *[]externalLink  `json:"external_links,omitempty"`
-	Key              *string          `json:"key,omitempty"`
 	Labels           *[]string        `json:"labels,omitempty"`
 	Parent           **string         `json:"parent,omitempty"`
 	Priority         **int            `json:"priority,omitempty"`
