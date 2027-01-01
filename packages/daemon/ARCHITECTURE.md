@@ -623,6 +623,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
+  While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
+  It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
   State, issue records and the CLI show each standing wait.
   A declared wait belongs to one run.
   The issue releases its admission slot only when every step that takes work has a standing wait.
@@ -1012,6 +1017,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
+  Its own commands (`legion controller`) get that grant for the secret that the controller was started with, so a later start of the controller ends their login.
   A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).

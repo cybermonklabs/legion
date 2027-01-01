@@ -254,17 +254,18 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 // Failed does nothing: each login reads the token again.
 func (c *serviceCredential) Failed(error) {}
 
-// Keep tries to log nc in again before the hub ends its login: at the moment it drew for the login
-// and the token it counts from (of the tokens the credential presented, on any connection, since
-// nc's login before and still alive at nc's last login, refused ones included, the one that expires
-// first, or else the last token the credential read), it probes the token the reader holds, and
-// reconnects nc once the hub admits the probe, a reconnect that Renewals counts as a planned renewal;
-// the reconnect reads the token again. It counts each login from the moment nc reads itself
-// connected, so a reconnect nats.go makes by itself starts the count again. From the drawn moment it
-// reads the token again a second after each attempt that finds no token it may take: a read that
-// begins more than ServiceRenewBefore before the token it counts from expires takes a token that
-// expires no sooner than it, and a later read takes only a later token, such as one the kubelet has
-// written. Once the reader holds such a token and the hub would admit it, Keep reconnects.
+// Keep tries to log nc in again before the hub ends its login. It counts from one token: of the
+// tokens the credential presented, on any connection, since nc's login before and still alive at
+// nc's last login, refused ones included, the one that expires first, or else the last token the
+// credential read. At the moment it drew from that login and that token, it probes the token the
+// reader holds, and it reconnects nc once the hub admits the probe, a reconnect that Renewals counts
+// as a planned renewal; the reconnect reads the token again. It counts each login from the moment nc
+// reads itself connected, so a reconnect nats.go makes by itself starts the count again. From the
+// drawn moment it reads the token again a second after each attempt that finds no token it may take:
+// a read that begins more than ServiceRenewBefore before the token it counts from expires takes a
+// token that expires no sooner than it, and a later read takes only a later token, such as one the
+// kubelet has written. Once the reader holds a token it may take and the hub would admit it, Keep
+// reconnects.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
