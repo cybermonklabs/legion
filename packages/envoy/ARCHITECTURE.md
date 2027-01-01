@@ -2017,7 +2017,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A gap has three limits.
   Its messages go out from its start on, so where each of two servers cannot read another part of it, those behind an unread part wait for a server that can read that one.
   A readable message between two unread parts that lie close together can fall into the gap with them, and the ERROR line then names the whole stretch.
-  A listener whose write of a gap got no answer tells of that gap before its next drain of the lane, so nobody tells of it where that listener stops first.
+  A listener whose write of a gap got no answer writes the ERROR line and the count before its next drain of the lane.
+  Where it stops first, its log holds only the WARN line of its walk, which names the unread part and the server, but neither the role nor a count.
   The listener knows its own write by the first record after the one that the write expected, since another listener can have written since.
 
 - Where a lane's cursor record lies in that part too, nobody knows which of the lane's messages up to the part's end were handed over.
