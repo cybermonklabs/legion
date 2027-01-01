@@ -672,8 +672,6 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 // DefiniteDial opens a connection for a definite answer (definiteOn) with settings applied last.
 type DefiniteDial func(ctx context.Context, settings nats.Option) (*nats.Conn, error)
 
-// definiteOn runs call on a connection of its own that dial opens, as definiteCall says. ctx bounds every
-// wait.
 func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	refused := make(chan error, 1)
@@ -802,8 +800,6 @@ func refusalOn(ctx context.Context, nc *nats.Conn) error {
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
 
-// definiteSettings makes a connection for a definite answer: it does not reconnect, calls none of its
-// owner's connection callbacks and error handlers, and reports each refusal of a publish on refused.
 func definiteSettings(refused chan<- error) nats.Option {
 	return func(o *nats.Options) error {
 		o.AllowReconnect = false
@@ -822,8 +818,6 @@ func definiteSettings(refused chan<- error) nats.Option {
 	}
 }
 
-// definiteConn opens a connection of the client's own settings, servers and dialer for definiteCall,
-// with settings applied last.
 func (c *Client) definiteConn(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
 	if c == nil || len(c.urls) == 0 {
 		return nil, errNoDefiniteDial

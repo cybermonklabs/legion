@@ -404,3 +404,24 @@ func TestAStoredRecordWriteWhoseAnswerIsLostIsNoDenial(t *testing.T) {
 		t.Fatalf("the stream holds a message after the write's (%v): the write went out twice", err)
 	}
 }
+
+// TestAReadWhoseConnectionIsLostIsSentAgainAlone loses the answer to a read that is safe to send twice
+// and then the hub's connection, which ends the read's first send with the connection's loss while the
+// caller has time left. The read goes out again on a connection of its own and gets the server's
+// answer. It catches a hub that sends such a read again only where its wait ran out, and so fails a
+// move's read on a lost connection that a new one answers.
+func TestAReadWhoseConnectionIsLostIsSentAgainAlone(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO.LATE"
+	r := openLateHub(t)
+	r.release()
+	r.server.Regrant(t, lateRefusalGrant(subject))
+	held := r.hold.Hold(subject)
+	answered := r.send(t, &nats.Msg{Subject: subject})
+	testwait.Receive(t, "the hold to drop the read's answer", held.Withheld())
+	r.hold.Drop()
+	got := testwait.Receive(t, "the read whose connection was lost", answered)
+	if got.err != nil || got.reply == nil || !strings.Contains(string(got.reply.Data), `"name":"LATE"`) {
+		t.Fatalf("the read whose connection was lost answered %v, %v, want the stream's info from its second send", got.reply, got.err)
+	}
+}

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sharedReadLimit is the reader's wait for each answer here. The steps between the read's publish and
-// the client's parse of the earlier refusal are local, so the wait only has to outlast them.
 const sharedReadLimit = 2 * time.Second
 
 // TestLiveAnotherSendsRefusalDoesNotEndAPermittedRead gives a reader's connection, which other

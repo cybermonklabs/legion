@@ -3,8 +3,11 @@
 package logread
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -23,10 +26,58 @@ import (
 
 const againInbox = "_AGAIN"
 
-func newRepeatRig(t testing.TB) (liveRig, bus.DefiniteDial) {
+func newRepeatRig(t testing.TB, options ...nats.Option) (liveRig, bus.DefiniteDial) {
 	t.Helper()
 	_, url := testnats.Start(t)
-	return rigOn(t, testnats.Connect(t, url)), bus.DialWith(url, nats.CustomInboxPrefix(againInbox))
+	return rigOn(t, testnats.Connect(t, url)), bus.DialWith(url, append([]nats.Option{nats.CustomInboxPrefix(againInbox)}, options...)...)
+}
+
+type lostAfterTheAnswer struct{}
+
+func (d lostAfterTheAnswer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+func (lostAfterTheAnswer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &losingConn{Conn: conn}, nil
+}
+
+type losingConn struct {
+	net.Conn
+	seen     []byte
+	answered atomic.Bool
+	lost     atomic.Bool
+}
+
+func (c *losingConn) Read(p []byte) (int, error) {
+	if c.lost.Load() {
+		return 0, io.EOF
+	}
+	n, err := c.Conn.Read(p)
+	if c.lost.Load() {
+		return 0, io.EOF
+	}
+	marker := []byte("MSG " + againInbox + ".")
+	c.seen = append(c.seen, p[:n]...)
+	if bytes.Contains(c.seen, marker) {
+		c.answered.Store(true)
+	}
+	if keep := len(marker) - 1; len(c.seen) > keep {
+		c.seen = append(c.seen[:0], c.seen[len(c.seen)-keep:]...)
+	}
+	return n, err
+}
+
+func (c *losingConn) Write(p []byte) (int, error) {
+	if c.answered.Load() && bytes.Contains(p, []byte("PING\r\n")) {
+		c.lost.Store(true)
+	}
+	return c.Conn.Write(p)
 }
 
 func fromAgain(req *nats.Msg) bool { return strings.HasPrefix(req.Reply, againInbox+".") }
@@ -178,12 +229,45 @@ func TestLiveAnOpenThatFailsAfterACreateDeletesItsConsumer(t *testing.T) {
 	}
 }
 
+// TestLiveAnOpenWhoseCreateRepeatIsRefusedDeletesTheConsumerItsCreateMade loses the answer to a reader's
+// create of its consumer, which the server makes all the same, and has the server refuse the create's
+// repeat on a connection of its own. Open fails with that refusal, and the stream holds no consumer once
+// it returns. It catches a reader that forgets the name of its consumer once a create of it is refused,
+// though the refusal says nothing about the earlier send, and so leaves that consumer behind.
+func TestLiveAnOpenWhoseCreateRepeatIsRefusedDeletesTheConsumerItsCreateMade(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	url := testnats.StartNkeyDenied(t, user, "standin.API.CONSUMER.CREATE.>")
+	rig := rigOn(t, testnats.Connect(t, url))
+	var sent atomic.Int32
+	conn := rig.conn
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		if !strings.HasPrefix(target, apiCreate) || fromAgain(req) {
+			return false
+		}
+		sent.Add(1)
+		answerNobody(conn, target, req)
+		return true
+	})
+	dial := bus.DialWith(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(againInbox))
+	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial)); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("Open whose create's repeat the server refused: %v, want the refusal of the repeat", err)
+	}
+	if sent.Load() == 0 {
+		t.Fatal("the reader sent no create, so the test proves nothing")
+	}
+	if names := consumersOf(t, rig); len(names) != 0 {
+		t.Fatalf("the stream holds consumers %v after an Open whose create's repeat was refused, want none", names)
+	}
+}
+
 // TestLiveAStreamNotFoundAnswersTheRepeatOfARequest deletes the log, leaves a reader's request without an
 // answer on the reader's connection, a read of the log's state or of a message or the create of its next
 // consumer, and passes the request's repeat on a connection of its own to the server, which answers that
-// the stream is not found. The read, or the reading, ends with jetstream.ErrStreamNotFound. It catches a
-// reader that drops a JetStream answer that its repeat got, and asks again for as long as the server gives
-// it.
+// the stream is not found. The read, or the reading, ends with jetstream.ErrStreamNotFound, also where
+// the connection of its own is lost as soon as that answer came in. It catches a reader that drops a
+// JetStream answer that its repeat got, or that reads the answer only while the connection lasts, and
+// asks again for as long as the server gives it.
 func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -194,44 +278,52 @@ func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 		{apiGet, func(ctx context.Context, r *Reader) error { _, err := r.Get(ctx, 1); return err }},
 		{apiCreate, func(ctx context.Context, r *Reader) error { _, err := r.Next(ctx); return err }},
 	} {
-		t.Run(strings.Trim(strings.TrimPrefix(c.request, "$JS.API."), "."), func(t *testing.T) {
-			t.Parallel()
-			rig, dial := newRepeatRig(t)
-			rig.publish(t, 1)
-			server := rig.js
-			var armed atomic.Bool
-			var repeated atomic.Int32
-			rig.takeRequests(t, func(target string, req *nats.Msg) bool {
-				switch {
-				case !armed.Load() || !strings.HasPrefix(target, c.request):
-					return false
-				case fromAgain(req):
-					repeated.Add(1)
-					return false
+		for _, lost := range []bool{false, true} {
+			name := strings.Trim(strings.TrimPrefix(c.request, "$JS.API."), ".")
+			var options []nats.Option
+			if lost {
+				name += "/the connection of its own lost after the answer"
+				options = append(options, nats.SetCustomDialer(lostAfterTheAnswer{}))
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				rig, dial := newRepeatRig(t, options...)
+				rig.publish(t, 1)
+				server := rig.js
+				var armed atomic.Bool
+				var repeated atomic.Int32
+				rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+					switch {
+					case !armed.Load() || !strings.HasPrefix(target, c.request):
+						return false
+					case fromAgain(req):
+						repeated.Add(1)
+						return false
+					}
+					return true
+				})
+				r, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial))
+				if err != nil {
+					t.Fatal(err)
 				}
-				return true
+				t.Cleanup(func() { _ = r.Close() })
+				if err := server.DeleteStream(testwait.Context(t), "LOG"); err != nil {
+					t.Fatal(err)
+				}
+				armed.Store(true)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+				t.Cleanup(cancel)
+				ended := make(chan error, 1)
+				go func() { ended <- c.read(ctx, r) }()
+				select {
+				case err := <-ended:
+					if !errors.Is(err, jetstream.ErrStreamNotFound) || repeated.Load() == 0 {
+						t.Fatalf("the request whose repeat the server answered that the stream is not found ended with %v after %d repeats, want %v", err, repeated.Load(), jetstream.ErrStreamNotFound)
+					}
+				case <-time.After(goesOnWithin):
+					t.Fatalf("the reading goes on for %s after the server answered a repeat that the stream is not found", goesOnWithin)
+				}
 			})
-			r, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = r.Close() })
-			if err := server.DeleteStream(testwait.Context(t), "LOG"); err != nil {
-				t.Fatal(err)
-			}
-			armed.Store(true)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-			t.Cleanup(cancel)
-			ended := make(chan error, 1)
-			go func() { ended <- c.read(ctx, r) }()
-			select {
-			case err := <-ended:
-				if !errors.Is(err, jetstream.ErrStreamNotFound) || repeated.Load() == 0 {
-					t.Fatalf("the request whose repeat the server answered that the stream is not found ended with %v after %d repeats, want %v", err, repeated.Load(), jetstream.ErrStreamNotFound)
-				}
-			case <-time.After(goesOnWithin):
-				t.Fatalf("the reading goes on for %s after the server answered a repeat that the stream is not found", goesOnWithin)
-			}
-		})
+		}
 	}
 }

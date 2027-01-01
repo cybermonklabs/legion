@@ -23,16 +23,19 @@ import (
 
 const requestWait = 5 * time.Second
 
+var unansweredReads = []error{bus.ErrPublishUncertain, context.DeadlineExceeded, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded}
+
 // Hub is the command's connection. Each of its requests names its answer under
 // natsgrant.SessionMoveInbox. A request that is safe to send twice (bus.SendsSafelyTwice) goes out
-// again on a connection of its own where it went unanswered, or where the hub's connection reported a
-// refusal of its subject while it waited: the server names the refused subject alone, so that refusal
-// can be an earlier request's, and it can end the first send before it goes out, which changes nothing
-// for such a request. On the connection of its own a refusal is the request's own and fails it with
-// sessionmove.ErrDenied, and an answer is the request's answer. Any other request has the outcome of
-// its one send, and a write of a move's record goes out once, on a connection of its own. The first
-// send, and a write of a record, wait at most half of the time that the caller has left, so the caller
-// keeps time for the second send or for a read of the record.
+// again on a connection of its own where it went unanswered, where the hub's connection was lost
+// while it waited, or where the hub's connection reported a refusal of its subject while it waited:
+// the server names the refused subject alone, so that refusal can be an earlier request's, and it can
+// end the first send before it goes out, which changes nothing for such a request. On the connection
+// of its own a refusal is the request's own and fails it with sessionmove.ErrDenied, and an answer is
+// the request's answer. Any other request has the outcome of its one send, and a write of a move's
+// record goes out once, on a connection of its own. The first send, and a write of a record, wait at
+// most half of the time that the caller has left, so the caller keeps time for the second send or for
+// a read of the record.
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
@@ -105,7 +108,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 		return send(first)
 	}
 	reply, err := bus.RefusedOn(first, h.conn, []string{msg.Subject}, send)
-	if ctx.Err() != nil || !errors.Is(err, bus.ErrPublishUncertain) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
+	if ctx.Err() != nil || !slices.ContainsFunc(unansweredReads, func(unanswered error) bool { return errors.Is(err, unanswered) }) {
 		return reply, err
 	}
 	again, stop := context.WithTimeout(ctx, requestWait)
