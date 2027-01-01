@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { myAgreementsKey } from "../../api/queries";
+import { NEWER_ANSWER } from "../writes/conflicts";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, ofKind, type WriteKind, writesOf } from "../writes/write-store";
 
@@ -21,6 +22,7 @@ export const agreeTarget = ({ askId }: AgreePress) => `agreement:${askId}`;
 const readMarks = (client: QueryClient) => client.invalidateQueries({ queryKey: myAgreementsKey });
 
 const kind: WriteKind<AgreePress> = defineWriteKind<AgreePress>({
+  conflictWords: { ASK_ANSWER_CHANGED: NEWER_ANSWER },
   kept: keptAgree,
   landed: (client, saved, _answer, awaited) => {
     const { agreed, eventId } = saved.detail;

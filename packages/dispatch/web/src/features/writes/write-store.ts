@@ -204,6 +204,8 @@ export interface WriteKind<D, K = D> {
   readonly alreadyDone?: (refusal: unknown) => boolean;
   readonly retryWords?: RetryWords;
   readonly refusalNote?: string;
+  /** Words by code, for a code that another kind of write is refused with for another reason. */
+  readonly conflictWords?: Readonly<Record<string, string>>;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
@@ -243,6 +245,10 @@ export function retryWords(write: Write): RetryWords | undefined {
 
 export function refusalNote(write: Write): string | undefined {
   return kinds.get(write.kind)?.refusalNote;
+}
+
+export function conflictWordsOfKind(write: Write): Readonly<Record<string, string>> | undefined {
+  return kinds.get(write.kind)?.conflictWords;
 }
 
 export const plainWrite = defineWriteKind<null>({

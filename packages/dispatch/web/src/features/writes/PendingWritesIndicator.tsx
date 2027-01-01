@@ -49,6 +49,7 @@ import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
 import {
+  conflictWordsOfKind,
   ofKind,
   refusalNote,
   retryWords,
@@ -83,7 +84,7 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
   }
   const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
   const answer = apiErrorMessage(refusal, unanswered);
-  const conflict = conflictWords(refusal);
+  const conflict = conflictWords(refusal, conflictWordsOfKind(row));
   if (conflict !== undefined) {
     return endedWithoutVerdict(refusal)
       ? notConfirmedRowAnswer({ ...row, lastAnswer: refusalNote(row) ?? answer })

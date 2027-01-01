@@ -229,27 +229,30 @@ test("an Agree still being saved for one answer draws no mark on the answer that
   }
 });
 
-test("an Agree refused because the answer was replaced is still told once the page reads the replacement", async () => {
-  const user = userEvent.setup();
-  answerAgreements().mockRejectedValue(
-    new ApiError(409, { code: "ANSWER_NOT_CURRENT", error: "the answer was replaced" })
-  );
-  const queryClient = client();
-  const line = linesIn(queryClient);
-  const rendered = render(line(answeredAsk([answerEntry()])));
-  try {
-    await user.click(screen.getByRole("button", { name: "Agree" }));
-    await screen.findByRole("alert");
-    expect(pendingChanges(queryClient)).toEqual([]);
-    rendered.rerender(line(answeredAsk([answerEntry({ current: false })])));
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Agree" })).toBeNull();
-    expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
-  } finally {
-    rendered.unmount();
-    queryClient.clear();
+test.each(["ANSWER_NOT_CURRENT", "ASK_ANSWER_CHANGED"])(
+  "an Agree refused with %s because the answer was replaced is still told once the page reads the replacement",
+  async (code) => {
+    const user = userEvent.setup();
+    answerAgreements().mockRejectedValue(
+      new ApiError(409, { code, error: "the answer was replaced" })
+    );
+    const queryClient = client();
+    const line = linesIn(queryClient);
+    const rendered = render(line(answeredAsk([answerEntry()])));
+    try {
+      await user.click(screen.getByRole("button", { name: "Agree" }));
+      await screen.findByRole("alert");
+      expect(pendingChanges(queryClient)).toEqual([]);
+      rendered.rerender(line(answeredAsk([answerEntry({ current: false })])));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Agree" })).toBeNull();
+      expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
+    } finally {
+      rendered.unmount();
+      queryClient.clear();
+    }
   }
-});
+);
 
 test.each([
   {
