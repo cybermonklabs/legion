@@ -3,7 +3,8 @@ body: |-
   The Go and TypeScript broker clients now print the same broker refusals in full. The
   TypeScript client now prints the broker's refusal of a pane registration, "Token is not valid
   or has expired." and a bare description from the broker's OAuth library, which it printed as
-  withheld before, and both clients now print the broker's refusals of a pod's session name.
+  withheld before, and both clients now print the broker's refusals of a pod's session name and
+  its refusal of a sign-in when Dispatch could not be asked what kind of member its person is.
   Neither client prints three texts that no broker writes now: "no entry lists the account this
   token names", "the proof's iat is outside the broker's skew window", and the older held-name
   refusal that names sessions written "within the last N days". An older broker that still sends
