@@ -11,7 +11,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
-	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
@@ -53,7 +52,7 @@ func RoomReadsFrom(r *http.Request) <-chan time.Time {
 
 type PlanDocumentSocket struct {
 	DocumentSocket `json:"-" dispatch:"private"`
-	Server         *apiMoveCore.Server `json:"-" dispatch:"private"`
+	Server         *core.Server `json:"-" dispatch:"private"`
 }
 
 func (socket PlanDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {

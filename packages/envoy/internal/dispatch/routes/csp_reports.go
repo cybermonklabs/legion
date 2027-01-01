@@ -252,7 +252,7 @@ func cspReportPage(page string) string {
 	if err != nil {
 		return ""
 	}
-	path := parsed.EscapedPath()
+	path := addressWords().Path(parsed.EscapedPath())
 	if len(path) > maxCSPReportPageBytes {
 		path = path[:maxCSPReportPageBytes]
 	}

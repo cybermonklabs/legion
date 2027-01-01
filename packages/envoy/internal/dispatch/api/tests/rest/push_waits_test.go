@@ -11,7 +11,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
-	apiMoveInbox "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/inbox"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/platform"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -75,7 +75,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 				}
 			}
 			countResponse := personRequest(http.MethodGet, "/api/v2/me/asks/waiting-count", nil, login, http.StatusOK)
-			if got := apitest.DecodeBody[apiMoveInbox.AsksWaitingCountForTest](t, countResponse).Count; got != count {
+			if got := apitest.DecodeBody[apiinbox.AsksWaitingCountForTest](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
 			whole := apitest.DecodeBody[struct {
@@ -85,7 +85,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 						core.InboxCountRowForTest
 					} `json:"ask"`
 				} `json:"items"`
-				Counts apiMoveInbox.MeInboxCountsForTest `json:"counts"`
+				Counts apiinbox.MeInboxCountsForTest `json:"counts"`
 			}](t, personRequest(http.MethodGet, "/api/v2/me/inbox", nil, login, http.StatusOK))
 			listed, awakeInTheDatabase := 0, 0
 			for _, item := range whole.Items {
@@ -323,12 +323,12 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		}
 		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, "bob")
 		apitest.RequirePushAnswer(t, count, http.StatusOK, "")
-		if got := apitest.DecodeBody[apiMoveInbox.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
+		if got := apitest.DecodeBody[apiinbox.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
 		}
 		unified := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")
 		apitest.RequirePushAnswer(t, unified, http.StatusOK, "")
-		if got := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, unified).Counts.AsksWaiting; got != len(listed) {
+		if got := apitest.DecodeBody[apiinbox.MeInboxForTest](t, unified).Counts.AsksWaiting; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and the unified Inbox counted %d", listed, got)
 		}
 	}

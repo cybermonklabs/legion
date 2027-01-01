@@ -97,7 +97,7 @@ no_auth_user: "admin"
 	}()
 	held := &attempt{conn: conn, owner: acquired.owner, work: work, cancel: cancel}
 	defer held.close()
-	wait := &grantWait{held: held, clock: clk, stderr: stderr}
+	wait := &grantWait{held: held, clock: clk, stderr: stderr, newStores: newStores{all: true}}
 	type result struct {
 		changes []reconcile.Change
 		err     error

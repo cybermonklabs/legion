@@ -25,8 +25,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"does not carry, or is outside the schema are 400 INVALID_BODY. A document whose live tree holds anything is 409 " +
 		"PRECONDITION_FAILED. A refusal stores nothing. The hook is a fixture writer: what it stores says nothing of what " +
 		"a writer accepts.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).seedStoredVersion(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).seedStoredVersion(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeProjectForAPI,

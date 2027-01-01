@@ -59,14 +59,6 @@ func documentBlockNode(ctx context.Context, q store.Queryer, who model.Actor, ke
 	return node, found, false, err
 }
 
-func BlockIndexOwed(document, block string, version int) error {
-	refusal := core.Errorf(apicode.BlockIndexOwed,
-		"the block index of %s is owed: version %d of it is not indexed, so %s cannot answer now. Nothing was written. Retry after %d seconds as a new request: a write sent again under the same Idempotency-Key gets this answer again. While the index stays owed, the server can refuse the new request too",
-		document, version, block, core.BlockIndexOwedRetryAfter)
-	refusal.RetryAfter = core.BlockIndexOwedRetryAfter
-	return refusal
-}
-
 func OwedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
 	if err != nil || !owed {
@@ -78,7 +70,7 @@ func OwedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, addre
 	}
 	if !block.Stated {
 		refKey, _, _ := strings.Cut(address, "#")
-		return model.GraphNode{}, false, true, BlockIndexOwed(cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
+		return model.GraphNode{}, false, true, core.BlockIndexOwed(cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
 	}
 	return node, true, true, nil
 }

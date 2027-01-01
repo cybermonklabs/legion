@@ -66,7 +66,7 @@ func TestARecreationIsReportedByOneProcess(t *testing.T) {
 				r := leaveReplacement(t, mode, mode == consumernames.ModeFresh || row == kept)
 				made := streamLastSeq(t, r.harness.client)
 				if row != moved {
-					r.relays.setOwned(false)
+					r.relays.clearOwned(nil)
 				}
 				elsewhere := 0
 				if row == moved || row == movedLost {
@@ -192,7 +192,7 @@ func TestADeleteLooksAtEachConsumerThatItReads(t *testing.T) {
 				}
 				return nil
 			})
-			r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
+			r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil)
 			consumers.SetInfoFault(nil)
 			if reads < 2 {
 				t.Fatalf("the plant did not take: the delete read the consumer %d times", reads)

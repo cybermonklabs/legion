@@ -23,7 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model/payloadcases"
@@ -299,7 +299,7 @@ func TestABoardMoveOfAnIssueInTheOrderPublishesTheNewOrder(t *testing.T) {
 			t.Fatalf("read the rank order after %s: %d %s", what, response.Code, response.Body.String())
 		}
 		contract.Hold(t, route, response)
-		if read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, response); read.Project != "CORE" || !slices.Equal(read.Keys, keys) {
+		if read := apitest.DecodeBody[apiissues.ProjectRankOrderAnswerForTest](t, response); read.Project != "CORE" || !slices.Equal(read.Keys, keys) {
 			t.Errorf("after %s, the rank-order read answered %+v, want CORE with keys %v", what, read, keys)
 		}
 	}
@@ -398,7 +398,7 @@ func TestAClosedIssueLeavesTheOrder(t *testing.T) {
 	keys := apitest.RankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
 	a, b, c := keys[0], keys[1], keys[2]
 	empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
-	if read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, empty); empty.Code != http.StatusOK || read.Project != "CORE" || read.Keys == nil || len(read.Keys) != 0 {
+	if read := apitest.DecodeBody[apiissues.ProjectRankOrderAnswerForTest](t, empty); empty.Code != http.StatusOK || read.Project != "CORE" || read.Keys == nil || len(read.Keys) != 0 {
 		t.Errorf("the rank-order read of a project with no issue in its order answered %d %s, want keys []", empty.Code, empty.Body.String())
 	}
 	apitest.SeedExec(t, database, "a and b to do", `update issues set status = 'todo' where key = any($1)`, []string{a, b})
@@ -552,7 +552,7 @@ func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {
 		"the shared agent token":    apitest.BearerRequest(t, rig.Handler, http.MethodGet, path, nil),
 	} {
 		apitest.RequireTaken(t, name+"'s read of "+apitest.BrokerTestProject+"'s committed order", response, http.StatusOK)
-		read := apitest.DecodeBody[apiMoveIssues.ProjectRankOrderAnswerForTest](t, response)
+		read := apitest.DecodeBody[apiissues.ProjectRankOrderAnswerForTest](t, response)
 		if read.Project != apitest.BrokerTestProject || !slices.Equal(read.Keys, []string{issue}) {
 			t.Errorf("%s read %+v, want project %s and keys [%s]", name, read, apitest.BrokerTestProject, issue)
 		}

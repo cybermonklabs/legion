@@ -21,7 +21,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -1050,7 +1050,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead); err != nil {
 		t.Fatal(err)
 	}
-	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	beforeReport, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
 		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
@@ -1170,7 +1170,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
 	ordinary := h.Origin.Commit(t, worktree, checked, "ordinary change", map[string]string{"ordinary.txt": "new code\n"})
 	h.Origin.Push(t, worktree, ordinary)
 	readHead(ordinary)
@@ -1264,7 +1264,7 @@ func newRecordsIssue(t *testing.T, heads map[int]string, tasks ...map[string]any
 		"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1, "tasks": tasks,
 	}), http.StatusOK)
 	r := &recordsIssue{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString(),
-		Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
+		Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
 		plan: report.StepPlanDocument{ArtifactID: doc.ID, Version: 1}, trace: map[string]recordedAttempt{}}
 	if _, err := r.Database.Pool.Exec(t.Context(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -1442,7 +1442,7 @@ func TestTheIssueReadTakesEachAttemptFromItsLaunchAndItsReport(t *testing.T) {
 
 	test := r.take(t, "test")
 	worker, binding = r.launch(t, test, "test", "step", "tester", pull, pushed)
-	r.PublishAt(t, pushed, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
+	r.PublishAt(t, pushed, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
 	tested := report.Facts{Summary: "Tests pass", Verdict: "pass", Commit: pushed, Body: "{}"}
 	rated := tested
 	rated.Rating, rated.RatingReason = new(2), new("The tests came late.")

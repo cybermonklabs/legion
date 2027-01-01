@@ -500,6 +500,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.TargetNotFound, err.Error())
 		return
 	}
+	var indexOwed *docs.BlockIndexOwedError
+	if errors.As(err, &indexOwed) {
+		s.WriteHandlerError(w, r, BlockIndexOwed(indexOwed.Document, indexOwed.Block, indexOwed.Version))
+		return
+	}
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
 		return

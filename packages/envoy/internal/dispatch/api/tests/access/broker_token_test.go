@@ -23,7 +23,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -1876,11 +1876,11 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash := apiMoveAccess.NewAgentTokenForTest()
+			plaintext, hash := apiaccess.NewAgentTokenForTest()
 			_, err := rig.Database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
-			`, apitest.BrokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+apiMoveAccess.AgentTokenPrefixLengthForTest], scopes)
+			`, apitest.BrokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+apiaccess.AgentTokenPrefixLengthForTest], scopes)
 			state := store.ReadSQLState(err)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
 				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)

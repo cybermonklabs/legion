@@ -21,7 +21,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/checkapply"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents/cieventstest"
@@ -55,7 +55,7 @@ const (
 type gateRig struct {
 	handler    http.Handler
 	served     *api.ServerForTest
-	gate       *apiMoveDelivery.GateReader
+	gate       *apidelivery.GateReader
 	github     *ciEachHeadGitHub
 	legacy     *legacyEachHeadGitHub
 	issue      string
@@ -97,7 +97,7 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), github: github, issue: issue.Key, repo: "acme/widgets"}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }
@@ -386,7 +386,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			if row.manualResults {
 				deps := *api.ServerDepsForTest(r.served)
 				deps.ForwardMergeManualResults = true
-				r.gate = apiMoveDelivery.NewGateReader(deps, nil)
+				r.gate = apidelivery.NewGateReader(deps, nil)
 			}
 			row.arrange(t, r)
 			number := cmp.Or(row.number, 70)
@@ -419,7 +419,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
+		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
@@ -430,7 +430,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
+		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || !results.Read ||
@@ -470,7 +470,7 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 		for _, nonProving := range row.answers {
 			checkkit.CiGateNoteAbsentForTest(gate, "c1", nonProving)
 		}
-		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, checkkit.CiGateCiOKAbsentForTest(gate), "acme/widgets")
+		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, checkkit.CiGateCiOKAbsentForTest(gate), "acme/widgets")
 		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
 			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
 		}
@@ -532,11 +532,11 @@ func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
 			BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: row.results,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
 		}
-		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil, "acme/widgets")
+		results, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil, "acme/widgets")
 		if !slices.Equal(results.Failing, []string{"m1"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1"}) {
 			t.Fatalf("%s: failing = %v and waived = %v before the results are read, want [m1] in both", row.name, results.Failing, results.NoBranchNoResult)
 		}
-		waived := apiMoveDelivery.WithoutNewestFailuresForTest([]displaymodel.CheckBlock{check}, results.NoBranchNoResult, pullHeads)
+		waived := apidelivery.WithoutNewestFailuresForTest([]displaymodel.CheckBlock{check}, results.NoBranchNoResult, pullHeads)
 		if got := slices.Contains(waived, "m1"); got != row.waived {
 			t.Errorf("%s: waived=%t, want %t", row.name, got, row.waived)
 		}
@@ -546,8 +546,8 @@ func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
 		{BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{result("f", "fail", former, 1)}, PassStands: noResult},
 		{BlockID: "m2", When: docs.CheckWhenBeforeMerge, PassStands: noResult},
 	}
-	results, _ := apiMoveDelivery.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil, "acme/widgets")
-	waived := apiMoveDelivery.WithoutNewestFailuresForTest(two, results.NoBranchNoResult, pullHeads)
+	results, _ := apidelivery.GateResultsOfForTest(two, []string{"m1", "m2"}, true, nil, "acme/widgets")
+	waived := apidelivery.WithoutNewestFailuresForTest(two, results.NoBranchNoResult, pullHeads)
 	if !slices.Equal(results.Failing, []string{"m1", "m2"}) || !slices.Equal(results.NoBranchNoResult, []string{"m1", "m2"}) || !slices.Equal(waived, []string{"m2"}) {
 		t.Errorf("m1 failed at a former head and m2 holds no result: failing = %v, proposed = %v, waived = %v; want [m1 m2], [m1 m2] and [m2]",
 			results.Failing, results.NoBranchNoResult, waived)
@@ -676,7 +676,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.issue, apitest.HeadCommit, false, apiMoveDelivery.NewCIGateForTest(r.repo, 70), nil)
+	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.issue, apitest.HeadCommit, false, apidelivery.NewCIGateForTest(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
@@ -760,7 +760,7 @@ func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumb
 		t.Fatal(err)
 	}
 	requireRefusal("with the same-numbered merged parent attributed via the fork")
-	got, err := apiMoveDelivery.GateReaderStoredGateHeadForTest(r.gate, ctx, r.issue, parent, number, checkkit.NewGateOpenHeadsForTest(core.GateOpenHeadsFieldsForTest{Repo: parent, Number: number}))
+	got, err := apidelivery.GateReaderStoredGateHeadForTest(r.gate, ctx, r.issue, parent, number, checkkit.NewGateOpenHeadsForTest(core.GateOpenHeadsFieldsForTest{Repo: parent, Number: number}))
 	if err != nil || got.RowRepo() != parent || got.Repo != r.repo || got.Open || got.HeadRef != parentBranch || got.HeadSHA != apitest.HeadCommit {
 		t.Errorf("stored head for %s#%d = %+v (%v), want the merged parent row read through %s", parent, number, got, err, r.repo)
 	}
@@ -798,7 +798,7 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, PassStands: row.answer}
-			got, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil, "acme/widgets")
+			got, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil, "acme/widgets")
 			if got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("gate = %+v, want Read %t and failing %v", got, row.read, row.failing)
 			}
@@ -894,7 +894,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
 			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
-			if got, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
+			if got, _ := apidelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})
@@ -908,7 +908,7 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 	issue := apitest.CreateInteractionIssue(t, handler, "NOREPO", "No repository", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
-	r := gateRig{handler: handler, served: served, gate: apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), issue: issue.Key, repo: "acme/widgets"}
 	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(served).Store.Pool, nil, delivery.PullRequestHead{
 		Repo: r.repo, Number: 70, HeadRef: "part", HeadSHA: apitest.HeadCommit, BaseRef: "main",
 		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
@@ -1109,7 +1109,7 @@ func newLegacyGateRigServing(t *testing.T, verification string, routes []apitest
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
+	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
 }

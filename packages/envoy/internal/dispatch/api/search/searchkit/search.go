@@ -31,6 +31,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/searchbound"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/searchorigin"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
@@ -809,7 +810,7 @@ var searchKeywordScan = []string{
 
 const searchIndexCacheOff = `set local pg_textsearch.memtable_cache_enabled = off`
 
-const SearchStatementBound = 15 * time.Second
+const SearchStatementBound = searchbound.Statement
 
 const SearchStatementBoundForAPI = SearchStatementBound
 

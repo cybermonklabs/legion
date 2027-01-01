@@ -1,3 +1,17 @@
+diff --git a/.bazelrc b/.bazelrc
+index 0a92e4c3919a2bc895edbdd982aa50d9708dcb1f..d621ad2cd0a0e4dd78cbfbdbf8a6f520055e88ed 100644
+--- a/.bazelrc
++++ b/.bazelrc
+@@ -59,6 +59,9 @@ build:remote --remote_timeout=120s
+ build:remote --remote_retries=3
+ build:remote --build_event_publish_all_actions
+ build:remote --jobs=256
++# By default, one action for each CPU prepares and uploads its inputs at a time. That work waits for
++# the network, not for the CPU.
++build:remote --noexperimental_throttle_remote_action_building
+ 
+ build:race --@rules_go//go/config:race
+ 
 diff --git a/.gitattributes b/.gitattributes
 index 07baa3ca6c0e99e96233e1d05c458e63f2f229dc..d952c536f3f88bce649f7a595ce91019b064f5ac 100644
 --- a/.gitattributes
@@ -437,7 +451,7 @@ index 3745e05e7777487a4ff07d7f140936d2d3faf12d..b96c49c0c9b69bbbafbd3e5ce49be63e
    default: none
    enable: [unused]
 diff --git a/packages/envoy/cmd/listener/testdata/notice-before-projection.patch b/packages/envoy/cmd/listener/testdata/notice-before-projection.patch
-index 56c0f7797c920c031f47e18515fe2debdab4e4a1..80dafc4eda1d0258153b6a63807afa5216b644ae 100644
+index f5c1c8123c6509127be19547bdbadc7539588ffb..fdc37b14c9702e0581f9669e8437bc9359a62188 100644
 --- a/packages/envoy/cmd/listener/testdata/notice-before-projection.patch
 +++ b/packages/envoy/cmd/listener/testdata/notice-before-projection.patch
 @@ -1,6 +1,6 @@
@@ -502,7 +516,7 @@ index f55957943e73c8360dc5bc89b9aa3a62230e5018..0c8ff6f2cf1e18d090cadbb2e8d16a68
  !packages/envoy/natslayout/reviewed/*.json
  packages/envoy/**/*_test.go
 diff --git a/packages/envoy/docker/Dockerfile b/packages/envoy/docker/Dockerfile
-index 434dad10fc25a0135d70dab92ba6bfe0a31db7be..47f38ed4417c11a2399fd94c48392d35fa4cc593 100644
+index 0e9ecc8022838ad2ddc12281722869103279c8f6..fbecc530b0367a41b98554122726c0cb98bf6f9c 100644
 --- a/packages/envoy/docker/Dockerfile
 +++ b/packages/envoy/docker/Dockerfile
 @@ -62,13 +62,13 @@ ENV GOPROXY=https://proxy.golang.org|direct
@@ -533,7 +547,7 @@ index 434dad10fc25a0135d70dab92ba6bfe0a31db7be..47f38ed4417c11a2399fd94c48392d35
      go build -ldflags "$build" -o /out/envoy-probe ./cmd/envoy-probe \
      && go version -m /out/envoy-probe | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \
 diff --git a/packages/envoy/docker/intake-receiver.Dockerfile b/packages/envoy/docker/intake-receiver.Dockerfile
-index a6cdf1aed3f4a56ee1f258cdbf2dfeeb2a37371a..0c2e34838ea6525c8051671243510a2cec208bd6 100644
+index a6cdf1aed3f4a56ee1f258cdbf2dfeeb2a37371a..6d317a54044e8f0c9d44721b13d27f593866770b 100644
 --- a/packages/envoy/docker/intake-receiver.Dockerfile
 +++ b/packages/envoy/docker/intake-receiver.Dockerfile
 @@ -3,12 +3,13 @@ WORKDIR /src
@@ -555,6 +569,15 @@ index a6cdf1aed3f4a56ee1f258cdbf2dfeeb2a37371a..0c2e34838ea6525c8051671243510a2c
  RUN mkdir -p /out \
      && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices ./cmd/intake-receiver \
      && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
+@@ -18,7 +19,7 @@ ARG LEGION_COMMIT=
+ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
+       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
+     fi \
+-    && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
++    && CGO_ENABLED=0 go build -trimpath \
+       -o /out/envoy-intake-receiver ./cmd/intake-receiver
+ 
+ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 diff --git a/packages/envoy/docker/loadtest.Dockerfile b/packages/envoy/docker/loadtest.Dockerfile
 index f61f42ed24396eab00be282566216dd50e66e4cd..262f95e73ba94f5704f87c70ad3ccef0de5e70e8 100644
 --- a/packages/envoy/docker/loadtest.Dockerfile

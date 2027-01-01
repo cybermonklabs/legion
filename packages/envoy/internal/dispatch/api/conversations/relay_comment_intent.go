@@ -12,7 +12,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -21,7 +20,7 @@ import (
 )
 
 type CommentRelay struct {
-	S          *apiMoveCore.Server  `json:"-" dispatch:"private"`
+	S          *core.Server         `json:"-" dispatch:"private"`
 	Intent     model.DeliveryIntent `json:"-" dispatch:"private"`
 	Comment    model.Comment        `json:"-" dispatch:"private"`
 	read       model.CommentDelivery

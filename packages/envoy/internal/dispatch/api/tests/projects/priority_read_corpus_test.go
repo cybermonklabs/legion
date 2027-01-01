@@ -21,7 +21,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/issuestest"
-	apiMoveIssues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/benchtime"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
@@ -490,8 +490,8 @@ func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multip
 		{"priorities with no newest event", undated, 0},
 		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), multiple * readCorpusUnplaced},
 		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), multiple * readCorpusBacklogPairs},
-		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), apiMoveIssues.PriorityFaultRowsForTest},
-		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), apiMoveIssues.PriorityFaultRowsForTest},
+		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), issues.PriorityFaultRowsForTest},
+		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), issues.PriorityFaultRowsForTest},
 	} {
 		if count.got != count.want {
 			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))

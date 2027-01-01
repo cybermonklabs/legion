@@ -22,7 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -689,15 +689,15 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	}
 	joinedLog := func(ctx context.Context, who model.Actor, after, through int64, limit int) string {
 		t.Helper()
-		prefix, visible, arguments, err := apiMoveAccess.EventLogRecordVisibilityForTest(ctx, who, []any{after, through, limit})
+		prefix, visible, arguments, err := apiaccess.EventLogRecordVisibilityForTest(ctx, who, []any{after, through, limit})
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
 		if prefix != core.NoRecordVisibility {
-			joined := `(e.type not in ` + apiMoveAccess.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
+			joined := `(e.type not in ` + apiaccess.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
-				else i.project_key end)`, `(select arg from record_visibility)`) + ` and ` + apiMoveAccess.StepWriterVisibleSQLForTest + `)`
-			replaced := strings.Replace(visible, apiMoveAccess.WorkflowRecordVisibleSQLForTest, joined, 1)
+				else i.project_key end)`, `(select arg from record_visibility)`) + ` and ` + apiaccess.StepWriterVisibleSQLForTest + `)`
+			replaced := strings.Replace(visible, apiaccess.WorkflowRecordVisibleSQLForTest, joined, 1)
 			if replaced == visible {
 				t.Fatal("the joined query did not replace workflow record visibility")
 			}

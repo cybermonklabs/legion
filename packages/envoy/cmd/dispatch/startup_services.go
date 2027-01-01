@@ -27,27 +27,27 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelpace"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/serverlog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/podview"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
+	counter.SetUntaggedLog(slog.New(serverlog.NewHandler(output)))
 	return counter
 }
 
 func (startup *startupState) countGitHubCalls() *githubrate.Counter {
 	counter := newDispatchGitHubCounter(startup.diagnostics)
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(logging.NewCloudHandler(startup.diagnostics)), time.Now))
+		slog.New(serverlog.NewHandler(startup.diagnostics)), time.Now))
 	return counter
 }
 

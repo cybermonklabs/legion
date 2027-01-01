@@ -27,13 +27,13 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/openapifiles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/serverlog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
@@ -513,7 +513,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		return 1
 	}
 	defer documents.Shutdown(context.Background())
-	step := docs.NewDecisionStep(database, buildCommit, slog.New(logging.NewCloudHandler(stderr)))
+	step := docs.NewDecisionStep(database, buildCommit, slog.New(serverlog.NewHandler(stderr)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
 	for _, issue := range pass.Done {

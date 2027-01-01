@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
-	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
@@ -37,7 +36,7 @@ type IssueWorkflowRead struct {
 
 type workflowAttemptRead struct {
 	report.TaskAttempt
-	Report *apiMoveCore.RunReportRead `json:"report,omitempty"`
+	Report *core.RunReportRead `json:"report,omitempty"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {

@@ -34,6 +34,10 @@ func TestAConditionalPublishKeepsTheWritersHeaders(t *testing.T) {
 	require.Equal(t, seq, last.Sequence)
 }
 
+func TestADeleteNamesTheRevisionItsCallerRead(t *testing.T) {
+	require.ErrorContains(t, kvpublish.Delete(t.Context(), nil, "$KV.envoy_example.k1", 0), "at revision 0")
+}
+
 func TestCallerHeadersCannotChangeTheWriteCondition(t *testing.T) {
 	for _, name := range []string{"Nats-Expected-Last-Subject-Sequence", "nats-expected-last-subject-sequence", "Nats-Rollup", "KV-Operation", "kv-operation"} {
 		t.Run(name, func(t *testing.T) {

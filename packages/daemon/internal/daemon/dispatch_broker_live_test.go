@@ -740,11 +740,11 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := settledDispatch(r.t.Context(), cfg, getenv, quietLogger())
+	settled, err := settleCredentials(r.t.Context(), cfg, "", "", 0, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
-	return daemonDispatchClient(cfg, transport, ""), transport
+	return daemonDispatchClient(cfg, settled.dispatch, ""), settled.dispatch
 }
 
 func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {

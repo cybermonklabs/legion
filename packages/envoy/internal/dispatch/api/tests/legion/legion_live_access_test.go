@@ -13,7 +13,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -97,7 +97,7 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 			world.recordPhase(t, "reviewing")
 			requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 			world.hub.Settle(t)
-			world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+			world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 			world.bob.Refusal(t, "", "INVALID_FRAME")
 		})
 	}
@@ -470,7 +470,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	mark := world.hub.Mark()
 	held.Let()
 	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
-	second.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	second.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")

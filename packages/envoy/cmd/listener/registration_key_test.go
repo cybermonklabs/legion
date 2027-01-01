@@ -528,7 +528,7 @@ func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
 		!slices.Contains(held.Topics, registrationKeyTopic) {
 		t.Fatalf("the moved session did not register under the new credential and keep its topic: found %t, err %v", found, err)
 	}
-	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless))
+	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

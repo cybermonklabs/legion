@@ -16,6 +16,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
@@ -583,6 +584,8 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 // another batch is blocked, no owner's events are read until every open batch has ended. A copy that
 // it leaves waits for the listener's walk of the lane.
 const keptHandoverBound = 5 * time.Second
+
+const _ = uint64(bus.KeptCopyMargin - batchSize*(dispatchenvoy.CallWindow+bus.KeptCopyStoreWait+roleForwardAckTimeout+probeTimeout) - keptHandoverBound - 2*recordTimeout)
 
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
 // one judgement for all of them, since what each costs the copy is the same and the batch's own

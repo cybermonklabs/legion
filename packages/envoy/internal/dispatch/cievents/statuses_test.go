@@ -3,6 +3,7 @@ package cievents
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,8 @@ func statusMarker(t *testing.T, sha, context string, seq uint64) Message {
 		ID: fmt.Sprintf("delivery-%d", seq), Envelope: contracts.Envelope{Topic: subject, Payload: string(payload)}}
 }
 
+func byLaneGap(gap Gap) bool { return gap.Reason == GapStatusBeforeLaneGap }
+
 func statusesOf(head Head, context string) []cievidence.Status {
 	var statuses []cievidence.Status
 	for _, status := range head.Statuses {
@@ -88,12 +91,9 @@ func statusesOf(head Head, context string) []cievidence.Status {
 	return statuses
 }
 
-// The newest status of each context is kept in every state, pending included, and with no creator
-// (plan D17; INFRA-7179 v29 dropped the creator): success, then a newer pending; an older failure
-// leaves pending; at an equal created_at the higher id wins; newer statuses whose sender is ghost or
-// absent replace it the same way. ci_commit_statuses has no creator column. Mutants:
-// terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
-// does not replace; fails); a delivery's sender served as the creator (fails at the first).
+// The newest status of each context is kept in every state, pending included, and with no creator:
+// success, then a newer pending; an older failure leaves pending; at an equal created_at the higher
+// id wins; newer statuses whose sender is ghost or absent replace it the same way.
 func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithNoCreator(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -168,14 +168,16 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 	applyEach(t, pool, msg)
 }
 
-// A status context last stored before the greatest gap_to of the recorded lane gaps reads as an
-// incomplete read at an open pull request's current head and at a merge-group head (a merge_group
-// workflow run stored in the last 30 days), and not at a former head, a merged head, or a head whose
-// merge-group run is older than 30 days (plan D5). A newer delivery of that
-// context, or an answer for it, stored after the gap clears it; an answer for another context of the
-// head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
-// rule kept to open pull requests' current heads (the merge-group head's context is not touched;
-// fails); the greatest gap_to read as the last row's (fails at the second gap row).
+// A status context that nothing newer than the greatest gap_to of the recorded lane gaps proves
+// reads as an incomplete read at an open pull request's current head and at a merge-group head (a
+// merge_group workflow run stored in the last 30 days), and not at a former head, a merged head, or
+// a head whose merge-group run is older than 30 days. A newer status delivered after the gap ends
+// it at both, and an answer that holds a status of the context, from a read begun after the gap,
+// at the open head alone; no message of another context does. No other message ends it: each
+// subtest names one, sees the context stay held, then ends the hold, which a read begun before the
+// gap that arrives last does not bring back. Mutants: the gap rule removed; the rule kept to open
+// pull requests' current heads (the merge-group head's context is not touched); the greatest gap_to
+// read as the last row's (fails at the second gap row); any message of the context ends the hold.
 func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -210,16 +212,187 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	}
 
 	seq.next = 300
-	applyEach(t, pool, testStatus{heads["open current"], "ci/x", "success", 500, stamp(20), botA}.delivery(t, seq.take()),
-		statusAnswer(t, heads["merge group"], "ci/x", []testStatus{{heads["merge group"], "ci/x", "success", 501, stamp(10), botA}},
-			300, at(301), seq.take()))
-	for _, name := range []string{"open current", "merge group"} {
-		head := readHead(t, pool, testRepo, heads[name])
-		if gap, ok := head.Touched("ci/x"); ok {
-			t.Errorf("%s head: ci/x after a newer status or an answer of it is still touched by %+v", name, gap)
+	for i, name := range []string{"open current", "merge group"} {
+		applyEach(t, pool, testStatus{heads[name], "ci/x", "success", int64(500 + i), stamp(20), botA}.delivery(t, seq.take()))
+		if gap, ok := readHead(t, pool, testRepo, heads[name]).Touched("ci/x"); ok {
+			t.Errorf("%s head: ci/x after a newer status is still touched by %+v", name, gap)
 		}
-		if _, ok := head.Touched("ci/z"); !ok {
+	}
+
+	deliver := func(t *testing.T, s testStatus, seq uint64) Message { return s.delivery(t, seq) }
+	answer := func(readAt uint64) func(*testing.T, testStatus, uint64) Message {
+		return func(t *testing.T, s testStatus, seq uint64) Message {
+			return statusAnswer(t, s.sha, s.context, []testStatus{s}, seq-1, at(readAt), seq)
+		}
+	}
+	answerWithNoID := func(t *testing.T, s testStatus, seq uint64) Message {
+		status := s.rest()
+		status.ID = nil
+		return repairOf(t, contracts.RepairInput{
+			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: "5", HeadSHA: s.sha,
+			Reason: contracts.RepairBodyOmitted, Boundary: seq - 1, BoundaryEpoch: testEpoch, ReadAt: at(seq - 1), Status: 200,
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{status}),
+		}, seq)
+	}
+	newer := func(s testStatus) testStatus {
+		s.id, s.created = s.id+1, s.created.Add(time.Second)
+		return s
+	}
+	for i, c := range []struct {
+		name, head           string
+		before, after, proof func(*testing.T, testStatus, uint64) Message
+		afterSeq, proofSeq   uint64
+	}{
+		{
+			name: "a failed answer", head: "open current", before: deliver, afterSeq: 320, proof: answer(310), proofSeq: 311,
+			after: func(t *testing.T, s testStatus, seq uint64) Message {
+				return repairOf(t, contracts.RepairInput{
+					Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: "5", HeadSHA: s.sha,
+					Reason: contracts.RepairOverdue, Boundary: seq - 1, BoundaryEpoch: testEpoch, ReadAt: at(seq - 1), Status: 502,
+					Phase: contracts.RepairPhaseObject,
+				}, seq)
+			},
+		},
+		{
+			name: "an answer with no status of the context", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message {
+				return statusAnswer(t, s.sha, s.context, nil, seq-1, at(seq-1), seq)
+			},
+		},
+		{
+			name: "an older status that arrives late", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message {
+				s.id, s.state, s.created = s.id-1, "pending", s.created.Add(-time.Second)
+				return s.delivery(t, seq)
+			},
+		},
+		{
+			name: "an answer whose read began before the gap", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: answer(199),
+		},
+		{
+			name: "the same status delivered again", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: deliver,
+		},
+		{
+			name: "the delivery of a status that a read stored with no id", head: "open current", afterSeq: 320, proof: answer(330), proofSeq: 331,
+			before: answerWithNoID, after: deliver,
+		},
+		{
+			name: "a marker", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message { return statusMarker(t, s.sha, s.context, seq) },
+		},
+		{
+			name: "an answer with the same status and no id at a merge-group head", head: "merge group", before: deliver, afterSeq: 320, proofSeq: 331,
+			after: answerWithNoID,
+			proof: func(t *testing.T, s testStatus, seq uint64) Message { return newer(s).delivery(t, seq) },
+		},
+		{
+			name: "an answer with a newer status, whose read began before the gap, at a merge-group head", head: "merge group", before: deliver,
+			afterSeq: 320, proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message { return answer(199)(t, newer(s), seq) },
+			proof: func(t *testing.T, s testStatus, seq uint64) Message {
+				higher := newer(s)
+				higher.id++
+				return answer(330)(t, higher, seq)
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old := testStatus{heads[c.head], fmt.Sprintf("ci/%d", i), "success", int64(600 + 10*i), stamp(50), botA}
+			held := func() bool {
+				return slices.ContainsFunc(readHead(t, pool, testRepo, old.sha).Touching(old.context), byLaneGap)
+			}
+			applyEach(t, pool, c.before(t, old, uint64(100+i)))
+			if !held() {
+				t.Fatalf("%s head: a status stored before the gap is not held", c.head)
+			}
+			applyEach(t, pool, c.after(t, old, c.afterSeq))
+			if !held() {
+				t.Errorf("%s head: %s ended the hold of a status older than the gap: the record serves %+v", c.head, c.name,
+					statusesOf(readHead(t, pool, testRepo, old.sha), old.context))
+			}
+			if applied := applyEach(t, pool, c.proof(t, old, c.proofSeq)); held() || !applied.EvidenceChanged() {
+				t.Errorf("%s head: after the read or the status that proves it the context is held %t and its evidence changed %t, want false and true",
+					c.head, held(), applied.EvidenceChanged())
+			}
+			applyEach(t, pool, answer(199)(t, old, 340))
+			if held() {
+				t.Errorf("%s head: an answer of a read begun before the gap brought the hold back", c.head)
+			}
+		})
+	}
+	for _, name := range []string{"open current", "merge group"} {
+		if _, ok := readHead(t, pool, testRepo, heads[name]).Touched("ci/z"); !ok {
 			t.Errorf("%s head: ci/z, which nothing read again, is no longer touched", name)
+		}
+	}
+}
+
+// A row that the release before the two times wrote holds neither, also for a status that came after
+// the gap. It holds nothing while no gap is recorded, reads as held once one is, and a read begun
+// after the gap ends that.
+func TestAStatusWithNoProvedTimeIsHeldOnceAGapIsRecorded(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	status := testStatus{strings.Repeat("7", 40), "ci/x", "success", 700, stamp(10), botA}
+	insertPullRequest(t, pool, 7, status.sha, "open")
+	applyEach(t, pool, status.delivery(t, 300))
+	if _, err := pool.Exec(ctx, `update ci_commit_statuses set newer_at = null, status_read_at = null`); err != nil {
+		t.Fatal(err)
+	}
+	if gap, ok := readHead(t, pool, testRepo, status.sha).Touched(status.context); ok {
+		t.Fatalf("with no gap recorded the context is touched by %+v", gap)
+	}
+	insertLaneGap(t, pool, at(200))
+	if gap, ok := readHead(t, pool, testRepo, status.sha).Touched(status.context); !ok || gap.Reason != GapStatusBeforeLaneGap {
+		t.Errorf("once a gap is recorded Touched = %+v, %t; want %s", gap, ok, GapStatusBeforeLaneGap)
+	}
+	applyEach(t, pool, statusAnswer(t, status.sha, status.context, []testStatus{status}, 300, at(310), 311))
+	if gap, ok := readHead(t, pool, testRepo, status.sha).Touched(status.context); ok {
+		t.Errorf("after a read begun after the gap the context is touched by %+v", gap)
+	}
+}
+
+// The first status that an answer brings to a context, with no row or with a marker alone, is not
+// held by a gap that the read began after, at an open head and at a merge-group head. One whose
+// read began before the gap is held at both. Until an answer comes, a marker alone is held by its
+// marker and not by the gap. Mutants: newer_at moves only over a held status; the gap holds a
+// context with no status.
+func TestTheFirstStatusOfAnAnswerIsHeldOnlyByAGapAfterItsRead(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	heads := map[string]string{"open current": strings.Repeat("8", 40), "merge group": strings.Repeat("9", 40)}
+	insertPullRequest(t, pool, 8, heads["open current"], "open")
+	mergeGroupRun(t, pool, 9108, 8108, heads["merge group"], time.Now().UTC().Add(-48*time.Hour), 50)
+	insertLaneGap(t, pool, at(200))
+	for name, sha := range heads {
+		for i, c := range []struct {
+			context string
+			marker  bool
+			readAt  uint64
+			held    bool
+		}{
+			{"ci/no-row", false, 310, false},
+			{"ci/marker", true, 310, false},
+			{"ci/no-row-read-before", false, 199, true},
+			{"ci/marker-read-before", true, 199, true},
+		} {
+			if c.marker {
+				applyEach(t, pool, statusMarker(t, sha, c.context, uint64(100+i)))
+				gaps := readHead(t, pool, testRepo, sha).Touching(c.context)
+				if len(gaps) == 0 || gaps[0].Reason != GapBodyOmitted || slices.ContainsFunc(gaps, byLaneGap) {
+					t.Errorf("%s head: %s with a marker alone is touched by %+v, want %s and not %s", name, c.context, gaps,
+						GapBodyOmitted, GapStatusBeforeLaneGap)
+				}
+			}
+			first := testStatus{sha, c.context, "success", int64(800 + i), stamp(10), botA}
+			applyEach(t, pool, statusAnswer(t, sha, c.context, []testStatus{first}, 310, at(c.readAt), 311))
+			held := slices.ContainsFunc(readHead(t, pool, testRepo, sha).Touching(c.context), byLaneGap)
+			if held != c.held {
+				t.Errorf("%s head: %s, first answered by a read begun at %d, is held %t by a gap that ended at 200, want %t",
+					name, c.context, c.readAt, held, c.held)
+			}
 		}
 	}
 }

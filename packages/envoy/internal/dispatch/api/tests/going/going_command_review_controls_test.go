@@ -39,6 +39,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -1211,7 +1212,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 	}
 	live := headerRun(apitest.CommandWitnessAlice, "A live header run.")
 	expired := headerRun(apitest.CommandWitnessAlice, "An expired header run.")
-	apitest.SeedExec(t, f.Db, "expire the header run", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
+	facts.Exec(t, f.Db.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, expired)
 	other := headerRun(apitest.CommandWitnessBob, "Another person's header run.")
 
 	send := func(signIn func(*http.Request), key, run string, body io.ReadCloser) (*httptest.ResponseRecorder, []string) {
@@ -1348,7 +1349,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	}
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < ends_at from going_requests")
+		return strings.Contains(data.SQL, "select author, now() < ends_at from going_request_facts")
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

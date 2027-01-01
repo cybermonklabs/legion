@@ -33,7 +33,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 		}
 		return publish(ctx, subject, item, id)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)

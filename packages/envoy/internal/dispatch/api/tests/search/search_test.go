@@ -15,7 +15,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
-	apiMoveSearch "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	apisearch "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
@@ -816,7 +816,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := apiMoveSearch.FirstTermForTest(query); got != want {
+			if got := apisearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

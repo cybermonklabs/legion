@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
@@ -36,6 +37,8 @@ func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick
 
 func (bootTestSettings) beforeArchitectureImport(context.Context, *architecture.Importer, duty.Leases, time.Duration) {
 }
+
+func (bootTestSettings) ciRepairWaits() cievents.Waits { return cievents.DefaultWaits }
 
 func (bootTestSettings) mergeBotIntervals() mergebot.Intervals { return mergebot.Intervals{} }
 

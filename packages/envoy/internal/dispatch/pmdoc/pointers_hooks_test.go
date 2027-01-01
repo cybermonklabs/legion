@@ -306,6 +306,7 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		t.Fatalf("plan_task.needs = %+v (declared %v), want its issue-tree creation staged above this build's version %d", needs, declared, BuiltSchemaVersion())
 	}
 	reader, writer := needs.IssueTreeCreatableSince-1, needs.IssueTreeCreatableSince
+	owed := errors.New("the index of the needed task's document is owed")
 	for _, c := range []struct {
 		name        string
 		override    bool
@@ -314,6 +315,7 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		version     int
 		target      string
 		inIssueTree bool
+		owed        bool
 		wantRefuse  string
 	}{
 		{name: "without the scope extension", version: reader, legacy: true, target: "CORE-2", inIssueTree: true, wantRefuse: "its own document"},
@@ -323,6 +325,9 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		{name: "override keeps tree scope", version: reader, override: true, target: "CORE-3", wantRefuse: "this issue tree"},
 		{name: "project document cannot point into an issue", version: writer, project: true, target: "CORE-2", wantRefuse: "a document a project holds"},
 		{name: "same issue still uses document scope", version: writer, target: "CORE-1", wantRefuse: "its own document"},
+		{name: "reader refuses creation while the index is owed", version: reader, target: "CORE-2", inIssueTree: true, owed: true, wantRefuse: "cannot introduce needs"},
+		{name: "tree scope holds while the index is owed", version: writer, target: "CORE-3", owed: true, wantRefuse: "this issue tree"},
+		{name: "writer asks for a retry while the index is owed", version: writer, target: "CORE-2", inIssueTree: true, owed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			schema := active.Load().schema
@@ -343,6 +348,9 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 					Types: []string{"plan_task"}, Document: c.target + "/spec",
 					Issue: c.target, InIssueTree: c.inIssueTree,
 				}
+				if c.owed {
+					target.Types, target.Unsettled = nil, owed
+				}
 				writing := BlockWriting{Document: "CORE-1/plan-md", Issue: "CORE-1", Ancestors: []string{"CORE-2"}}
 				if c.project {
 					writing = BlockWriting{Document: "CORE/plan-md"}
@@ -350,8 +358,12 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 				return writing, map[string]BlockTarget{text.TargetID(pointers[0].Target): target}, nil
 			})
 			if c.wantRefuse == "" {
-				if err != nil {
-					t.Fatalf("qualified need = %v, want accepted", err)
+				var want error
+				if c.owed {
+					want = owed
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("qualified need = %v, want %v", err, want)
 				}
 			} else if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), c.wantRefuse) {
 				t.Fatalf("qualified need = %v, want pointer refusal containing %q", err, c.wantRefuse)

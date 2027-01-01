@@ -15,7 +15,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	apicore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -861,7 +861,7 @@ func TestInheritedValuesStopAtTheProjectEdge(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(context.Background())
-		managed, err := apiMoveCore.LegionManagedStatusForTest(context.Background(), tx, key)
+		managed, err := apicore.LegionManagedStatusForTest(context.Background(), tx, key)
 		if err != nil {
 			t.Fatalf("read who owns the status of %s: %v", key, err)
 		}

@@ -167,7 +167,7 @@ func endRelayFirst(t *testing.T, rig *expiryRig, _ relayRead) {
 
 func (r *expiryRig) endRelay(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay and its judgements to end", func() bool {
 		r.relays.framesMu.Lock()
 		records := len(r.relays.records)

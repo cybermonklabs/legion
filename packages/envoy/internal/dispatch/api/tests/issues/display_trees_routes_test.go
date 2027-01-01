@@ -20,7 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/conversations"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
-	apiMoveDocuments "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
@@ -127,7 +127,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.TextAsk{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the text reads' asks", Only: nil},
 	{Row: model.TextAsk{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the text reads' asks", Only: nil},
 	{Row: documentkit.ArtifactTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the document text reads", Only: nil},
-	{Row: apiMoveDocuments.ArtifactVersionTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the version reads", Only: nil},
+	{Row: apidocuments.ArtifactVersionTextForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "the version reads", Only: nil},
 	{Row: documentkit.ArtifactV2ForTest{}, Field: "Markdown", Form: apitest.TreeSibling, Mode: nil, Reads: "include=text of /api/v2's document reads", Only: nil},
 	{Row: model.ArtifactApproval{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "every document read", Only: nil},
 	{Row: model.ArtifactReview{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "the reviews reads", Only: nil},
@@ -154,7 +154,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.BlockPin{}, Field: "Text", Form: apitest.TreeSibling, Mode: pinnedNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.GraphExcerpt{}, Field: "Text", Form: apitest.TreeSibling, Mode: edgeExcerptMode, Reads: "the references reads", Only: nil},
 	{Row: model.ReferencedBy{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the artifact references reads", Only: nil},
-	{Row: apiMoveDocuments.ArtifactReferenceV2ForTest{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/artifacts/{id}/references", Only: nil},
+	{Row: apidocuments.ArtifactReferenceV2ForTest{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/artifacts/{id}/references", Only: nil},
 	{Row: model.ReferenceLink{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "the issue references reads", Only: nil},
 	{Row: issues.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
@@ -183,7 +183,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: graphkit.RiskTextsForTest{}, Field: "Prevention", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses, the risk write and the pre-mortem conversion", Only: nil},
 	{Row: issues.LensInvokedForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens write", Only: nil},
 	{Row: issues.LensFindingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the lens and finding writes", Only: nil},
-	{Row: apiMoveDocuments.PremortemLens{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the pre-mortem conversion", Only: nil},
+	{Row: apidocuments.PremortemLens{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "the pre-mortem conversion", Only: nil},
 	{Row: graphkit.LensKindReadForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: graphkit.LensKindSourceReadForTest{}, Field: "Standard", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
 	{Row: graphkit.LensKindSourceReadForTest{}, Field: "Reference", Form: apitest.TreeSibling, Mode: nil, Reads: "the block schema reads", Only: nil},
@@ -222,7 +222,7 @@ var plainTextFields = []plainTextField{
 	{displaymodel.IssueTreeParent{}, "FirstLine", "it names the parent, whose own row carries the tree of its text"},
 	{model.Artifact{}, "Name", plainDocumentName},
 	{documentkit.ArtifactV2ForTest{}, "Name", plainDocumentName},
-	{apiMoveDocuments.DocumentSummaryForTest{}, "Name", plainDocumentName},
+	{apidocuments.DocumentSummaryForTest{}, "Name", plainDocumentName},
 	{issues.IssueSummaryDocumentForTest{}, "Name", plainDocumentName},
 	{displaymodel.InboxDocument{}, "Name", plainDocumentName},
 	{model.OpenAskDocument{}, "Name", plainDocumentName},

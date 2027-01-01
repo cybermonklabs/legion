@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
@@ -137,6 +138,7 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 	if err != nil {
 		return err
 	}
+	viewer, _ := core.ViewerFrom(ctx)
 	failed := map[string][]model.CommentDelivery{}
 	for rows.Next() {
 		attempt, err := conversationkit.ScanCommentDelivery(rows)
@@ -144,7 +146,9 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 			rows.Close()
 			return err
 		}
-		failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+		if access.ReadsDelivery(viewer, attempt.Target, core.Deref(attempt.SessionID)) {
+			failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

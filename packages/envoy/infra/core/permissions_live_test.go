@@ -640,7 +640,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		TraceID:        "trace-evt-session-consumer",
 	}
 	require.NoError(t, owner.Publish(item))
-	pull, err := consumers.Pull(ctx, liveSession, start.Name)
+	pull, err := consumers.Pull(ctx, liveSession, start.Name, nil)
 	require.NoError(t, err)
 	msg, err := pull.Next(ctx)
 	require.NoError(t, err)
@@ -662,7 +662,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	unacked.SourceEventID = unacked.EventID
 	unacked.DedupeKey = "permissions-live-test." + unacked.EventID
 	require.NoError(t, owner.Publish(unacked))
-	pull, err = consumers.Pull(ctx, liveSession, restarted.Name)
+	pull, err = consumers.Pull(ctx, liveSession, restarted.Name, nil)
 	require.NoError(t, err)
 	held, err := pull.Next(ctx)
 	require.NoError(t, err)
@@ -672,7 +672,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, requeued.Requeued)
 	require.False(t, requeued.Created)
-	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, bus.PullRequeued(requeued.Requeued+1))
+	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, nil, bus.PullRequeued(requeued.Requeued+1))
 	require.NoError(t, err)
 	t.Cleanup(pull.Stop)
 	held, err = pull.Next(ctx)

@@ -38,7 +38,7 @@ func sourceRuleRig(t *testing.T, on bool, options ...bus.ConnectOption) *relayRi
 	t.Helper()
 	url := testnats.URL(t)
 	rig := newRelayRigUnownedOn(t, sourceRuleClient(t, url, on, options...), url, relayPauseFirst, relayPauseMax)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 

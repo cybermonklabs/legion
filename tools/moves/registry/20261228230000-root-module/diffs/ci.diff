@@ -205,7 +205,7 @@ index c4f4b3c3ab07d573b5f293aa8ff3aabd381b1e31..9020c2cab439175174117435aa001035
    # get.pulumi.com as well as GitHub.
    - name: pulumi-kubernetes
 diff --git a/.github/release-version-args.json b/.github/release-version-args.json
-index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50a0d621a7 100644
+index 0e36c3c44a17ded538637bbb1a08c0195086e8f3..41cab3c88baad17cb62451f904b30a5adc3a23bb 100644
 --- a/.github/release-version-args.json
 +++ b/.github/release-version-args.json
 @@ -154,8 +154,6 @@
@@ -217,7 +217,7 @@ index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50
        ".github/go-release-targets.json",
        ".codex-pin"
      ],
-@@ -257,16 +255,8 @@
+@@ -258,16 +256,8 @@
        "packages/envoy/tlsalert/",
        "packages/envoy/tlstimeout/",
        "packages/envoy/topology/",
@@ -236,7 +236,7 @@ index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50
        "tools/moves/cmd/",
        "tools/moves/internal/",
        ":(exclude)tools/**/*_test.go",
-@@ -276,9 +266,7 @@
+@@ -277,9 +267,7 @@
        "scripts/go-third-party-notices.sh",
        "scripts/assemble-third-party-notices.sh",
        ".github/go-release-targets.json",
@@ -247,7 +247,7 @@ index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50
      ]
    },
    "legion_envoy": {
-@@ -286,8 +274,6 @@
+@@ -287,8 +275,6 @@
      "patch_paths": [
        "scripts/third-party-notices.ts",
        "scripts/go-third-party-notices.sh",
@@ -256,7 +256,7 @@ index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50
        "scripts/assemble-third-party-notices.sh",
        ".github/go-release-targets.json",
        ".github/agent-secrets-client-targets.json"
-@@ -295,11 +281,11 @@
+@@ -296,11 +282,11 @@
      "paths": [
        ":(exclude)packages/envoy/infra",
        "packages/envoy/",
@@ -271,7 +271,7 @@ index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50
        ".github/go-release-targets.json",
        ".github/agent-secrets-client-targets.json"
 diff --git a/.github/scripts/ci-required.py b/.github/scripts/ci-required.py
-index 037178e4b1617f7305484b1648552dd734adc767..29455f2456731bd4bb10c7ed34652ce1ca9008bb 100755
+index 6d31f9c2a119dc9fa4d53d57d68120826c8277bc..5ea6ea61a09da7dbf2ae511ad861e2f8fbcf2165 100755
 --- a/.github/scripts/ci-required.py
 +++ b/.github/scripts/ci-required.py
 @@ -30,7 +30,7 @@ VETS = {
@@ -819,7 +819,7 @@ index 9fe9d3052c94df2f431b43f296362c6fcf54d754..1fb94d3594dfdfd1d6b6719685288808
              "packages/envoy/docker/merge-proofs.Dockerfile",
              "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
 diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml
-index 1d0fcd248f728e29297089d6672b53877c2aaca5..63ef366fdc3db45c1e731c5e1796a9e66d4a0aa8 100644
+index 69805aa7d42f02432ad973d540b51ae716463990..ab978cf2c759f01ef5a8b9cba2e8cfa13815c176 100644
 --- a/.github/workflows/ci.yaml
 +++ b/.github/workflows/ci.yaml
 @@ -411,7 +411,7 @@ jobs:
@@ -831,6 +831,14 @@ index 1d0fcd248f728e29297089d6672b53877c2aaca5..63ef366fdc3db45c1e731c5e1796a9e6
            target_go=$(bash "$reader/go-version.sh")
            if [[ "$head_go" != "$target_go" ]]; then
              printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
+@@ -881,6 +881,7 @@ jobs:
+           if [[ -n $collect_parts ]]; then phases=(); fi
+           result=0
+           for phase in "${phases[@]}"; do
++            bazel_flags+=("--profile=$BEP_DIR/$phase.profile.gz")
+             status=0
+             if [[ $phase == test-build ]]; then
+               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
 diff --git a/.github/workflows/dispatch-grant-backfill.yaml b/.github/workflows/dispatch-grant-backfill.yaml
 index 54a2f6a5d8253948696effc3477d398c2f17c609..d4359ad15bdb0b1cdbfa26e7cf3df8bda8b9d7e4 100644
 --- a/.github/workflows/dispatch-grant-backfill.yaml

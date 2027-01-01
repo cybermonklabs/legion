@@ -22,7 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph"
-	apiMoveLegion "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
@@ -248,7 +248,7 @@ type crossProjectWait struct {
 	otherArchitect  testserver.TourCaller
 	id              string
 	declaration     workflowstore.WorkflowWaitDeclaration
-	acknowledgement apiMoveLegion.WorkflowWaitAcknowledgementForTest
+	acknowledgement legion.WorkflowWaitAcknowledgementForTest
 }
 
 func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned crossProject) crossProjectWait {
@@ -285,7 +285,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
 		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
-		acknowledgement: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
+		acknowledgement: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)
 	path := f.Path + "/workflow/waits/" + wait.id

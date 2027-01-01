@@ -15,7 +15,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -170,7 +170,7 @@ var priorityListV2PageShape = func() map[string]relationShape {
 }()
 
 func readsFacts(read apitest.SpeedStatement) bool {
-	return read.Sql == apiMoveIssues.IssueFactsQueryForTest
+	return read.Sql == apiissues.IssueFactsQueryForTest
 }
 
 func (request priorityListRequest) runViolations(t *testing.T, corpus listCorpus, reads []apitest.SpeedStatement, readings []forcedPlanReading, listed []displaymodel.IssueSummary) []string {

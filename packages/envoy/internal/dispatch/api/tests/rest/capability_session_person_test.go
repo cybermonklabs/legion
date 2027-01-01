@@ -131,7 +131,7 @@ func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T
 	refusals := map[string]string{}
 	for _, person := range []string{apitest.BrokerTestPerson, apitest.SessionPersonOther} {
 		for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-			if err := access.TieSession(t.Context(), twin.Database.Pool, apitest.BrokerTestSession, person); err != nil {
+			if _, err := access.TieSession(t.Context(), twin.Database.Pool, apitest.BrokerTestSession, person, access.ProofHeld); err != nil {
 				t.Fatalf("another process ties %s to %s: %v", apitest.BrokerTestSession, person, err)
 			}
 		}

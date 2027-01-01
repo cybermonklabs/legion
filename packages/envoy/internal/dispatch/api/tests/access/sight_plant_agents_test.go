@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"
@@ -19,6 +21,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/podview"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -312,11 +315,26 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 
 func (p sightPlanter) say(table, column, run, word, what string) {
 	p.t.Helper()
-	if p.exec("a text of a run", `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
-		insert into `+table+` (`+column+`, sequence, name, data)
-		select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word) {
-		p.f.Plant(word, what, table)
+	var err error
+	p.turn.apart(func() {
+		ctx := context.Background()
+		err = pgx.BeginFunc(ctx, p.tour.Database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
+				insert into `+table+` (`+column+`, sequence, name, data)
+				select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame'`, run); err != nil {
+				return err
+			}
+			return facts.Follow(ctx, tx)
+		})
+	})
+	if err != nil {
+		p.t.Errorf("seed a text of a run: %v", err)
+		return
 	}
+	p.f.Plant(word, what, table)
 }
 
 func (p sightPlanter) plantVisibleHistory() {
@@ -335,7 +353,7 @@ func (p sightPlanter) plantVisibleHistory() {
 			p.exec("the place of a session with a history", `insert into session_projects (session_id, project_key) values ($1, $2)`, session.id, project)
 		}
 		if session.person != "" {
-			if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person); err != nil {
+			if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person, access.ProofHeld); err != nil {
 				p.t.Errorf("seed %s as the proven person of session %s: %v", session.person, session.id, err)
 			}
 		}
@@ -352,7 +370,7 @@ func (p sightPlanter) plantStreamHistory() {
 	if !p.exec("a hidden session whose id is a uuid", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightUUIDSession, apitest.SightHidden) {
 		return
 	}
-	if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl); err != nil {
+	if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl, access.ProofHeld); err != nil {
 		p.t.Errorf("seed the member as the proven person of the hidden session: %v", err)
 		return
 	}

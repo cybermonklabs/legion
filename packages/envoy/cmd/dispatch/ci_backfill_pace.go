@@ -17,6 +17,8 @@ const backfillShare = 40
 
 const backfillPausedAt = 60
 
+const backfillStreamCeiling = 55
+
 type backfillWindow struct {
 	start, end int
 	all        bool

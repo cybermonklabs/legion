@@ -37,6 +37,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/logform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -157,7 +158,7 @@ var processDefaultLogger = slog.Default()
 func TestServerLogger(t testing.TB) *slog.Logger {
 	handler := testServerHandler{
 		output: &testOutput{},
-		own:    slog.NewTextHandler(t.Output(), nil),
+		own:    slog.NewTextHandler(t.Output(), logform.Options(nil)),
 		derive: func(handler slog.Handler) slog.Handler { return handler },
 	}
 	testcleanup.Add(t, handler.output.End)

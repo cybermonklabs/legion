@@ -13,7 +13,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
@@ -508,7 +507,7 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow)
 				return nil, nil, fmt.Errorf("read a thread's priority rank: %w", err)
 			}
 			if id != nil {
-				ranks[index] = &meInboxPriorityRank{ID: *id, Name: apiMoveCore.DerefString(title), Rank: apiMoveCore.DerefString(rank)}
+				ranks[index] = &meInboxPriorityRank{ID: *id, Name: core.DerefString(title), Rank: core.DerefString(rank)}
 			}
 		}
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	apigoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -132,10 +132,10 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("give the issue to the model of %s's run: %v", login, err)
 		}
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, asked.ID, going.Text(words)); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, database.Pool, asked.ID, going.Text(words)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, asked.ID, going.End(1, 1)); err != nil {
+		if _, err := apigoing.EndGoingRunForTest(ctx, database.Pool, asked.ID, going.End(1, 1)); err != nil {
 			t.Fatal(err)
 		}
 		return asked.ID, bodies[hit.Key()].Fields

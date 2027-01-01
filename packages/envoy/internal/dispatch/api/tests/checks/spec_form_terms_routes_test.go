@@ -16,7 +16,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/conversationkit"
-	apiMoveDocuments "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -783,7 +783,7 @@ func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	}
 	apitest.StoreUnreadableVersion(t, tree.Database, x.PrimaryArtifactID, 1)
 	line := specform.UnreadLine("spec.md", 1, x.Key)
-	names := func(read apiMoveDocuments.SpecFormReadForTest) bool {
+	names := func(read apidocuments.SpecFormReadForTest) bool {
 		return slices.ContainsFunc(read.Unread, func(unread core.SpecFormUnreadForTest) bool { return unread.Line == line })
 	}
 

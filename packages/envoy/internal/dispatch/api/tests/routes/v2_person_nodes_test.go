@@ -144,6 +144,8 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		values ($1, $2, $3, $4, 'check', 1, 'sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')`,
 		result, hidden.Key, issue, spec)
 
+	apitest.SeedExec(t, database, "the owner of dave's sessions", `
+		insert into session_owners (session_id, login) select session, 'dave' from unnest(array['dave-now', 'dave-too', 'dave-former']) session`)
 	type tie struct {
 		fromKind, from, relation, toKind, to string
 		asserted                             bool

@@ -96,7 +96,7 @@ func TestStepAnnotationDoesNotChangeANoneRender(t *testing.T) {
 	}, annotations)
 	for _, step := range layoutSteps {
 		a := defaultRenderInput(t)
-		a.Layout = step
+		a.Layout, a.StaticPublishDeny = step, fanoutDenies
 		annotations, err := core.PodTemplateAnnotations(a)
 		require.NoError(t, err)
 		require.Equal(t, string(step), annotations[natslayout.StepAnnotation])
@@ -108,7 +108,7 @@ func TestRenderedHubKeepsTenThousandClosedClients(t *testing.T) {
 	for _, step := range append([]natslayout.Step{natslayout.StepNone}, layoutSteps...) {
 		for _, held := range []bool{false, true} {
 			a := kindedRenderInput(t)
-			a.Layout, a.Held = step, held
+			a.Layout, a.Held, a.StaticPublishDeny = step, held, fanoutDenies
 			text, err := a.Render(hubHeader)
 			require.NoError(t, err)
 			require.Equal(t, 10000, parsedHubOptions(t, text).MaxClosedClients, "step %q held %v", step, held)

@@ -88,6 +88,7 @@
     "go.sum",
     "go.work",
     "go.work.sum",
+    ".bazelrc",
     ".dispatch/architecture/release-engineering.md",
     ".gitattributes",
     ".github/actions/setup-bazel/action.yml",
@@ -299,6 +300,6 @@
     "diffs/readers.diff",
     "diffs/documents.diff"
   ],
-  "patches_base": "f37fc62403514c8db9633ee6ee8bf4795644a51e",
+  "patches_base": "449bc74532e765c09dd9c1cbb76367de3ac6c965",
   "bazel_format": true
 }

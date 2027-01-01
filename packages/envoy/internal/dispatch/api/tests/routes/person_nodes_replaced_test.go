@@ -333,6 +333,8 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 			select 'session', session, 'alias_of', 'person', login, @base, @bob, 0, true
 			from (values ('replaced-one', 'bob'), ('replaced-two', 'bob'), ('replaced-former', 'bob'), ('replaced-back', 'bob'), ('replaced-moved', 'bob'),
 				('replaced-other', 'alice'), ('replaced-franks', 'frank')) held (session, login)`},
+		{"the owners of the sessions", `insert into session_owners (session_id, login)
+			select distinct from_id, to_id from graph_tuples where kind = 'alias_of' and from_id like 'replaced-%'`},
 		{"the same tie, stated by each write of a session", tuples + `
 			select 'session', session, 'alias_of', 'person', 'bob', @base, @bob, 0, true
 			from unnest(array['replaced-one', 'replaced-former']) session, generate_series(1, 40)`},

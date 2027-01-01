@@ -54,6 +54,7 @@ type Ledger struct {
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
+	leftIndexes     []leftIndexSeries
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
@@ -415,6 +416,10 @@ func (l *Ledger) PendingIssue(key string) bool {
 	return pending
 }
 
+func (l *Ledger) createsIssueOf(artifactID string) bool {
+	return l != nil && l.PendingIssue(l.artifacts[artifactID].IssueKey)
+}
+
 func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
 	if l == nil {
 		return "", "", false
@@ -740,6 +745,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.noteAppended()
 	l.publishSignals()
+	l.countLeftIndexes()
 	l.flushes = nil
 	l.creditRooms()
 	l.logUploads()

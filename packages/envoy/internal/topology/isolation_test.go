@@ -21,6 +21,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	reconcile "github.com/cybermonklabs/legion/packages/envoy/internal/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"github.com/cybermonklabs/legion/packages/envoy/topology"
@@ -168,7 +169,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
 	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)
-	require.Equal(t, []reconcile.Change{
+	want := []reconcile.Change{
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
@@ -189,7 +190,13 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
 		{Stream: "ENVOY_CI_RECEIPTS"},
 		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
-	}, changes)
+		{Stream: "KV_" + native.FanoutBucket},
+	}
+	for slice := range native.FanoutSlices {
+		want = append(want, reconcile.Change{Stream: "KV_" + native.FanoutBucket, Consumer: topology.FanoutRowsReaderName(slice)})
+	}
+	want = append(want, reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket})
+	require.Equal(t, want, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)

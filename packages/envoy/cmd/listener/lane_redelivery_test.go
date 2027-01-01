@@ -34,7 +34,7 @@ func startLaneRedelivery(t *testing.T, session string) *laneRedelivery {
 	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = math.MaxInt64
 	rig.relays.delivery.consumers.SetAckWait(laneRedeliveryAckWait)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	captureLaneSubjects(t, rig.harness.client.JS())
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))

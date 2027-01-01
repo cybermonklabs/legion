@@ -770,10 +770,10 @@ index 89c0b2ffd887ee5600bbd1b3b28a4cdb8d1a220e..90d1814655bda742c97b43ee9e64e6af
  		"github.com/shurcooL/githubv4",
  	} {
 diff --git a/packages/envoy/cmd/listener/relay_detach_wait_test.go b/packages/envoy/cmd/listener/relay_detach_wait_test.go
-index a8f381ffee8d03dd450d64c5b88fb6b0b5a00d92..9c376d8aac9a4142ebe12e0fdf823a2652dc9df2 100644
+index b17206e5a1d17b1137486e44afc87516e3659e48..784a90bf65e1264c2ab7f4e2b0171de1525c8afc 100644
 --- a/packages/envoy/cmd/listener/relay_detach_wait_test.go
 +++ b/packages/envoy/cmd/listener/relay_detach_wait_test.go
-@@ -157,7 +157,7 @@ func restartStateOf(id uint64) restartState {
+@@ -160,7 +160,7 @@ func restartStateOf(id uint64) restartState {
  			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
  				continue
  			}
@@ -996,7 +996,7 @@ index a1ed76e4922cc544400f3640757a2e5f88f292b1..23867dd10ae6fa36360e643d3f27520c
  			}
  		}
 diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
-index cdc32cc8fa1e9940e0c04d2b8d714c45102ddd70..e61cd601d389f500205ea7e8953e3d72bfd45efe 100644
+index cb8bc27192bb89508f8c2f25f07e1c14c92cfeca..cfaba97146482fa76c20bf8c7722905a649f52c2 100644
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
 @@ -544,7 +544,7 @@ func parseSessionLife(value string) time.Duration {
@@ -1082,7 +1082,7 @@ index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790
  	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
  		args = append(args, "-overlay", overlay)
 diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
-index 7d7aa72585b6ac0082b3342352bb58fc1a781544..2ee4eb9f3ba74b04631d8853c0a5f575aff6f8d0 100644
+index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e77d37610 100644
 --- a/packages/envoy/internal/contracts/generated.go
 +++ b/packages/envoy/internal/contracts/generated.go
 @@ -601,7 +601,7 @@ const DispatchWithheldEvent = "event.withheld"
@@ -1189,6 +1189,16 @@ index 804a1565c76f800feeac3dace8dac6894481ffca..c115733d8a55764a461bcaf948335e99
  )
  
  func refusalFrames(stack string) []string {
+diff --git a/packages/envoy/internal/dispatch/cievents/repair_budget_test.go b/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
+index 1b6c276efbca87ecbf09f292e5d57e0de41fbed8..fed3ab710e23b476a3af53f27243d6358f5f3bfc 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
++++ b/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
+@@ -1,4 +1,4 @@
+-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
++//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/bus dispatch://INFRA-7349
+ package cievents
+ 
+ import (
 diff --git a/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go b/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go
 index cc8bb7feede1e9c617fd073f65eab52f232f2724..a300a64efb8958ef64eead7f56586f5a90784a58 100644
 --- a/packages/envoy/internal/dispatch/delivery/intake_stop_handshake_test.go

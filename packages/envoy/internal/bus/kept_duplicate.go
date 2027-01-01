@@ -9,6 +9,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/copyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/roleholder"
 )
 
 // KeptFrameRefused is the refusal of a kept copy's frame (copyrules.ReadStoredFrame).
@@ -64,11 +65,11 @@ func StoreKeptCopy(identity KeptCopyIdentity, store func(KeptCopyIdentity) (Stor
 func (c *Client) keptCopyStands(ctx context.Context, role string, seq uint64) (bool, error) {
 	stored, err := c.StoredMessageAt(WithStoredReadOwner(ctx, KeptRoleReadOwner, role), KeptFilter(), seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return true, nil
+		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
 	}
 	_, err = ReadKeptCopy(stored, role)
-	return err == nil, nil
+	return err == nil && !KeptCopyExpired(c.windowClock.Now().Add(KeptCopyMargin), stored, roleholder.KeptRoleWindow), nil
 }

@@ -21,8 +21,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"owed: a wake or a due time) and whether it left an owed issue it could not lock or record. The hook reads the " +
 		"process the call reached, not every process, and answers 404 TEST_HOOKS_OFF where the document service carries " +
 		"no test hooks.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).readTaskProgressWorker(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).readTaskProgressWorker(arg0, arg1)
 	},
 	TestHook: true,
 	Read:     core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

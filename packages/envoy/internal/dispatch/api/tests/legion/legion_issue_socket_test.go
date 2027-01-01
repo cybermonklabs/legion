@@ -16,7 +16,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
-	apiMoveAccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/access"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
@@ -284,8 +284,8 @@ func TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost(t *testing.T) {
 	requireIssueBlockers(t, "bob's snapshot after VAULT became private", world.bob, "issue", []string{})
 	world.bob.Send(t, testserver.DeliverySubscribe("second", legionIssueSubscription("LIVE-1")))
 	requireIssueBlockers(t, "bob's second view, opened after VAULT became private,", world.bob, "second", []string{})
-	world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe", Sub: "second"})
-	world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe", Sub: "second"})
+	world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	world.bob.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
@@ -29,7 +30,7 @@ const (
 
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
-func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error {
+func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
 	tag, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
 		values (true, 1, clock_timestamp())
@@ -40,9 +41,12 @@ func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error 
 		where budget.used < $1 or budget.last_admitted_at <= clock_timestamp() - interval '1 hour'`,
 		windowFileBootstrapRequests)
 	if err == nil && tag.RowsAffected() == 0 {
-		return errWindowFileBootstrapBudgetSpent
+		return nil, nil, errWindowFileBootstrapBudgetSpent
 	}
-	return err
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(bool) {}, nil, held()
 }
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners

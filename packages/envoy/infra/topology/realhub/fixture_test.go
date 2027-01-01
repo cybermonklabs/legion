@@ -30,6 +30,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	command "github.com/cybermonklabs/legion/packages/envoy/infra/topology"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
@@ -45,6 +46,15 @@ var (
 	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
 	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
+
+// TestMain lets each envoy-infra that a test starts make every store in $G, the one account of these hubs.
+func TestMain(m *testing.M) {
+	if err := os.Setenv("ENVOY_NEW_STORES_IN_GLOBAL", "all"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 type binaries struct{ server, infra, callout string }
 
@@ -104,6 +114,15 @@ type hub struct {
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+	}, nil)
+	return h
+}
+
+func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
@@ -112,7 +131,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h.keys = filepath.Join(h.dir, "keys")
 	require.NoError(t, os.Mkdir(h.keys, 0o700))
 	require.NoError(t, keys.WriteSeeds(h.keys))
-	seededGrant := natsgrant.Topology()
+	seededGrant := topologyGrant
 	if cutConsumerCreate {
 		before := len(seededGrant.Publish)
 		seededGrant.Publish = slices.DeleteFunc(seededGrant.Publish, func(subject string) bool {
@@ -731,6 +750,10 @@ var defaultDurables = map[string][]string{
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
 	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
 	intakeStream:        {githubDurable, slackDurable},
+	"KV_envoy_fanout": {
+		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
+		"fanout-rows-4", "fanout-rows-5", "fanout-rows-6", "fanout-rows-7",
+	},
 }
 
 func (h *hub) settle(t *testing.T) {

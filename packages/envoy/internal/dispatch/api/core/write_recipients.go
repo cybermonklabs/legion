@@ -25,7 +25,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/accessrule"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
@@ -456,15 +455,18 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
-	unread := func(project string) bool { return !viewer.Reads(project) }
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
-		hidden := item.Kind == "session" && hides(agent(item.ID)) ||
-			item.Kind == "role" && slices.ContainsFunc(legionclaim.RoleProjects(item.ID), unread)
-		if hidden && !item.addressed {
+		untold := func(session *string) bool {
+			return !access.ReadsDelivery(viewer, item.Kind+":"+item.ID, Deref(session))
+		}
+		hidden := item.Kind == "session" && hides(agent(item.ID))
+		if (hidden || untold(nil)) && !item.addressed {
 			continue
 		}
-		unnamed := func(session *string) bool { return session != nil && (hidden || hides(agent(*session))) }
+		unnamed := func(session *string) bool {
+			return session != nil && (hidden || untold(session) || hides(agent(*session)))
+		}
 		if unnamed(item.SessionID) {
 			item.SessionID = nil
 			if len(item.Attempts) == 0 {
@@ -472,7 +474,11 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			}
 		}
 		for index := range item.Attempts {
-			if attempt := &item.Attempts[index]; unnamed(attempt.SessionID) {
+			attempt := &item.Attempts[index]
+			if untold(attempt.SessionID) {
+				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
+			}
+			if unnamed(attempt.SessionID) {
 				attempt.SessionID = nil
 			}
 		}

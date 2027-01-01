@@ -17,8 +17,8 @@ var RouteDeleteV1MessagesId = core.DeclareRoute(core.RouteDecl{
 		"\n\n" +
 		"DELETE /api/v2/messages/{id} succeeds this route and uses the same delete. The v2 route gives 404 " +
 		"MESSAGE_NOT_FOUND for a missing message.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).deleteMessage(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).deleteMessage(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodDelete, "/messages/{id}"),
 	WriteClass: core.ScopeProjectForAPI,

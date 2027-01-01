@@ -532,7 +532,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.EndTaskCheckoutMismatch(ctx, callLaunch, callProof))
 		},
 		answer:   map[string]any{"result": "checkout_mismatch"},
-		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		refusals: []string{"RUN_REPORT_NOT_FOUND", "RUN_REPORT_CONFLICT"},
 		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"DeclareTaskWait": {

@@ -100,7 +100,7 @@ func (m *CheckWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer,
 	texts, held := m.snapshots[key]
 	if !held {
 		tree, _, err := storedCheckVersionTree(ctx, q, artifact, version, true)
-		var unreadable *UnreadableCheckVersion
+		var unreadable *refs.UnreadableVersionError
 		if err != nil && !errors.As(err, &unreadable) {
 			return "", err
 		}

@@ -28,7 +28,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	apiMoveGoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	apigoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/legion"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
@@ -37,6 +37,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 )
 
@@ -148,7 +149,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apigoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send
@@ -257,7 +258,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					session := built.nameNewSession()
-					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+					if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
 					return built
@@ -535,7 +536,7 @@ func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target str
 	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
 		person = apitest.DrivePerson
 	}
-	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+	if _, err := access.TieSession(t.Context(), w.database.Pool, session, person, access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to %s: %v", session, person, err)
 	}
 }
@@ -598,7 +599,6 @@ func callerNamesOf(text string) []string {
 
 func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
-	ctx := context.Background()
 	if name == "going" {
 		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
@@ -609,13 +609,11 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			t.Fatalf("encode alice's actor: %v", err)
 		}
 		var going string
-		if err := w.database.Pool.QueryRow(ctx, `
+		facts.Row(t, w.database.Pool, &going, `
 			insert into going_requests (author, project, words, created_at, ends_at)
 			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 			returning id::text
-		`, author).Scan(&going); err != nil {
-			t.Fatalf("write a going run past its deadline: %v", err)
-		}
+		`, author)
 		return going
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)

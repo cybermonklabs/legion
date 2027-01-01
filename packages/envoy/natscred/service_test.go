@@ -808,13 +808,6 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 	require.Error(t, err)
 }
 
-// The CONNECT user check takes the users a service presents beside its platform token: service,
-// stepdown, capture-read, role-service, audit-drill, audit-drill-control, catchup-store and
-// catchup-answer, the hold's census user, connection-cut, and an operator user, operator- and one account word of
-// lower-case letters, digits and '_'. It takes no other name, ClickHouse's user among them, so a
-// client naming another user never reaches the service entries. Which entry and which account admit a
-// user is the auth service's to decide: a well-formed operator user that no step declares is refused
-// there.
 func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 	t.Parallel()
 	for user, want := range map[string]bool{
@@ -837,6 +830,9 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"catchup":                 false,
 		"catchup-census":          false,
 		"Catchup-store":           false,
+		"fanout":                  true,
+		"fanout-answer":           true,
+		"fanout-":                 false,
 		"operator-notifications":  true,
 		"operator-rolesuccession": true,
 		"operator-catchup_store":  true,

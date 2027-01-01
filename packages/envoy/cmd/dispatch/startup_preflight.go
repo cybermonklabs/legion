@@ -18,15 +18,15 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/serverlog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processor"
 	dispatchroles "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/roles"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 func setDefaultLogger(w io.Writer) {
-	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+	slog.SetDefault(slog.New(serverlog.NewHandler(w)))
 }
 
 func prepareStartup(build buildOptions) *startupState {

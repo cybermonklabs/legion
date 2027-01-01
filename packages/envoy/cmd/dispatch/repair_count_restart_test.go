@@ -99,8 +99,8 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 		for _, run := range runs {
 			lines = append(lines, run.process.linesMatching(logLine(kind.message))...)
 		}
-		if len(lines) != 1 || !logLine(kind.message, "kind", kind.name, "artifact", notes, "document", key+"/notes-md").holds(lines[0]) {
-			t.Errorf("the two runs logged %q, want one line naming kind=%s, artifact=%s and document=%s/notes-md", rawLines(lines), kind.name, notes, key)
+		if len(lines) != 1 || !logLine(kind.message, "kind", kind.name, "artifact", notes).holds(lines[0]) {
+			t.Errorf("the two runs logged %q, want one line naming kind=%s and artifact=%s", rawLines(lines), kind.name, notes)
 		}
 	}
 }

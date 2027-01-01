@@ -705,7 +705,9 @@ func (s *Sweeper) whileLeased(ctx context.Context) context.Context {
 	if held == nil {
 		return ctx
 	}
-	return githubapp.WithRESTRequestPermit(ctx, func(context.Context) error { return held() })
+	return githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, held()
+	})
 }
 
 func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, recorded bool, err error) {

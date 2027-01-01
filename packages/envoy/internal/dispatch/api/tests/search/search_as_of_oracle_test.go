@@ -44,7 +44,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/requestkit"
-	apiMoveSearch "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
+	apisearch "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/search/searchkit"
 	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
@@ -280,7 +280,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 			label := fmt.Sprintf("a search of project %q by a reader who may see half the items %t:", project, half)
 			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw,
 				*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "absentword OR -otherabsentword", Project: project,
-					Limit: apiMoveSearch.SearchMaxLimitForTest, Who: model.BrowserActor("alice"), Viewer: apitest.EveryProjectViewer}))
+					Limit: apisearch.SearchMaxLimitForTest, Who: model.BrowserActor("alice"), Viewer: apitest.EveryProjectViewer}))
 			var words struct{ Others []json.RawMessage }
 			if err := json.Unmarshal(search.live.Args[searchkit.SearchWordsParamForTest-1].(json.RawMessage), &words); err != nil {
 				t.Fatal(err)
@@ -461,7 +461,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	}
 	controls := c.every == 0 && !c.few
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
-		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
+		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: apisearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 	if controls {
 		kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 		for _, kind := range kinds {
@@ -479,14 +479,14 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
 		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
-			*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Since: &since, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
+			*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Since: &since, Limit: apisearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))
 		filtered = []cutSearch{
 			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
-				*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Status: status, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees})),
+				*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Status: status, Limit: apisearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees})),
 			writtenSince,
 		}
 		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
-			*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))}, filtered...)
+			*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: apisearch.SearchMaxLimitForTest, Who: alice, Viewer: aliceSees}))}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
 		}

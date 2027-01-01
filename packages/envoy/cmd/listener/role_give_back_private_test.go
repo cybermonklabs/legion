@@ -281,7 +281,7 @@ func TestOneReadingWithholdsARoleMessageAndGivesItBack(t *testing.T) {
 					}
 					return now()
 				}
-				relays := &sessionRelays{cfg: g.rig.relays.cfg, sessions: sessions, private: private, logger: g.rig.relays.logger}
+				relays := &sessionRelays{cfg: g.rig.relays.cfg, sessions: sessions, private: private, logger: g.rig.relays.logger, term: endlessTerm()}
 				verdict, taken := relays.judgeCheckedFrame(testwait.Context(t), g.session, "", message, checkedStoredFrame(t, message.Subject, message.Data), framePasses(), nil)
 				if taken.handled || verdict.action != frameGiveBack {
 					t.Errorf("the relay took the message over: %t, action %d, reason %q; want it given back", taken.handled, verdict.action, verdict.reason)

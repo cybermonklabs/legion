@@ -3,6 +3,7 @@ package embedqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -16,7 +17,10 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
-const gateInterval = time.Second
+const (
+	gateInterval = time.Second
+	holdTTL      = 15 * time.Second
+)
 
 const maxReleaseTimeout = 2 * time.Second
 
@@ -36,31 +40,25 @@ func Run(ctx context.Context, deps Deps) {
 		return
 	}
 	for ctx.Err() == nil {
-		gate, err := upkeep.ReadGate(ctx, deps.Leases)
-		if err == nil && gate.On {
-			var identity string
-			own := deps.Embedder.Identity()
-			identity, err = activeIdentity(ctx, deps.Leases, own)
-			if err == nil && identity == own {
-				deps.Holder = uuid.New()
-				var hold *duty.Hold
-				hold, err = duty.TryHold(ctx, deps.Leases, HoldName, deps.Holder, duty.HoldOptions{
-					TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second,
-				})
-				if hold != nil {
-					slog.Info("dispatch embedqueue: took the hold", "holder", deps.Holder)
-					err = runHeld(ctx, deps, hold)
-					slog.Info("dispatch embedqueue: stopped holding the queue", "holder", deps.Holder, "reason", err)
-					releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), deps.releaseBound())
-					if releaseErr := hold.Release(releasing); releaseErr != nil {
-						slog.Warn("dispatch embedqueue: release the hold", "error", releaseErr)
-					}
-					cancel()
+		err := deps.checkActive(ctx, deps.Leases)
+		if err == nil {
+			deps.Holder = uuid.New()
+			var hold *duty.Hold
+			hold, err = duty.TryHold(ctx, deps.Leases, HoldName, deps.Holder, duty.HoldOptions{
+				TTL: holdTTL, Renew: 5 * time.Second, Margin: 2 * time.Second,
+			})
+			if hold != nil {
+				slog.Info("dispatch embedqueue: took the hold", "holder", deps.Holder)
+				err = runHeld(ctx, deps, hold)
+				slog.Info("dispatch embedqueue: stopped holding the queue", "holder", deps.Holder, "reason", err)
+				releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), deps.releaseBound())
+				if releaseErr := hold.Release(releasing); releaseErr != nil {
+					slog.Warn("dispatch embedqueue: release the hold", "error", releaseErr)
 				}
+				cancel()
 			}
 		}
-		if err != nil && ctx.Err() == nil && !errors.Is(err, duty.ErrHoldLost) && !errors.Is(err, errQueueGateOff) &&
-			!errors.Is(err, errIdentityInactive) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, duty.ErrHoldLost) && !inactive(err) {
 			slog.Warn("dispatch embedqueue: hold or gate check failed", "error", err)
 		}
 		if deps.clock().Sleep(ctx, gateInterval) != nil {
@@ -69,12 +67,65 @@ func Run(ctx context.Context, deps Deps) {
 	}
 }
 
+func (d Deps) checkActive(ctx context.Context, db upkeep.Leases) error {
+	gate, err := upkeep.ReadGate(ctx, db)
+	if err != nil {
+		return err
+	}
+	if !gate.On {
+		return errQueueGateOff
+	}
+	own := d.Embedder.Identity()
+	active, err := activeIdentity(ctx, db, own)
+	if err != nil {
+		return err
+	}
+	if active != own {
+		return errIdentityInactive
+	}
+	return nil
+}
+
+func (d Deps) forHold() Deps {
+	d.proven, d.unrecorded = newProof(), newUnrecordedFailures()
+	if d.enqueued == nil {
+		d.enqueued = make(chan struct{}, 1)
+	}
+	return d
+}
+
+func inactive(err error) bool {
+	return errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive)
+}
+
+func (d Deps) watchActive(ctx context.Context) error {
+	ticker := time.NewTicker(gateInterval)
+	defer ticker.Stop()
+	for passed := d.clock().Now(); ; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+		read, done := d.clock().WithDeadline(ctx, passed.Add(holdTTL))
+		err := d.askMayRun(read, d.Leases)
+		done()
+		switch {
+		case err == nil:
+			passed = d.clock().Now()
+		case inactive(err) || errors.Is(err, duty.ErrHoldLost) || ctx.Err() != nil:
+			return err
+		case d.clock().Now().Sub(passed) >= holdTTL:
+			return fmt.Errorf("no gate check under the hold passed for %s: %w", holdTTL, err)
+		default:
+			slog.Warn("dispatch embedqueue: gate check under the hold failed; it runs again", "error", err, "retryIn", gateInterval)
+		}
+	}
+}
+
 func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	ctx, cancel := context.WithCancelCause(parent)
-	deps.proven = newProof()
-	if deps.enqueued == nil {
-		deps.enqueued = make(chan struct{}, 1)
-	}
+	deps = deps.forHold()
 	var wg sync.WaitGroup
 	defer func() {
 		cancel(nil)
@@ -89,23 +140,13 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 		return err
 	}
 	wg.Go(func() {
-		ticker := time.NewTicker(gateInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-hold.Lost():
-				cancel(duty.ErrHoldLost)
-				return
-			case <-ticker.C:
-				if err := deps.askMayRun(ctx, deps.Leases); err != nil {
-					cancel(err)
-					return
-				}
-			}
+		select {
+		case <-ctx.Done():
+		case <-hold.Lost():
+			cancel(duty.ErrHoldLost)
 		}
 	})
+	wg.Go(func() { cancel(deps.watchActive(ctx)) })
 	wg.Go(func() { runCoverage(coverageCtx, deps) })
 	if deps.Wake != nil {
 		wg.Go(func() {
@@ -175,18 +216,11 @@ func scan(ctx context.Context, deps Deps) error {
 	after := scanStart
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
-			rows, last, err := scanPending(ctx, deps, inFlight, after)
-			scanned, settled := len(rows), 0
-			if scanned == limit {
-				after = last
+			batch, err := nextBatch(ctx, deps, inFlight, after)
+			if batch.scanned == limit {
+				after = batch.last
 			}
-			if err == nil {
-				rows, err = withoutHeldOwners(ctx, deps, rows)
-			}
-			if err == nil {
-				rows, settled, err = settleStored(ctx, deps, rows)
-			}
-			if err != nil {
+			if rows := batch.rows; err != nil {
 				firstErr, stop = err, true
 			} else if len(rows) != 0 {
 				batchCtx, err := poolguard.ForConcurrentRead(ctx)
@@ -199,13 +233,13 @@ func scan(ctx context.Context, deps Deps) error {
 				}
 				running++
 				next = c.Now().Add(batchPause)
-				exhausted = scanned < limit
+				exhausted = batch.scanned < limit
 				go func() {
 					_, _, blocked, throttled, err := processRows(batchCtx, deps, rows)
 					results <- outcome{rows, blocked, throttled, err}
 				}()
 				continue
-			} else if settled == 0 && scanned < limit {
+			} else if batch.settled == 0 && batch.scanned < limit {
 				exhausted = true
 			}
 		}

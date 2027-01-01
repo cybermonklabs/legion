@@ -16,14 +16,12 @@ import (
 type recordVector struct {
 	Name   string          `json:"name"`
 	SID    string          `json:"sid"`
-	Ctx    string          `json:"ctx"`
 	Key    string          `json:"key"`
 	Value  string          `json:"value"`
 	Record json.RawMessage `json:"record"`
 }
 
 type refusedVector struct {
-	Kind   string      `json:"kind"`
 	Name   string      `json:"name"`
 	Value  string      `json:"value"`
 	Splice *byteSplice `json:"splice"`

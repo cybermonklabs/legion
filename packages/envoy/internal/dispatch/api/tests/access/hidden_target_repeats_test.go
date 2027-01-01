@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/usecases"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // A route that judges the body before it looks for the row keeps a 400 for a missing row. A repeat to a hidden row has to
@@ -249,10 +250,8 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "An ask that a command run rewrites", nil))
 	rig.MakePrivate(t)
 	var run string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
-		values (jsonb_build_object('kind', 'user', 'id', $1::text), '', 'Rewrite the question.', now() + interval '1 hour') returning id::text`, apitest.UnlistedPerson).Scan(&run); err != nil {
-		t.Fatalf("record the command run: %v", err)
-	}
+	facts.Row(t, rig.Database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
+		values (jsonb_build_object('kind', 'user', 'id', $1::text), '', 'Rewrite the question.', now() + interval '1 hour') returning id::text`, apitest.UnlistedPerson)
 	unseen := rig.AskCallers(t)[0].Hidden
 	inTheRun := func(request *http.Request) {
 		unseen(request)
@@ -265,7 +264,7 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())
 		}
 	}
-	apitest.SeedExec(t, rig.Database, "the command run ends", `update going_requests set ends_at = now() where id = $1`, run)
+	facts.Exec(t, rig.Database.Pool, `update going_requests set ends_at = now() where id = $1`, run)
 	again, missing := rig.SendWrite(write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
 	if missing.Code != http.StatusBadRequest || !apitest.Replayed(missing) {
 		t.Fatalf("the repeat for a missing ask answers %d %s, want its kept 400", missing.Code, missing.Body.String())

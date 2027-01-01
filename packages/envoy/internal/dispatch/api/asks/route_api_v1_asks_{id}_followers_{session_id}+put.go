@@ -13,7 +13,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      core.CallerRule{Kind: core.CallerFollowerForAPI},
 	Sight:       core.SightPathForAPI,
-	Description: "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+	Description: "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
 	Handler:     askRoute((*askroutes.Routes).Follow),
 	Successor:   core.SuccessorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  core.ScopeProjectForAPI,

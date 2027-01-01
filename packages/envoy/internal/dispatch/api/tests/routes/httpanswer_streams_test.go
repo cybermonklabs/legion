@@ -20,7 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
+	apigoing "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/going"
 	askrows "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks/rows"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/draftstream"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
@@ -106,7 +106,7 @@ func TestHTTPAnswerBothGoingStreamsOutliveWholeAndCutBlockedFrames(t *testing.T)
 			appendFrame := func(text string) {
 				t.Helper()
 				if name == "request" {
-					if _, err := apiMoveGoing.AppendGoingEventForTest(t.Context(), database.Pool, id, going.Text(text)); err != nil {
+					if _, err := apigoing.AppendGoingEventForTest(t.Context(), database.Pool, id, going.Text(text)); err != nil {
 						t.Fatal(err)
 					}
 					return

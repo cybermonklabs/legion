@@ -589,7 +589,7 @@ func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter
 	for _, mode := range []string{"precommit_timeout", "control_committed_write", "control_settled_permanent_refusal"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newReconcileRig(t, nil, nil)
-			r.c.a.relays.setOwned(false)
+			r.c.a.relays.clearOwned(nil)
 			s := newCauseSession(t, "expiry_only_post_row", kept, topicT)
 			s.caller = &ciphertoken.Caller{
 				Session: s.id, Service: "expiry-fence-service",
@@ -602,7 +602,7 @@ func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter
 				t.Fatalf("the fixture must use a recorded service principal, fixed projects and no key: %+v", original)
 			}
 			b := r.c.second(t, causeRigConfig{})
-			b.relays.setOwned(false)
+			b.relays.clearOwned(nil)
 			if _, err := r.c.a.harness.registry.Remove(testwait.Context(t), s.id, []string{topicT}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("remove T from the row before known-record reconciliation: %v", err)
 			}
@@ -622,7 +622,7 @@ func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter
 				t.Fatalf("the older writer did not pause over the original full record: revision %d, %+v", pauseRevision, atPause)
 			}
 			expiry := r.c.second(t, causeRigConfig{})
-			expiry.relays.setOwned(false)
+			expiry.relays.clearOwned(nil)
 			var attempts, expiryWrites atomic.Int32
 			hookErrors := make(chan error, 1)
 			b.known.SetRegistrationWriteFault(func(ctx context.Context, target string, _ []byte) error {

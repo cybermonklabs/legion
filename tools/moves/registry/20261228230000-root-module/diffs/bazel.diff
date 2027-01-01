@@ -2606,7 +2606,7 @@ index a3990de62386e865f388bd4d778e0c8fea076e13..c362318eb2b0c83dc071d4a077ba1e3c
  _BUILD = """\
  set -euo pipefail
 diff --git a/packages/envoy/image_targets.bzl b/packages/envoy/image_targets.bzl
-index 914a045aba9363a6a2367cc47f1f980b94654655..bf8584792576878a1faafc532bc548103b6594c1 100644
+index a7db8813157586d224129fb981de6f46797548a3..727261582332280ba650fdc3518d788da44b6cd9 100644
 --- a/packages/envoy/image_targets.bzl
 +++ b/packages/envoy/image_targets.bzl
 @@ -17,7 +17,7 @@ _WEB = "//packages/dispatch:envoy_image_web_dist"
@@ -2657,10 +2657,10 @@ index 1680a78732c864e5e568199a0afe5ba58e4ca259..6e8d339785675f2ecd69b446ca740d0f
      ],
      deadline = 60,  # keep
 diff --git a/packages/envoy/internal/cipher/natscallout/BUILD.bazel b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
-index 3a0fa50c06c64b1d88e3d04e06830ca53aa64310..3d49c199d481201cc1db9c5c3689c5c4a3b69719 100644
+index 4e520ab781b4957f9dc77977a7c1e5cc73f73a3c..48b42eec893d2a1c6141aaf63ffd5f444578c269 100644
 --- a/packages/envoy/internal/cipher/natscallout/BUILD.bazel
 +++ b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
-@@ -1045,8 +1045,8 @@ go_tagged_test(
+@@ -1032,8 +1032,8 @@ go_tagged_test(
      of = "natscallout_test",
      data = [
          ":hub_image_nats_server",
@@ -2793,10 +2793,10 @@ index 6fb9f93f3758628e8d1ca5fe20568d9c488f9ed5..2d805939b50ef2397adad44d37900a20
  
  # keep
 diff --git a/packages/envoy/natslayout/verify/BUILD.bazel b/packages/envoy/natslayout/verify/BUILD.bazel
-index dc049da82360fbf353e221580e804f55926e017d..fe5b9c9ad236a43f2185aec04e2cc7efc5a2ce59 100644
+index 4f497411687cb9333de59b8aed21fefe1c1f1e4a..e81a30e1ebca2be7eb17e5ee3e5b8aa3ba4be83b 100644
 --- a/packages/envoy/natslayout/verify/BUILD.bazel
 +++ b/packages/envoy/natslayout/verify/BUILD.bazel
-@@ -35,7 +35,7 @@ go_test(
+@@ -36,7 +36,7 @@ go_test(
          "writer_accounts_test.go",
      ],
      data = glob(["testdata/**"]) + [

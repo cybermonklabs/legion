@@ -57,13 +57,13 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	return &sessionAccounts{store: store, js: js, session: session, errs: errs}
 }
 
-func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawStreamMsg {
+func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg {
 	t.Helper()
 	ctx := testnats.Context(t)
-	stream, err := s.js.Stream(ctx, "KV_"+bucket)
+	stream, err := s.js.Stream(ctx, "KV_"+native.PresenceBucket)
 	require.NoError(t, err)
-	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+bucket+"."+key)
-	require.NoError(t, err, "the bucket %s holds no message under %s", bucket, key)
+	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+native.PresenceBucket+"."+key)
+	require.NoError(t, err, "the presence bucket holds no message under %s", key)
 	return message
 }
 
@@ -85,7 +85,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 					return err
 				})
 				require.NoError(t, err)
-				message := s.last(t, native.PresenceBucket, v.Key)
+				message := s.last(t, v.Key)
 				require.Equal(t, revision, message.Sequence, "the revision the write answered")
 				require.Equal(t, v.Value, string(message.Data), "the bytes stored under %s", v.Key)
 				stored, err := native.DecodePresence(message.Data)
@@ -111,7 +111,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
-		message := s.last(t, native.PresenceBucket, v.Key)
+		message := s.last(t, v.Key)
 		require.Equal(t, held, message.Sequence, "the refused write changed ses_b's key")
 		require.Equal(t, v.Value, string(message.Data))
 	})
@@ -176,7 +176,7 @@ func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 	for i := 1; i < len(revisions); i++ {
 		require.Greater(t, revisions[i], revisions[i-1], "write %d's revision", i+1)
 	}
-	last := s.last(t, native.PresenceBucket, v.Key)
+	last := s.last(t, v.Key)
 	require.Equal(t, revisions[2], last.Sequence, "the key's last message")
 	encoded, err := native.EncodePresence(a)
 	require.NoError(t, err)

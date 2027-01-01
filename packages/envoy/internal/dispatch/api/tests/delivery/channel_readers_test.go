@@ -39,7 +39,7 @@ func TestASessionsTieEndsTheSocketsAccessAnswers(t *testing.T) {
 	settle()
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
-	if err := access.TieSession(t.Context(), database.Pool, "ses_token", "alice"); err != nil {
+	if _, err := access.TieSession(t.Context(), database.Pool, "ses_token", "alice", access.ProofHeld); err != nil {
 		t.Fatalf("tie the session to its person: %v", err)
 	}
 	testwait.Receive(t, "the end of the access answers from before the session was tied to its person", epoch)

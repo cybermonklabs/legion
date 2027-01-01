@@ -46,15 +46,6 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 	return run, frames
 }
 
-func rawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encoded
-}
-
 func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -65,31 +56,25 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 	everyOutsider := accessOutsider
 	everyOutsider.Viewer = &model.Viewer{Open: true}
 	const input = `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`
-	const citation = `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', jsonb_build_object('kind', $2::text, 'id', $3::text))`
 	const post = `insert into going_request_posts (request_id, comment_id, message_id)
 		values ($1, case when $2::text = 'comment' then $3::uuid end,
 			case when $2::text = 'message' then $3::uuid end)`
 	for _, one := range []struct {
-		name, statement string
-		kind, id        any
-		insider         bool
+		name, statement, kind, id string
+		insider                   bool
 	}{
 		{"uncited issue", input, "issue", "PRIV-1", true},
 		{"uncited document", input, "document", accessPrivateDocument, true},
 		{"uncited ask", input, "ask", accessPrivateAsk, true},
 		{"uncited comment", input, "comment", accessPrivateComment, true},
 		{"uncited message", input, "message", accessPrivateMessage, true},
-		{"citation alone", citation, "issue", "PRIV-1", true},
 		{"comment post alone", post, "comment", accessPrivateComment, true},
 		{"message post alone", post, "message", accessPrivateMessage, true},
-		{"unknown source kind", citation, "artifact", accessPublicDocument, false},
-		{"null source kind", citation, nil, accessPublicDocument, false},
-		{"null source id", citation, "document", nil, false},
-		{"malformed uuid", citation, "document", "not-a-uuid", false},
-		{"malformed ask uuid", citation, "ask", "not-a-uuid", false},
-		{"malformed comment uuid", citation, "comment", "not-a-uuid", false},
-		{"malformed message uuid", citation, "message", "not-a-uuid", false},
+		{"unknown source kind", input, "artifact", accessPublicDocument, false},
+		{"malformed uuid", input, "document", "not-a-uuid", false},
+		{"malformed ask uuid", input, "ask", "not-a-uuid", false},
+		{"malformed comment uuid", input, "comment", "not-a-uuid", false},
+		{"malformed message uuid", input, "message", "not-a-uuid", false},
 		{"missing issue", input, "issue", "PUB-404", false},
 		{"missing document", input, "document", "acce5500-0000-4000-8000-000000000999", false},
 		{"missing ask", input, "ask", "acce5500-0000-4000-8000-000000000999", false},
@@ -125,9 +110,6 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			saved := []model.GraphFrame{
 				{Sequence: 2, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved source-arm data"`)}},
 				{Sequence: 3, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`3`), "items": json.RawMessage(`0`)}},
-			}
-			if one.statement == citation {
-				saved = append([]model.GraphFrame{{Sequence: 1, Name: "item", Data: map[string]json.RawMessage{"kind": rawJSON(t, one.kind), "id": rawJSON(t, one.id)}}}, saved...)
 			}
 			for _, reader := range []struct {
 				who  model.Actor
