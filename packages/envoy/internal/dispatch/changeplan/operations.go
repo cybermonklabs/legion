@@ -146,7 +146,7 @@ func (c chooser) choose() ([]string, []string, error) {
 		return nil, nil, err
 	}
 	for number := 2; number <= maxWrites; number++ {
-		if next := chosenWrite(later[changeID(number)]); next != "" {
+		if next := chosenWrite(later[changeID(number)], route); next != "" {
 			changes = append(changes, next)
 		}
 	}
@@ -489,24 +489,28 @@ func chosenLikelihood(answer agentloop.Decision) float64 {
 	return answer.Probabilities[answer.Choice]
 }
 
-func chosenWrite(answer agentloop.Decision) string {
-	best, writes := bestWrite(answer)
-	if best == "" || answer.Probabilities[noWrite]*nothingMargin > writes {
+func chosenWrite(answer agentloop.Decision, taken ...string) string {
+	best, writes := bestWrite(answer, taken)
+	nothing := answer.Probabilities[noWrite]
+	for _, name := range taken {
+		nothing += answer.Probabilities[name]
+	}
+	if best == "" || nothing*nothingMargin > writes {
 		return ""
 	}
 	return best
 }
 
-func bestWrite(answer agentloop.Decision) (string, float64) {
+func bestWrite(answer agentloop.Decision, taken []string) (string, float64) {
 	if len(answer.Probabilities) == 0 {
-		if answer.Choice == noWrite {
+		if answer.Choice == noWrite || slices.Contains(taken, answer.Choice) {
 			return "", 0
 		}
 		return answer.Choice, answer.Confidence
 	}
 	best, writes := "", 0.0
 	for _, name := range slices.Sorted(maps.Keys(answer.Probabilities)) {
-		if name == noWrite {
+		if name == noWrite || slices.Contains(taken, name) {
 			continue
 		}
 		writes += answer.Probabilities[name]
