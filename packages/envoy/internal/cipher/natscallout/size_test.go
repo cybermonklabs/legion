@@ -67,7 +67,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	r := &sizeRig{placementRig: newPlacementRig(t, kinds...)}
 	r.session = newSession(t, "01234567-89ab-7cde-8f01-23456789abcd", 15*time.Minute)
 	r.session.answer.Person, r.session.answer.Service = "", "example-fleet"
-	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Binding: "binding"}
+	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration"}
 	r.deps.Introspect = introspector(r.session)
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)
 	r.deps.Label = readLabel(newLabel(t, labelKey(1)))
@@ -173,7 +173,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
 		for _, kind := range sizedKinds {
-			if kind != config.NATSOperator && (kind != config.NATSSessionWatch || step != natslayout.StepNone) {
+			if kind != config.NATSOperator {
 				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
 			}
 		}
