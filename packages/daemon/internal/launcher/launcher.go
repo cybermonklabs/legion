@@ -732,6 +732,7 @@ type child struct {
 	runEnded     chan struct{}
 	endRun       context.CancelFunc
 	runOrdered   <-chan struct{}
+	ends         time.Duration // how long the agent program may take to end before it is killed
 	forcedExit   *int
 	waited       func() error
 	cmd          *exec.Cmd
