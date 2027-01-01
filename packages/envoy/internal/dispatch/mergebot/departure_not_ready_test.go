@@ -21,7 +21,7 @@ type departure struct {
 func departures(t *testing.T, r *stagingRig, id uuid.UUID) map[int]departure {
 	t.Helper()
 	rows, err := r.p.Query(t.Context(), `select l.number,l.issue_key,l.reason,l.test,l.run,
-		exists(select 1 from merge_bot_tells t where t.repo=l.repo and t.number=l.number and t.head=l.head and t.staging=l.staging)
+		exists(select 1 from merge_bot_tells t where t.repo=l.repo and t.number=l.number and t.head=l.head and t.staging=l.staging and t.told_at is not null)
 		from merge_bot_staging_left l where l.repo=$1 and l.staging=$2`, stagingRepo, id)
 	if err != nil {
 		t.Fatal(err)

@@ -34,7 +34,7 @@ func TestMergeBotTellRepeatsItsWholeGeneratedCommentOrCommitsNothing(t *testing.
 			}
 			var tells, comments, events, indexed int
 			if err := database.Pool.QueryRow(t.Context(), `select
-				(select count(*) from merge_bot_tells),
+				(select count(*) from merge_bot_tells where told_at is not null),
 				(select count(*) from comments where author ->> 'id' = 'merge-bot'),
 				(select count(*) from events where type = 'comment.created' and actor ->> 'id' = 'merge-bot'),
 				(select count(distinct comment_id) from comment_blocks)`).Scan(&tells, &comments, &events, &indexed); err != nil {

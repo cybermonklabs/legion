@@ -687,7 +687,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the tell over a list of comments GitHub answered 404 = %t, %v; want that refusal recorded, with no comment and no error", told, err)
 			}
 			var refused int
-			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number=41 and comment_id is null`, tellReadRepo).Scan(&refused); err != nil || refused != 1 {
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number=41 and comment_id is null and told_at is not null`, tellReadRepo).Scan(&refused); err != nil || refused != 1 {
 				t.Fatalf("merge_bot_tells holds %d rows of %s#41 with no comment (%v); want the refused departure recorded as told", refused, tellReadRepo, err)
 			}
 			if sentTo(path) == read {

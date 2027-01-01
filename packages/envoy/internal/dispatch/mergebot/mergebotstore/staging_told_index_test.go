@@ -88,8 +88,8 @@ func TestUntoldReaderTriesTheLeastRecentFailuresFirst(t *testing.T) {
 			select 'acme/widgets',('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,gen_random_uuid(),'base',
 				jsonb_build_array(jsonb_build_object('number',2000+n,'head','unit-'||n)),'[]','unknown','unreadable',now()
 			from generate_series(1,150)n`,
-			`insert into merge_bot_tell_attempts(repo,number,head,staging,failed_at,failure)
-			select 'acme/widgets',2000+n,'unit-'||n,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,now()-n*interval '1 minute','status 502'
+			`insert into merge_bot_tells(repo,number,head,staging,told_at,failed_at,failure)
+			select 'acme/widgets',2000+n,'unit-'||n,('00000000-0000-7000-8000-'||lpad(n::text,12,'0'))::uuid,null,now()-n*interval '1 minute','status 502'
 			from generate_series(1,150)n`,
 		}, 2000},
 		{"departures", []string{
@@ -98,8 +98,8 @@ func TestUntoldReaderTriesTheLeastRecentFailuresFirst(t *testing.T) {
 			`insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
 			select 'acme/widgets','00000000-0000-7000-8000-000000000001',1000+n,'head-'||n,'','own_failure',1,'//pkg:test'
 			from generate_series(1,150)n`,
-			`insert into merge_bot_tell_attempts(repo,number,head,staging,failed_at,failure)
-			select 'acme/widgets',1000+n,'head-'||n,'00000000-0000-7000-8000-000000000001',now()-n*interval '1 minute','status 502'
+			`insert into merge_bot_tells(repo,number,head,staging,told_at,failed_at,failure)
+			select 'acme/widgets',1000+n,'head-'||n,'00000000-0000-7000-8000-000000000001',null,now()-n*interval '1 minute','status 502'
 			from generate_series(1,150)n`,
 		}, 1000},
 	} {
