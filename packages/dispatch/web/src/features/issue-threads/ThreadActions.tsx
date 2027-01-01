@@ -254,7 +254,7 @@ export function NewThreadPane({
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(() => ["threads-new", issueKey], [issueKey]);
   return (
-    <PaneFrame head={null} label="New thread">
+    <PaneFrame label="New thread">
       <PaneCard>
         <div className="flex min-w-0 flex-col gap-3 p-4" data-issue-threads-new="">
           <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`}>New thread</h2>

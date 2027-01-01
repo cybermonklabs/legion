@@ -273,6 +273,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       const refusal = dispatchToolRefusal([name, "--issue", "DSP-1"]) ?? ""
       expect(dispatchToolRefusal([name, "--help"])).toBe(refusal)
       expect(refusal.split("\n")).toHaveLength(1)
+      expect(refusal).not.toContain(`run \`dispatch ${name}\` again`)
       const calls = [...refusal.matchAll(/: (dispatch .*)$/g)].map((match) =>
         shellWords(match[1] ?? "").slice(1),
       )

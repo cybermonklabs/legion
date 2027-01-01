@@ -12,6 +12,7 @@ package visible
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"strings"
 
@@ -78,7 +79,10 @@ const (
 // Reader is the session that a copy is for, with its rights of this moment.
 type Reader struct {
 	Session string
-	// Replaced holds the sessions whose direct mail comes to this one.
+	// Addressed holds the sessions whose direct mail comes to this one. No session can follow the direct name of another,
+	// so a host's word for a name is enough: a copy for that session lies here only since it was replaced.
+	Addressed []string
+	// Replaced holds the sessions of which an event shows this one what it shows them. A host's word is no proof for that.
 	Replaced []string
 	// Projects are the projects that the rights name. They count only where RightsKnown is true.
 	Projects    []string
@@ -162,6 +166,9 @@ type Copy struct {
 	frame  copyrules.StoredFrame
 	origin string
 	text   frameprojects.Text
+	// OriginUnknown is true for a message that was handed over and whose first subject nobody can tell.
+	// Its origin is then the frame's own subject. Only a session that may see every project gets it.
+	OriginUnknown bool
 	// Projects are those that the message belongs to and that neither its subjects nor its text show:
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
 	// event whose text was too large to keep, so that a word stands in its place.
@@ -179,8 +186,9 @@ type Copy struct {
 // CopyOf returns the copy that an admitted frame is. A frame that was not admitted makes a copy that is
 // withheld from every session.
 //
-// The origin is the first subject of the message, as bus.KeepOf reads it from the headers. On a subject
-// where a sender could name another one, it is the frame's own.
+// The origin is the first subject of the message. The listener reads it with bus.KeepOf, which gives the
+// frame's own subject where a sender could name another one. The read service reads it from the header
+// Envoy-First-Subject of the copy in the mailbox.
 func CopyOf(frame copyrules.StoredFrame, origin string) Copy {
 	return Copy{frame: frame, origin: origin, text: frame.Text()}
 }
@@ -278,7 +286,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	if name != nil && name.Err != nil {
 		return Verdict{Answer: Withheld, Err: name.Err}
 	}
-	if copied.isInputTo(reader.Replaced) {
+	if copied.isInputTo(reader.Addressed) {
 		return Verdict{Answer: AnotherSession}
 	}
 	if copied.TopicClosed {
@@ -293,11 +301,14 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	if name != nil {
 		worst = max(worst, reader.seesPrivate(name.Project, private))
 	}
-	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
+	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.IsAddressedBy(copied.frame.Subject())) {
 		worst = max(worst, reader.seesBeyondRights())
 	}
 	if !copied.ProjectsKnown {
 		worst = max(worst, min(unread, reader.seesEvery(private)))
+	}
+	if copied.OriginUnknown {
+		worst = max(worst, reader.seesEvery(private))
 	}
 	var event *eventFacts
 	if text.Event != nil {
@@ -320,9 +331,11 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 //
 // Private is what Copy.PrivateName returned, and nil for a copy without a private name.
 //
-// Projects are those of the copy's subjects and text, and ProjectErr says why they could not be read. A
+// Projects are those of the copy's subjects and text, with those that protect the item of a Dispatch event
+// (frameprojects.Text.Protected), and ProjectErr says why they could not be read. A
 // refusal of copyrules.ReadStoredFrame counts there as any other error, so a full member's record is Whole
 // for it where no project is private. Judge withholds such a message always, so a caller keeps no record of one.
+// The record of a message with frameprojects.ErrProtectedProjectsUnread is Withheld from everybody, as the message is.
 // MentionedProjects are the other projects that the text speaks of. MentionErr is an error found while
 // reading mentions with every project visible, not one found only when hiding a mention.
 //
@@ -354,7 +367,8 @@ type RecordedFacts struct {
 //
 // The record does not say whether a mention that has to be hidden can be cut out, so it counts as one that can.
 // A record that names projects is judged by them alone, also where the event is GitHub's.
-// An event of no project, as a person's direct message is, is judged by its mentions and by what it asks.
+// An event of no project, as a person's direct message is that no project protects, is judged by its mentions
+// and by what it asks.
 // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
 // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
 func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
@@ -398,6 +412,9 @@ type eventFacts struct {
 func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, event *eventFacts) Verdict {
 	if !reader.ScopeOpensMail {
 		return Verdict{Answer: Withheld}
+	}
+	if errors.Is(readErr, frameprojects.ErrProtectedProjectsUnread) {
+		return Verdict{Answer: Withheld, Err: readErr}
 	}
 	switch max(worst, reader.projectSight(private, named, readErr)) {
 	case hidden:
@@ -578,19 +595,28 @@ func (c Copy) isInputTo(sessions []string) bool {
 		return false
 	}
 	return slices.ContainsFunc([]string{c.frame.Subject(), c.origin}, func(subject string) bool {
-		input := native.ParseAgentInputSubject(subject)
-		return input.Class == native.AgentInputInFamily && slices.Contains(sessions, input.Input.Session)
+		to := InputSession(subject)
+		return to != "" && slices.Contains(sessions, to)
 	})
 }
 
-func (r Reader) isAddressedBy(subject string) bool {
+// InputSession returns the session that an instruction of the daemon on subject is for. It is empty for
+// every other subject.
+func InputSession(subject string) string {
+	return native.ParseAgentInputSubject(subject).Input.Session
+}
+
+// IsAddressedBy reports whether a message on subject is mail for the reader: to its session, to one whose
+// direct mail comes to it, to a subagent of either, or to a role. An instruction of the daemon is none.
+func (r Reader) IsAddressedBy(subject string) bool {
 	session := contracts.SubjectSession(subject)
 	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
 		session = owner
 	}
-	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return r.Is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
-func (r Reader) is(session string) bool {
-	return session != "" && (session == r.Session || slices.Contains(r.Replaced, session))
+// Is reports whether mail to session is mail to r.
+func (r Reader) Is(session string) bool {
+	return session != "" && (session == r.Session || slices.Contains(r.Addressed, session))
 }
