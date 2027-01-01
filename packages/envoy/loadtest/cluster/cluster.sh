@@ -1024,7 +1024,10 @@
 #       prepare naming psql's error, then the guard again (prepare.json's mark {sha256, at,
 #       instance}, guard_sha256, guard_before and guard_after, each refused or passed); the
 #       head's migrate Job on dispatch (migrate, for a build that carries the step; a build without
-#       it migrates at its fill server's boot); each --before-multiply-sql FILE, in the order given,
+#       it migrates at its fill server's boot). Where the dump's fill of meaning_vectors has ended and
+#       that step changes meaning_vectors_fill_batch or a function that it calls, prepare stops, naming
+#       the function: only a new fill clears that, in a dump whose fill ran with the new functions, or by
+#       a migration that opens the fill again. Then each --before-multiply-sql FILE, in the order given,
 #       once on dispatch in the SQL pod (psql -v ON_ERROR_STOP=1) behind the target guard
 #       (before-multiply-1, -2, ...), in a session of its own, while a second session, once the
 #       first holds a lock on a table, takes on that table the lock a write takes (ROW EXCLUSIVE)
@@ -2457,6 +2460,9 @@ RESTORE_SECONDS=86400
 SQL_POD_SERVICE_ACCOUNT=default
 SQL_POD_PSQL_SECONDS=86400
 PREPARE_FILL_SQL="select case when done then 'done' when paused then 'paused' else 'filling' end from public.meaning_vectors_fill where singleton"
+# The functions that the fill of meaning_vectors runs, each with the md5 of its definition, and whether that fill is done. PostgreSQL
+# records no dependency for a body of plpgsql, so a function counts as called where its name stands before a parenthesis.
+PREPARE_FILL_RULES_SQL="with recursive f as materialized (select p.proname::text as bare, p.oid::regprocedure::text as name, pg_get_functiondef(p.oid) as def from pg_proc p join pg_language l on l.oid = p.prolang where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')), called as (select * from f where bare = 'meaning_vectors_fill_batch' union select f.* from called c join f on c.def ~ ('\\m' || f.bare || '\\s*\\(')) select case (select done from public.meaning_vectors_fill) when true then 'done' else 'open' end || coalesce((select string_agg(';' || name || '=' || md5(def), '' order by name) from called), '')"
 PREPARE_SEARCH_BUILD_SQL="select (select count(*) from pg_locks l where l.locktype = 'advisory' and l.database = d.oid and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = x'5352434849445842'::bigint), (select count(*) from pg_stat_progress_create_index p where p.datid = d.oid and p.relid = to_regclass('public.search_items')) from pg_database d where d.datname = current_database()"
 PREPARE_SEARCH_BUILD_START_RE='msg="dispatch: [^"]*(builds|building) (them|the search indexes) in the background'
 PREPARE_SEARCH_BUILD_END_RE='msg="dispatch: (built the search indexes in the background|another process built the search indexes)'
