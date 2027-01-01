@@ -334,12 +334,6 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
 	}),
-	onBarrierRig("boot: RepairOpenChecks", func(t *testing.T, rig *barrierRig) {
-		withWorkflowEngine(t, rig)
-		rig.w.bootRecord = recordedBoot(t, rig.pool)
-	}, func(ctx context.Context, rig *barrierRig) error {
-		return rig.w.repairOpenChecks(ctx)
-	}),
 	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.recoverLateCounts(ctx, time.Minute)
 	}),

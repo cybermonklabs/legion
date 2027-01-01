@@ -25,6 +25,7 @@ go_library(
         "install.go",
         "issue_suspend.go",
         "issueworkdisk.go",
+        "keptlimit.go",
         "launcher.go",
         "launcher_auth.go",
         "leak_check.go",
@@ -74,6 +75,7 @@ go_library(
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
@@ -183,6 +185,8 @@ go_test(
         "kept_pod_record_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
+        "keptlimit_cases_test.go",
+        "keptlimit_test.go",
         "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
@@ -311,7 +315,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/bazel.bazelrc",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
-        "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
         "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
@@ -365,6 +368,7 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
@@ -375,6 +379,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",

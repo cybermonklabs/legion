@@ -394,7 +394,6 @@ github_apps:
     app_id: "22"
     private_key: review-key
 linger_hours: 96
-production_check_hours: 48
 hooks:
   - name: back-to-implementing
     on: work_back
@@ -430,8 +429,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
-		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
+	if cfg.Linger != 96*time.Hour {
+		t.Errorf("Linger=%s, want 96h", cfg.Linger)
 	}
 	if want := []Hook{{
 		Name: "back-to-implementing", On: HookEventWorkBack, Every: 2,
@@ -2346,7 +2345,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
-		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
+		{key: "production_check_hours", line: "production_check_hours: 336", class: warned},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
 		{key: "stalled_tree_notice_hours", line: "stalled_tree_notice_hours: 5.5", class: modelled},
