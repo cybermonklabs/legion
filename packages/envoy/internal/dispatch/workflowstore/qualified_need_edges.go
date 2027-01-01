@@ -66,7 +66,8 @@ var QualifiedNeedsOfStatement = `with ` + newestPlanOf("$1::text[]") + qualified
 // attributes (workflow_nodes_plan_dependencies), then reads each one's newest plan alone. It
 // searches once for each target, and then reads each plan's issue by the plan's id: PostgreSQL
 // guesses that each target is named by a hundredth of all plans, and for a guess that large it
-// would start parallel workers and read the issue of every plan.
+// would start parallel workers and read the issue of every plan. The two `offset 0` hold it to that
+// order: without them it is free to join all plans at once.
 var QualifiedNeedsIntoStatement = `with waiters as (
 		select distinct membership.to_id as issue
 		from unnest($1::text[]) target(key)

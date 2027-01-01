@@ -176,8 +176,8 @@ func blockKindAt(kind string) string {
 //
 // All the edges into an issue and all the edges out of a document (query.Within false) are read under
 // force_generic_plan. For these two, Postgres costs each custom plan below the generic one, so by its
-// own choice it plans the whole view again at every read. A read of named edges, and every other
-// read, leaves that choice to Postgres.
+// own choice it plans the whole view again at every read. A read of named edges is planned for its
+// values at every read.
 func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {

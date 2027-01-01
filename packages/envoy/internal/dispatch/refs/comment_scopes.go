@@ -54,6 +54,10 @@ import (
 // A block of an ask, a message or a document version resolves as ReplyBlockScopeColumn reads it,
 // one read for each comment that quotes one (sourceByKind); a block of a comment resolves as that
 // comment's body does here.
+//
+// Each step up to a parent tests it with `not in` over the listed comments, and not with `not
+// exists`: Postgres answers `not in` from a hash table, and for `not exists` the plan for lists of
+// any length, which expects a short one, reads the whole list at each step.
 func CommentScopes(first int, param string) string {
 	list := func(offset int, element string) string {
 		return `(select $` + strconv.Itoa(first+offset) + `::` + element + `[])::` + element + `[]`
