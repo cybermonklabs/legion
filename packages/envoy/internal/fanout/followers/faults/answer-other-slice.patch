@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/followers/server.go
 +++ b/packages/envoy/internal/fanout/followers/server.go
-@@ -79,7 +79,7 @@
+@@ -78,7 +78,7 @@
  }
  
  func (s *Server) answerOf(slice int, question native.FanoutQuestion, sees map[string]bool) native.FanoutAnswer {
