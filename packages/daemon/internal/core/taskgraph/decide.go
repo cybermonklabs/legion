@@ -191,6 +191,7 @@ type FailureAttempt struct {
 	Current       bool
 	Delivered     bool
 	Excused       bool
+	ReturnHeld    bool
 	LeftHead      bool
 	Failed        []string
 	InputsChanged bool
@@ -204,7 +205,7 @@ type Retry struct {
 
 func decideReturn(issue Issue, id string) *Retry {
 	attempt := issue.FailureAttempts[id]
-	if !attempt.Current || attempt.Delivered || attempt.InputsChanged || attempt.Receipt == "" {
+	if !attempt.Current || attempt.Delivered || attempt.ReturnHeld || attempt.InputsChanged || attempt.Receipt == "" {
 		return nil
 	}
 	retry := Retry{CI: issue.CIFailures[id]}

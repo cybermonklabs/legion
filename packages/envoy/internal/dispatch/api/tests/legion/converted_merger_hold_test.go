@@ -26,15 +26,12 @@ import (
 // a converted merger with launch 1 there. The verification's required check "CI / Startup" then
 // fails at that head. While the merger's launch is live, the failure starts no separate fix of the
 // implementer's work, as for a generated merger (mergerHolds): the merger reads the failure, and
-// two workers must not write to one branch. When the daemon ends the merger's launch, the held
-// failure starts that fix (SettleHeldCI). The same holds when the daemon closes the merger's task
-// and opens it with the exact end proof of its launch: no fix starts before the open, and the open
-// retires the launch. When the merger instead returns the work with its own failing report, as its
-// role prompt says, Dispatch returns the implementer's task once from that report, as for a
-// generated merger (startMergerReturn). A failing report that names the pull request is not a
-// return: Dispatch refuses it with the generated merger's 400, and the work stays held. The
-// control is a merger whose launch the daemon ended before the check failed: it holds nothing, and
-// the failure starts the fix at once.
+// two workers must not write to one branch. After the daemon ends the merger's launch, a grouped
+// Return grants the fix. The same holds when the daemon closes the merger's task and opens it
+// with the exact end proof of its launch. The merger's accepted failing report stays with the
+// held work until launch 1 ends, then the Return grants the fix with that receipt. A failing
+// report that names the pull request gets a 400 and leaves the work held. The control ends the
+// merger's launch before the check fails, so the Return can grant the fix as soon as it fails.
 func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, end string }{
@@ -62,6 +59,8 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 			if tc.end == "return" {
 				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the converted merger's own return",
 					m.Submit(t, m.merger, m.binding, m.mergerWorker, m.returnFacts(t)), http.StatusOK))
+				m.requireLiveMergerHoldingWork(t, m.Workflow(t))
+				m.recordMergerEnd(t, time.Now().UTC())
 				m.returnHeldWork(t, []string{receipt.ID}, "startup")
 				m.requireOneReturn(t, receipt.ID)
 				return
@@ -93,9 +92,9 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 // failing report that the older workflow did not decide. The import decides that report by the
 // merger's return rule, as Dispatch decides a live merger's report (ValidateMergerReturn). With no
 // failed required check, the report returns no work: only the merger's own attempt fails, and the
-// implementer's pass stands. The control records the failure of the required check "CI / Startup"
-// at that head before the import: the report then returns the implementer's work once, as the fix
-// of that check (startMergerReturn).
+// implementer's pass stands. The control records the failure of "CI / Startup" at that head
+// before the import. The accepted report keeps the work held until launch 1 ends, then the
+// grouped Return grants one fix of that check with the imported receipt.
 //
 // With that failed check, the rule refuses the return of a report that names another commit than
 // the head, or no commit, or that names the pull request, as a live merger's report of that shape
@@ -139,6 +138,8 @@ func TestAnImportedFailingReportOfALiveConvertedMergerReturnsWorkOnlyForAFailedC
 				attempts[1]["report"] = facts
 			})
 			if tc.returns {
+				m.requireLiveMergerHoldingWork(t, m.Workflow(t))
+				m.recordMergerEnd(t, time.Now().UTC())
 				m.returnHeldWork(t, []string{receipt}, "startup")
 				m.requireOneReturn(t, receipt)
 				return
@@ -162,11 +163,10 @@ func TestAnImportedFailingReportOfALiveConvertedMergerReturnsWorkOnlyForAFailedC
 // merger's team then takes the merger's task again. The new attempt follows the imported attempt
 // through Previous, and it keeps the rules of a converted merger (ConvertedMerger).
 //
-// After a return: the required check "CI / Startup" fails, the live merger returns the
-// implementer's work, and the daemon ends the merger's launch. While the implementer's fix has a
-// live launch, the second merger's launch is refused, and its slot says so (launch_ready false):
-// two workers must not write to one branch. The fix then reports at a new head, where the check
-// passes, and the second merger launches there.
+// After a return: the required check "CI / Startup" fails and the live merger reports the failure.
+// After the daemon ends launch 1, the grouped Return grants the implementer's fix. While the fix
+// has a live launch, the second merger's launch is refused and its slot has launch_ready false.
+// The fix then reports at a new head where the check passes, and the second merger launches there.
 //
 // After a release: the daemon closes the merger's task and opens it with the end proof of its
 // launch, and the second merger launches at the same head.
@@ -196,10 +196,10 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 				m.requireHeldFailure(t)
 				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the converted merger's own return",
 					m.Submit(t, m.merger, m.binding, m.mergerWorker, m.returnFacts(t)), http.StatusOK))
+				m.requireLiveMergerHoldingWork(t, m.Workflow(t))
+				m.recordMergerEnd(t, time.Now().UTC())
 				m.returnHeldWork(t, []string{receipt.ID}, "startup")
 				fix = m.requireOneReturn(t, receipt.ID)
-				apitest.WantStatus(t, "the daemon ends the merger's launch 1 after its return", m.Call(t, http.MethodDelete,
-					"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
 				head, merged = apitest.LifecycleNextHead, fix.ID
 				m.observeHead(t, head)
 				fixBinding = m.ConfirmAt(t, fix.ID, implementer, head)
@@ -367,10 +367,9 @@ func heldConvertedMerger(t *testing.T, beforeImport func(m boundMergerFixture, t
 // TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure imports a converted plan on the
 // settlement pull request at TaskWorkflowHead, as TestALiveConvertedMergerHoldsItsProducersWork
 // does, and the required check "CI / Startup" fails at that head while the converted merger's
-// launch is live, so the merger holds the implementer's work. A plan then removes the merger: the
-// merger holds nothing more, and the held failure starts its one fix in that plan's write. The
-// daemon records the end of the merger's launch, a plan adds the merger again, and the daemon ends
-// the launch: the one fix stays, and no other fix starts.
+// launch is live, so the merger holds the implementer's work. A plan then removes the merger, and
+// the removed merger holds the work until the end of its launch is recorded. A grouped Return then
+// grants the fix. A plan adds the merger again and the daemon retires launch 1. The same fix stays.
 func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 	t.Parallel()
 	m, task := heldConvertedMerger(t, nil)
@@ -378,12 +377,13 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 	m.requireHeldFailure(t)
 	work := map[string]any{"id": "work", "role": "implementer", "merges": true}
 	m.SetPlan(t, work)
-	m.returnHeldWork(t, nil, "startup")
-	m.requireOneFixStarted(t)
-	fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+	m.requireHeldFailure(t)
 	apitest.WantStatus(t, "the daemon records the end of the removed merger's launch 1", m.Call(t, http.MethodPut,
 		"/runs/"+m.merger+"/launches/1/execution", m.Daemon,
 		report.LaunchExecution{BindingID: m.binding, TeamRun: m.Team, EndedAt: new(time.Now().UTC())}), http.StatusOK)
+	m.returnHeldWork(t, nil, "startup")
+	m.requireOneFixStarted(t)
+	fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 	m.SetPlan(t, work, map[string]any{"id": task, "role": "merger", "merges": false,
 		"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull})
 	apitest.WantStatus(t, "the daemon ends the merger's launch 1", m.Call(t, http.MethodDelete,
@@ -397,18 +397,22 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 // TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure imports a converted plan on the
 // settlement pull request at TaskWorkflowHead, and the required check "CI / Startup" fails at that
 // head while the converted merger's launch is live, so the merger holds the implementer's work.
-// One plan write then removes the merger, and the same failed check settles again after it.
+// One plan write then removes the merger. The removed merger's worker still runs, so the merger
+// holds the work until the daemon records the end of its launch, and the same failed check
+// settles again after that.
 //
-// When the plan removes the merger alone, the work still merges by itself, and the held failure
-// starts its one fix in the plan's write. When the same write also stops the work from merging by
-// itself and adds an implementer's task that needs the work and merges, the failure still starts
-// the one fix: the work's team holds its task, and no merger holds the work any more. When the
-// write adds a reviewer's task that attests the work and merges instead, the failure goes to that
-// checker, and no fix of the work starts. The second settlement starts no other fix.
+// When the plan removes the merger alone, the work still merges by itself and a grouped Return can
+// grant the fix after the launch ends. When the plan adds an implementer's task that needs the
+// work and merges instead, the Return also grants the fix after the launch ends. When the plan
+// adds a reviewer that attests the work and merges, the failure goes to that checker and no fix
+// of the work starts. The second settlement starts no other fix.
+// In every row the workflow read names the producer's work as the work the removed merger holds
+// (held_work) while its worker runs, so the daemon holds back its CI notice of the failure too:
+// no worker that can write to the pull request's branch hears of it before the merger stops. After
+// the recorded end, the read names no work that the merger holds.
 //
-// The plan write stores its plan.recorded and, where the fix starts, the workflow.task.changed of
-// the work's task; it announces and counts each of them once and names each in its answer
-// (wantPlanEvents). The same plan again stores nothing more.
+// The plan write stores its plan.recorded alone, since no fix starts there; it announces and counts
+// it once and names it in its answer (wantPlanEvents). The same plan again stores nothing more.
 func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -430,14 +434,26 @@ func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 			m, _ := heldConvertedMerger(t, nil)
 			m.publish("no", "fail", "failure")
 			m.requireHeldFailure(t)
-			want := map[string]int64{model.PlanRecorded.Type(): 1}
-			if tc.fix {
-				want[report.TaskChangedEvent] = 1
-			}
 			plan, body := "/plans/"+uuid.NewString(), map[string]any{"source": "default", "generation": 1, "tasks": tc.tasks}
-			wantPlanEvents(t, m.TaskWorkflowRig, want, func() *httptest.ResponseRecorder {
+			wantPlanEvents(t, m.TaskWorkflowRig, map[string]int64{model.PlanRecorded.Type(): 1}, func() *httptest.ResponseRecorder {
 				return m.Call(t, http.MethodPut, plan, m.Daemon, body)
 			})
+			m.requireNoFix(t, "while the removed merger's worker runs")
+			heldWork := func() (string, bool) {
+				t.Helper()
+				held := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).HeldWork
+				if held == nil {
+					return "", false
+				}
+				return *held, true
+			}
+			if held, named := heldWork(); !named || held != m.work {
+				t.Fatalf("the workflow read names %q (present %t) as the work the removed merger holds while its worker runs, want %s", held, named, m.work)
+			}
+			m.recordMergerEnd(t, time.Now().UTC())
+			if held, named := heldWork(); !named || held != "" {
+				t.Fatalf("the workflow read names %q (present %t) as the work the removed merger holds after its recorded end, want a present, empty held_work", held, named)
+			}
 			if !tc.fix {
 				m.requireNoFix(t, "after the plan gave the work to its checker")
 				m.publish("no", "fail", "failure")
@@ -482,7 +498,11 @@ func (m boundMergerFixture) closeTask(t *testing.T, attempt string) workflowstor
 
 func (m boundMergerFixture) openTask(t *testing.T, closed workflowstore.TaskRelease) {
 	t.Helper()
-	bindings := map[string]string{m.work: m.workBinding, m.merger: m.binding}
+	m.openTaskEnding(t, closed, map[string]string{m.work: m.workBinding, m.merger: m.binding})
+}
+
+func (m boundMergerFixture) openTaskEnding(t *testing.T, closed workflowstore.TaskRelease, bindings map[string]string) {
+	t.Helper()
 	ended := []report.LaunchEnd{}
 	for _, launch := range closed.Launches {
 		ended = append(ended, report.LaunchEnd{Attempt: launch.Attempt, Number: launch.Number, BindingID: bindings[launch.Attempt]})

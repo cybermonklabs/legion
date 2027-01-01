@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -343,6 +344,14 @@ func (w *TaskWorkflow) saveFailureRound(ctx context.Context, tx pgx.Tx, r TaskFa
 
 // FinishFailureRounds records member results and retires rounds that no longer need a holder's return.
 func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error {
+	changed, err := w.finishFailureRounds(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (w *TaskWorkflow) finishFailureRounds(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var changed []string
 	var finished []string
 	for i, r := range w.FailureRounds {
@@ -359,13 +368,12 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			}
 		}
 		if err := w.saveFailureRound(ctx, tx, r); err != nil {
-			return err
+			return nil, err
 		}
 		w.FailureRounds[i] = r
 		current := w.roundInputsCurrent(r)
 		if current && (!settled || slices.ContainsFunc(r.Failed, func(id string) bool {
-			a := w.Attempt(id)
-			return w.returnableAttempt(a) && (len(w.roundFindings(r, id)) != 0 || len(w.currentCIReturns(a)) != 0)
+			return w.roundHasReturn(r, w.Attempt(id))
 		})) {
 			continue
 		}
@@ -383,7 +391,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			}
 			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && w.byAttempt[a.ID].decision == report.TaskPass && !a.Delivered {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
-					return err
+					return nil, err
 				}
 				a.Decision, a.PassStands = report.TaskStale, false
 				w.rememberTaskDecision(a.ID, report.TaskStale)
@@ -392,7 +400,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			if w.byTaskKey[slot.Key].resultAttempt == id && !slot.Cancelled && !a.Delivered {
 				if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = null
 					where issue_key = $1 and task_key = $2 and result_attempt = $3`, w.Issue, slot.Key, id); err != nil {
-					return err
+					return nil, err
 				}
 				w.setSlotResultAttempt(slot, "")
 				a.PassStands = false
@@ -400,7 +408,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			}
 		}
 		if _, err := tx.Exec(ctx, `update workflow_task_failure_rounds set finished_at = clock_timestamp() where issue_key = $1 and id = $2`, w.Issue, r.ID); err != nil {
-			return err
+			return nil, err
 		}
 		finished = append(finished, r.ID)
 		for _, task := range w.Plan.Tasks {
@@ -414,7 +422,34 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 	w.FailureRounds = slices.DeleteFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 		return slices.Contains(finished, round.ID)
 	})
-	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+	return changed, nil
+}
+
+func (w *TaskWorkflow) roundHasReturn(round TaskFailureRound, source *TaskAttempt) bool {
+	if source == nil || source.Delivered {
+		return false
+	}
+	if w.heldByMerger(source) {
+		return true
+	}
+	if w.returnableAttempt(source) {
+		return len(w.roundFindings(round, source.ID)) != 0 || len(w.currentCIReturns(source, round.ID)) != 0
+	}
+	slot := w.Slot(source.TaskKey)
+	if source.Report == nil || slot == nil || slot.Cancelled ||
+		!w.keptResult(slot, source) && (slot.Attempt != source.ID || w.Open && slot.ClosedAt == nil) {
+		return false
+	}
+	pull := w.currentCIPull(source)
+	if pull == nil {
+		return false
+	}
+	_, _, known := w.producerCIChecks(pull)
+	return slices.ContainsFunc(w.CIFailures, func(failure TaskCIFailure) bool {
+		return failure.Source == source.ID && failure.Round == round.ID && failure.Fix == "" &&
+			strings.EqualFold(failure.Repository, pull.Repository) && failure.Head == pull.Head &&
+			w.mergerReportedCIReturn(source, failure) && (!known || w.applicableCIResult(source, failure) != nil)
+	})
 }
 
 func (w *TaskWorkflow) roundMemberState(a *TaskAttempt) report.TaskRoundState {
@@ -499,7 +534,7 @@ func (w *TaskWorkflow) returnableAttempt(a *TaskAttempt) bool {
 // LegacyTaskRetry returns the current evidence for a settled failure that an earlier daemon can take.
 func (w *TaskWorkflow) LegacyTaskRetry(slot *TaskSlot) *report.TaskRetry {
 	source := w.Attempt(slot.Attempt)
-	if slot.Ready || w.heldForNextChange(slot) || !w.returnableAttempt(source) {
+	if slot.Ready || w.heldForNextChange(slot) || !w.returnableAttempt(source) || w.heldByMerger(source) {
 		return nil
 	}
 	_, task := w.MatchTask(slot.Key)
@@ -511,7 +546,7 @@ func (w *TaskWorkflow) LegacyTaskRetry(slot *TaskSlot) *report.TaskRetry {
 			continue
 		}
 		findings := w.roundFindings(round, source.ID)
-		ci := w.currentCIReturns(source)
+		ci := w.currentCIReturns(source, round.ID)
 		if len(ci) == 0 && (len(findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
 			return !w.roundMemberSettled(round, w.Attempt(id))
 		})) {

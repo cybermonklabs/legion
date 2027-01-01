@@ -33,16 +33,16 @@ import (
 
 type IssueWorkflowRead struct {
 	legionkit.IssueWorkflowSnapshot `dispatch:"private"`
-	Plan                            *PlanRecordRead        `json:"plan"`
-	Attempts                        []workflowAttemptRead  `json:"attempts" nullable:"false"`
-	People                          workflowPeopleRead     `json:"people"`
-	Asks                            []workflowIssueAskRead `json:"asks" nullable:"false"`
+	Plan                            *legionkit.PlanRecordRead `json:"plan"`
+	Attempts                        []workflowAttemptRead     `json:"attempts" nullable:"false"`
+	People                          workflowPeopleRead        `json:"people"`
+	Asks                            []workflowIssueAskRead    `json:"asks" nullable:"false"`
 }
 
 type workflowAttemptRead struct {
 	report.TaskAttempt
-	Definition AttemptPlanTaskRead `json:"definition"`
-	Report     *core.RunReportRead `json:"report,omitempty"`
+	Definition legionkit.AttemptPlanTaskRead `json:"definition"`
+	Report     *core.RunReportRead           `json:"report,omitempty"`
 }
 
 func needsLegacyTaskTake(r *http.Request) bool {
@@ -111,7 +111,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
 			IssueWorkflowSnapshot: answer,
-			Plan:                  newPlanRecordRead(answer.Plan, trees),
+			Plan:                  legionkit.NewPlanRecordRead(answer.Plan, trees),
 			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
@@ -120,7 +120,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			line := &read.Attempts[index]
 			line.TaskAttempt = attempt
 			line.Definition.AttemptPlanTask = attempt.Definition
-			line.Definition.read(trees, attempt.Definition.Text, attempt.Definition.RolePrompt)
+			line.Definition.ReadTrees(trees)
 			if attempt.Report != nil {
 				line.Report = &core.RunReportRead{Receipt: *attempt.Report}
 				documentkit.ShapeHandoffBody(trees, line.Report.Body, &line.Report.FieldTrees)
@@ -650,7 +650,11 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return opened, changed, err
 		}
-		events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID)
+		var ends []report.LaunchEnd
+		if input.VerifiedTeamStop {
+			ends = input.Ended
+		}
+		events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID, ends...)
 		if err != nil {
 			return nil, false, err
 		}

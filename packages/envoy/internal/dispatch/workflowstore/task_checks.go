@@ -727,10 +727,14 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		return nil
 	}
 	pull := w.currentCIPull(source)
-	if pull == nil || w.retroHolds(source, pull) {
+	if pull == nil {
 		return nil
 	}
 	kept := w.keptResult(slot, source)
+	retro := w.retroHolds(source, pull)
+	if retro && !kept {
+		return nil
+	}
 	if !source.Current && !kept {
 		original := w.DeliveryPull(source)
 		if original == nil || original.RepositoryID != pull.RepositoryID || original.PullID != pull.PullID {
@@ -747,6 +751,14 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 			continue
 		}
 		if !failedTaskCI(check) {
+			continue
+		}
+		if retro && !slices.ContainsFunc(w.CIFailures, func(failure TaskCIFailure) bool {
+			return failure.Source == source.ID && failure.Fix == "" && failure.Check == check.ID &&
+				failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) &&
+				failure.EventCursor == check.Cursor && failure.ResultID == facts.ci[check.ID].result() &&
+				w.mergerReportedCIReturn(source, failure)
+		}) {
 			continue
 		}
 		if err := w.recordCIFailure(ctx, tx, slot, source, pull, check, facts.ci[check.ID], set.Serial); err != nil {
@@ -809,6 +821,8 @@ func (w *TaskWorkflow) ciRepairRound(slot *TaskSlot, source *TaskAttempt) (fix, 
 		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
 			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
 			fix = pending.ID
+		} else if released := w.releasedFix(slot); released != nil && slices.Contains(active.Members, released.ID) {
+			fix = released.ID
 		}
 		return fix, active.ID
 	}
@@ -838,10 +852,13 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		if task == nil || task.TaskKey() != slot.Key {
 			return nil
 		}
-		if err := w.captureFailureRound(ctx, tx, source, source.Report.ID, []string{source.ID}); err != nil {
-			return err
+		mergerReturn := index >= 0 && w.mergerReportedCIReturn(source, w.CIFailures[index])
+		if !mergerReturn || w.CIFailures[index].Round != round {
+			if err := w.captureFailureRound(ctx, tx, source, source.Report.ID, []string{source.ID}); err != nil {
+				return err
+			}
+			round = w.FailureRounds[len(w.FailureRounds)-1].ID
 		}
-		round = w.FailureRounds[len(w.FailureRounds)-1].ID
 		if kept {
 			var err error
 			fix, err = w.newTaskAttempt(ctx, tx, slot, *task, source.TeamRun, source.TeamProject, source.Inputs, check.ID)
@@ -851,13 +868,21 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 			if err := w.linkRound(ctx, tx, fix, round); err != nil {
 				return err
 			}
+			active := &w.FailureRounds[slices.IndexFunc(w.FailureRounds, func(r TaskFailureRound) bool { return r.ID == round })]
+			active.Reports = unionTaskIDs(active.Reports, []string{source.Report.ID})
+			if slices.ContainsFunc(w.CIFailures, func(failure TaskCIFailure) bool {
+				return failure.Source == source.ID && failure.Round == round && failure.Fix == "" && w.mergerReportedCIReturn(source, failure)
+			}) {
+				findings := w.returnFindings(*active, source, w.roundFindings(*active, source.ID), true)
+				if err := w.storeReturnFindings(ctx, tx, fix, findings); err != nil {
+					return err
+				}
+			}
 			slot.Attempt, source.Current = fix, false
 			w.byAttempt[fix] = taskAttemptState{round: round}
 			w.addAttempt(TaskAttempt{ID: fix, Task: source.Task, TaskKey: source.TaskKey, TeamRun: source.TeamRun,
 				TeamProject: source.TeamProject, Definition: report.AttemptPlanTask(*task), Previous: source.ID, FixCheck: check.ID, Current: true})
-			active := &w.FailureRounds[len(w.FailureRounds)-1]
 			active.Members = unionTaskIDs(active.Members, []string{fix})
-			active.Reports = unionTaskIDs(active.Reports, []string{source.Report.ID})
 			if err := w.saveFailureRound(ctx, tx, *active); err != nil {
 				return err
 			}
@@ -934,7 +959,16 @@ func ciReturnResult(pull *TaskPull, check TaskCheck, result string, serial int64
 }
 
 func (w *TaskWorkflow) currentCIResult(source *TaskAttempt, failure TaskCIFailure) *report.TaskCIResult {
-	if failure.Fix != "" || failure.EventCursor == 0 || !w.returnableAttempt(source) || w.mergerHolds(source) {
+	if !w.returnableAttempt(source) || w.mergerHolds(source) || !slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return round.ID == failure.Round && slices.Contains(round.Failed, source.ID) && w.roundInputsCurrent(round)
+	}) {
+		return nil
+	}
+	return w.applicableCIResult(source, failure)
+}
+
+func (w *TaskWorkflow) applicableCIResult(source *TaskAttempt, failure TaskCIFailure) *report.TaskCIResult {
+	if failure.Fix != "" || failure.EventCursor == 0 {
 		return nil
 	}
 	pull := w.currentCIPull(source)
@@ -977,10 +1011,10 @@ func (w *TaskWorkflow) mergerReportedCIReturn(source *TaskAttempt, failure TaskC
 	return false
 }
 
-func (w *TaskWorkflow) currentCIReturns(source *TaskAttempt) []report.TaskCIResult {
+func (w *TaskWorkflow) currentCIReturns(source *TaskAttempt, round string) []report.TaskCIResult {
 	var results []report.TaskCIResult
 	for _, failure := range w.CIFailures {
-		if failure.Source == source.ID {
+		if failure.Source == source.ID && failure.Round == round {
 			if result := w.currentCIResult(source, failure); result != nil {
 				results = append(results, *result)
 			}

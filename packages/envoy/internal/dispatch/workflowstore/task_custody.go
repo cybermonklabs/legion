@@ -132,13 +132,13 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
+	replaced := w.releasedFix(slot)
+	if previous != nil && previous.Report == nil {
+		replaced = previous
+	}
 	fix := ""
-	replacingUnreported := previous != nil && previous.Report == nil
-	released := w.releasedFix(slot)
-	if replacingUnreported {
-		fix = previous.FixCheck
-	} else if released != nil {
-		fix = released.FixCheck
+	if replaced != nil {
+		fix = replaced.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
@@ -163,13 +163,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err := w.recordTaskTake(ctx, tx, project, take, grant); err != nil {
 		return report.TaskGrant{}, false, err
 	}
-	if replacingUnreported {
-		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
-			return report.TaskGrant{}, false, err
-		}
-	}
-	if released != nil {
-		if err := w.adoptReleasedFix(ctx, tx, released, id); err != nil {
+	if replaced != nil {
+		if err := w.replaceRoundMember(ctx, tx, replaced, id); err != nil {
 			return report.TaskGrant{}, false, err
 		}
 	}
@@ -231,7 +226,7 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 			return err
 		}
 		if unsettled {
-			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
+			if err := w.replaceRoundMember(ctx, tx, a, next); err != nil {
 				return err
 			}
 		}
@@ -273,6 +268,9 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 		source.Report.ID != retry.Receipt || !slices.Equal(source.Inputs, retry.Inputs) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt or its inputs changed", ErrTaskStale)
 	}
+	if w.heldByMerger(source) {
+		return report.TaskGrant{}, fmt.Errorf("%w: a merger still holds the failed attempt", ErrTaskStale)
+	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the task's dependency inputs changed", ErrTaskStale)
@@ -290,7 +288,7 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	if !w.roundInputsCurrent(*round) || !slices.Equal(w.roundFindings(*round, source.ID), retry.Findings) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the failure round's inputs or findings changed", ErrTaskStale)
 	}
-	ci := w.currentCIReturns(source)
+	ci := w.currentCIReturns(source, round.ID)
 	if !slices.Equal(ci, retry.CI) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the applicable CI result changed", ErrTaskStale)
 	}
@@ -314,20 +312,7 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	if err := w.linkRound(ctx, tx, id, round.ID); err != nil {
 		return report.TaskGrant{}, err
 	}
-	findings := retry.Findings
-	for _, member := range round.Members {
-		check := w.Attempt(member)
-		if check != nil && check.Report != nil && check.Decision == report.TaskPass &&
-			PlanTask(check.Definition).Checking() && slices.Contains(round.Reports, check.Report.ID) &&
-			slices.Contains(check.Inputs, AttemptInput{Attempt: source.ID, Attests: true}) {
-			findings = unionTaskIDs(slices.Clone(findings), []string{check.Report.ID})
-		}
-	}
-	if (fix != "" || source.FixCheck != "") && slices.Contains(round.Reports, source.Report.ID) {
-		findings = unionTaskIDs(slices.Clone(findings), []string{source.Report.ID})
-	}
-	if _, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{return_findings}', to_jsonb(coalesce($3::text[], '{}')))
-		where issue_key = $1 and id = $2`, w.Issue, id, findings); err != nil {
+	if err := w.storeReturnFindings(ctx, tx, id, w.returnFindings(*round, source, retry.Findings, fix != "")); err != nil {
 		return report.TaskGrant{}, err
 	}
 	if fix != "" {
@@ -362,6 +347,27 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 		return report.TaskGrant{}, err
 	}
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) returnFindings(round TaskFailureRound, source *TaskAttempt, findings []string, ciFix bool) []string {
+	for _, member := range round.Members {
+		check := w.Attempt(member)
+		if check != nil && check.Report != nil && check.Decision == report.TaskPass &&
+			PlanTask(check.Definition).Checking() && slices.Contains(round.Reports, check.Report.ID) &&
+			slices.Contains(check.Inputs, AttemptInput{Attempt: source.ID, Attests: true}) {
+			findings = unionTaskIDs(slices.Clone(findings), []string{check.Report.ID})
+		}
+	}
+	if (ciFix || source.FixCheck != "") && slices.Contains(round.Reports, source.Report.ID) {
+		findings = unionTaskIDs(slices.Clone(findings), []string{source.Report.ID})
+	}
+	return findings
+}
+
+func (w *TaskWorkflow) storeReturnFindings(ctx context.Context, tx pgx.Tx, attempt string, findings []string) error {
+	_, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{return_findings}', to_jsonb(coalesce($3::text[], '{}')))
+		where issue_key = $1 and id = $2`, w.Issue, attempt, findings)
+	return err
 }
 
 func sameFailureRound(a, b TaskFailureRound) bool {
@@ -427,7 +433,7 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 	return id, err
 }
 
-func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
+func (w *TaskWorkflow) replaceRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
 	if _, err := tx.Exec(ctx, `update workflow_task_attempts replacement
 		set failure_round = coalesce(prior.failure_round, replacement.failure_round),
 		    task = case when prior.task ? 'return_findings'
@@ -440,13 +446,15 @@ func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.
 		w.Issue, previous.ID, next); err != nil {
 		return err
 	}
-	for _, r := range w.FailureRounds {
-		i := slices.Index(r.Members, previous.ID)
-		if i < 0 || slices.Contains(r.Released, previous.ID) {
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		member := slices.Index(r.Members, previous.ID)
+		if member < 0 {
 			continue
 		}
-		r.Members[i] = next
-		if err := w.saveFailureRound(ctx, tx, r); err != nil {
+		r.Members[member] = next
+		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == previous.ID })
+		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
 			return err
 		}
 		if previous.FixCheck != "" {
@@ -473,32 +481,9 @@ func (w *TaskWorkflow) releasedFix(slot *TaskSlot) *TaskAttempt {
 	return owner
 }
 
-func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released *TaskAttempt, next string) error {
-	if err := w.linkRound(ctx, tx, next, w.byAttempt[released.ID].round); err != nil {
-		return err
-	}
-	for i := range w.FailureRounds {
-		r := &w.FailureRounds[i]
-		member := slices.Index(r.Members, released.ID)
-		if member < 0 || !slices.Contains(r.Released, released.ID) {
-			continue
-		}
-		r.Members[member] = next
-		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == released.ID })
-		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
-			where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, released.ID, next); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
-		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
+		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && w.attemptOrLater(in.Attempt, r.Inputs) }) {
 			continue
 		}
 		if !slices.ContainsFunc(r.Released, func(id string) bool { return w.Attempt(id).TaskKey == key }) {
@@ -510,6 +495,25 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 		}
 	}
 	return nil
+}
+
+func (w *TaskWorkflow) attemptOrLater(id string, of []string) bool {
+	a := w.Attempt(id)
+	if a == nil {
+		return false
+	}
+	if slices.Contains(of, a.ID) {
+		return true
+	}
+	for previous := range w.earlierAttempts(a) {
+		if previous.TaskKey != a.TaskKey {
+			return false
+		}
+		if slices.Contains(of, previous.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 //carry:part task_launch_rules.go
