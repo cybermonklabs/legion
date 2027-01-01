@@ -379,6 +379,7 @@ func TestAPlannedMergeWithNoPullRequestYetKeepsTheWait(t *testing.T) {
 // PostgreSQL sets the function's plan up again for each call, and in none while the rule is off. A
 // read at a past time has no delivery evidence, so it does not take the present delivery for one.
 func TestAPageJudgesItsBlockersInOneCallAndNeverAtAPastTime(t *testing.T) {
+	t.Parallel()
 	rig, worker := newDeliveryRig(t)
 	delivered := rig.Issue.Key
 	rig.SetPlan(t, map[string]any{"id": "first", "role": "implementer"})

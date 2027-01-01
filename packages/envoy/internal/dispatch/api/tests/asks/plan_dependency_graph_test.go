@@ -1456,6 +1456,8 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 // its own ends the wait first. A row that differs from the proof in one column proves nothing. The
 // repository has capital letters in the stored report and the recorded heads, and none in the
 // proofs.
+//
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestPlanDependencyNeedsProofThatAMovedHeadHoldsTheReport(t *testing.T) {
 	const (
 		comparison = `insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, accepted_attempt,
@@ -1700,6 +1702,8 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *
 
 // A planned merge that the issue's newest plan no longer holds is cancelled, and owes nothing: the
 // waiters start on the other merge alone once the plan drops the first task.
+//
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestPlanDependencyACancelledMergeHoldsNothing(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)
