@@ -657,6 +657,31 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.NoError(t, holder.Rollback(t.Context()))
 		require.Equal(t, 1, r.end(t, accountEnd()).Logins)
 	})
+	t.Run("an account with more sessions than one transaction ends", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		login := r.machine(t)
+		for i := range endedBatch + 1 {
+			r.session(t, login, fmt.Sprintf("box-%d", i))
+		}
+		holder := beginOn(t, r.svc.Store.Pool)
+		_, err := holder.Exec(t.Context(), `select from enrollments where id = (select id from enrollments order by id limit 1) for update`)
+		require.NoError(t, err)
+		type answer struct {
+			done Ended
+			err  error
+		}
+		answers := make(chan answer, 1)
+		go func() {
+			done, err := r.svc.EndService(t.Context(), accountEnd())
+			answers <- answer{done, err}
+		}()
+		testwait.Eventually(t, "the last session to end while somebody holds the first", func() bool { return r.count(t, liveRuntimes) == endedBatch })
+		require.NoError(t, holder.Rollback(t.Context()))
+		end := testwait.Receive(t, "the end", answers)
+		require.NoError(t, end.err)
+		require.Equal(t, endedBatch+1, end.done.Enrollments)
+	})
 	t.Run("an account with many logins", func(t *testing.T) {
 		t.Parallel()
 		const ranOut, running, tokens = 2000, 250, 10_000

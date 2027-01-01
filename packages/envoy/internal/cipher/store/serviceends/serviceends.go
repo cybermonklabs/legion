@@ -57,6 +57,15 @@ type End struct {
 	By     string
 }
 
+// Takes says whether end, which counts from at, takes an authority of origin: what EndedSQL says of an authority
+// while end is the only one stored.
+func (end End) Takes(at time.Time, origin Origin) bool {
+	if end.Kind == KindPod {
+		return origin.Pod != "" && origin.Pod == end.Record
+	}
+	return origin.Account != "" && origin.Account == end.Record && !origin.Issued.After(at)
+}
+
 // LoginOrigin is the origin of a machine login, which stores when it runs out and not when its token was
 // made. account is the address that the login's subject names, and empty for a login that a person made or
 // approved. A Google token lives for an hour at most, and skew more by its verifier's clock, so its login

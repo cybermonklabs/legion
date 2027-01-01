@@ -764,6 +764,9 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	if err != nil {
 		return err
 	}
+	if len(predecessors) == 0 {
+		return nil
+	}
 	ids := make([]uuid.UUID, len(predecessors))
 	for i, from := range predecessors {
 		ids[i] = from.ID

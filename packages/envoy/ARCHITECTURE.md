@@ -5344,6 +5344,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end commits first, alone, so neither a row that somebody holds nor a long list of logins and sessions takes it back.
   The enrollments follow in transactions of 100, from one list that is read right after the end has committed.
+  At most four of them run side by side and never on more than half the pool (`endedAtATime`), since each enrollment takes several trips to the database.
   The logins come last, in one transaction, which sends the same few statements for any number of them, since no index finds the access tokens of one login.
   The routes refuse them from the first commit on, so somebody who holds one of them keeps no session alive.
   One call goes on with that for 2 seconds after the end has committed (`endingLimit`), since an open call through the airlock goes by its enrollment and closes up to 8 seconds after that has ended.

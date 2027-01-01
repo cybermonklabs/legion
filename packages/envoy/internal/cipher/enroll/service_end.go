@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -103,6 +105,10 @@ type Ended struct {
 // endedBatch is how many enrollments of an end finish in one transaction.
 const endedBatch = 100
 
+// endedAtATime is how many transactions of an end run side by side, since each enrollment takes several trips to
+// the database. Half the pool stays free, so that an end keeps no other call from a connection.
+const endedAtATime = 4
+
 // endingLimit is how long one call goes on ending what came from an ended pod or account, from the commit of the
 // end on. A call that is open through the airlock goes by its enrollment and grant, not by the end, and closes up
 // to 8 seconds after they have ended: 10 seconds after the end at the latest.
@@ -136,15 +142,22 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)
 	}
+	var batches errgroup.Group
+	batches.SetLimit(int(max(1, min(endedAtATime, s.Store.Pool.Config().MaxConns/2))))
+	var enrollments atomic.Int64
 	for batch := range slices.Chunk(ids, endedBatch) {
-		if err := inTx(ctx, func(tx pgx.Tx) error {
-			ended, err := s.endEnrollments(ctx, tx, end, batch)
-			done.Enrollments += ended
-			return err
-		}); err != nil {
-			return Ended{}, fmt.Errorf("enroll: end the enrollments of an ended %s: %w", end.Kind, err)
-		}
+		batches.Go(func() error {
+			return inTx(ctx, func(tx pgx.Tx) error {
+				ended, err := s.endEnrollments(ctx, tx, end, batch)
+				enrollments.Add(int64(ended))
+				return err
+			})
+		})
 	}
+	if err := batches.Wait(); err != nil {
+		return Ended{}, fmt.Errorf("enroll: end the enrollments of an ended %s: %w", end.Kind, err)
+	}
+	done.Enrollments = int(enrollments.Load())
 	if err := inTx(ctx, func(tx pgx.Tx) (err error) {
 		done.Logins, err = s.endLogins(ctx, tx, end, at)
 		return err
@@ -152,7 +165,7 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 		return Ended{}, fmt.Errorf("enroll: retire the logins of an ended %s: %w", end.Kind, err)
 	}
 	if end.Kind == serviceends.KindAccount {
-		if done.PanesThatGoOn, err = s.livePanes(ctx, end.Record); err != nil {
+		if done.PanesThatGoOn, err = oauthstore.LivePanes(ctx, s.Store.Pool, s.Subjects.MachinePrincipal(end.Record)); err != nil {
 			return Ended{}, fmt.Errorf("enroll: read the panes of an ended account: %w", err)
 		}
 	}
@@ -270,19 +283,10 @@ func (s *Service) ofEndedAccount(ctx context.Context, db oauthstore.Querier, end
 	var expires time.Time
 	var ids []uuid.UUID
 	_, err = pgx.ForEachRow(rows, []any{&id, &subject, &expires}, func() error {
-		if from := s.loginOrigin(subject, "", expires); from.Account == end.Record && !from.Issued.After(at) {
+		if end.Takes(at, s.loginOrigin(subject, "", expires)) {
 			ids = append(ids, id)
 		}
 		return nil
 	})
 	return ids, err
-}
-
-func (s *Service) livePanes(ctx context.Context, account string) ([]string, error) {
-	rows, err := s.Store.Pool.Query(ctx, `select session from oauth_pane_sessions
-		where machine = $1 and machine <> '' and expires_at > now() and released_at is null order by session`, s.Subjects.MachinePrincipal(account))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
