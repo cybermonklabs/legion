@@ -264,22 +264,6 @@ func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
 	return &core.GatesOpen{Open: open}, nil
 }
 
-func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
-	statusChange := s.StatusChangeKeyedRoute()
-	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s.Server)}
-	return func(r *http.Request) (core.KeyedRoute, bool) {
-		body := core.V2Body[PatchIssueV2Input](r)
-		switch {
-		case body.IsStatusChange():
-			return statusChange, true
-		case body.CheckAdmission:
-			return admission, true
-		default:
-			return core.KeyedRoute{}, false
-		}
-	}
-}
-
 func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
 	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
@@ -551,20 +535,38 @@ func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
 }
 
-func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := core.V2Body[PatchIssueV2Input](r)
-	if body.IsStatusChange() {
-		input, err := body.StatusChangeInput()
-		if err != nil {
-			s.WriteStatusChangeRefusal(w, r, err, nil)
-			return
+func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
+	pick := func(r *http.Request) core.RecoveryRoute {
+		if core.V2Body[PatchIssueV2Input](r).IsStatusChange() {
+			return statusChange
 		}
-		s.changeIssueStatusFrom(w, r, input)
+		return fields
+	}
+	write := func(w http.ResponseWriter, r *http.Request) {
+		if s.RequireIssueV2(w, r, r.PathValue("key")) {
+			pick(r).Handler(w, r)
+		}
+	}
+	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
+		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
+			return core.KeyedRoute{}, false
+		}
+		return pick(r).Keyed, true
+	}
+	return write, keyedFor
+}
+
+func (s *Server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
+	input, err := core.V2Body[PatchIssueV2Input](r).StatusChangeInput()
+	if err != nil {
+		s.WriteStatusChangeRefusal(w, r, err, nil)
 		return
 	}
+	s.changeIssueStatusFrom(w, r, input, recovery)
+}
+
+func (s *Server) patchIssueFieldsV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
+	body := core.V2Body[PatchIssueV2Input](r)
 	gates, err := body.CheckedDesignGates(apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -575,7 +577,7 @@ func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open})
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open, Admission: recovery})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
@@ -828,7 +830,7 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1118,7 +1120,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
-	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
+	"then creation time, then key in byte order. sort=-closed_at lists them by closed_at, the newest close first, then "+
+	"by key in reverse byte order, and sort=closed_at the oldest close first, then by key in byte order; either way an "+
+	"open issue, which has no close, comes after every closed one. sort=-status and sort=-rank reverse every term of "+
+	"their order. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -1144,6 +1149,14 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
 	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
 	"GET /api/v2/issues/{key}/steps reads an issue's steps. "+
+	"include=plan_facts adds plan_facts to each row, the facts of the issue's plans and runs: plans, ratings, "+
+	"started_at, ended_at, attempts, failures, experiment, variant, set_model_steps and fixes, each as "+
+	"GET /api/v2/projects/{key}/plans answers it of a done issue. The first of plans is the newest. An issue that is "+
+	"not done has what its runs hold so far, and one that Legion never ran has no plan, no rating, null times and "+
+	"counts of 0. No count holds a run that was recorded by an agent of a project the reader may not see. The facts "+
+	"of the page's issues are read together. With Dispatch-Trees: 1, text_tree and role_prompt_tree stand beside a "+
+	"plan task's text and role_prompt. include=plan_facts beside changed_after is 400 INVALID_QUERY, as "+
+	"include=steps is: a plan write and a step write append no event of their issue. "+
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
@@ -1185,7 +1198,7 @@ type IssueFiltersV2 struct {
 	core.PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         routing.QuerySort `query:"sort" enum:"status,rank" default:"status"`
+	Sort         routing.QuerySort `query:"sort" enum:"status,rank,closed_at" default:"status"`
 	Status       []string          `query:"status"`
 	Parent       string            `query:"parent"`
 	Label        []string          `query:"label"`
@@ -1203,7 +1216,7 @@ type IssueFiltersV2 struct {
 	Ancestor     *string           `query:"ancestor"`
 	Key          []string          `query:"key"`
 	ChangedAfter *int64            `query:"changed_after" min:"0"`
-	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
+	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps,plan_facts" renders:"steps"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -1225,9 +1238,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
 		return
 	}
-	steps := slices.Contains(filters.Include, "steps")
+	include := issueListIncludesOf(filters.Include)
 	var refKeys []string
-	if ref != nil && !steps {
+	if ref != nil && !include.inSnapshot() {
 		named, err := s.IssueRefKeys(r.Context(), *ref)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1240,7 +1253,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			return
 		}
 	}
-	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
 	if !fits {
 		core.WriteError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
@@ -1263,8 +1275,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
-	if filters.ChangedAfter != nil && steps {
+	if filters.ChangedAfter != nil && include.steps {
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
+		return
+	}
+	if filters.ChangedAfter != nil && include.planFacts {
+		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; plan writes and step writes do not move it, so include=plan_facts cannot be polled with changed_after; name the issues with key= and no changed_after to read their plan facts again")
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
@@ -1343,7 +1359,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filterSet.Key = true
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !include.inSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
@@ -1388,7 +1404,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
-		known: claimRoster, steps: steps, billingOwner: billingOwner,
+		known: claimRoster, include: include,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -1412,7 +1428,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
-	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if !include.inSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
@@ -1425,7 +1441,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery,
-		listed: claimRoster, steps: steps, billingOwner: billingOwner,
+		listed: claimRoster, include: include,
 	}
 	if plain.texts.board {
 		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
@@ -1457,5 +1473,3 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 var (
 	GraphMovedRefusal = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
 )
-
-const ResultHeldSQL = `select exists (select 1 from check_results where id = $1)`

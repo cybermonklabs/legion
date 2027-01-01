@@ -293,9 +293,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if read.MayLockTrees(call.Fields) {
-		MarkDependencyWrite(ctx)
-	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -384,7 +381,7 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.Issue
 	call.Close.Cancelled, call.Close.Record = false, nil
 	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
 	if err == nil && read != nil {
-		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
 	}
 	if err != nil || !read.readsExactBranches() {
 		return read, err
@@ -1152,6 +1149,19 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		reopened := above.keys()
+		if reopening {
+			reopened = append([]string{key}, reopened...)
+		}
+		for _, issue := range reopened {
+			released, err := s.settleReopenedTaskCI(ctx, tx, issue, call.Writer.CallerProject, actor)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			for i := range released {
+				appended = append(appended, &released[i])
+			}
+		}
 		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -1415,7 +1425,7 @@ func (s *Server) PrepareIssueWrite(
 					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
 						return appendedIssueLastSeq(key, appended)
 					})
-					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
+					return step.Point.QueueStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
 				}); err != nil {
 					return IssueWriteResult{}, err
 				}
@@ -1492,7 +1502,7 @@ func (s *Server) PrepareIssueWrite(
 						point.EventIDs = append(point.EventIDs, event.ID)
 					}
 				}
-				return core.BindRequestKeyRecovery(ctx, tx, point)
+				return call.Admission.Bind(ctx, tx, point)
 			}
 		}
 		if err := ledger.CommitReading(ctx, goingCommit); err != nil {
@@ -1531,6 +1541,13 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
+}
+
+func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
+	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
+		return nil, err
+	}
+	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
 }
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
