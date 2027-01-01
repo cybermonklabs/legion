@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+var contentStampedAlone = []string{
+	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
+}
+
 // TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
 // while these had no stamp yet and the tables that take keys from them had theirs. A change of a parent passes such a row
 // by, and the key fill comes after the last migration.
