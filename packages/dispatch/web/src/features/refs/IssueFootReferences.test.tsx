@@ -1,11 +1,11 @@
 import { beforeAll, expect, jest, test } from "bun:test";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { accessChangeReads } from "../../api/event-refresh";
-import { refreshQueries } from "../../api/query-refresh";
+import { owesRefresh, refreshQueries } from "../../api/query-refresh";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import {
   appClient,
@@ -189,9 +189,40 @@ test.each(PAGES)(
         timeout: 5_000,
       });
       act(() => refreshQueries(client, [{ exact: true, queryKey: countKey(form) }]));
-      expect(client.isFetching(), "an event reads the count of a closed list").toBe(0);
+      expect(
+        owesRefresh(client, { queryHash: hashKey(countKey(form)) }),
+        "an event reads the count of a closed list"
+      ).toBe(false);
       expect(reads.count).toHaveBeenCalledTimes(3);
       expect(reads.page, "the closed list read its rows").toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      reads.restore();
+    }
+  }
+);
+
+test.each(PAGES)(
+  "the foot of %s closed before its count answered names the number when the reader's access changes",
+  async (_name, form) => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const unanswered = reads.holdCount();
+    const { client, unmount } = renderFoot(form);
+
+    try {
+      await user.click(footControl());
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      await user.click(footControl());
+      expect(footControl().textContent).toBe("Referenced by");
+
+      reads.rows = comments(1, 30);
+      act(() => refreshQueries(client, accessChangeReads));
+      await waitFor(() => expect(footControl().textContent).toBe("Referenced by (30)"), {
+        timeout: 5_000,
+      });
+      await act(async () => unanswered.resolve({ count: 45 }));
+      expect(footControl().textContent).toBe("Referenced by (30)");
     } finally {
       unmount();
       reads.restore();

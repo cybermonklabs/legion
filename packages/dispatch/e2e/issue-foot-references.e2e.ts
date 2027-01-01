@@ -4,8 +4,9 @@
  *  window in every frame of the load, asks the server for nothing until it is pressed, keeps
  *  its place when it opens, leaves the page where it landed without it, no docked message box
  *  covers it at the page's end, it stands in the new page's column on a wide window, its last
- *  Show more leaves the focused row's facts in Details, and t t and t a take the focus from it
- *  to the view they open; the server writes the rows each press reads */
+ *  Show more leaves the focused row's facts in Details, its last row keeps the focus and its
+ *  place when a change of access has the list read again, and t t and t a take the focus from
+ *  it to the view they open; the server writes the rows each press reads */
 
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
@@ -17,13 +18,17 @@ import { focusedRowFacts } from "./issue-page-m";
 import {
   COUNT_ROUTE,
   LIST_PANEL,
+  LIST_ROWS,
   LIST_SHOW_MORE,
   type ListSurface,
+  linkOfRow,
   PAGE_ROUTE,
   PAGE_ROWS,
+  readAgainForAnAccessChange,
   seedReferencedBy,
   widthOf,
 } from "./referenced-by-seed";
+import { atRest, topsOf } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
@@ -151,15 +156,14 @@ async function expectTheFootOpensInPlace(
   await expect
     .poll(() => coveredAtTheEnd(page), { message: "covered at the page's end" })
     .toBeNull();
-  const top = () => control.evaluate((button) => Math.round(button.getBoundingClientRect().top));
-  const before = await top();
+  const before = await topsOf(control);
 
   await press(control);
   const panel = page.locator(LIST_PANEL);
-  const rows = panel.locator(":scope > ul > li > ul > li");
+  const rows = panel.locator(LIST_ROWS);
   await expect(rows).toHaveCount(PAGE_ROWS);
   await expect(control).toHaveText(/^Referenced by \(\d+\)$/u);
-  expect(await top(), "the press moved the control").toBe(before);
+  expect(await topsOf(control), "the press moved the control").toEqual(before);
 
   await press(panel.locator(LIST_SHOW_MORE));
   await expect(rows).toHaveCount(2 * PAGE_ROWS);
@@ -217,6 +221,47 @@ test("a closed foot leaves today's short conversation where it landed without on
   );
 });
 
+for (const [name, surface] of [
+  ["today's page", "header"],
+  ["the new page", "details"],
+] as const) {
+  // SLOW(>=2s): an issue with more than 45 links to it written, and every page of its list read twice.
+  test(`the last row of the foot of ${name}, at the page's very end, has the focus again where it stood once a change of access has the list read again @phone`, async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewportAt(widthOf(testInfo)));
+    const { issue } = await seedReferencedBy();
+    const traffic = watchApiRequests(page);
+    await page.goto(`/issues/${issue}/${VIEWS[surface][0]}`);
+    await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
+    await controlOf(page).press("Enter");
+    const panel = page.locator(LIST_PANEL);
+    const rows = panel.locator(LIST_ROWS);
+    const showMore = panel.locator(LIST_SHOW_MORE);
+    for (const shown of [PAGE_ROWS, 2 * PAGE_ROWS]) {
+      await expect(rows).toHaveCount(shown);
+      await showMore.press("Enter");
+    }
+    await expect(showMore).toHaveCount(0);
+    const drawn = await rows.count();
+    expect(drawn).toBeGreaterThan(2 * PAGE_ROWS);
+
+    const link = linkOfRow(rows.last());
+    await link.focus();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(link).toBeInViewport();
+    const before = await atRest("the page", () => topsOf(link));
+
+    await readAgainForAnAccessChange(page, rows);
+    await expect(rows).toHaveCount(drawn);
+    await expect(link, "the focus did not come back to its row").toBeFocused();
+    await expect
+      .poll(() => topsOf(link), { message: "the row with the focus left its place on the screen" })
+      .toEqual(before);
+  });
+}
+
 const LAST_ROW = "A row of the page to stand on.";
 
 // SLOW(>=2s): an issue with more than 45 links to it written, one load, and every page of its list.
@@ -233,7 +278,7 @@ test("the last Show more at the foot of the new page leaves the focused row's fa
 
   await controlOf(page).press("Enter");
   const panel = page.locator(LIST_PANEL);
-  const rows = panel.locator(":scope > ul > li > ul > li");
+  const rows = panel.locator(LIST_ROWS);
   const showMore = panel.locator(LIST_SHOW_MORE);
   await expect(rows).toHaveCount(PAGE_ROWS);
   await expect(showMore).toHaveText(/\d/u);
