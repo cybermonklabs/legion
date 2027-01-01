@@ -1420,18 +1420,26 @@ test("a report's pull request refusal names each field to remove and each value 
       report: JSON.stringify({ head, pull_request: pullRequest }),
     });
   const fields =
-    "The report's pull_request takes only repository (owner/name), number, repository_id, pull_id and merge_commit, with each GitHub ID a positive integer.";
+    "The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: 40 lowercase hex characters, or 64 for a SHA-256 repository.";
+  const pull = { repository: "acme/widgets", number: 70 };
 
-  await expect(
-    complete({ repository: "acme/widgets", number: 70, head, state: "open" })
-  ).rejects.toThrow(`${fields} Remove head and state.`);
-  await expect(complete({ repository: "acme/widgets", number: 0, head })).rejects.toThrow(
-    `${fields} Remove head. Correct number.`
-  );
-  await expect(complete({ repository: "widgets", number: 70, pull_id: -1 })).rejects.toThrow(
-    `${fields} Correct repository and pull_id.`
-  );
-  await expect(complete("acme/widgets#70")).rejects.toThrow(`${fields} Correct pull_request.`);
+  for (const [given, steps] of [
+    [{ ...pull, head, state: "open" }, "Remove every other field: head, state."],
+    [{ ...pull, number: 0, head }, "Remove every other field: head. Correct number."],
+    [
+      { ...pull, head, merge_commit: null },
+      "Remove every other field: head. Correct merge_commit, or omit it.",
+    ],
+    [
+      { repository: "widgets", number: 70, pull_id: null },
+      "Correct repository. Correct pull_id, or omit it.",
+    ],
+    [{ ...pull, ["k".repeat(5000)]: 1, [`ghp_${"1".repeat(36)}`]: 1 }, "Remove every other field."],
+    ["acme/widgets#70", "Correct pull_request, or omit it if you opened none."],
+  ] as const) {
+    const refused = await complete(given).catch((error: Error) => error.message);
+    expect(refused).toBe(`${fields} ${steps}`);
+  }
   expect(routes).toEqual([]);
 });
 

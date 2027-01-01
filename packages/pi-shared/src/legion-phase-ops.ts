@@ -159,26 +159,34 @@ const reportPullRequest = /* @__PURE__ */ lazySchema("reportPullRequest", () =>
   })
 );
 
-const PULL_REQUEST_FIELDS =
-  "The report's pull_request takes only repository (owner/name), number, repository_id, pull_id and merge_commit, with each GitHub ID a positive integer.";
+const PULL_REQUEST_FIELDS = `The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: ${COMMIT_ID_RULE_WORDS}.`;
+
+const SHOWN_FIELD_NAME = /^[A-Za-z_]{1,24}$/;
+const SHOWN_FIELD_NAMES_MAX = 5;
 
 function pullRequestRefusal(issues: z.ZodError["issues"]): string {
-  const remove = new Set<string>();
-  const correct = new Set<string>();
-  for (const issue of issues) {
-    if (issue.code === "unrecognized_keys") for (const key of issue.keys) remove.add(key);
-    else correct.add(issue.path.slice(1).map(String).join(".") || "pull_request");
-  }
+  const unknown = issues.flatMap((issue) =>
+    issue.code === "unrecognized_keys" ? issue.keys : []
+  );
+  const wrong = new Set(
+    issues.flatMap((issue) =>
+      issue.code === "unrecognized_keys" ? [] : [String(issue.path[1] ?? "pull_request")]
+    )
+  );
+  const shown = unknown
+    .filter((name) => SHOWN_FIELD_NAME.test(name))
+    .slice(0, SHOWN_FIELD_NAMES_MAX);
   return [
     PULL_REQUEST_FIELDS,
-    ...(remove.size === 0 ? [] : [`Remove ${joinedNames(remove)}.`]),
-    ...(correct.size === 0 ? [] : [`Correct ${joinedNames(correct)}.`]),
+    ...(unknown.length === 0
+      ? []
+      : [`Remove every other field${shown.length === 0 ? "" : `: ${shown.join(", ")}`}.`]),
+    ...[...wrong].map((field) => {
+      if (field === "pull_request") return "Correct pull_request, or omit it if you opened none.";
+      if (field === "repository" || field === "number") return `Correct ${field}.`;
+      return `Correct ${field}, or omit it.`;
+    }),
   ].join(" ");
-}
-
-function joinedNames(names: ReadonlySet<string>): string {
-  const all = [...names];
-  return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
 }
 
 const reportedMerge = /* @__PURE__ */ lazySchema("reportedMerge", () =>
