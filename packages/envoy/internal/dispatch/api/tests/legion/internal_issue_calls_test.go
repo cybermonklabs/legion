@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -547,6 +548,35 @@ func TestAMissingReportIsToldOnlyToWhoSeesTheTeam(t *testing.T) {
 			if code, _ := testserver.RefusalOf(t, response); response.Code != reader.status || code != want.Name() {
 				t.Errorf("the agent of %s reads %s: %d %s, want %d %s", reader.name, path, response.Code, response.Body.String(), reader.status, want.Name())
 			}
+		}
+	}
+}
+
+func TestADaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	f, broker := newReportedRun(t), testserver.NewBrokerCaller(t)
+	project := core.LegionProjectOfForTest(f.rig.Issue.Key)
+	makeSightProjectPrivate(t, f.rig.RouteTour, project)
+	const member, unlisted = "alice", "bob"
+	says := func(token, person string, answer ciphertoken.Introspection) testserver.TourCaller {
+		answer.Person, answer.Projects = person, []string{project}
+		f.rig.BrokerSays(token, answer)
+		return testserver.TourCaller{Token: token, Broker: broker}
+	}
+	daemonOfMember := says("the-daemon-of-a-member", member, testserver.LiveDaemonTokenOf(broker.Jkt, project))
+	daemonOfUnlisted := says("the-daemon-of-an-unlisted-person", unlisted, testserver.LiveDaemonTokenOf(broker.Jkt, project))
+	agentOfUnlisted := says("the-agent-of-an-unlisted-person", unlisted, apitest.LiveNamedToken(broker.Jkt))
+	get, on := f.reader(t), core.InternalPrefix+"/issues/"+f.rig.Issue.Key
+	for _, path := range []string{on + "/workflow", on + "/runs/" + f.attempt + "/reports/" + f.receipt.ID, on + "/runs/" + f.attempt + "/reports/latest"} {
+		seen := apitest.WantStatus(t, "the daemon of a member reads "+path, f.rig.Serve(get(daemonOfMember)(path)), http.StatusOK).Body.String()
+		if !strings.Contains(seen, f.attempt) {
+			t.Fatalf("GET %s does not name the run %s: %s", path, f.attempt, seen)
+		}
+		if got := f.rig.Serve(get(daemonOfUnlisted)(path)); got.Code != http.StatusOK || got.Body.String() != seen {
+			t.Errorf("GET %s answers the daemon of a person who does not see the project %d %s, want %s", path, got.Code, got.Body, seen)
+		}
+		if got := f.rig.Serve(get(agentOfUnlisted)(path)); got.Code == http.StatusOK || strings.Contains(got.Body.String(), f.attempt) {
+			t.Errorf("GET %s answers the agent of a person who does not see the project %d %s", path, got.Code, got.Body)
 		}
 	}
 }
