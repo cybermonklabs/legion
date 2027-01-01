@@ -4,6 +4,7 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
+import { LARGE_UPLOAD_STILL_MS } from "../web/src/api/open-uploads";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { expiredRetryNote, SEND_KIND_WORDS } from "../web/src/features/writes/write-words";
@@ -933,7 +934,7 @@ test("an upload throttled to take 30 s is one attempt and lands once", async ({
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A slow upload" });
   const path = `/api/v1/issues/${issue.key}/artifacts`;
-  const bytes = 1024 * 1024;
+  const bytes = 128 * 1024;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -971,7 +972,7 @@ test("an upload throttled to take 30 s is one attempt and lands once", async ({
     await expect(pendingWrites(page)).toContainText("Uploading…");
     for (const gone of [25, 60]) {
       await expect.poll(() => uploadedPercent(page)).toBeGreaterThanOrEqual(gone);
-      await page.clock.fastForward(14_000);
+      await page.clock.fastForward(16_000);
     }
     await created;
     expect(Date.now() - pressed).toBeGreaterThanOrEqual(3_500);
@@ -1023,7 +1024,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
     }
     await page.getByRole("button", { exact: true, name: "Upload" }).click();
     await expect(pendingWrites(page)).toContainText("Uploading… 100%");
-    await page.clock.fastForward(15_500);
+    await page.clock.fastForward(LARGE_UPLOAD_STILL_MS + 500);
     await expect
       .poll(
         async () => {

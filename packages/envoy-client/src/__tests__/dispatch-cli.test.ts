@@ -1012,6 +1012,40 @@ describe("the dispatch CLI", () => {
     }
   );
 
+  test("stderr says once a minute how much of a slow upload is sent", async () => {
+    const MIB = 1 << 20;
+    writeFileSync(join(stateDir, "slow.bin"), new Uint8Array(2 * MIB).fill(7));
+    jest.useFakeTimers();
+    try {
+      const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { body } = init ?? {};
+        if (!(body instanceof ReadableStream)) return fetch(input, init);
+        for await (const piece of body as ReadableStream<Uint8Array>) {
+          jest.advanceTimersByTime(piece.byteLength === 64 * 1024 ? 10_000 : 0);
+        }
+        const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        const artifact = { id: "artifact-1", issue_key: "DSP-1", kind: "file", name: "slow.bin" };
+        return Response.json(
+          { artifact: { ...artifact, slug: "slow-bin" }, version: { number: 1 } },
+          { status: 201, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }) as typeof fetch;
+      const path = ["--name", "slow.bin", "--path", "slow.bin"];
+      const sent = await run(["artifact", "--issue", "DSP-1", ...path], omp, "", { fetchImpl });
+
+      expect(sent.code, sent.stdout).toBe(0);
+      expect(sent.stderr.trimEnd().split("\n")).toEqual([
+        "dispatch: still uploading: 0.4 of 2.0 MiB sent.",
+        "dispatch: still uploading: 0.8 of 2.0 MiB sent.",
+        "dispatch: still uploading: 1.2 of 2.0 MiB sent.",
+        "dispatch: still uploading: 1.6 of 2.0 MiB sent.",
+        "dispatch: still uploading: 1.9 of 2.0 MiB sent.",
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test.each(["resolve-comment", "issue-update"] as const)(
     "%s completes its remaining requests after collecting a write past the default minute",
     async (command) => {

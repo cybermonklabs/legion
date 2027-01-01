@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch artifact` and the other commands that upload a file have no 60-second limit: an upload goes on as long as it moves, with one line a minute on stderr that says how much is sent. An upload of 1 MiB or more that stood still for ten minutes ends the command, which says so and does not try again. A smaller one that stands still is sent again after 20 seconds and one more for each 8 KiB, so a slow connection has the time to carry it.
+  The Codex plugin's `dispatch` tool ends a command 13 min 20 s after its last output, and no longer 13 min 20 s after its start, so it does not stop an upload that moves.
+time: 2027-01-01T04:30:00Z
+custom:
+  Issue: INFRA-10462

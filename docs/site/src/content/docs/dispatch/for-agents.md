@@ -713,13 +713,13 @@ The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, 
 Their other requests carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
 The command asks again under that key when an attempt fails on the way, gets no answer for 20
-seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
+seconds (an upload has more time, below), Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
 below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
 After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the command does not stop at the fifth attempt.
 It keeps waiting 8 seconds between attempts, or the answer's `Retry-After` if that is longer, and the last attempt starts within 48 seconds of the command's start.
-Once an attempt got no answer for 20 seconds or was told `409 KEY_IN_FLIGHT`, Dispatch may still
+Once an attempt got no answer in its time or was told `409 KEY_IN_FLIGHT`, Dispatch may still
 be running the write, and it finishes it whatever the command does, so the command keeps asking
 under the same key to collect the answer: every 3 seconds or less (longer only when Dispatch's
 `Retry-After` asks) until 55 seconds after the command started, then every 10 seconds until
@@ -733,10 +733,22 @@ running after silence alone.
 A caller that names a deadline of its own, such as a delivery reply inside an agent's process, ends
 such a write at that deadline as still running on Dispatch under its key,
 and the same request under that key collects the outcome once Dispatch's run ends.
-An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
-attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
-check an upload runs first of a text near a megabyte given inline, in `--content-file` or on stdin.
-After `429 EDIT_QUEUE_FULL` each of these is also sent past the fifth attempt, whole each time, until the same 48 seconds.
+An upload is a request that stores a file or a document's text: `dispatch artifact`, and each picture
+of a comment or a message.
+Any other request of 1 MiB or more counts as one too, such as the check that `dispatch artifact` runs
+first of a text near 1 MiB given inline, in `--content-file` or on stdin.
+The command's 60-second deadline does not run while an upload goes on, and once a minute the
+command prints one line on stderr with how much of it is sent.
+An attempt of an upload under 1 MiB ends after 20 seconds, and one second more for each 8 KiB of the
+upload, in which nothing more of it could be sent and no answer came: at most 148 seconds.
+The command then asks again as above.
+An upload of 1 MiB or more is given up only after ten minutes in which nothing more of it could be
+sent and no answer came.
+The command then ends, says that the upload stood still, and does not try it again.
+When the connection of such an upload drops, or Dispatch gives one of the answers above, the command
+sends the whole upload again under the same key, within 30 seconds of the end of that attempt and at
+most five times in all; after `429 EDIT_QUEUE_FULL` it goes on until 48 seconds after the first such
+answer.
 A call that writes nothing with a request under a megabyte (`dispatch related`,
 `dispatch result --dry-run`, and the check an upload runs first of text given inline, in
 `--content-file` or on stdin) keeps only the in-flight asking once an attempt may still be

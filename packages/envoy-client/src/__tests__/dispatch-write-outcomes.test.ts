@@ -894,6 +894,7 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
     withinMs: 1,
     queueFullWithinMs: 1,
     silenceMs: 1,
+    largeUploadSilenceMs: 1,
     inFlightPauseMs: 1,
     inFlightWithinMs: 2,
     runPauseMs: 1,

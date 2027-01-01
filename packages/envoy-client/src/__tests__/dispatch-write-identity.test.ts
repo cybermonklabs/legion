@@ -37,6 +37,7 @@ test("a write whose session switches after an attempt that may have landed ends 
       withinMs: 5_000,
       queueFullWithinMs: 5_000,
       silenceMs: 5_000,
+      largeUploadSilenceMs: 5_000,
       inFlightPauseMs: 10,
       inFlightWithinMs: 5_000,
       runPauseMs: 10,

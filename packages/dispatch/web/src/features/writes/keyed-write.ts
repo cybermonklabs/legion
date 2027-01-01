@@ -28,6 +28,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { repeatFoundItGone } from "../../api/delete-routes";
+import { UploadRestartError } from "../../api/open-uploads";
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
@@ -373,6 +374,7 @@ function retryAfter(
   error: unknown,
   backoff: number
 ): { readonly ms: number; readonly wakes: boolean; readonly grows: boolean } | undefined {
+  if (error instanceof UploadRestartError) return { grows: false, ms: 0, wakes: false };
   if (
     error instanceof NetworkError ||
     error instanceof RequestTimeoutError ||

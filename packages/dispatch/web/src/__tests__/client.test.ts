@@ -1,5 +1,4 @@
 import { expect, jest, test } from "bun:test";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
 import { isText } from "../api/artifact-version";
@@ -438,170 +437,227 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const MIB = 1024 * 1024;
+const PICTURE_BYTES = 900 * 1024;
+const KIB = 1024;
+const smallStillMs = (bytes: number) => 15_000 + (bytes / (8 * KIB)) * 1_000;
+const LARGE_STILL_MS = 10 * 60_000;
 
-async function step(ms: number): Promise<void> {
-  const until = performance.now() + ms;
-  await turnsUntil(`the fake clock ${ms} ms on`, () => performance.now() >= until, {
-    each: () => jest.advanceTimersByTime(10),
-  });
+interface UploadAttempt {
+  readonly body: RequestInit["body"];
+  readonly key: string | null;
+  cut: boolean;
+  readonly answer: () => void;
+  readonly drop: () => void;
+  readonly progress: (handedOver?: number) => void;
 }
 
-function bufferedUpload(fetch: FetchImplementation) {
-  const transport = heldUpload();
-  const api = createApiClient(fetch, transport.upload);
-  const file = new File(["x".repeat(1024)], "big.bin");
-  const uploaded = outcome(
-    api.uploadArtifact(
-      { issue: "CORE-1" },
-      { file, name: "big.bin" },
-      { ...keyed("upload-3"), deadlineMs: 15_000 }
-    )
-  );
-  transport.progress();
-  return { transport, uploaded };
-}
-
-test("an upload whose progress events stop lands while Dispatch reports more of its body read", async () => {
-  await onFakeClock(async () => {
-    let read = 0;
-    const stub = stubFetch((request) => {
-      if (request.path !== RECEIVED_PATH) return Response.json({});
-      read += 1_000;
-      return Response.json({ length: 1_000_000, received: read });
-    });
-    const { transport, uploaded } = bufferedUpload(stub.fetch);
-
-    await step(60_000);
-    transport.answer(
-      Response.json({ artifact: { id: "a" }, version: { number: 1 } }, { status: 201 })
+function pageUploads() {
+  const attempts: UploadAttempt[] = [];
+  const api = createApiClient(stubFetch().fetch, (_path, init, progress) => {
+    const { promise, reject, resolve } = Promise.withResolvers<Response>();
+    const attempt: UploadAttempt = {
+      answer: () =>
+        resolve(Response.json({ artifact: { id: "a" }, version: { number: 1 } }, { status: 201 })),
+      body: init.body,
+      cut: false,
+      drop: () => reject(new TypeError("Failed to upload")),
+      key: new Headers(init.headers).get("Idempotency-Key"),
+      progress: (loaded) =>
+        progress(loaded === undefined ? undefined : { loaded, total: 25 * MIB }),
+    };
+    attempts.push(attempt);
+    init.signal?.addEventListener(
+      "abort",
+      () => {
+        attempt.cut = true;
+        reject(init.signal?.reason);
+      },
+      { once: true }
     );
-
-    expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
-    expect(transport.uploads).toBe(1);
-    const asks = stub.requests.filter((request) => request.path === RECEIVED_PATH);
-    expect(asks.length).toBeGreaterThanOrEqual(15);
-    expect(stub.requests).toHaveLength(asks.length);
-    for (const ask of asks) {
-      expect(ask.init?.method ?? "GET").toBe("GET");
-      expect(ask.init?.credentials).toBe("same-origin");
-      expect(new Headers(ask.init?.headers).get("Dispatch-Web-Read")).toBe("write");
-    }
+    return promise;
   });
-});
-
-test("an upload whose count stops growing is given up 15 s after the ask before its last increase", async () => {
-  await onFakeClock(async () => {
-    const started = performance.now();
-    const lastReadAt = started + 20_000;
-    const readBy = (at: number) => Math.floor((Math.min(at, lastReadAt) - started) / 1_000) * 1_000;
-    const asks: { readonly at: number; readonly received: number }[] = [];
-    const stub = stubFetch((request) => {
-      if (request.path !== RECEIVED_PATH) return Response.json({});
-      const at = performance.now();
-      const received = readBy(at);
-      asks.push({ at, received });
-      return Response.json({ length: 1_000_000, received });
-    });
-    const { uploaded } = bufferedUpload(stub.fetch);
-    let endedAt: number | undefined;
-    void uploaded.then(() => {
-      endedAt = performance.now();
-    });
-
-    await step(60_000);
-
-    expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
-    const last = asks.findIndex((ask) => ask.received === readBy(lastReadAt));
-    expect(last).toBeGreaterThan(0);
-    const before = asks[last - 1] as (typeof asks)[number];
-    const reported = asks[last] as (typeof asks)[number];
-    expect(reported.at).toBeGreaterThan(lastReadAt);
-    expect((endedAt as number) - before.at).toBeGreaterThanOrEqual(15_000);
-    expect((endedAt as number) - before.at).toBeLessThan(15_500);
-    expect((endedAt as number) - lastReadAt).toBeLessThanOrEqual(15_000);
-  });
-});
-
-for (const [how, answer] of [
-  [
-    "answered 404 for no route",
-    () =>
-      Response.json(
-        { code: "NOT_FOUND", error: `no route for GET ${RECEIVED_PATH}` },
-        { status: 404 }
-      ),
-  ],
-  [
-    "answered 404 KEY_NOT_RECEIVING",
-    () => Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 }),
-  ],
-  [
-    "failed at the connection",
-    () => {
-      throw new TypeError("Failed to fetch");
-    },
-  ],
-] as const) {
-  test(`an upload whose ask is ${how} is given up at 15 s with no count from Dispatch`, async () => {
-    await onFakeClock(async () => {
-      const stub = stubFetch((request) =>
-        request.path === RECEIVED_PATH ? answer() : Response.json({})
+  const under = (key: string) => attempts.filter((attempt) => attempt.key === key);
+  return {
+    cuts: () => attempts.filter((attempt) => attempt.cut).map((attempt) => attempt.key),
+    last: (key: string) => under(key).at(-1) as UploadAttempt,
+    sends: (key: string) => under(key).length,
+    start: (key: string, bytes: number) => {
+      const file = new File([new Uint8Array(bytes)], `${key}.png`);
+      return writeUnderKey(
+        (bounds) => api.uploadArtifact({ issue: "CORE-1" }, { file, name: file.name }, bounds),
+        key,
+        { carried: null }
       );
-      const started = performance.now();
-      const { uploaded } = bufferedUpload(stub.fetch);
-      let endedAt: number | undefined;
-      void uploaded.then(() => {
-        endedAt = performance.now();
-      });
+    },
+  };
+}
 
-      await step(20_000);
+async function pass(ms: number): Promise<void> {
+  await settle();
+  jest.advanceTimersByTime(ms);
+  await settle();
+}
 
-      expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
-      expect((endedAt as number) - started).toBeGreaterThanOrEqual(15_000);
-      expect((endedAt as number) - started).toBeLessThan(15_500);
-      expect(stub.requests.filter((request) => request.path === RECEIVED_PATH)).toHaveLength(3);
+for (const [size, bytes, stillMs] of [
+  ["900 KiB", PICTURE_BYTES, 128_000],
+  ["1 MiB less one byte", MIB - 1, 143_000],
+  ["1 MiB", MIB, LARGE_STILL_MS],
+] as const) {
+  test(`an upload of ${size} is cut ${stillMs / 1_000} s after its last progress and sent again under its key`, async () => {
+    await onFakeClock(async () => {
+      const page = pageUploads();
+      const landed = page.start("one", bytes);
+      const first = page.last("one");
+      await pass(stillMs - 1);
+      first.progress();
+      await pass(stillMs - 1);
+      expect(page.cuts()).toEqual([]);
+      await pass(1);
+      expect(page.cuts()).toEqual(["one"]);
+
+      await pass(FIRST_BACKOFF_MS);
+      expect(page.sends("one")).toBe(2);
+      expect(page.last("one").body).toEqual(first.body);
+      page.last("one").answer();
+      expect(await landed).toMatchObject({ artifact: { id: "a" } });
     });
   });
 }
 
-test("an upload whose ask Dispatch never answers is given up at 15 s, each ask ended", async () => {
+test("an upload of 900 KiB that lies whole in a connection of 20 KiB/s is sent once", async () => {
   await onFakeClock(async () => {
-    const stub = heldFetch();
-    const started = performance.now();
-    const { uploaded } = bufferedUpload(stub.fetch);
-    let endedAt: number | undefined;
-    void uploaded.then(() => {
-      endedAt = performance.now();
-    });
-
-    await step(20_000);
-
-    expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
-    expect((endedAt as number) - started).toBeGreaterThanOrEqual(15_000);
-    expect((endedAt as number) - started).toBeLessThan(15_500);
-    expect(stub.requests.length).toBeGreaterThan(0);
-    for (const ask of stub.requests) {
-      expect(ask.path).toBe(RECEIVED_PATH);
-      expect(ask.init?.signal?.aborted).toBe(true);
-    }
+    const page = pageUploads();
+    const landed = page.start("one", PICTURE_BYTES);
+    await pass(45_000);
+    page.last("one").answer();
+    expect(await landed).toMatchObject({ artifact: { id: "a" } });
+    expect(page.sends("one")).toBe(1);
   });
 });
 
-test("an upload whose progress events keep coming asks nothing", async () => {
+test("three uploads of 200 KiB that lie whole in a connection of 8 KiB/s are each sent once", async () => {
   await onFakeClock(async () => {
-    const stub = stubFetch();
-    const { transport, uploaded } = bufferedUpload(stub.fetch);
-    for (let second = 0; second < 30; second += 3) {
-      await step(3_000);
-      transport.progress();
+    const page = pageUploads();
+    const keys = ["a", "b", "c"];
+    const landed = keys.map((key) => page.start(key, 200 * KIB));
+    for (const key of keys) {
+      await pass(25_000);
+      page.last(key).answer();
     }
-    transport.answer(
-      Response.json({ artifact: { id: "a" }, version: { number: 1 } }, { status: 201 })
-    );
+    await Promise.all(landed);
+    expect(keys.map(page.sends)).toEqual([1, 1, 1]);
+  });
+});
 
-    expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
-    expect(stub.requests).toHaveLength(0);
+test("three uploads of 200 KiB on a frozen connection are cut together after the seconds of their sum", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    const keys = ["a", "b", "c"];
+    for (const key of keys) void page.start(key, 200 * KIB);
+    await pass(smallStillMs(600 * KIB) - 1);
+    expect(page.cuts()).toEqual([]);
+    await pass(1);
+    expect(page.cuts()).toEqual(keys);
+  });
+});
+
+test("five uploads of 900 KiB at once wait ten minutes and are cut together", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    const keys = ["a", "b", "c", "d", "e"];
+    for (const key of keys) void page.start(key, PICTURE_BYTES);
+    await pass(LARGE_STILL_MS - 1);
+    expect(page.cuts()).toEqual([]);
+
+    await pass(1);
+    expect(page.cuts()).toEqual(keys);
+  });
+});
+
+test("an upload that stands still for eleven minutes is not cut while another one sends", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    const landed = page.start("waits", 2 * MIB);
+    void page.start("sends", 2 * MIB);
+    for (let minute = 0; minute < 11; minute += 1) {
+      await pass(60_000);
+      page.last("sends").progress();
+    }
+    expect(page.cuts()).toEqual([]);
+
+    page.last("waits").answer();
+    expect(await landed).toMatchObject({ artifact: { id: "a" } });
+  });
+});
+
+test("an upload that starts again and again gives one that stands still no more time", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    void page.start("still", MIB);
+    void page.start("drops", MIB);
+    for (let minute = 0; minute < 10; minute += 1) {
+      page.last("drops").drop();
+      await pass(60_000);
+    }
+    expect(page.sends("drops")).toBe(11);
+    expect(page.cuts()).toEqual(["still"]);
+  });
+});
+
+test("a small upload waits ten minutes while others join it, and its own seconds from their end", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    void page.start("small", 800 * KIB);
+    await pass(smallStillMs(800 * KIB) - 1);
+    void page.start("joins", PICTURE_BYTES);
+    await pass(60_000);
+    expect(page.cuts()).toEqual([]);
+
+    page.last("joins").answer();
+    await pass(smallStillMs(800 * KIB) - 1);
+    expect(page.cuts()).toEqual([]);
+    await pass(1);
+    expect(page.cuts()).toEqual(["small"]);
+  });
+});
+
+test("when the browser is online again, an upload silent for longer than 8 KiB/s explains goes out again at once under its key", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    const landed = page.start("one", 25 * MIB);
+    page.last("one").progress(MIB);
+    await pass(smallStillMs(MIB));
+    expect(page.cuts()).toEqual([]);
+    window.dispatchEvent(new Event("online"));
+    await pass(0);
+
+    expect(page.cuts()).toEqual(["one"]);
+    expect(page.sends("one")).toBe(2);
+    page.last("one").answer();
+    expect(await landed).toMatchObject({ artifact: { id: "a" } });
+  });
+});
+
+test("an online report cuts no upload while 8 KiB/s explains its silence, counted over what all uploads handed over", async () => {
+  await onFakeClock(async () => {
+    const page = pageUploads();
+    void page.start("one", 25 * MIB);
+    void page.start("two", 25 * MIB);
+    page.last("one").progress(MIB);
+    page.last("two").progress(2 * MIB);
+    window.dispatchEvent(new Event("online"));
+    await pass(smallStillMs(3 * MIB) - 1);
+    page.last("one").progress(2 * MIB);
+    await pass(smallStillMs(4 * MIB));
+    expect(page.cuts()).toEqual([]);
+
+    page.last("one").progress(2 * MIB);
+    window.dispatchEvent(new Event("online"));
+    await pass(smallStillMs(4 * MIB) - 1);
+    expect(page.cuts()).toEqual([]);
+    await pass(1);
+    expect(page.cuts()).toEqual(["one", "two"]);
   });
 });
 

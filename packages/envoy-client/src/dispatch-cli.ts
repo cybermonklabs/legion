@@ -167,6 +167,7 @@ export function cliRefusals(text: string): CliRefusal[] {
 }
 
 const SUBSCRIPTIONS_TIMEOUT_MS = 1_500;
+const UPLOAD_SAID_EVERY_MS = 60_000;
 
 function unwrittenPicturesText(count: number): string {
   const pictures =
@@ -691,6 +692,7 @@ export async function runDispatchCli(
   const problems: string[] = [];
   let entry: ResultInput;
   let code: number;
+  let uploadSaidAt = performance.now();
   try {
     const result = await executeDispatchTool({
       ...callFields(),
@@ -715,6 +717,13 @@ export async function runDispatchCli(
         io.stderr(
           `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
         );
+      },
+      onUploading: ({ sentBytes, totalBytes }) => {
+        const now = performance.now();
+        if (now - uploadSaidAt < UPLOAD_SAID_EVERY_MS) return;
+        uploadSaidAt = now;
+        const [sent, total] = [sentBytes, totalBytes].map((bytes) => (bytes / 2 ** 20).toFixed(1));
+        io.stderr(`dispatch: still uploading: ${sent} of ${total} MiB sent.\n`);
       },
     });
     text = result.text;

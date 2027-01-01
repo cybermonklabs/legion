@@ -60,6 +60,12 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import {
+  OpenUploads,
+  type RequestWatch,
+  UploadRestartError,
+  UploadStoodStillError,
+} from "./open-uploads";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -990,6 +996,26 @@ function uploadFor(
   return init.body instanceof FormData ? upload : undefined;
 }
 
+function fileBytes(form: FormData): number {
+  let bytes = 0;
+  for (const [, value] of form) bytes += typeof value === "string" ? 0 : value.size;
+  return bytes;
+}
+
+function watchSilence(limitMs: number, caller: AbortSignal | undefined): RequestWatch {
+  const deadline = new AbortController();
+  const arm = () => setTimeout(() => deadline.abort(), limitMs);
+  let timer = arm();
+  return {
+    moved: () => {
+      clearTimeout(timer);
+      if (!deadline.signal.aborted && caller?.aborted !== true) timer = arm();
+    },
+    quiet: () => clearTimeout(timer),
+    signal: deadline.signal,
+  };
+}
+
 const BODY_BYTES_PER_TASK = 512 * 1024;
 
 function yieldBodyTask(page: Document | undefined): Promise<void> {
@@ -1140,6 +1166,8 @@ export class DispatchApiClient {
 
   #statesRouteAbsent = false;
 
+  readonly #uploads = new OpenUploads();
+
   private async exchange<T>(
     path: string,
     init: RequestInit,
@@ -1171,105 +1199,46 @@ export class DispatchApiClient {
         throw error;
       }
     }
-    const deadline = new AbortController();
-    let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
-    const quiet = () => clearTimeout(timer);
-    let movedAt = performance.now();
-    const moved = (at?: number) => {
-      const now = performance.now();
-      const when = at ?? now;
-      if (when < movedAt) return;
-      movedAt = when;
-      quiet();
-      if (!deadline.signal.aborted && caller?.aborted !== true) {
-        timer = setTimeout(() => deadline.abort(), Math.max(0, when + limit - now));
-      }
-    };
-    const signal =
-      caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-    const key =
-      uploadFor(init, this.upload) === undefined
-        ? null
-        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
-    const asking =
-      key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
+    const form = uploadFor(init, this.upload) === undefined ? undefined : (init.body as FormData);
+    const watch =
+      form === undefined ? watchSilence(limit, caller) : this.#uploads.open(fileBytes(form), limit);
+    const signal = caller === undefined ? watch.signal : AbortSignal.any([caller, watch.signal]);
     try {
       return await readAnswer(
         await this.answered(
           path,
           { ...init, signal },
           context,
-          { moved, quiet },
+          watch,
           timing,
           uploaded,
-          bodyRead === "caller" ? quiet : undefined,
+          bodyRead === "caller" ? watch.quiet : undefined,
           trees
         )
       );
     } catch (error) {
       timing?.failed();
-      if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
+      if (watch.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
+        const { reason } = watch.signal;
+        if (reason instanceof UploadRestartError) throw reason;
         unreachable(routeOf(init.method, path));
-        throw new RequestTimeoutError(path, limit);
+        throw new RequestTimeoutError(
+          path,
+          reason instanceof UploadStoodStillError ? reason.stillMs : limit
+        );
       }
       throw error;
     } finally {
-      quiet();
-      asking?.abort();
+      watch.quiet();
     }
-  }
-
-  private askReceived(
-    key: string,
-    limit: number,
-    request: AbortSignal,
-    movedAt: () => number,
-    moved: (at: number) => void
-  ): AbortController {
-    const stop = new AbortController();
-    const asking = AbortSignal.any([request, stop.signal]);
-    const everyMs = limit / 4;
-    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
-    void (async () => {
-      let earlier: { readonly received: number; readonly at: number } | undefined;
-      for (;;) {
-        try {
-          await sleep(everyMs, asking);
-        } catch {
-          return;
-        }
-        if (performance.now() - movedAt() < everyMs) continue;
-        const at = performance.now();
-        let received: number | undefined;
-        try {
-          const response = await this.fetchImpl(path, {
-            credentials: "same-origin",
-            headers: { Accept: "application/json", ...webRequestHeaders("write") },
-            signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
-          });
-          if (response.ok) {
-            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
-              await response.json();
-            received = answer.received;
-          }
-        } catch {
-          received = undefined;
-        }
-        if (asking.aborted) return;
-        if (received === undefined) continue;
-        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
-        earlier = { received, at };
-      }
-    })();
-    return stop;
   }
 
   private answered(
     path: string,
     init: RequestInit,
     context: ReadContext | undefined,
-    deadline?: { readonly moved: () => void; readonly quiet: () => void },
+    deadline?: Pick<RequestWatch, "moved" | "quiet">,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
@@ -1286,7 +1255,7 @@ export class DispatchApiClient {
     } satisfies RequestInit;
     const arrived = deadline?.moved;
     const progress = (part?: UploadProgress) => {
-      arrived?.();
+      arrived?.(part?.loaded);
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
     const attempt = async (): Promise<Response> => {

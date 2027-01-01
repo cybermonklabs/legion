@@ -397,17 +397,23 @@ the tries spread out, up to 30 seconds apart; when Dispatch answers that it is t
 how long to leave it, the page waits exactly that, for a change and for what the page reads alike.
 A change Dispatch is slow to finish is waited for and made once. A try that gets no answer and
 shows no progress for 15 seconds is given up and made again under the same name. For an upload,
-progress is the browser sending more of the file, or Dispatch saying it has received more of it:
-the browser counts a piece as sent once your computer holds it ready to go, megabytes ahead of a
-slow link, so Dispatch's count is what keeps a slow upload going. While an upload shows no other
-progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
-grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
-not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
-reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
-process keeps that count for the uploads it receives itself, so where more than one Dispatch
-process serves the page, a slow upload can still be given up and tried again while it is going
-up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
-bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
+progress is the browser sending more of the file.
+
+The files that a page is uploading at one time share one connection, so the page counts them
+together. Below 1 MiB in all, a try of one of them has one second more than those 15 for each 8 KiB
+of that sum, so at most 143 seconds, and each progress starts its whole time again. From 1 MiB on,
+a try is given up only after ten minutes in which none of them sent more and no answer came: the
+browser counts a piece as sent once your computer holds it ready to go, megabytes ahead of a slow
+link, so a slow upload can show no progress for minutes while it still goes up. When the browser
+says that it is online again, the page waits less for an upload that shows no progress: 15 seconds,
+and one second more for each 8 KiB that the browser counts as sent of all files that are going up,
+and never more than the ten minutes. An upload that has already waited that long goes out again at
+once.
+
+An upload through the `dispatch` command has no limit on its whole time either. Below 1 MiB, a try
+that stands still for 20 seconds, and one second more for each 8 KiB, is made again. From 1 MiB on,
+the command gives the upload up after ten minutes in which it stood still, says so, and does not
+try it again.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop

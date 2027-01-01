@@ -30,6 +30,10 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
+  `api/open-uploads.ts` decides when an upload's attempt is given up, for all open uploads of the page together, because they share one connection: one that stands still may only be waiting for the others.
+  It takes what the browser has sent as a sign of life and never as proof of arrival, since megabytes can wait in the connection, so from 1 MiB on it waits ten minutes, and below that 15 seconds and one more for each 8 KiB.
+  Below 1 MiB an upload's wait counts the most bytes that were open with it since it last moved, because the bytes of an upload that has ended went through the same connection first.
+  When the browser reports `online`, the wait of each upload is counted from the bytes that the browser has handed to the connection, at 8 KiB/s: the page sees neither how many of them have left nor how long the next report takes, so a fixed number of seconds would cut an upload that moves.
 
 - Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.

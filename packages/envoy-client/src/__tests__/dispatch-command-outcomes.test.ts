@@ -119,6 +119,7 @@ const writeRetry: DispatchWriteRetry = {
   withinMs: 10_000,
   queueFullWithinMs: 10_000,
   silenceMs: 10_000,
+  largeUploadSilenceMs: 10_000,
   inFlightPauseMs: 10,
   inFlightWithinMs: 10_000,
   runPauseMs: 10,

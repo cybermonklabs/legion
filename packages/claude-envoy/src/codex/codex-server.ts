@@ -627,12 +627,15 @@ export function runDispatchCommand(
       },
     )
     let output = ""
+    const limit = () => setTimeout(() => child.kill("SIGKILL"), DISPATCH_TOOL_TIMEOUT_MS)
+    let timer = limit()
     const take = (chunk: Buffer): void => {
       output += chunk.toString()
+      clearTimeout(timer)
+      timer = limit()
     }
     child.stdout.on("data", take)
     child.stderr.on("data", take)
-    const timer = setTimeout(() => child.kill("SIGKILL"), DISPATCH_TOOL_TIMEOUT_MS)
     child.on("error", (error) => {
       clearTimeout(timer)
       done({ code: 2, output: `dispatch: could not run ${script}: ${error.message}\n` })

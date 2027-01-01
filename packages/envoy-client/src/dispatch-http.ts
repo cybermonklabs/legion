@@ -77,7 +77,6 @@ import type {
   PostHistoryRead,
   RecordCheckResultInput,
   RelatedCheckInput,
-  RequestKeyReceived,
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
@@ -852,6 +851,7 @@ export interface DispatchWriteRetry {
   readonly withinMs: number;
   readonly queueFullWithinMs: number;
   readonly silenceMs: number;
+  readonly largeUploadSilenceMs: number;
   readonly inFlightPauseMs: number;
   readonly inFlightWithinMs: number;
   readonly runPauseMs: number;
@@ -862,11 +862,15 @@ export interface DispatchWriteRetry {
   readonly armSilence?: (ms: number, cut: () => void) => () => void;
 }
 
+const LARGE_UPLOAD_BYTES = 1 << 20;
+const UPLOAD_BYTES_PER_SECOND = 8 << 10;
+
 export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   pausesMs: [1_000, 2_000, 4_000, 8_000],
   withinMs: 30_000,
   queueFullWithinMs: 48_000,
   silenceMs: 20_000,
+  largeUploadSilenceMs: 10 * 60_000,
   inFlightPauseMs: 3_000,
   inFlightWithinMs: 55_000,
   runPauseMs: 10_000,
@@ -879,6 +883,11 @@ export interface DispatchRunWait {
   readonly key: string;
   readonly withinMs: number;
   readonly toldRunning: boolean;
+}
+
+export interface DispatchUploading {
+  readonly sentBytes: number;
+  readonly totalBytes: number;
 }
 
 function pauseFor(ms: number, signal: AbortSignal): Promise<void> {
@@ -911,6 +920,7 @@ function keyEchoed(response: Response, key: string): boolean {
 interface EncodedBody {
   readonly content: string | Uint8Array<ArrayBuffer>;
   readonly type: string;
+  readonly upload?: boolean | undefined;
 }
 
 interface ReadRepeat {
@@ -927,39 +937,72 @@ interface OneSend {
   readonly presented: Readonly<Record<string, string>>;
 }
 
-const STREAMED_BODY_MIN = 1 << 20;
-const STREAMED_BODY_CHUNK = 64 << 10;
+const UPLOAD_CHUNK = 64 << 10;
 
-function attemptBody(
+function bodyBytes(body: EncodedBody | undefined): number {
+  return body === undefined ? 0 : Buffer.byteLength(body.content);
+}
+
+function isLarge(body: EncodedBody | undefined): boolean {
+  return bodyBytes(body) >= LARGE_UPLOAD_BYTES;
+}
+
+function isUpload(body: EncodedBody | undefined): boolean {
+  return body?.upload === true || isLarge(body);
+}
+
+function attemptSilenceMs(
+  { silenceMs, largeUploadSilenceMs }: DispatchWriteRetry,
+  body: EncodedBody | undefined
+): number {
+  if (isLarge(body)) return largeUploadSilenceMs;
+  if (!isUpload(body)) return silenceMs;
+  return silenceMs + Math.ceil(bodyBytes(body) / UPLOAD_BYTES_PER_SECOND) * 1_000;
+}
+
+function uploadBody(
   body: EncodedBody,
   headers: Record<string, string>,
-  progress: () => void
-): Pick<RequestInit, "body" | "headers"> {
+  progress: (uploading: DispatchUploading) => void
+): Pick<RequestInit, "body" | "headers"> & { readonly timeout: false } {
   const bytes =
     typeof body.content === "string" ? new TextEncoder().encode(body.content) : body.content;
-  if (bytes.byteLength < STREAMED_BODY_MIN) return { body: body.content, headers };
   let sent = 0;
   const stream = new ReadableStream<Uint8Array>({
     pull(controller) {
-      progress();
+      progress({ sentBytes: sent, totalBytes: bytes.byteLength });
       if (sent >= bytes.byteLength) {
         controller.close();
         return;
       }
-      const end = Math.min(sent + STREAMED_BODY_CHUNK, bytes.byteLength);
+      const end = Math.min(sent + UPLOAD_CHUNK, bytes.byteLength);
       controller.enqueue(bytes.subarray(sent, end));
       sent = end;
     },
   });
-  return { body: stream, headers: { ...headers, "Content-Length": String(bytes.byteLength) } };
+  return {
+    body: stream,
+    headers: { ...headers, "Content-Length": String(bytes.byteLength) },
+    timeout: false,
+  };
 }
 
 class WriteAttemptSilent extends Error {
   override readonly name = "WriteAttemptSilent";
 
-  constructor(silenceMs: number) {
-    super(`made no progress for ${silenceMs / 1_000} s, so it was cut off`);
+  constructor(silenceMs: number, large: boolean) {
+    super(
+      large
+        ? `stood still for ${silenceMs / 60_000} minutes: nothing more of it could be sent and no answer came, so this command gave it up`
+        : `made no progress for ${silenceMs / 1_000} s, so it was cut off`
+    );
   }
+}
+
+interface AttemptSilence {
+  readonly signal: AbortSignal;
+  readonly moved: () => void;
+  readonly end: () => void;
 }
 
 function unansweredClause(
@@ -1481,6 +1524,7 @@ interface WriteOptions {
   readonly signal?: AbortSignal | undefined;
   readonly prefer?: string | undefined;
   readonly saysWait?: boolean | undefined;
+  readonly upload?: boolean | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1664,6 +1708,7 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  readonly onUploading?: ((uploading: DispatchUploading) => void) | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1677,13 +1722,15 @@ export class DispatchClient {
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
   readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
+  readonly #onUploading: ((uploading: DispatchUploading) => void) | undefined;
   readonly #credential: RequestCredential;
   readonly #sent = new SentTokens();
   readonly #sleep: Sleep;
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
-  readonly #madeAt: number;
+  #madeAt: number;
+  readonly #defaultDeadline: boolean;
   #deadlineAt: number;
   readonly #fetch: typeof fetch;
 
@@ -1718,9 +1765,11 @@ export class DispatchClient {
     );
     const deadlineMs = options.deadlineMs ?? DISPATCH_TOOL_DEADLINE_MS;
     this.#signal = requestSignal(options.signal, deadlineMs);
-    this.#extendable = options.deadlineMs === undefined;
+    this.#defaultDeadline = options.deadlineMs === undefined;
+    this.#extendable = this.#defaultDeadline;
     this.#stop = options.signal;
     this.#onRunWait = options.onRunWait;
+    this.#onUploading = options.onUploading;
     this.#deadlineAt = performance.now() + deadlineMs;
     this.writeRetry = options.writeRetry ?? DISPATCH_WRITE_RETRY;
     this.#sleep = options.sleep ?? sleep;
@@ -3438,10 +3487,13 @@ export class DispatchClient {
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
     const write = this.#writeCall(method, url, row, options);
+    const { upload } = options;
     const answer = await this.#sendWrite(
       method,
       url,
-      body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" },
+      body === undefined
+        ? undefined
+        : { content: JSON.stringify(body), type: "application/json", upload },
       "application/json",
       options.signal,
       write,
@@ -3696,7 +3748,7 @@ export class DispatchClient {
     refusals: readonly RefusalWording[] = UPLOAD_REFUSALS
   ): Promise<T> {
     if (input.file === undefined) {
-      return this.#write("POST", path, row, input, { key, refusals });
+      return this.#write("POST", path, row, input, { key, refusals, upload: true });
     }
     const form = new FormData();
     form.set("name", input.name);
@@ -3718,7 +3770,8 @@ export class DispatchClient {
     const url = this.#url(path);
     const encoded = new Response(form);
     const type = encoded.headers.get("Content-Type") ?? "multipart/form-data";
-    const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };
+    const content = new Uint8Array(await encoded.arrayBuffer());
+    const body: EncodedBody = { content, type, upload: true };
     const write = this.#writeCall("POST", url, row, options);
     const answer = await this.#sendWrite("POST", url, body, "application/json", undefined, write);
     return this.#writePayload<T>("POST", url, answer, write);
@@ -4070,7 +4123,41 @@ export class DispatchClient {
     via?: ProxyTransport,
     beforeSend?: () => void
   ): Promise<WriteAnswer> {
-    let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    const attempts = (unbounded: boolean): Promise<WriteAnswer> =>
+      this.#sendAttempts(method, url, body, accept, signal, write, unbounded, via, beforeSend);
+    return this.#defaultDeadline && isUpload(body)
+      ? await this.#besideTheDeadline(() => attempts(true))
+      : await attempts(false);
+  }
+
+  async #besideTheDeadline<T>(run: () => Promise<T>): Promise<T> {
+    const leftMs = this.#msLeft();
+    const ageMs = this.#now() - this.#madeAt;
+    try {
+      return await run();
+    } finally {
+      this.#deadlineAt = Math.max(this.#deadlineAt, performance.now() + leftMs);
+      this.#madeAt = Math.max(this.#madeAt, this.#now() - ageMs);
+      this.#signal = requestSignal(this.#stop, this.#msLeft());
+    }
+  }
+
+  async #sendAttempts(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    accept: string,
+    signal: AbortSignal | undefined,
+    write: WriteCall,
+    unbounded: boolean,
+    via?: ProxyTransport,
+    beforeSend?: () => void
+  ): Promise<WriteAnswer> {
+    const bounds = (): AbortSignal => {
+      const ends = [unbounded ? this.#stop : this.#signal, signal];
+      return AbortSignal.any(ends.filter((end) => end !== undefined));
+    };
+    let limit = bounds();
     const { key, progress } = write;
     const stores = rowStores(write.row);
     const credential = via?.credential ?? this.#credential;
@@ -4084,7 +4171,6 @@ export class DispatchClient {
       pausesMs,
       withinMs,
       queueFullWithinMs,
-      silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
       lastAskAt,
@@ -4092,18 +4178,17 @@ export class DispatchClient {
       runWithinMs,
     } = this.writeRetry;
     const pause = this.writeRetry.pause ?? pauseFor;
-    const bodyBytes =
-      body === undefined
-        ? 0
-        : typeof body.content === "string"
-          ? Buffer.byteLength(body.content)
-          : body.content.byteLength;
-    const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
+    const upload = isUpload(body);
+    const large = isLarge(body);
+    const silenceMs = attemptSilenceMs(this.writeRetry, body);
+    const lastAsk =
+      lastAskAt ??
+      (unbounded && large ? Number.POSITIVE_INFINITY : this.#madeAt + inFlightWithinMs);
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
     let started = this.#now();
+    let queueFullFrom = large ? undefined : this.#madeAt;
     let paced = 1;
     let mayStartRunAt: number | undefined;
     let runUntil: number | undefined;
@@ -4116,7 +4201,14 @@ export class DispatchClient {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
         limit.throwIfAborted();
-        presented = await credential.headers(method, url, undefined, this.#credentialSignal(limit));
+        presented = await credential.headers(
+          method,
+          url,
+          undefined,
+          unbounded
+            ? credentialDeadline(limit, DISPATCH_TOOL_DEADLINE_MS)
+            : this.#credentialSignal(limit)
+        );
         this.#sent.note(presented);
         limit.throwIfAborted();
       } catch (error) {
@@ -4140,6 +4232,7 @@ export class DispatchClient {
       if (state === "nothing-sent") beforeSend?.();
       const sent = { as: identity, with: presented, at: this.#now() };
       progress.sent += 1;
+      const silence = this.#watchSilence(silenceMs, large);
       let response: Response;
       try {
         response = await this.#attempt(
@@ -4153,12 +4246,14 @@ export class DispatchClient {
             this.#userAgent
           ),
           body,
-          silenceMs,
+          silence,
           limit,
-          credential,
           via?.init
         );
+        if (upload) silence.moved();
+        else silence.end();
       } catch (error) {
+        silence.end();
         return {
           event:
             stoppedEvent(limit, true, error) ??
@@ -4181,11 +4276,15 @@ export class DispatchClient {
         answer = await writeAnswer(response, echoed, this.#sent.with(this.token));
       } catch (error) {
         return {
-          ...bodyInterruption(limit, error, write.request, response.status),
+          ...(silence.signal.aborted && !limit.aborted
+            ? { event: "silence", failure: silence.signal.reason }
+            : bodyInterruption(limit, error, write.request, response.status)),
           presented,
           sent,
           heard,
         };
+      } finally {
+        silence.end();
       }
       return {
         event: answerEvent(
@@ -4224,17 +4323,17 @@ export class DispatchClient {
     for (;;) {
       const step = writeStep(state, event, stores);
       state = step.state;
-      if ((event === "silence" || event === "in-flight") && !upload) {
+      if ((event === "silence" || event === "in-flight") && !large) {
         if (!stores) {
           inFlight = true;
         } else if (runUntil === undefined && mayStartRunAt !== undefined) {
           runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
           progress.running = true;
           this.#extendOnce(runUntil - this.#now() + silenceMs);
-          limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+          limit = bounds();
         }
       }
-      switch (step.action) {
+      switch (large && event === "silence" ? "end" : step.action) {
         case "settle":
           if (last.answer === undefined) {
             throw new Error(`${write.request}: the write table settled on ${event} with no answer`);
@@ -4302,11 +4401,12 @@ export class DispatchClient {
             scheduled = inFlightPace;
             latest = lastAsk;
           } else if (last.answer?.code === "EDIT_QUEUE_FULL") {
+            queueFullFrom ??= now;
             scheduled = pausesMs[paced - 1] ?? pausesMs.at(-1);
-            latest = Math.min(this.#madeAt + queueFullWithinMs, lastAsk);
+            latest = Math.min(queueFullFrom + queueFullWithinMs, lastAsk);
           } else {
             scheduled = pausesMs[paced - 1];
-            latest = Math.min(started + withinMs, lastAsk);
+            latest = Math.min((large ? now : started) + withinMs, lastAsk);
           }
           let retryAfter = last.heard?.retryAfterMs ?? 0;
           if (write.saysWait && scheduled !== undefined) {
@@ -4326,7 +4426,9 @@ export class DispatchClient {
             toldRunWait = true;
             this.#onRunWait?.({
               key,
-              withinMs: Math.max(0, this.#deadlineAt - performance.now()),
+              withinMs: unbounded
+                ? runUntil - now + silenceMs
+                : Math.max(0, this.#deadlineAt - performance.now()),
               toldRunning: progress.toldRunning,
             });
           }
@@ -4370,111 +4472,49 @@ export class DispatchClient {
     return this.writeRetry.now?.() ?? performance.now();
   }
 
+  #watchSilence(silenceMs: number, large: boolean): AttemptSilence {
+    const cut = new AbortController();
+    const silent = (): void => cut.abort(new WriteAttemptSilent(silenceMs, large));
+    const armSilence = this.writeRetry.armSilence ?? armTimer;
+    let disarm = armSilence(silenceMs, silent);
+    let ended = false;
+    return {
+      signal: cut.signal,
+      moved: () => {
+        if (ended) return;
+        disarm();
+        disarm = armSilence(silenceMs, silent);
+      },
+      end: () => {
+        ended = true;
+        disarm();
+      },
+    };
+  }
+
   async #attempt(
     url: string,
     method: string,
     headers: Record<string, string>,
     body: EncodedBody | undefined,
-    silenceMs: number,
+    silence: AttemptSilence,
     limit: AbortSignal,
-    credential: RequestCredential,
     transport?: ProxyTransport["init"]
   ): Promise<Response> {
-    const cut = new AbortController();
-    const silent = (): void => cut.abort(new WriteAttemptSilent(silenceMs));
-    const armSilence = this.writeRetry.armSilence ?? armTimer;
-    let disarm = armSilence(silenceMs, silent);
-    let answered = false;
-    let movedAt = this.#now();
-    const moved = (at?: number): void => {
-      const now = this.#now();
-      const when = at ?? now;
-      if (answered || when < movedAt) return;
-      movedAt = when;
-      disarm();
-      disarm = armSilence(Math.max(0, silenceMs - (now - when)), silent);
+    const signal = AbortSignal.any([limit, silence.signal]);
+    const uploading = (sent: DispatchUploading): void => {
+      silence.moved();
+      this.#onUploading?.(sent);
     };
-    const signal = AbortSignal.any([limit, cut.signal]);
-    const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);
-    const key = headers[IDEMPOTENCY_KEY_HEADER];
-    const stopAsking =
-      sent.body instanceof ReadableStream && key !== undefined
-        ? this.#askReceived(key, silenceMs, signal, credential, transport, () => movedAt, moved)
-        : () => {};
+    const sent =
+      body !== undefined && isUpload(body) && bodyBytes(body) > UPLOAD_CHUNK
+        ? uploadBody(body, headers, uploading)
+        : { headers, ...(body === undefined ? {} : { body: body.content }) };
     try {
       return await this.#fetch(url, { method, signal, ...transport, ...sent });
     } catch (error) {
-      if (cut.signal.aborted && !limit.aborted) throw cut.signal.reason;
+      if (silence.signal.aborted && !limit.aborted) throw silence.signal.reason;
       throw error;
-    } finally {
-      answered = true;
-      disarm();
-      stopAsking();
-    }
-  }
-
-  #askReceived(
-    key: string,
-    silenceMs: number,
-    attempt: AbortSignal,
-    credential: RequestCredential,
-    transport: ProxyTransport["init"] | undefined,
-    movedAt: () => number,
-    moved: (at: number) => void
-  ): () => void {
-    const stop = new AbortController();
-    const asking = AbortSignal.any([attempt, stop.signal]);
-    const everyMs = silenceMs / 4;
-    const url = this.#url(["api", "v2", "request-keys", key, "received"]);
-    void (async () => {
-      let earlier: { readonly received: number; readonly at: number } | undefined;
-      for (;;) {
-        try {
-          await pauseFor(everyMs, asking);
-        } catch {
-          return;
-        }
-        if (this.#now() - movedAt() < everyMs) continue;
-        const at = this.#now();
-        const received = await this.#received(
-          url,
-          credential,
-          transport,
-          AbortSignal.any([asking, AbortSignal.timeout(everyMs)])
-        );
-        if (asking.aborted) return;
-        if (received === undefined) continue;
-        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
-        earlier = { received, at };
-      }
-    })();
-    return () => stop.abort();
-  }
-
-  async #received(
-    url: string,
-    credential: RequestCredential,
-    transport: ProxyTransport["init"] | undefined,
-    signal: AbortSignal
-  ): Promise<number | undefined> {
-    try {
-      const presented = await credential.headers("GET", url, undefined, signal);
-      this.#sent.note(presented);
-      const response = await this.#fetch(url, {
-        headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),
-        signal,
-        ...transport,
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return undefined;
-      }
-      const receipt = parsedJson(response, await response.text(), [], {
-        ignoreContentType: true,
-      })?.value as RequestKeyReceived | undefined;
-      return receipt?.received;
-    } catch {
-      return undefined;
     }
   }
 

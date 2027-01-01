@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A large upload from the page goes on over a slow connection, also when several files go up at once: from 1 MiB on, counted over all files that are going up, a try is given up only after ten minutes in which nothing moved, and below that after 15 seconds and one more for each 8 KiB. When the browser is online again, the page waits for an upload that stands still only as long as a connection of 8 KiB a second needs for what the browser counts as sent, and then sends it again.
+time: 2027-01-01T04:30:00Z
+custom:
+  Issue: INFRA-10462

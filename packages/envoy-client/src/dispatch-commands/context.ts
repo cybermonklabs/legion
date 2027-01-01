@@ -18,6 +18,7 @@ import {
   DispatchClient,
   type DispatchClientOptions,
   type DispatchRunWait,
+  type DispatchUploading,
   type DispatchWriteRetry,
   type DocumentArtifact,
 } from "../dispatch-http";
@@ -64,6 +65,7 @@ export interface ExecuteDispatchToolInput {
   readonly sleep?: Sleep;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
+  readonly onUploading?: (uploading: DispatchUploading) => void;
   readonly onWritten?: (line: string) => void;
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
@@ -252,7 +254,14 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+    | "config"
+    | "fetchImpl"
+    | "signal"
+    | "writeRetry"
+    | "sleep"
+    | "userAgent"
+    | "onRunWait"
+    | "onUploading"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -262,6 +271,7 @@ export function dispatchClientFor(
     sleep: input.sleep,
     userAgent: input.userAgent,
     onRunWait: input.onRunWait,
+    onUploading: input.onUploading,
     ...options,
   });
 }

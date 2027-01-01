@@ -1658,6 +1658,12 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A new field or one-word command is a contracts change; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
   `src/dispatch-execute.ts` carries the command table, so code bundled by either Oh My Pi plugin imports a Dispatch helper from its defining module to avoid pulling that table into the extension.
 
+- An upload has no limit on its whole time in the `dispatch` command: the client stops the call's 60-second deadline meanwhile, and ends an attempt only after a time in which it sent nothing and heard nothing.
+  That time is ten minutes from 1 MiB on, and below that the 20 seconds of each write and one more for each 8 KiB.
+  `EncodedBody.upload` marks an upload, whatever its route, and a request of 1 MiB or more is one without the mark.
+  What the client has sent is no proof of arrival, since megabytes can wait in the connection, so it asks for no shorter sign.
+  A caller that names a deadline or a signal of its own still ends such a request with it.
+  Bun ends a request whose connection is idle for about six minutes, so these requests go out with `timeout: false`.
 - A removed command keeps its name as data in `src/dispatch-retired-commands.ts`: its route, its method, an example body and, where the server takes the call only from some callers, that rule.
   The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
   Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
