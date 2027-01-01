@@ -64,16 +64,16 @@ const IssueProgressLateral = `
 var IssueProgressLateralAtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + IssueCandidateChildren(`i.key`, `c.status`, `c`) + `
+		from ` + IssueCandidateChildren(`i.key`, `c.status`, `c`, ``) + `
 	) progress on true`
 
 func IssueCandidates(candidates string) string {
 	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
 }
 
-func IssueCandidateChildren(parent, columns, alias string) string {
+func IssueCandidateChildren(parent, columns, alias, seen string) string {
 	return IssueCandidates(asof.IssuesNamingParent(parent)) + `
-		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + seen + ` offset 0) ` + alias
 }
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
