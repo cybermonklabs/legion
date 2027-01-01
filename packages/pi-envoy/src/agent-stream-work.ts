@@ -77,7 +77,7 @@ export interface RecordedEnd {
 
 export function recordedEnd(job: unknown): RecordedEnd | undefined {
   const end = fields(job);
-  const id = text(end?.agentId) ?? text(end?.jobId) ?? text(end?.id);
+  const id = text(end?.agentId) ?? text(end?.agentUrlId) ?? text(end?.jobId) ?? text(end?.id);
   const state = ENDS.get(end?.status);
   return id === undefined || state === undefined ? undefined : { id, state };
 }
@@ -108,13 +108,19 @@ interface ChildRecord {
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
-const jobEnds = readOnce((holder) =>
-  list(fields(fields(holder)?.details)?.jobs).flatMap((raw): TimedEnd[] => {
-    const end = recordedEnd(raw);
-    const job = fields(raw);
+const jobEnds = readOnce((holder) => {
+  const details = fields(fields(holder)?.details);
+  const proc = fields(details?.proc);
+  const killed = proc?.op === "cancel" ? proc : undefined;
+  const report = fields(holder)?.toolName === "write" ? killed : details;
+  const jobs = list(report?.jobs).map(fields);
+  const ids = new Set(jobs.map((job) => job?.id));
+  const jobless = list(report?.cancelled).map(fields);
+  return [...jobs, ...jobless.filter((agent) => !ids.has(agent?.id))].flatMap((job): TimedEnd[] => {
+    const end = (job?.type ?? "task") === "task" ? recordedEnd(job) : undefined;
     return end === undefined ? [] : [{ ...end, at: job?.settledAtMs, took: job?.durationMs }];
-  })
-);
+  });
+});
 
 const taskChildren = readOnce((message) => {
   const details = fields(fields(message)?.details);
@@ -157,7 +163,7 @@ function childRecord(raw: unknown, last: unknown): ChildRecord | undefined {
   const jobs =
     entry?.type === "custom_message" && entry.customType === "async-result"
       ? entry
-      : result?.toolName === "wait"
+      : result?.toolName === "wait" || result?.toolName === "write"
         ? result
         : undefined;
   if (!turn && !activation && task === undefined && jobs === undefined) return undefined;

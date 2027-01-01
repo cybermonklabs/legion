@@ -1026,6 +1026,14 @@ describe("a session's subagents in each order its records reach the plugin", () 
     durationMs: to - from,
     settledAtMs: t + to,
   });
+  const job = (type: string, id: string, status: string, from: number, to: number) => ({
+    id,
+    type,
+    status,
+    durationMs: to - from,
+    settledAtMs: t + to,
+    ...(type === "task" && { agentUrlId: "Scout" }),
+  });
   const failedLater = "Apply patch failed";
   test.each<[string, readonly unknown[], string[]]>([
     [
@@ -1111,6 +1119,65 @@ describe("a session's subagents in each order its records reach the plugin", () 
         result(90, "wait", { jobs: [timed("completed", 48, 80)] }),
       ],
       ["Scout:completed:48:80"],
+    ],
+    [
+      "a child whose job id has a suffix, which a wait names by its subagent's id",
+      [
+        spawned(4),
+        result(90, "wait", {
+          jobs: [job("task", "Scout-2", "failed", 2, 60)],
+        }),
+      ],
+      ["Scout:failed:2:60"],
+    ],
+    [
+      "a child whose job id has a suffix, beside a shell job with the child's id",
+      [
+        spawned(4),
+        result(90, "wait", {
+          jobs: [job("bash", "Scout", "completed", 2, 12), job("task", "Scout-2", "failed", 2, 60)],
+        }),
+      ],
+      ["Scout:failed:2:60"],
+    ],
+    [
+      "a child whose job a kill ended",
+      [
+        spawned(4),
+        result(90, "write", {
+          proc: {
+            op: "cancel",
+            jobs: [job("task", "Scout-2", "cancelled", 2, 60)],
+            cancelled: [{ id: "Scout-2", status: "cancelled" }],
+          },
+        }),
+      ],
+      ["Scout:incomplete:2:60"],
+    ],
+    [
+      "a child without a job that a kill ended",
+      [
+        spawned(4),
+        result(90, "write", {
+          proc: { op: "cancel", jobs: [], cancelled: [{ id: "Scout", status: "cancelled" }] },
+        }),
+      ],
+      ["Scout:incomplete:4:90"],
+    ],
+    [
+      "a child that failed after a kill ended a shell job with the child's id",
+      [
+        spawned(4),
+        result(40, "write", {
+          proc: {
+            op: "cancel",
+            jobs: [job("bash", "Scout", "cancelled", 2, 38)],
+            cancelled: [{ id: "Scout", status: "cancelled" }],
+          },
+        }),
+        result(90, "wait", { jobs: [job("task", "Scout-2", "failed", 2, 60)] }),
+      ],
+      ["Scout:failed:2:60"],
     ],
   ])("a restart gives the recorded end and run length of %s", (_name, records, shown) => {
     try {
