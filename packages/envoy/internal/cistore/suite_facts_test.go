@@ -309,7 +309,7 @@ func TestSuiteEventDecisionComesFromTheAcceptedRetry(t *testing.T) {
 	h := head{delivery.Owner, delivery.Repo, delivery.Number, delivery.SHA}
 	putRecord(t, s, h, func(st *State) { st.Webhook = true })
 	calls := 0
-	s.casHook = func(key string) {
+	s.testHooks.casHook = func(key string) {
 		if key != h.key() {
 			return
 		}

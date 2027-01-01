@@ -31,7 +31,7 @@ func TestZZReviewACopyLossWithoutRepositoryIDKeepsTheColdGitHubVerdict(t *testin
 	coldEvaluator(&w)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
 	w.requireLossAt(t, head, true)
-	w.assertPass(t, "cold local loss", "", nil, []string{})
+	w.assertPass(t, "cold local loss", "", nil, statusLossColdCredentials)
 	w.assertPass(t, "cold local loss again", "", nil, []string{})
 }
 
@@ -48,7 +48,7 @@ func TestZZReviewACopyRepairWithoutRepositoryIDKeepsTheColdGitHubVerdict(t *test
 		where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), mergewindowtest.Repo, head)
 	w.project(t, head)
 	w.requireLossAt(t, head, false)
-	w.assertPass(t, "cold local repair", "", nil, []string{})
+	w.assertPass(t, "cold local repair", "", nil, statusLossColdCredentials)
 	w.assertPass(t, "cold local repair again", "", nil, []string{})
 }
 

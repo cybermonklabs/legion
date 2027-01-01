@@ -671,8 +671,8 @@ func TestALossThatAFailedPurgeRowHoldsMovesTheGapEnd(t *testing.T) {
 	}
 	storedAt := ranAt.Add(30 * time.Second)
 	if _, err := pool.Exec(ctx, `insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
-			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, 1, 'success', $4, $4, $4, $4, 10, 101, 'status-before-the-loss')`, repo, sha, statusContext, storedAt); err != nil {
+			first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, 1, 'success', $4, $4, $4, $4, $4, 10, 101, 'status-before-the-loss')`, repo, sha, statusContext, storedAt); err != nil {
 		t.Fatal(err)
 	}
 	if statusGap() {
@@ -799,8 +799,8 @@ func TestACIPurgeThatRemovesAFailedRunsCopiesMovesTheGapEnd(t *testing.T) {
 	counts := len(watch(now.Add(2 * time.Minute)))
 	storedAt := ranAt.Add(30 * time.Second)
 	if _, err := pool.Exec(ctx, `insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
-			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, 1, 'success', $4, $4, $4, $4, 10, 101, 'status-between-the-runs')`, repo, sha, statusContext, storedAt); err != nil {
+			first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, 1, 'success', $4, $4, $4, $4, $4, 10, 101, 'status-between-the-runs')`, repo, sha, statusContext, storedAt); err != nil {
 		t.Fatal(err)
 	}
 	if statusGap() {

@@ -28,7 +28,7 @@ func TestAnOptionalStatusWithoutRepositoryIdentityDoesNotHideRequiredStatusLoss(
 	w.Evaluator = &mergewindow.Evaluator{Pool: warm.Pool, GitHub: w.GitHubClient(), Worker: warm.Worker,
 		Repos: warm.Repos, Load: warm.Load, Clock: warm.Clock}
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "cold local loss", "", nil, []string{})
+	w.assertPass(t, "cold local loss", "", nil, statusLossColdCredentials)
 	w.requireLossAt(t, head, true)
 	w.assertPass(t, "repeat loss", "", nil, []string{})
 }

@@ -199,6 +199,7 @@ go_test(
         "staging_coverage_http_test.go",
         "staging_coverage_zz_review_test.go",
         "staging_export_test.go",
+        "staging_failed_alone_test.go",
         "staging_fetch_token_test.go",
         "staging_fingerprint_test.go",
         "staging_gate_test.go",

@@ -44,6 +44,8 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
+var WarmSearchPagesForTest = warmSearchPages
+
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
 }
@@ -91,6 +93,8 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 var SweepSearchRecordsForTest = SweepSearchRecords
 
 const SearchDegradedMetricForTest = searchDegradedMetric
+
+var VersionWordsLoopForTest = versionWordsLoop
 
 type SearchRecordReadForTest = searchRecordRead
 

@@ -1438,7 +1438,7 @@ func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, "lint", 901, "completed", "success", apitest.CiRunCompletedAt)
 	fallback := map[string]string{}
 	for _, check := range []string{"k3", "k4"} {
-		response := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(check, "pass", apitest.EachHeadH1, map[string]any{"role": "tester"}))
+		response := testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester", apitest.ResultBody(check, "pass", apitest.EachHeadH1, nil))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record %s's result while its job is absent: %d %s", check, response.Code, response.Body.String())
 		}
@@ -1511,7 +1511,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *testserver.CheckStatesRig) string {
 	t.Helper()
-	response := testserver.RecordResult(t, handler, rig.Issue, apitest.ResultBody("k4", "pass", apitest.EachHeadH1, map[string]any{"role": "tester"}))
+	response := testserver.RecordResultAsRole(t, handler, rig.Issue, "tester", apitest.ResultBody("k4", "pass", apitest.EachHeadH1, nil))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record the result while job B is absent: %d %s", response.Code, response.Body.String())
 	}

@@ -23,3 +23,9 @@ func ProjectsIn(list *Bucket) roleservice.Projects {
 func AtLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	return atLeader(ctx, ask)
 }
+
+// Follow copies the leases as Open does, and has seen none yet.
+func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
+	held, err := follow(ctx, leases, "", &SeenLeases{}, slog.Default())
+	return held.All, held.end, err
+}

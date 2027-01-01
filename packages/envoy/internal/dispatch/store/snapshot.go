@@ -67,7 +67,7 @@ func (c *SnapshotConn) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newClassedTx(tx, newSnapshotState()), nil
+	return newClassedTx(ctx, tx, newSnapshotState()), nil
 }
 
 // Close closes the dedicated connection.
