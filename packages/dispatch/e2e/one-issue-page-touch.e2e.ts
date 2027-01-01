@@ -233,8 +233,10 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
     ] as const) {
       await page.setViewportSize({ height: 900, width });
       await expect(
-        page.getByRole("button", { exact: true, name: "Open navigation" }),
-        `the navigation of a page ${width} px wide`
+        page
+          .getByTestId("issue-identity")
+          .getByRole("button", { exact: true, name: "Open navigation" }),
+        `the navigation in the head of a page ${width} px wide`
       ).toHaveCount(width < 768 ? 1 : 0);
       await expectRoomOfLateLine(stop, room, `Stop trying under a comment at ${width} px`);
     }

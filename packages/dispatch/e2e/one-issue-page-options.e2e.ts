@@ -24,7 +24,9 @@ test("with a mouse an open question's option takes a press at the end of its lin
       const row = page.locator(`[data-tree-row="ask/${question}"]`);
       const option = row.getByRole("radio", { exact: true, name: label });
       await expect(option, `an option is picked ${at} before a press`).not.toBeChecked();
-      const line = row.locator("label", { has: option });
+      const line = row
+        .locator("label")
+        .filter({ has: page.getByRole("radio", { exact: true, name: label }) });
       await line.scrollIntoViewIfNeeded();
       const box = await line.boundingBox();
       if (box === null) throw new Error("the option's line has no box");
