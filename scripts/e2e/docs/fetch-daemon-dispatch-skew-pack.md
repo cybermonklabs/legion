@@ -4,7 +4,7 @@ Fetch one pinned commit for `//scripts/skew-live:daemon_dispatch_skew_live_test`
 The `SkewPack` action of `skew_pack` (`bazel/skew_build.bzl`) runs it for each of the two pinned commits:
 
 ```sh
-scripts/e2e/fetch-daemon-dispatch-skew-pack.sh <seconds of one try> <remote> <commit> <tree> <git> <go> \
+scripts/e2e/fetch-daemon-dispatch-skew-pack.sh <seconds of one try> <remote> <commit> <tree> <git> <tar> <go> \
   <make-pack> <module-files> <import> <downloader> <pinned> <archiver> <output-directory>
 ```
 
@@ -17,6 +17,7 @@ It then checks that the object is a commit whose root tree is `<tree>`, and fail
 [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md) checks the pack as the launcher's import does and writes the commit's `go.work`, `go.work.sum`, and each `go.mod` and `go.sum` of a module that `go.work` uses.
 `bazel/go/module-proxy.sh`, with `bazel/tools/go-module-pinned.sh`, downloads the modules those files pin, and go checks each download against them.
 `bazel/change-base-archive.sh` packs that tree as `files.tar`, with sorted names, time 0, owner 0 and mode 0644.
+The script puts `<git>` and `<tar>` first on `PATH`, so the archive is written by the declared `tar` (`@tar//:tar` in the action), not by the machine's own.
 
 It writes three files in `<output-directory>`:
 

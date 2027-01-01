@@ -560,7 +560,7 @@ git -C "$work/modsrc" config uploadpack.allowAnySHA1InWant true
 fetch() {
   local script=$1 out=$2 commit=$3 tree=$4
   SKEW_PACK_RETRY_WAIT=0 TMPDIR=$work bash "$script" 60 "file://$work/modsrc" "$commit" "$tree" "$(command -v git)" \
-    "$work/gowrap/bin/go" "$make_pack" "$module_files" "$import_pack" "$module_proxy" "$pinned" "$archiver" "$out"
+    "$(command -v tar)" "$work/gowrap/bin/go" "$make_pack" "$module_files" "$import_pack" "$module_proxy" "$pinned" "$archiver" "$out"
 }
 fetch_refused() {
   local want=$1 script=$2 out=$work/fetch-$3

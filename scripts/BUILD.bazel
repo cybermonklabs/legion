@@ -661,6 +661,7 @@ tool_harness_test(
         "git",
         "go_sdk",
         "jq",
+        "tar",
     ],
 )
 

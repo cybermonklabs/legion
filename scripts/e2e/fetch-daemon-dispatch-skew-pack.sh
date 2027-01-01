@@ -2,14 +2,14 @@
 set -euo pipefail
 
 fail() { printf 'fetch-daemon-dispatch-skew-pack: %s\n' "$*" >&2; exit 1; }
-(($# == 13)) || fail "usage: $0 <seconds of one try> <remote> <commit> <tree> <git> <go> <make-pack> <module-files> <import> <downloader> <pinned> <archiver> <output-directory>"
+(($# == 14)) || fail "usage: $0 <seconds of one try> <remote> <commit> <tree> <git> <tar> <go> <make-pack> <module-files> <import> <downloader> <pinned> <archiver> <output-directory>"
 try_limit=$1 remote=$2 commit=$3 tree=$4
 [[ $try_limit =~ ^[1-9][0-9]*$ ]] || fail "the limit of one try '$try_limit' is not a whole number of seconds"
 [[ $commit =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]] || fail "the pinned commit '$commit' and tree '$tree' are not both 40 hex digits"
 absolute() { if [[ $1 == /* ]]; then printf '%s\n' "$1"; else printf '%s/%s\n' "$PWD" "$1"; fi; }
-git=$(absolute "$5") go=$(absolute "$6") make_pack=$(absolute "$7") module_files=$(absolute "$8")
-import=$(absolute "$9") downloader=$(absolute "${10}") pinned=$(absolute "${11}") archiver=$(absolute "${12}")
-out=$(absolute "${13}")
+git=$(absolute "$5") tar=$(absolute "$6") go=$(absolute "$7") make_pack=$(absolute "$8") module_files=$(absolute "$9")
+import=$(absolute "${10}") downloader=$(absolute "${11}") pinned=$(absolute "${12}") archiver=$(absolute "${13}")
+out=$(absolute "${14}")
 wait_seconds=${SKEW_PACK_RETRY_WAIT:-5}
 [[ $wait_seconds =~ ^[0-9]+$ ]] || fail "SKEW_PACK_RETRY_WAIT '$wait_seconds' is not a whole number of seconds"
 work=$out.work
@@ -19,6 +19,7 @@ rm -rf -- "$work"
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/stage" "$out"
 ln -s "$git" "$work/bin/git"
+ln -s "$tar" "$work/bin/tar"
 mapfile -t inherited < <("$git" rev-parse --local-env-vars)
 ((${#inherited[@]} > 0)) || fail 'cannot list the Git repository variables'
 unset "${inherited[@]}"
