@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -514,7 +515,122 @@ func staysOutAfterARestart(t *testing.T, after afterRestart) {
 	}
 }
 
-func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
+func TestANotedHoldRefusesAndThenAcceptsATokenMintedBeforeTheNote(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		delayed bool
+	}{
+		{name: "a normal note"},
+		{name: "a delayed note", delayed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			d := newHoldDispatch(t, nil, person)
+			f := newPersonPodFixture(t, d.configure)
+			d.keepsIn(f.fixture)
+			standingStore := &cipherstore.Store{Pool: f.pool}
+			token := f.exchanged(t, f.adasPodForm(t, "pod-uid-ada", agentSession), newKey(t))
+			before := f.introspectedAs(t, token)
+			if !before.Active || before.Held || before.Person != person || before.Session != agentSession || before.Records.Request == "" {
+				t.Fatalf("before the note introspection = %+v, want an active, not-held token with a request ID for %s in %s", before, person, agentSession)
+			}
+			const storedToken = `select expires_at, active from oauth_access_tokens where request_id = $1`
+			var expiry time.Time
+			var active bool
+			if err := f.pool.QueryRow(ctx, storedToken, before.Records.Request).Scan(&expiry, &active); err != nil || !active {
+				t.Fatalf("token row before the note: active=%t, error=%v, want an active row", active, err)
+			}
+			grant := storetest.Grant(t, f.store, oauthstore.MintedGrant{
+				Subject: person, Session: agentSession, Principal: "person:" + person,
+				Claims: oauthwire.Claims{Person: person},
+			})
+			name := accesscount.Person(person)
+			counts, err := accesscount.Read(ctx, f.pool, name)
+			if err != nil {
+				t.Fatalf("read the person's count before the note: %v", err)
+			}
+			awaitKept(t, d)
+
+			note := lossOf(wire.AccessLoss{Person: person, Held: true})
+			note[0].RecordedAt = note[0].RecordedAt.UTC().Truncate(time.Microsecond)
+			wantHeldAt := note[0].RecordedAt
+			if row.delayed {
+				// Dispatch can date a not-held read after recording a hold if the read overlaps the hold transaction.
+				d.pastCache()
+				if answer := f.introspectedAs(t, token); !answer.Active || answer.Held {
+					t.Fatalf("the token before the delayed note arrived is active=%t held=%t, want active and not held", answer.Active, answer.Held)
+				}
+				awaitKept(t, d)
+			}
+			standing, found, err := standingStore.PersonStanding(ctx, person)
+			if err != nil || !found || standing.Held || standing.AsOf.IsZero() {
+				t.Fatalf("standing before the hold note = %+v (found %t, %v), want a saved not-held answer", standing, found, err)
+			}
+			if row.delayed {
+				if !standing.AsOf.After(note[0].RecordedAt) {
+					t.Fatalf("saved answer at %v, want later than the delayed note recorded at %v", standing.AsOf, note[0].RecordedAt)
+				}
+				wantHeldAt = standing.AsOf
+			} else if !note[0].RecordedAt.After(standing.AsOf) {
+				t.Fatalf("normal note recorded at %v, want later than the saved answer at %v", note[0].RecordedAt, standing.AsOf)
+			}
+			d.standIn.SetHeld(person, true)
+			if err := f.provider.EndLost(ctx, note); err != nil {
+				t.Fatal(err)
+			}
+			if saved, found, err := standingStore.PersonStanding(ctx, person); err != nil || !found || !saved.Held || !saved.AsOf.Equal(wantHeldAt) {
+				t.Errorf("standing after the hold note = %+v (found %t, %v), want a saved hold at %v", saved, found, err, wantHeldAt)
+			}
+
+			d.standIn.SetDown(true)
+			again := d.restarted(d.standIn.URL, nil).keepsIn(f.fixture)
+			replica := f.replicaWith(t, again.configure)
+			asked := d.askedAboutPeople()
+			held := replica.introspectedAs(t, token)
+			if d.askedAboutPeople() <= asked {
+				t.Error("the empty-cache broker did not ask Dispatch during the outage")
+			}
+			if held.Active && !held.Held {
+				t.Errorf("the original token was accepted while Dispatch was down, want %s", oauthwire.MembershipHeld)
+			}
+			if !held.Active {
+				t.Error("the original token was inactive while held, want it active and held")
+			}
+			var heldExpiry time.Time
+			if err := f.pool.QueryRow(ctx, storedToken, before.Records.Request).Scan(&heldExpiry, &active); err != nil || !active || !heldExpiry.Equal(expiry) {
+				t.Errorf("token row during the hold: expiry=%v, active=%t, error=%v, want expiry=%v and active", heldExpiry, active, err, expiry)
+			}
+			if ends, err := f.store.UnwrittenEnds(ctx); err != nil || len(ends) != 1 || ends[0].Loss != note[0].ID || len(ends[0].Tokens) != 1 || ends[0].Tokens[0] != before.Records.Request {
+				t.Errorf("connection cuts = %+v, %v, want note %s to name token %s", ends, err, note[0].ID, before.Records.Request)
+			}
+			if _, err := f.store.ResultGrants().MintedByID(ctx, grant.ID); err != nil {
+				t.Errorf("the hold did not retain the person's live grant: %v", err)
+			}
+			if raised, err := accesscount.Read(ctx, f.pool, name); err != nil || raised[name] != counts[name]+1 {
+				t.Errorf("count after the hold note = %d, %v, want %d", raised[name], err, counts[name]+1)
+			}
+
+			d.standIn.SetHeld(person, false)
+			d.standIn.SetDown(false)
+			again.pastCache()
+			asked = d.askedAboutPeople()
+			old := replica.introspectedAs(t, token)
+			if d.askedAboutPeople() <= asked {
+				t.Error("checking the original token after Dispatch returned did not read the person's standing live")
+			}
+			awaitKept(t, again)
+			if released, found, err := standingStore.PersonStanding(ctx, person); err != nil || !found || released.Held || !released.AsOf.After(wantHeldAt) {
+				t.Errorf("standing after Dispatch answers not held = %+v (found %t, %v), want a not-held answer later than %v", released, found, err, wantHeldAt)
+			}
+			if !old.Active || old.Held || old.Person != person || old.Session != agentSession || old.Records.Request != before.Records.Request {
+				t.Errorf("the original token after release = %+v, want the same active, not-held token for %s in %s", old, person, agentSession)
+			}
+		})
+	}
+}
+
+func TestANoteOfAHoldKeepsThePersonHeldWhileDispatchCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person)
 	f := newPersonPodFixture(t, d.configure)
