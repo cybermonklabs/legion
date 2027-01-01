@@ -505,6 +505,12 @@
       "sha256": "2752d5f9e48603a55a08f97ccf7ed74902a7f411066b7f5e1227d66124cac0ce",
       "effect": "adds"
     }
+,
+    {
+      "name": "actor_owner_recovery",
+      "sha256": "040982fbb4d43f1a5688981bbb7edb09c0ce23f5ec3341fe14e5ff3f3ca39f68",
+      "effect": "adds"
+    }
   ],
   "maps": {
     "tables": {

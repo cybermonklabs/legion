@@ -49,6 +49,12 @@ func (r ActorDeleteReason) known() bool { return r == ActorDeleteCleanup || r ==
 // the earliest timer deadline over the actor's sessions. The owner resumes the actor 60 to 75 seconds before it, as the
 // INFRA-9380 spec (v131, line 241) says: "the owner resumes the actor 60 to 75 seconds before the earliest deadline that
 // PID 1 handed it". A deadline of a session that has since ended causes only an early, harmless wake.
+//
+// Saved, ActorVersion, Worker and Restarts are what the owner records for the actor's recovery and its
+// moves (migration 20270101210836_actor_owner_recovery): whether its latest save is confirmed, its
+// metadata version from the latest answer to a lifecycle call, the worker of its latest activation as
+// a JSON object, and its restart records as a JSON array. An empty Worker or Restarts is written as an
+// empty object or array.
 type ActorOwnerState struct {
 	Template string
 
@@ -60,6 +66,11 @@ type ActorOwnerState struct {
 	SuspendedSince      *time.Time
 	SuspendedSeconds    int64
 	DeleteReason        ActorDeleteReason
+
+	Saved        bool
+	ActorVersion int64
+	Worker       []byte
+	Restarts     []byte
 }
 
 // ActorOwner is the daemon's record of one Agent Substrate actor that it owns, a row of actor_owners. The daemon
@@ -120,7 +131,7 @@ var ErrUnknownActorDeleteReason = errors.New("the reason for an actor's deletion
 
 const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), project, owner_kind, owner_key, template,
 	intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at, suspended_since, suspended_seconds,
-	delete_reason, deleted_at, revision, created_at, updated_at`
+	delete_reason, deleted_at, revision, created_at, updated_at, saved, actor_version, worker, restarts`
 
 const (
 	liveActorOwner  = `project = $1 and owner_kind = $2 and owner_key = $3 and deleted_at is null`
@@ -130,12 +141,20 @@ const (
 
 const reserveAttempts = 3
 
+func jsonOr(value []byte, empty string) string {
+	if len(value) == 0 {
+		return empty
+	}
+	return string(value)
+}
+
 func scanActorOwner(row pgx.Row) (ActorOwner, error) {
 	var owner ActorOwner
 	var kind, state, reason string
 	err := row.Scan(&owner.Atespace, &owner.Name, &owner.UID, &owner.Project, &kind, &owner.Key, &owner.Template,
 		&state, &owner.TransitionID, &owner.TransitionPhase, &owner.TransitionStartedAt, &owner.EarliestTimerAt,
-		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.DeletedAt, &owner.Revision, &owner.CreatedAt, &owner.UpdatedAt)
+		&owner.SuspendedSince, &owner.SuspendedSeconds, &reason, &owner.DeletedAt, &owner.Revision, &owner.CreatedAt, &owner.UpdatedAt,
+		&owner.Saved, &owner.ActorVersion, &owner.Worker, &owner.Restarts)
 	owner.Kind, owner.IntendedState, owner.DeleteReason = ActorOwnerKind(kind), ActorIntendedState(state), ActorDeleteReason(reason)
 	return owner, err
 }
@@ -406,11 +425,13 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 		changed, err = scanActorOwner(tx.QueryRow(ctx, `update actor_owners set template = $3,
 				intended_state = $4, transition_id = $5, transition_phase = $6, transition_started_at = $7,
 				earliest_timer_at = $8, suspended_since = $9, suspended_seconds = $10, delete_reason = $11,
+				saved = $12, actor_version = $13, worker = $14, restarts = $15,
 				revision = revision + 1, updated_at = clock_timestamp()
 			where `+actorOwnerOfUID+`
 			returning `+actorOwnerColumns,
 			project, uid, next.Template, string(next.IntendedState), next.TransitionID, next.TransitionPhase,
-			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason)))
+			next.TransitionStartedAt, next.EarliestTimerAt, next.SuspendedSince, next.SuspendedSeconds, string(next.DeleteReason),
+			next.Saved, next.ActorVersion, jsonOr(next.Worker, "{}"), jsonOr(next.Restarts, "[]")))
 		return err
 	})
 	if err != nil {
