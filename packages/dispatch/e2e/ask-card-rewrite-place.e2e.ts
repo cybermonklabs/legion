@@ -25,6 +25,7 @@ import {
 } from "./ask-card";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
+import { startFrameClock, waitFrames } from "./frame-clock";
 import { holdRequests } from "./held-press";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
@@ -45,6 +46,7 @@ const REWRITTEN_PARAGRAPHS = [
 const VIEWPORT = { height: 900, width: 1440 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
+const EASE_STEP_PX = 8;
 const STILL_PX = 1;
 const AFTER_END_MS = 5_000;
 const DRAWING_MS = 9_000;
@@ -179,6 +181,7 @@ async function placeBeforePress(page: Page, opened: Opened, place: Place): Promi
 
 interface Sample {
   readonly t: number;
+  readonly frameMs: number;
   readonly options: number | null;
   readonly optionsHeight?: number;
   readonly optionWords?: string;
@@ -208,16 +211,19 @@ declare global {
   }
 }
 
-function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
-  return page.evaluate(
+async function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+  await startFrameClock(page);
+  await page.evaluate(
     ({ askId, cardSelector, frameSelector, marker, runLink, failedPicture }) => {
+      const clock = window.__frameClock;
+      if (clock === undefined) throw new Error("The page has no frame clock.");
       const samples: Sample[] = [];
       window.__placeSamples = samples;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
       const topOf = (element: Element | null | undefined) =>
         element == null ? null : tenths(element.getBoundingClientRect().top);
-      const sample = (t: number) => {
+      const sample = () => {
         const frame = document.querySelector(frameSelector);
         const card = document.querySelector(cardSelector);
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
@@ -267,6 +273,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           busy: slot?.getAttribute("aria-busy") ?? null,
           content: text == null ? null : tenths(text.getBoundingClientRect().height),
           focusKept: document.activeElement === focused,
+          frameMs: clock.frameMs,
           height: box === undefined ? null : tenths(box.height),
           holder: holderBox === undefined ? null : tenths(holderBox.top + holderScrolled),
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
@@ -281,14 +288,14 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           rich,
           wording: slot?.getAttribute("data-ask-wording") ?? null,
           scrollY: window.scrollY,
-          t,
+          t: clock.now,
           visible: box && box.height > 0 ? (shown?.textContent?.trim() ?? "") : "",
         });
         requestAnimationFrame(sample);
       };
       return new Promise<void>((resolve) =>
-        requestAnimationFrame((t) => {
-          sample(t);
+        requestAnimationFrame(() => {
+          sample();
           requestAnimationFrame(() => resolve());
         })
       );
@@ -410,30 +417,44 @@ function lastIndexBy(samples: readonly Sample[], until: number): number {
 }
 
 interface HeightChange {
+  readonly reaimed: boolean;
   readonly steps: number[];
+  readonly frameMs: number[];
   readonly px: number;
 }
 
 function heightChanges(samples: readonly Sample[], last: number): HeightChange[] {
   const runs: HeightChange[] = [];
   let steps: number[] = [];
+  let frameMs: number[] = [];
+  let reaimed = false;
   const close = () => {
-    if (steps.length > 0) runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
+    if (steps.length > 0)
+      runs.push({ frameMs, px: steps.reduce((sum, step) => sum + step, 0), reaimed, steps });
     steps = [];
+    frameMs = [];
+    reaimed = false;
   };
   for (let index = 1; index <= last; index += 1) {
     const [move] = movesInto(samples, index, ["height"]);
-    if (samples[index]?.content !== samples[index - 1]?.content) close();
-    if (move !== undefined && Math.abs(move.px) > 0.5) steps.push(move.px);
-    else close();
+    if (samples[index]?.content !== samples[index - 1]?.content) {
+      const before = steps.at(-1);
+      close();
+      reaimed = before !== undefined && Math.abs(move?.px ?? 0) <= Math.abs(before) + STILL_PX;
+    }
+    if (move !== undefined && Math.abs(move.px) > 0.5) {
+      steps.push(move.px);
+      frameMs.push(Math.round(samples[index]?.frameMs ?? 0));
+    } else close();
   }
   close();
   return runs;
 }
 
-function easesOut(steps: readonly number[]): boolean {
-  return steps.every(
-    (step, index) => index < 1 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
+function easesOut({ reaimed, steps }: Pick<HeightChange, "reaimed" | "steps">): boolean {
+  const own = reaimed && Math.abs(steps[1] ?? 0) <= EASE_STEP_PX ? steps.slice(1) : steps;
+  return own.every(
+    (step, index) => index < 1 || Math.abs(step) <= Math.abs(own[index - 1] ?? 0) + STILL_PX
   );
 }
 
@@ -452,6 +473,9 @@ test("the ease check rejects growth after the first changed natural-height frame
   expect(() => expectNoJump(frames([300, 292, 291, 275, 273, 272], true), 500, expected)).toThrow(
     /never grow/
   );
+  const reaimed = [300, 292, 291, 285, 280, 276, 273];
+  expect(() => expectNoJump(frames(reaimed, true), 500, expected)).not.toThrow();
+  expect(() => expectNoJump(frames(reaimed, false), 500, expected)).toThrow(/never grow/);
 });
 
 test("the reduced-motion check catches later movement of Answer alone", () => {
@@ -681,7 +705,10 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
           `a ${change.px} px change of height takes at least 3 frames`
         ).toBeGreaterThanOrEqual(3);
       }
-      expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
+      expect(
+        easesOut(change),
+        `the steps ${change.steps.join(", ")} never grow (the frames took ${change.frameMs.join(", ")} ms)`
+      ).toBe(true);
     }
   }
   const drawing = samples[firstWords];
@@ -710,6 +737,7 @@ function drawnSamples(move: number): Sample[] {
       busy: index < 10 || index >= saved ? null : "true",
       content: 300,
       focusKept: true,
+      frameMs: 16.7,
       height: 300 - (index >= saved + 1 ? 4 : 0) - (index >= saved + 40 ? 6 : 0),
       holder: 100,
       margin: false,
@@ -788,6 +816,50 @@ test("a reading that missed frames is reported, not passed", () => {
   expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
 });
 
+test("a late frame adds nothing to the steps of an ease, and a jump stays whole", async ({
+  page,
+}) => {
+  await page.setContent('<div style="height: 100px"></div>');
+  await startFrameClock(page);
+  const steps = await page.evaluate(
+    () =>
+      new Promise<number[]>((resolve) => {
+        const box = document.querySelector("div");
+        if (box === null) throw new Error("The page has no box.");
+        const heights: number[] = [];
+        const sample = () => {
+          heights.push(box.getBoundingClientRect().height);
+          const frame = heights.length;
+          if (frame === 2) {
+            box.style.transition = "height 320ms ease-out";
+            box.style.height = "180px";
+          }
+          if (frame === 30) {
+            box.style.transition = "none";
+            box.style.height = "213px";
+          }
+          const late = performance.now() + (frame % 5 === 0 ? 120 : 0);
+          while (performance.now() < late);
+          if (frame < 33) requestAnimationFrame(sample);
+          else {
+            resolve(
+              heights
+                .slice(1)
+                .map((height, index) => height - (heights[index] ?? height))
+                .filter((step) => step !== 0)
+            );
+          }
+        };
+        requestAnimationFrame(sample);
+      })
+  );
+  const ease = steps.slice(0, -1);
+  expect(steps.at(-1), "the jump is one step").toBe(33);
+  expect(ease.reduce((sum, step) => sum + step, 0)).toBeCloseTo(80, 3);
+  expect(Math.max(...ease), "a 120 ms frame moves the box as far as any other").toBeLessThan(8);
+  expect(easesOut({ reaimed: false, steps: ease })).toBe(true);
+});
+
 const PLAIN_BACKGROUND = PARAGRAPHS[0];
 const PLAIN_CODE = "flip-audit";
 
@@ -849,7 +921,7 @@ for (const { place, reduced } of ROWS) {
       await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
-      await page.waitForTimeout(AFTER_END_MS + 200);
+      await waitFrames(page, AFTER_END_MS + 200);
 
       const samples = await samplesOf(page);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
@@ -911,7 +983,7 @@ for (const reduced of [false, true]) {
       await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
-      await page.waitForTimeout(AFTER_END_MS + 200);
+      await waitFrames(page, AFTER_END_MS + 200);
 
       const samples = await samplesOf(page);
       const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
@@ -945,7 +1017,7 @@ test("a card with no Rewrite draws its question once and never moves", async ({ 
     await placeBeforePress(page, opened, "ask in no document");
     await expectPlainQuestionDetails(opened.question);
     await startSampler(page, opened, seeded.askId);
-    await page.waitForTimeout(DRAWING_MS);
+    await waitFrames(page, DRAWING_MS);
     const samples = await samplesOf(page);
     const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + DRAWING_MS - 500);
     const largest = noted(
@@ -1247,7 +1319,7 @@ for (const scenario of [
       expect(await answer.evaluate((node, original) => node === original, composer)).toBe(true);
       await expect(answer).toHaveValue("Keep these notes while the question is rewritten.");
 
-      await page.waitForTimeout(1_200);
+      await waitFrames(page, 1_200);
       const samples = await samplesOf(page);
       const rewritten = samples.findIndex((sample) => sample.badge === "Rewritten");
       expect(rewritten).toBeGreaterThan(1);
@@ -2040,6 +2112,7 @@ function mountedBlock(place: "document page" | "reading pane"): string {
 }
 
 interface MountedRewriteFrame {
+  readonly at: number;
   readonly t: number;
   readonly stage: string;
   readonly rewritten: boolean;
@@ -2065,13 +2138,16 @@ declare global {
   }
 }
 
-function observeMountedRewrite(
+async function observeMountedRewrite(
   page: Page,
   place: "document page" | "reading pane",
   words: string
 ): Promise<void> {
-  return page.evaluate(
+  await startFrameClock(page);
+  await page.evaluate(
     ({ blockSelector, paneSelector, questionSelector, words }) => {
+      const clock = window.__frameClock;
+      if (clock === undefined) throw new Error("The page has no frame clock.");
       const block = document.querySelector<HTMLElement>(blockSelector);
       const documentRoot = block?.closest(".dispatch-doc");
       const scroller = paneSelector
@@ -2086,7 +2162,7 @@ function observeMountedRewrite(
       const observation = { stage: "before Rewrite", frames };
       window.__mountedRewrite = observation;
       const topOf = (node: Element | null | undefined) => node?.getBoundingClientRect().top ?? null;
-      const sample = (t: number) => {
+      const sample = (at: number) => {
         const mounted =
           address() === originalAddress &&
           documentRoot.isConnected &&
@@ -2119,7 +2195,8 @@ function observeMountedRewrite(
           }
         }
         frames.push({
-          t,
+          at,
+          t: clock.now,
           stage: observation.stage,
           rewritten: frame?.textContent?.includes("Rewritten") ?? false,
           address: address(),
@@ -2140,8 +2217,8 @@ function observeMountedRewrite(
         requestAnimationFrame(sample);
       };
       const first = Promise.withResolvers<void>();
-      requestAnimationFrame((t) => {
-        sample(t);
+      requestAnimationFrame((at) => {
+        sample(at);
         first.resolve();
       });
       return first.promise;
@@ -2610,7 +2687,7 @@ test("a decision hands the question back within one second when an option grows"
       return (
         observation?.savedAt !== undefined &&
         current?.rewritten === true &&
-        current.t >= observation.savedAt &&
+        current.at >= observation.savedAt &&
         current.source === "editor" &&
         !current.portalAttached
       );
@@ -2621,18 +2698,18 @@ test("a decision hands the question back within one second when an option grows"
     const editor = frames.find(
       (frame) =>
         saved !== undefined &&
-        frame.t >= saved &&
+        frame.at >= saved &&
         frame.rewritten &&
         frame.source === "editor" &&
         !frame.portalAttached
     );
-    if (held === undefined || saved === undefined || editor === undefined || held.t >= saved)
+    if (held === undefined || saved === undefined || editor === undefined || held.at >= saved)
       throw new Error("The sampler missed the active draft, saved badge or editor hand-back.");
     expect(await options.evaluate((box) => box.getBoundingClientRect().height)).toBeGreaterThan(
       oldHeight + STILL_PX
     );
     expect(
-      editor.t - saved,
+      editor.at - saved,
       "the editor takes over within one second of the saved badge"
     ).toBeLessThan(1_000);
   } finally {
