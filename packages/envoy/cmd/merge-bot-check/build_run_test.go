@@ -91,12 +91,22 @@ func TestBuildRunFromFile(t *testing.T) {
 		recordAppend(r, audit, "group", "audit")
 	}
 	unread := " was not read"
+	noBaseFiles := func(r map[string]any, metadata bool) {
+		stackSet(r, map[string]any{}, "base_files")
+		for part := range 2 {
+			stackSet(r, map[string]any{}, "group", "parts", part, "base_files")
+			if metadata {
+				stackSet(r, true, "group", "parts", part, "bep", "base_metadata")
+			}
+		}
+	}
 	several := severalLines{
-		"staged-base-bytes-differ":          {2, "both parts staged go.mod, so each differs from the base"},
-		"staged-file-absent-at-base":        {2, "both parts staged MODULE.bazel"},
-		"objects-unread":                    {2, "the tested arm and the coverage arm each name the unread BEP"},
-		"evidence-of-unlisted-job":          {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
-		"main-run-evidence-of-unlisted-job": {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"staged-base-bytes-differ":           {2, "both parts staged go.mod, so each differs from the base"},
+		"staged-file-absent-at-base":         {2, "both parts staged MODULE.bazel"},
+		"objects-unread":                     {2, "the tested arm and the coverage arm each name the unread BEP"},
+		"evidence-of-unlisted-job":           {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"main-run-evidence-of-unlisted-job":  {2, "the renamed evidence names a stranger Job and leaves its own complete part Job with no evidence read"},
+		"no-base-files-with-a-repo-env-base": {2, "each part records no staged base file"},
 	}
 	for _, tc := range []struct {
 		name  string
@@ -105,6 +115,10 @@ func TestBuildRunFromFile(t *testing.T) {
 		fault string
 	}{
 		{"pass", nil, 0, "run 01a2a77e-4500-7000-8000-000000000001/1: staging commit"},
+		// Without bazel/stage-change-base.py the planner names the base as build metadata and stages
+		// no base file (review 6584002954, 5).
+		{"base-as-metadata-with-no-base-files", func(r map[string]any) { noBaseFiles(r, true) }, 0, "PASS: build-run"},
+		{"no-base-files-with-a-repo-env-base", func(r map[string]any) { noBaseFiles(r, false) }, 3, "records no staged base file"},
 		{"bep-names-other-commit", func(r map[string]any) { stackSet(r, other, "group", "parts", 0, "bep", "commit") }, 1,
 			`part mbb-01a2a77e-1-k3x9q2-p1's BEP names commit "` + other + `", not the staging commit`},
 		{"bep-names-other-base", func(r map[string]any) { stackSet(r, other, "group", "parts", 1, "bep", "base") }, 1,
@@ -239,6 +253,60 @@ func TestBuildRunFromFile(t *testing.T) {
 			code, text := replayRecord(t, "build-run", r)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
 			checkVerdictLines(t, fixtureCase{tc.name, tc.code, tc.fault}, text, several)
+		})
+	}
+}
+
+// bepStream is a whole BEP stream that holds events between its start and its last message.
+func bepStream(events ...string) []byte {
+	lines := append([]string{`{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"test"}}`}, events...)
+	lines = append(lines, `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`, `{"id":{"buildToolLogs":{}},"lastMessage":true}`)
+	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+// The planner names the base as --repo_env=LEGION_BASE_SHA where the repository has
+// bazel/stage-change-base.py, and as --build_metadata=BASE_SHA where it has not (common.sh); the
+// bot's reader (build_result.go) takes both and refuses a stream that names two bases.
+func TestReadBEPTakesTheBaseInEitherForm(t *testing.T) {
+	t.Parallel()
+	base, other := sha("b0b0"), sha("0f0f")
+	metadata := func(base string) string {
+		return `{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"` + sha("5a5a") + `","BASE_SHA":"` + base + `"}}}`
+	}
+	repoEnv := func(base string) string {
+		return `{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=` + base + `"}]}}]}}`
+	}
+	for _, tc := range []struct {
+		name     string
+		events   []string
+		metadata bool
+		err      string
+	}{
+		{name: "repo-env", events: []string{repoEnv(base)}},
+		{name: "build-metadata", events: []string{metadata(base)}, metadata: true},
+		{name: "both-forms-agree", events: []string{metadata(base), repoEnv(base)}},
+		{name: "both-forms-disagree", events: []string{metadata(base), repoEnv(other)}, err: "the BEP names two bases"},
+		{name: "two-repo-env-bases", events: []string{repoEnv(base), repoEnv(other)}, err: "the BEP names two bases"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bep, err := readBEP(bytes.NewReader(bepStream(tc.events...)))
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("read base %q with error %v, want the error %q", bep.Base, err, tc.err)
+				}
+				return
+			}
+			if err != nil || bep.Base != base {
+				t.Fatalf("read base %q with error %v, want %s", bep.Base, err, base)
+			}
+			b, err := json.Marshal(bep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bytes.Contains(b, []byte(`"base_metadata":true`)); got != tc.metadata {
+				t.Errorf("the recorded BEP %s says the base came as metadata alone: %t, want %t", b, got, tc.metadata)
+			}
 		})
 	}
 }
