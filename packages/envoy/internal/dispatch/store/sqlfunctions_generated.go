@@ -215,8 +215,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"projects_session_projects_swept":                      {},
 	"pull_request_event_window_checks_cause":               {},
 	"pull_request_former_heads_close":                      {},
-	"pull_request_heads_older_read":                        {},
-	"pull_request_heads_unread_write":                      {},
 	"pull_request_moves_owe":                               {},
 	"pull_request_window_checks_cause":                     {},
 	"qualified_need_track_legacy_instance":                 {},

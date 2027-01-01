@@ -12,15 +12,16 @@ import (
 )
 
 type statedRelation struct {
-	Name             string
-	View, ReadsAsker bool
+	Name                        string
+	View, ReadsAsker, Partition bool
 }
 
 func readStatedRelations(t *testing.T, database *Store) map[string]statedRelation {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'),
-			coalesce((select bool_or(option_value::boolean) from pg_options_to_table(c.reloptions) where option_name = 'security_invoker'), false)
+			coalesce((select bool_or(option_value::boolean) from pg_options_to_table(c.reloptions) where option_name = 'security_invoker'), false),
+			c.relispartition
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
 			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
