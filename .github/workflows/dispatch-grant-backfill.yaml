@@ -366,9 +366,11 @@ jobs:
           else
             record_plan legion_cli printf '%s\n' skip=true superseded=false version= previous=0.0.0 notes=false resolved_version=
           fi
+          carriers=()
           plan_plugin() {
             local family=$1 prefix=$2 package=$3 carrying
             shift 3
+            carriers+=("$@")
             carrying=$(jq -cn --argjson cli "$cli" '$ARGS.positional | any(. as $name | $cli.plugins | index($name) != null)' --args "$@")
             local -a dependency=()
             if [ "$carrying" = true ] && [ "$(jq -r .legion_cli.skip <<< "$plans")" = false ]; then
@@ -383,6 +385,11 @@ jobs:
           plan_family pi_legion pi-legion-v packages/pi-legion
           plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
           plan_plugin claude_envoy claude-envoy-v packages/claude-envoy claude-envoy codex-envoy
+          uncarried=$(jq -rn --argjson cli "$cli" '$cli.plugins - $ARGS.positional | join(", ")' --args "${carriers[@]}")
+          if [ -n "$uncarried" ]; then
+            echo "::error::.github/legion-cli.json lists the plugin $uncarried, which no release step carries; the carriers are ${carriers[*]}"
+            exit 1
+          fi
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
           plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"

@@ -37,8 +37,8 @@ func runCommand(t *testing.T, repo string, runner Runner, status int, message st
 	return out.String()
 }
 
-const alpha = `{"package":"packages/first/cmd/alpha","stamp":"main.version","plugins":["sample","future"],"image":true,"floating":false}`
-const beta = `{"package":"packages/second/cmd/beta","stamp":"main.version","plugins":["future","other"],"image":false,"floating":true}`
+const alpha = `{"package":"packages/first/cmd/alpha","stamp":"main.version","plugins":["pi-envoy","claude-envoy"],"image":true,"floating":false}`
+const beta = `{"package":"packages/second/cmd/beta","stamp":"main.version","plugins":["claude-envoy","codex-envoy"],"image":false,"floating":true}`
 const fourTargets = `{"linux/amd64":"a","linux/arm64":"b","darwin/amd64":"c","darwin/arm64":"d"}`
 const fixtureLauncher = "#!/usr/bin/env bun\nconsole.log('launcher')\n"
 
@@ -124,9 +124,9 @@ func TestCarryLaunchersAndHeldTag(t *testing.T) {
 		name, binaries, plugin, tag string
 		names                       []string
 	}{
-		{"held", `{"alpha":` + alpha + `}`, "sample", `,"tag":"held"`, []string{"alpha"}},
-		{"mixed", `{"alpha":` + alpha + `,"beta":` + beta + `}`, "future", `,"tag":"held"`, []string{"alpha", "beta"}},
-		{"floating", `{"beta":` + beta + `}`, "other", "", []string{"beta"}},
+		{"held", `{"alpha":` + alpha + `}`, "pi-envoy", `,"tag":"held"`, []string{"alpha"}},
+		{"mixed", `{"alpha":` + alpha + `,"beta":` + beta + `}`, "claude-envoy", `,"tag":"held"`, []string{"alpha", "beta"}},
+		{"floating", `{"beta":` + beta + `}`, "codex-envoy", "", []string{"beta"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, dir := fixtureRepo(t, tc.binaries), t.TempDir()
@@ -169,7 +169,7 @@ func TestCarryPinsAndStamp(t *testing.T) {
 			repo, dir := fixtureRepo(t, `{"alpha":`+alpha+`,"beta":`+beta+`}`), t.TempDir()
 			manifest := filepath.Join(dir, "package.json")
 			put(t, manifest, `{"name":"@sjawhar/sample","version":"9.9.9","files":`+tc.files+`,"optionalDependencies":{"other":"4.5.6","@sjawhar/legion-cli-win32-x64":"0.9.0"}}`)
-			args := []string{"carry", "future", dir, "--version", "1.2.3"}
+			args := []string{"carry", "claude-envoy", dir, "--version", "1.2.3"}
 			assets := `{}`
 			if tc.name != "without sums" {
 				sums := filepath.Join(t.TempDir(), "SHA256SUMS")
@@ -227,7 +227,7 @@ func TestCarryFilesPackWithBun(t *testing.T) {
 			put(t, filepath.Join(dir, "dist/x.js"), "")
 			manifest := filepath.Join(dir, "package.json")
 			put(t, manifest, `{"name":"@sjawhar/sample","version":"9.9.9","files":`+string(given)+`}`)
-			runCommand(t, repo, nil, 0, "", "carry", "future", dir, "--version", "1.2.3", "--sums", sums)
+			runCommand(t, repo, nil, 0, "", "carry", "claude-envoy", dir, "--version", "1.2.3", "--sums", sums)
 			var written struct{ Files []string }
 			if err := json.Unmarshal([]byte(get(t, manifest)), &written); err != nil {
 				t.Fatal(err)
@@ -262,7 +262,7 @@ func TestCarryRefusesFileExclusions(t *testing.T) {
 			dir := t.TempDir()
 			manifest := filepath.Join(dir, "package.json")
 			put(t, manifest, `{"name":"@sjawhar/sample","version":"9.9.9","files":`+files+`}`)
-			runCommand(t, repo, nil, 1, "files holds the exclusion", append([]string{"carry", "future", dir}, args...)...)
+			runCommand(t, repo, nil, 1, "files holds the exclusion", append([]string{"carry", "claude-envoy", dir}, args...)...)
 			same(t, get(t, manifest), `{"name":"@sjawhar/sample","version":"9.9.9","files":`+files+`}`)
 			absent(t, filepath.Join(dir, "bin"))
 		}
@@ -275,10 +275,10 @@ func TestCarryRejectsMissingChecksumBeforeWriting(t *testing.T) {
 	manifest := filepath.Join(dir, "package.json")
 	put(t, manifest, "{}\n")
 	put(t, sums, fmt.Sprintf("%x  unrelated.tgz\n", sha256.Sum256([]byte("unrelated"))))
-	runCommand(t, repo, nil, 1, "has no SHA-256 checksum for legion-cli-linux-amd64.tar.gz", "carry", "sample", dir, "--version", "1.2.3", "--sums", sums)
+	runCommand(t, repo, nil, 1, "has no SHA-256 checksum for legion-cli-linux-amd64.tar.gz", "carry", "pi-envoy", dir, "--version", "1.2.3", "--sums", sums)
 	same(t, get(t, manifest), "{}\n")
 	absent(t, filepath.Join(dir, "bin"))
-	runCommand(t, repo, nil, 2, "--sums", "carry", "sample", dir, "--sums", sums)
+	runCommand(t, repo, nil, 2, "--sums", "carry", "pi-envoy", dir, "--sums", sums)
 }
 
 func TestCarryRefusesEmptyFlagValues(t *testing.T) {
@@ -290,7 +290,7 @@ func TestCarryRefusesEmptyFlagValues(t *testing.T) {
 		{"--version", "", "--sums", sums},
 	} {
 		dir := t.TempDir()
-		runCommand(t, repo, nil, 2, "usage", append([]string{"carry", "sample", dir}, args...)...)
+		runCommand(t, repo, nil, 2, "usage", append([]string{"carry", "pi-envoy", dir}, args...)...)
 		absent(t, filepath.Join(dir, "bin"))
 	}
 }
@@ -305,7 +305,7 @@ func jsonString(s string) string {
 }
 
 func TestReleaseCarryUnlistedIgnoresFailedBuild(t *testing.T) {
-	for _, fixture := range []string{`{}`, `{"alpha":` + strings.Replace(alpha, `["sample","future"]`, `["codex-envoy"]`, 1) + `}`} {
+	for _, fixture := range []string{`{}`, `{"alpha":` + strings.Replace(alpha, `["pi-envoy","claude-envoy"]`, `["codex-envoy"]`, 1) + `}`} {
 		repo, dir, runnerTemp := fixtureRepo(t, fixture), t.TempDir(), t.TempDir()
 		t.Setenv("RUNNER_TEMP", runnerTemp)
 		t.Setenv("SUMS", "")
@@ -332,7 +332,7 @@ func TestCarryRejectsMalformedAndRepeatedChecksumRows(t *testing.T) {
 		put(t, filepath.Join(dir, "package.json"), "{}\n")
 		sums := filepath.Join(dir, "SHA256SUMS")
 		put(t, sums, fixtureSums()+tc.row)
-		runCommand(t, repo, nil, 1, tc.want, "carry", "sample", dir, "--version", "1.2.3", "--sums", sums)
+		runCommand(t, repo, nil, 1, tc.want, "carry", "pi-envoy", dir, "--version", "1.2.3", "--sums", sums)
 		absent(t, filepath.Join(dir, "bin"))
 	}
 }
@@ -350,13 +350,13 @@ func TestReleaseCarryPlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, dir, runnerTemp := fixtureRepo(t, `{"alpha":`+alpha+`}`), t.TempDir(), t.TempDir()
-			expectation := filepath.Join(runnerTemp, "legion-cli-carry/sample")
+			expectation := filepath.Join(runnerTemp, "legion-cli-carry/pi-envoy")
 			put(t, filepath.Join(expectation, "bin-type"), "stale")
 			put(t, filepath.Join(dir, "package.json"), `{"bin":{"dispatch":"bin/dispatch"},"files":["bin"]}`)
 			t.Setenv("RUNNER_TEMP", runnerTemp)
 			t.Setenv("PLAN", tc.plan)
 			t.Setenv("SUMS", tc.buildSums)
-			runCommand(t, repo, nil, tc.code, tc.message, "release-carry", "sample", dir)
+			runCommand(t, repo, nil, tc.code, tc.message, "release-carry", "pi-envoy", dir)
 			same(t, get(t, filepath.Join(expectation, "version")), tc.version+"\n")
 			if tc.sum == "" {
 				absent(t, filepath.Join(dir, "bin"))
@@ -378,7 +378,7 @@ func TestReleaseCarryRefusesMisCasedPlanKey(t *testing.T) {
 	t.Setenv("RUNNER_TEMP", runnerTemp)
 	t.Setenv("PLAN", strings.Replace(plan("reserved", "1.2.3", "unused"), `"resolved_version"`, `"Resolved_Version"`, 1))
 	t.Setenv("SUMS", jsonString(fixtureSums()))
-	runCommand(t, repo, nil, 2, `key "Resolved_Version" must be spelled "resolved_version"`, "release-carry", "sample", dir)
+	runCommand(t, repo, nil, 2, `key "Resolved_Version" must be spelled "resolved_version"`, "release-carry", "pi-envoy", dir)
 	absent(t, filepath.Join(dir, "bin"))
 }
 

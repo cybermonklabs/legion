@@ -74,7 +74,7 @@ func TestCheckPackedCarryAndRefusals(t *testing.T) {
 				manifest = `{"name":"@sjawhar/sample","version":"9.9.9"}`
 			}
 			put(t, filepath.Join(dir, "package.json"), manifest)
-			runCommand(t, repo, nil, 0, "", "release-carry", "sample", dir)
+			runCommand(t, repo, nil, 0, "", "release-carry", "pi-envoy", dir)
 			stamp := get(t, filepath.Join(dir, "bin/legion-cli.json"))
 			manifest = get(t, filepath.Join(dir, "package.json"))
 			info, err := os.Stat(filepath.Join(dir, "bin/alpha"))
@@ -83,7 +83,7 @@ func TestCheckPackedCarryAndRefusals(t *testing.T) {
 			}
 			launcher := tarMember{get(t, filepath.Join(dir, "bin/alpha")), int64(info.Mode().Perm())}
 			entries := map[string]tarMember{}
-			expectation := filepath.Join(temp, "legion-cli-carry/sample")
+			expectation := filepath.Join(temp, "legion-cli-carry/pi-envoy")
 			switch tc.name {
 			case "floating good":
 				if strings.Contains(manifest, "publishConfig") {
@@ -155,7 +155,7 @@ func TestCheckPackedCarryAndRefusals(t *testing.T) {
 			if tc.message != "" {
 				code = 1
 			}
-			out := runCommand(t, repo, nil, code, tc.message, "check-packed", "sample", packed)
+			out := runCommand(t, repo, nil, code, tc.message, "check-packed", "pi-envoy", packed)
 			if code == 0 && (!strings.Contains(out, " "+version+":") || !strings.Contains(out, "alpha")) {
 				t.Errorf("check-packed names no version %s and binary alpha: %q", version, out)
 			}
