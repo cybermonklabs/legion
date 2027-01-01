@@ -1618,7 +1618,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			request.Header.Set(contracts.IdempotencyKeyHeader, apitest.MarkedStatusWriteKey(writeID, current.LastSeq, 0))
 			return request
 		}},
-		{route: "DELETE /api/v1/issues/{key}/claim", before: claimIt, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
+		{route: "DELETE /api/v2/issues/{key}/claim", before: claimIt, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
 		{route: "DELETE /api/v2/issues/{key}/claim", before: claimIt, request: write(http.MethodDelete, issuePathV2+"/claim", map[string]any{"actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/gated-steps", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/gated-steps",
 			map[string]any{"steps": []string{"spec"}, "actor": daemon})},
