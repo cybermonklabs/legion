@@ -502,6 +502,11 @@ While a call sends an attempt, it holds a lock on that attempt, `<id>.sending` b
 A call opens and locks that file, and the next call's journal sweep removes it once no call holds it, both only under the journal directory's lock, so the file a call locks is always the one the next call finds.
 A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
 A read of the comments that did not reach GitHub, that GitHub answered with a 5xx, or whose GraphQL answer holds an error with no `type` (GitHub's own timeout) is no answer, and the relay reads again in the same way until the bound of its look. GitHub's refusal of a read ends the look at once: a 4xx, or a GraphQL answer whose every error carries a `type`, as GitHub answers its GraphQL rate limit (`RATE_LIMITED`) with a 200. A comment whose journal could not be written goes out unkeyed, and one whose earlier attempt could not be read for within the bound, or whose read GitHub refused, is posted again; the relay reports each on standard error.
+With `LEGION_GH_KEYED_EVENTS=1` in the call's environment (off by default), the relay does not read every 5 seconds. It runs `legion events wait` once, from the attempt's first send less a minute until the latest send is 3 minutes old, for a `created` comment whose body holds the attempt's marker (`--match kind=comment --match action=created --contains body=<marker>`), on the comment's Envoy subject: `notifications.github.<owner>.<repo>.*.<n>.comment` for a REST post; for a GraphQL `addComment`, which names no issue, `notifications.github.<owner>.<repo>.*.*.comment` where the call names a repository, and `notifications.github.<owner>.*.*.*.comment` where it does not (an edge listener refuses that subject, so such a wait fails).
+An event whose comment body ends with the marker makes the relay read the comments once, when the event comes or when the send is 15 seconds old, whichever is later; the relay takes no other event as the comment's.
+Where that read finds no comment with the marker, or no such event comes by the bound, the relay reads once at the bound, and posts again where that read finds none. The relay starts `legion events wait` only where its own binary has that command. Where it has none, where the wait fails, as where an edge listener refuses its subject, and where the call gives no subject to wait on, the relay reports a failure on standard error and reads every 5 seconds from 15 seconds after the send until the bound, exactly as with `LEGION_GH_KEYED_EVENTS` unset, so it posts again only where that loop would.
+After a wait that ran, a read that is no answer is made again 5 seconds after it ends, past the bound where it must, until the look's reads and the 5-second gaps between them have taken as long as the 5-second loop had left when the look started (165 seconds for a look that starts within 15 seconds of the send, none for one that starts after the bound), so it makes no more reads than that loop would make from the same start.
+An owner or repository spelled in another case than GitHub's own name, whose subject matches no event, and a comment whose body the event cut short before its marker, get the read at the bound alone.
 
 The relay keys a workflow dispatch (`POST /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`, as `gh workflow run` sends it) the same way, by the session, the repository, the workflow, the ref and the inputs, where the workflow at that ref declares a `request_id` input under `on.workflow_dispatch.inputs` as a string (its `type` left out or `string`) and its top-level `run-name` carries `inputs.request_id`, since the relay finds the run by its title.
 GitHub refuses a dispatch that carries an input its workflow does not declare, so the relay first reads the workflow's file at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`, and once before that `GET /repos/{owner}/{repo}/actions/workflows/{id}` for the file's path, which the journal keeps) and keeps what it read in the journal for 15 minutes, so a later dispatch at that ref reads nothing again.
@@ -517,13 +522,12 @@ A keyed dispatch also asks GitHub for the run it starts.
 In API version 2022-11-28, the version gh sends and the one GitHub takes for a request that names none, a dispatch answers with its run only where its body sets `return_run_details` to `true`, and with 204 where it does not, so the relay sets it.
 Version 2026-03-10 removed the parameter and answers every dispatch with its run, so a request in that version goes without it.
 gh gets GitHub's answer, the run's `workflow_run_id`, `run_url` and `html_url`, as GitHub wrote it, and the relay reads no list of runs for a dispatch GitHub answered.
-Legion's GitHub `ci` job runs only on pull requests.
-The deployment runs `bazel test //...` separately and posts `legion/full-suite` on the exact commit it tested.
 For a GitHub Actions run, use `workflow_run.path` for the workflow file and the run's name for its title.
 A dispatch whose earlier attempt, made within 15 minutes, has no answer and is held by no call keeps that attempt's id and looks for the run that attempt made, and does not dispatch it again, since that attempt's send may have started the run: it waits until the latest send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the attempt's first send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until the latest send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
 It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch that asked for its run (the run's `workflow_run_id`, `run_url` and `html_url`).
 Where no run holds the id by then, or the list cannot be read by then or GitHub refuses its read, gh gets a 502 whose message says that the outcome is unknown and a run may have started, names the attempt's key, and says to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) for a run whose title holds the key before dispatching again.
 That answer settles the attempt, so the same dispatch made after it goes out at once, under an id of its own, and lists nothing.
+With `LEGION_GH_KEYED_EVENTS=1`, a dispatch's look waits in the same way, on `notifications.github.<owner>.<repo>.workflow.<file>.requested`, for a `workflow_dispatch` run at the ref whose title holds the id (`--match kind=workflow --match event=workflow_dispatch --match head_branch=<ref> --contains display_title=<id>`). Envoy's workflow event carries no run title yet, so such a look lists the runs once, at the bound.
 The relay keeps a lost dispatch from going out again only where a run of it finds the journaled attempt.
 A session with no journal, one with no session id or whose state home is not an absolute path, sends its dispatches unkeyed, as written. Where the journal cannot be opened or written, or the attempt's lock cannot be taken, the relay reports it on standard error and sends the dispatch unkeyed, with nothing journaled.
 Where the journal cannot be read or does not parse, the relay reports it on standard error with the journal's path and starts it empty, so the attempts it held are lost; this holds for comments too.
@@ -1140,6 +1144,20 @@ With `pane_user`, run these commands as that user.
 A role that you put into `acp_roles` goes on in its conversation.
 When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
 
+## The full run of `main`
+
+GitHub runs no full suite.
+Its `ci` job runs on pull requests and on the merge bot's staging pushes, and the `Main cache` workflow runs on pushes to `main`; [Running tests with Bazel](testing/running-tests-with-bazel.md) says what each one selects.
+
+The deployment's full-suite publisher (agent-infra `cluster-grants/merge-bot-full`) runs `bazel test //...` at every test size with the deployment's build service.
+The newest `main` commit, if it has no run, uses only a slot that no other run waits for; four hours after the last launch of a `main` run that may use cached test results and that created a Job or is still being created, it joins the queue unless a `main` run already waits there.
+When no earlier run of `main` with no cached test results is outstanding, it queues another if none that started in the last 5 days reached a Bazel verdict, unless one started in the last 12 hours or three started in the last 72 hours.
+That run leaves out the targets tagged `ci-excluded`.
+The merge train can ask it to run a group of pull requests at a `refs/train/check/<group>` ref.
+It writes a record of each run to the deployment's private storage.
+It sends an alert to the deployment's Slack alerts for each run of `main` that does not pass, and for each record it cannot store; a group run sends no alert, and the train reads the group's record itself.
+It posts no commit status on GitHub.
+
 ## Run exact Bazel test labels at a fixed commit
 
 `test-target.yaml` runs only the requested main-repository Bazel test rules on `ubuntu-24.04`, with the isolated Docker daemon that CI uses.
@@ -1338,7 +1356,7 @@ so Dispatch refuses it the routes only the daemon writes (a step record, its rat
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
 (`isIssueDaemon`, `packages/envoy/internal/dispatch/api/core/issue_role_holders.go`): the daemon writes
 them with its own traded token, never with the file's. Nor may a personal token name a session
-that a secrets-broker token proved last for another person: Dispatch records whose each such session is
+that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
 token names it from any machine. The shared token and a service token name no person, so this rule
@@ -2813,11 +2831,9 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    with the daemon's own release of `legion`
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
-5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that
-   was running has relaunched in a pane, and no claim whose session the Kubernetes daemon ended is
-   left to wake. From then on a resume
-   over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
-   Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+5. Remove `take_over` once every running claim has relaunched in a pane and no claim still needs to resume a session the Kubernetes daemon ended.
+   After that, the tmux daemon refuses to resume a session using a locator from the other runtime.
+   A tmux daemon pointed at a store a Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
 `legion project release` does not serve this move. It releases a project's pods for a move between
 Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1

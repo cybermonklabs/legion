@@ -451,7 +451,8 @@
 #   ISSUE_LIST_V1_PART      v1-tenfold alone: 1, 2 or 3, the one part to run; else empty, for all three;
 #                           the base side takes 1 alone
 #   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, tenfold where empty; tenth seeds a tenth of
-#                           production's issues, to try the harness
+#                           production's issues, to try the harness. Its Job fails: a list of under 5,000
+#                           issues owes a read every 10 s, and the mix reads the long lists less often
 #   ISSUE_LIST_NODE         the node the pod runs on (the downward API's spec.nodeName), which run.txt names
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
@@ -514,8 +515,6 @@ set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 hex40='^[0-9a-f]{40}$'
-project_key='[A-Z][A-Z0-9]{1,9}'
-issue_key="$project_key-[1-9][0-9]*"
 bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
@@ -825,12 +824,15 @@ err_line="" err_cmd=""
 
 v2_retain_visibility() {
   [ "${mode:-}" = v2-tenfold ] && [ -n "${LOADTEST_ROOT:-}" ] || return 0
-  local dir=$LOADTEST_ROOT/runs/issue-lists file
+  local dir=$LOADTEST_ROOT/runs/issue-lists file status=0
   mkdir -p -- "$out/visibility" || return
   if [ -f "$dir/start-state.json" ]; then
-    cp -- "$dir/start-state.json" "$out/start-state.json" || return
-    gcloud storage cp --quiet "$out/start-state.json" "$bucket/start-state.json" >/dev/null ||
-      note "could not retain start-state.json"
+    if cp -- "$dir/start-state.json" "$out/start-state.json"; then
+      gcloud storage cp --quiet "$out/start-state.json" "$bucket/start-state.json" >/dev/null ||
+        note "could not retain start-state.json"
+    else
+      status=1
+    fi
   fi
   local -a readings=()
   for file in "$dir/visibility-start.jsonl" "$out/visibility/window.jsonl"; do
@@ -841,6 +843,7 @@ v2_retain_visibility() {
     gcloud storage cp --quiet "$out/visibility/readings.jsonl" "$bucket/visibility/readings.jsonl" >/dev/null ||
       note "could not retain visibility/readings.jsonl"
   fi
+  return "$status"
 }
 
 
@@ -848,7 +851,7 @@ v2_retain_visibility() {
 
 copy_logs() {
   [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
-  v2_retain_visibility
+  v2_retain_visibility || note "the start state and the readings of the visibility map were not all kept"
   local dirs=() d
   for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
   ((${#dirs[@]} > 0)) || return 0
@@ -2868,7 +2871,9 @@ kind_write() {
 
 kinds_corpus() {
   local found
-  found=$(jq -ser --arg project "\\A$project_key\\z" --arg key "\\A$issue_key\\z" 'select(length == 1 and (.[0] | type == "object"
+  # shellcheck source=packages/envoy/loadtest/common.sh
+  found=$(source "$job_dir/../common.sh" &&
+    jq -ser --arg project "\\A$PROJECT_KEY_PATTERN\\z" --arg key "\\A$ISSUE_KEY_PATTERN\\z" 'select(length == 1 and (.[0] | type == "object"
       and (.largest_project | type == "string" and test($project))
       and (.keys | type == "array" and length > 0 and all(.[]; type == "string" and test($key)))))
       | .[0] | .largest_project, (.keys | join(","))' "$1" 2>/dev/null) ||

@@ -27,27 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
+	counter.SetUntaggedLog(slog.New(serverlog.NewHandler(output)))
 	return counter
 }
 
 func (startup *startupState) countGitHubCalls() *githubrate.Counter {
 	counter := newDispatchGitHubCounter(startup.diagnostics)
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(logging.NewCloudHandler(startup.diagnostics)), time.Now))
+		slog.New(serverlog.NewHandler(startup.diagnostics)), time.Now))
 	return counter
 }
 
@@ -75,8 +75,8 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := events.NewBroker()
-	broker.Count(startup.met)
+	broker := newBroker(boot)
+	startup.stopCount = broker.Count(startup.met, database.Pool)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -85,6 +85,7 @@ func (startup *startupState) prepareServices() {
 		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
+		RoomSeal:    startup.roomSeal(signingKey),
 	})
 	if err := applyRoomSettings(boot, documentService); err != nil {
 		slog.Error("dispatch: apply the test process's room settings", "error", err)
@@ -97,8 +98,6 @@ func (startup *startupState) prepareServices() {
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// kept for one release: decisions-step
-	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.people = people
 	startup.signingKey = signingKey
@@ -315,6 +314,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchReranking = boot.Reranker
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchItemsWorkerRuns = true
@@ -345,4 +345,15 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
 		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
 	}
+}
+
+// newBroker is the broker that the server and migrate append through. The commands that a person
+// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
+// event with no mark.
+func newBroker(boot bootConfig) *events.Broker {
+	broker := events.NewBroker()
+	if boot.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
+	return broker
 }

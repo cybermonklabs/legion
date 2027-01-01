@@ -128,6 +128,7 @@ const settlementPublicationPrefix = "publication."
 type settlementPublication struct {
 	Requested       uint64             `json:"requested"`
 	MergeWindowHash string             `json:"merge_window_hash,omitempty"`
+	ReportHash      string             `json:"report_hash,omitempty"`
 	Envelope        contracts.Envelope `json:"envelope"`
 	revision        uint64
 	decodeErr       error
@@ -159,7 +160,7 @@ func (p settlementPublication) validateClaim(claimID string) error {
 
 func (s *Store) preparePublication(ctx context.Context, state State, requested uint64, env contracts.Envelope) (settlementPublication, error) {
 	publication := settlementPublication{
-		Requested: requested, MergeWindowHash: mergeWindowHash(state), Envelope: env,
+		Requested: requested, MergeWindowHash: s.mergeWindowHash(state), ReportHash: s.reportHash(state), Envelope: env,
 	}
 	data, err := json.Marshal(publication)
 	if err != nil {

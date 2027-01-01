@@ -99,6 +99,13 @@ var ErrSendLimit = errors.New("envoy listener send limit passed before the reque
 // ErrNotFound reports that the listener has no record of the requested session.
 var ErrNotFound = errors.New("envoy listener: session not found")
 
+// ErrStillRegistered reports the listener's own answer to a stopped-move read (StoppedMoveOwner,
+// StoppedMoveRegistration) of a session that still has a registry entry: its 409 with the code
+// listenerwire.CodeStillRegistered. While that entry stays the session has no stopped record to
+// read, and the same read can be answered once the listener removes it. It is neither ErrNotFound
+// nor ErrUnavailable: the listener answered, and named the session.
+var ErrStillRegistered = errors.New("envoy listener: the session still has a registration")
+
 // ErrNoRoleHolder reports the listener's own answer to a role lookup that no live session holds the
 // role: a 404 whose refusal names no claim (roleholder.Unclaimed) or a holder that has lapsed and
 // that this client did not resolve to a record (roleholder.HolderLapsed). Every such error matches
@@ -1029,17 +1036,16 @@ func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (li
 }
 
 // StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.
-// Never use it to prove a live registration for a reservation.
+// Never use it to prove a live registration for a reservation. A session with no stopped record is
+// ErrNotFound, and one that still has a registry entry ErrStillRegistered (stoppedMoveRefusal).
 func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error) {
 	var owner listenerwire.StoppedMoveOwner
 	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveOwnerView, "stopped move owner", &owner)
 	switch {
 	case err != nil:
 		return listenerwire.StoppedMoveOwner{}, err
-	case refusal != nil && refusal.Status == http.StatusNotFound:
-		return listenerwire.StoppedMoveOwner{}, ErrNotFound
 	case refusal != nil:
-		return listenerwire.StoppedMoveOwner{}, unavailableGetStatus(refusal)
+		return listenerwire.StoppedMoveOwner{}, stoppedMoveRefusal(refusal)
 	}
 	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
 		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
@@ -1048,16 +1054,17 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	return owner, nil
 }
 
+// StoppedMoveRegistration reads the stopped registration a legacy move takes over: its principal
+// and key thumbprint. A session with no stopped record is ErrNotFound, and one that still has a
+// registry entry ErrStillRegistered (stoppedMoveRefusal).
 func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
 	var registration listenerwire.StoppedMoveRegistration
 	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveRegistrationView, "stopped move registration", &registration)
 	switch {
 	case err != nil:
 		return listenerwire.StoppedMoveRegistration{}, err
-	case refusal != nil && refusal.Status == http.StatusNotFound:
-		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
 	case refusal != nil:
-		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(refusal)
+		return listenerwire.StoppedMoveRegistration{}, stoppedMoveRefusal(refusal)
 	}
 	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
 		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
@@ -1070,6 +1077,19 @@ func (c *Client) readMove(ctx context.Context, sessionID, view, named string, an
 	call.answers = named
 	_, refusal, err := call.ask(ctx, "?view="+view, nil, answer)
 	return refusal, err
+}
+
+func stoppedMoveRefusal(refusal *listenerclient.Refusal) error {
+	switch refusal.Status {
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusConflict:
+		var failure listenerwire.APIError
+		if decodeRefusal(refusal, &failure) == nil && failure.Code == listenerwire.CodeStillRegistered {
+			return ErrStillRegistered
+		}
+	}
+	return unavailableGetStatus(refusal)
 }
 
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -218,6 +220,12 @@ func TestRevokingAReplacedAccountEndsWhatItAndNoAccountMade(t *testing.T) {
 		if revoked := ts.credentialRevoked(t, id); revoked != want {
 			t.Errorf("machine login %s revoked=%t after the revoke, want %t", id, revoked, want)
 		}
+	}
+	left, ended := storetest.EndedRights(t, ts.Store.Pool), []string{"credential " + replacedLogin + " credential_revoked", "credential " + legacyLogin + " credential_revoked"}
+	slices.Sort(left)
+	slices.Sort(ended)
+	if !slices.Equal(left, ended) {
+		t.Errorf("the ended rights are %q, want %q", left, ended)
 	}
 
 	if again := ts.revokedSubject(t, testApprover, replaced, holder, 1); again != (wire.PersonSubjectRevokedResponse{State: "revoked"}) {

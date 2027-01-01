@@ -1,4 +1,3 @@
-cmd/dispatch-seed.(*seedRun).ensureMeaningVectorPartitions
 cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
 cmd/dispatch.giveProject
@@ -18,8 +17,6 @@ internal/dispatch/api/checks.(*Server).putArchitectureSourceFrom
 internal/dispatch/api/checks.(*Server).putSpecSourceFrom
 internal/dispatch/api/checks.(*Server).recordResultSupersession
 internal/dispatch/api/checks.(*Server).retractCheckResultAs
-internal/dispatch/api/conversations.(*Server).beginDeliverySettlement
-internal/dispatch/api/conversations.(*Server).settleRelayIntentAttempt
 internal/dispatch/api/core/conversationkit.(*Server).UnsubscribeSession
 internal/dispatch/api/core/conversationkit.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/delivery.(*GateReader).confirmJoinedApproval
@@ -27,7 +24,6 @@ internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
-internal/dispatch/api/delivery.(*checkStatesSettler).publish
 internal/dispatch/api/documents.(*Server).convertPremortemRoute
 internal/dispatch/api/going.(*Server).keepUnchangedGoingUndo
 internal/dispatch/api/inbox.(*Server).dismissInboxThreads
@@ -58,7 +54,6 @@ internal/dispatch/api/issues.(*issueStateRun).attempt
 internal/dispatch/api/issues.putIssueRoleHoldersFrom[...]
 internal/dispatch/api/issues/issuekit.(*Server).CreateIssueFrom
 internal/dispatch/api/issues/issuekit.(*Server).WriteDecisionKeep
-internal/dispatch/api/issues/issuekit.(*Server).repairIssueAsksUnderSchema
 internal/dispatch/api/issues/issuekit.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/issues/issuekit.(*Server).writeIssueTransaction
 internal/dispatch/api/legion.(*Server).joinExistingOutage
@@ -66,7 +61,6 @@ internal/dispatch/api/legion.(*Server).mutateTeamTask
 internal/dispatch/api/legion.(*Server).storeProjectController
 internal/dispatch/api/legion.(*Server).writeTaskWorkflowWait
 internal/dispatch/api/legion.(*Server).writeWorkflowWait
-internal/dispatch/api/search.runMeaningVectorIndexPass
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
@@ -80,17 +74,14 @@ internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writeWindowFacts
-internal/dispatch/docs.(*DecisionStep).catchUpAsk
-internal/dispatch/docs.(*DecisionStep).restoreIssueAttempt
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
 internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).beginIndexTransaction
-internal/dispatch/docs.(*Service).indexOwedDocumentAttempt
+internal/dispatch/docs.(*Service).commitBlockBatch
 internal/dispatch/docs.(*Service).lockWindowOwner
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).repairWindowOwner
-internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/docs.(*settlement).run

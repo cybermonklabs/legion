@@ -43,7 +43,7 @@ func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, rerank: f.Rerank, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
 }
 
 func NewSuggestionSourceForTest(f core.SuggestionSourceFieldsForTest) *SuggestionSource {
@@ -148,7 +148,7 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 type SearchKindsForTest = SearchKinds
 
 func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
-	return kinds.statements(core.SearchKindLists)
+	return kinds.statements(SearchKindLists)
 }
 
 var SearchKindsStatementsOfForTest = SearchKinds.statements
@@ -157,7 +157,9 @@ const SearchMeaningFloorForTest = searchMeaningFloor
 
 var SearchMeaningQueryArgumentsForTest = searchMeaningQueryArguments
 
-var SearchMeaningRankedPageForTest = searchMeaningRankedPage
+func SearchMeaningRankedPageForTest(keywordLegs, fused, exclude, texts, shown string, seen int, kinds SearchKinds) string {
+	return searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs, "kinds")
+}
 
 var SearchMeaningScanForTest = &searchMeaningScan
 
@@ -182,7 +184,7 @@ func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset [
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
-	Lists          core.SearchKeywordLists
+	Lists          SearchKeywordLists
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -192,6 +194,7 @@ type SearchParametersFieldsForTest struct {
 	Project        string
 	Projects       []string
 	Reading        *searchReading
+	Rerank         bool
 	Since          *time.Time
 	Status         string
 	Text           string
@@ -205,7 +208,7 @@ type SearchParametersFieldsForTest struct {
 
 type SearchParametersForTest = SearchParameters
 
-func SearchParametersListsForTest(v *SearchParameters) *core.SearchKeywordLists { return &v.lists }
+func SearchParametersListsForTest(v *SearchParameters) *SearchKeywordLists { return &v.lists }
 
 func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 

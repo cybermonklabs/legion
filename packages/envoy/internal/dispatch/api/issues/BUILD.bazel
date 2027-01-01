@@ -26,7 +26,6 @@ go_library(
         "bridge_shared_testhooks.go",
         "broker_token.go",
         "capability_judges_issues.go",
-        "capability_judges_records.go",
         "close_checks.go",
         "constraint_routes.go",
         "coverage.go",
@@ -73,6 +72,7 @@ go_library(
         "issue_references.go",
         "issue_refs.go",
         "issue_relations.go",
+        "issue_role_failures.go",
         "issue_role_holders.go",
         "issue_route_status.go",
         "issue_state_recovery.go",
@@ -108,6 +108,7 @@ go_library(
         "priority_side.go",
         "project_controller.go",
         "rank_order.go",
+        "read_bounds.go",
         "read_classes.go",
         "reasoning_routes.go",
         "reasoning_write.go",
@@ -217,6 +218,7 @@ go_library(
         "route_api_v2_issues_{key}_results+post.go",
         "route_api_v2_issues_{key}_results_dry-run+post.go",
         "route_api_v2_issues_{key}_risks+post.go",
+        "route_api_v2_issues_{key}_role-failures+post.go",
         "route_api_v2_issues_{key}_role-holder-session-set+get.go",
         "route_api_v2_issues_{key}_role-holder-session-set+put.go",
         "route_api_v2_issues_{key}_role-holder-set+get.go",
@@ -258,7 +260,6 @@ go_library(
         "routes_table.go",
         "routes_versions.go",
         "safe_delete_test_hooks.go",
-        "seed_events.go",
         "server.go",
         "server_embedding.go",
         "server_issue_maps_state.go",
@@ -366,7 +367,12 @@ go_test(
     size = "small",  # keep
     srcs = ["server_stand_ins_test.go"],
     embed = [":issues"],
-    deps = ["//packages/envoy/internal/dispatch/api/core"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/reviewer",
+    ],
 )
 
 # issues_test compiles with testhooks, so only this target runs what api/core compiles without it

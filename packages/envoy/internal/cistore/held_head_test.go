@@ -22,7 +22,7 @@ const (
 func suiteObservation(h head, id, appID, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt,
+		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt, SuiteNoRuns: status == "completed",
 	}
 }
 
@@ -196,6 +196,21 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			fields: heldFields(2, []any{"deploy:in_progress"}, []any{}),
 		},
 		{
+			name: "a job of the attempt before whose end was lost beside a rerun short of a job, which the line does not name as running",
+			h:    head{"example-org", "example-repo", "43", "5e1d00000000000000000000000000000000000c"},
+			record: func(r *heldRig, h head) {
+				missed := &missedRig{heldRig: r}
+				missed.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+				r.record(actionsRun(h, "build", 101, "501", "2026-11-19T15:30:00Z", ""))
+				missed.attempt(h, "501", 2, "2026-11-19T15:40:00Z")
+				missed.job(h, 201, 2)
+				r.record(actionsRun(h, "test", 201, "501", "2026-11-19T15:41:00Z", "2026-11-19T15:45:00Z"), completedSuite(h, "501", 2, "2026-11-19T15:46:00Z"))
+				missed.attemptEnds(h, "501", 2, "2026-11-19T15:46:00Z")
+			},
+			level:  "WARN",
+			fields: heldFields(2, []any{}, []any{}),
+		},
+		{
 			name: "no check with a run id",
 			h:    head{"example-org", "example-repo", "44", "5e1d000000000000000000000000000000000004"},
 			record: func(r *heldRig, h head) {
@@ -276,9 +291,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		r.record(finishedChecks(h)...)
 		r.record(actionsSuites(h)...)
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key(), nil); err != nil {
-			t.Fatalf("mark the record overflowed: %v", err)
-		}
+		overflowRecord(t, r.store, h.key())
 		st := cachedAsStored(t, r.store, h)
 		bound := st.LastEventAt + heldBound.Milliseconds()
 		r.pass(bound - 1)

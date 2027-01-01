@@ -43,6 +43,7 @@ type ServerSearchState struct {
 	WriteSearchBudget           time.Duration                                                          `json:"-" dispatch:"private"`
 	MeaningVectorExactWindows   int64                                                                  `json:"-" dispatch:"private"`
 	KeywordListWideRows         int                                                                    `json:"-" dispatch:"private"`
+	KeywordListLookedRows       int                                                                    `json:"-" dispatch:"private"`
 	SearchFallbackBudget        time.Duration                                                          `json:"-" dispatch:"private"`
 	SlotWait                    time.Duration                                                          `json:"-" dispatch:"private"`
 	SearchBound                 time.Duration                                                          `json:"-" dispatch:"private"`
@@ -50,6 +51,7 @@ type ServerSearchState struct {
 	SearchCutKeywordBudget      time.Duration                                                          `json:"-" dispatch:"private"`
 	CutStatementBound           time.Duration                                                          `json:"-" dispatch:"private"`
 	MeaningStatementBound       time.Duration                                                          `json:"-" dispatch:"private"`
+	SearchBesideWait            time.Duration                                                          `json:"-" dispatch:"private"`
 	RelatedRecordRetrying       atomic.Int32                                                           `json:"-" dispatch:"private"`
 	MeaningVectorsFill          fillRecordRead                                                         `json:"-" dispatch:"private"`
 	KeywordListReady            fillRecordRead                                                         `json:"-" dispatch:"private"`

@@ -22,10 +22,18 @@ POOL_WSS_TESTS = [
     "TestPoolLauncherServesRolesAfterAdoptionOverTLS",
 ]
 
+# keep
+TASK_COPY_TESTS = [
+    "TestARestartedTaskKeepsItsCopysUnpushedWork",
+    "TestASharedTaskStartsInTheSharedCopy",
+    "TestTwoTaskCopiesInOnePodKeepTheirOwnFiles",
+]
+
 go_library(
     name = "launcher",
     srcs = [
         "agentbeside.go",
+        "agentdispatch.go",
         "agentlogin.go",
         "agentorders.go",
         "agentrun.go",
@@ -75,6 +83,7 @@ go_library(
         "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/leakguard",
@@ -95,6 +104,8 @@ go_library(
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
@@ -162,6 +173,7 @@ go_test(
         "agentanswer_test.go",
         "agentbeside_test.go",
         "agentclients_namespace_test.go",
+        "agentcodegraph_test.go",
         "agentend_test.go",
         "agentended_test.go",
         "agentgone_test.go",
@@ -235,11 +247,11 @@ go_test(
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
         "roleinit_storetoken_test.go",
+        "roleinit_task_copy_test.go",
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
         "rolespace_linux_test.go",
-        "savedreport_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
         "sessionpeer_linux_test.go",
@@ -272,7 +284,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS + CONTROLLER_MEMORYGUARD_TESTS),
+        anchored(POOL_WSS_TESTS + CONTROLLER_MEMORYGUARD_TESTS + TASK_COPY_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -308,6 +320,7 @@ go_test(
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -335,6 +348,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
@@ -349,12 +363,14 @@ go_test(
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/claim",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/vwsclient",
             "//packages/envoy/procchildren",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/claim",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/vwsclient",
@@ -384,6 +400,30 @@ go_test_part(
         "git",
         "jj",
         "watchman",
+    ],
+)
+
+go_test_part(
+    name = "launcher_task_copy_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(TASK_COPY_TESTS),
+    ],
+    deadline = 60,
+    env = {"LEGION_TEST_REQUIRE_ROLE_NAMESPACES": "1"},
+    race = "on",
+    services = [],
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "git",
+        "jj",
     ],
 )
 

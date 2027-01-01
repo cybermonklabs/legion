@@ -230,6 +230,20 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	return viewer, nil
 }
 
+// KeepArgument keeps the reader that the rows of a statement gave back in VisibilityArgument's form, and none for a statement
+// without a row.
+func KeepArgument(ctx context.Context, encoded []byte) error {
+	if encoded == nil {
+		return nil
+	}
+	reader, err := ArgumentViewer(encoded)
+	if err != nil {
+		return err
+	}
+	KeepReader(ctx, reader)
+	return nil
+}
+
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
 // file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
 // is private, which reads every row as every caller did before projects could be private, whatever
@@ -569,7 +583,7 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 		Broker: actor.Credential.Session != "",
 		Agent:  readsAsAgent(actor),
 		Listed: actor.Credential.Projects,
-		Lost:   actor.Credential.LostProjects,
+		Lost:   actor.Credential.LostEveryProject(),
 	}
 	login := ""
 	switch {
@@ -664,7 +678,7 @@ func ResolvesAlike(a, b model.Actor) bool {
 		return false
 	}
 	return a.Credential == nil ||
-		slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostProjects == b.Credential.LostProjects &&
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && a.Credential.LostEveryProject() == b.Credential.LostEveryProject() &&
 			(a.Credential.Session == "") == (b.Credential.Session == "")
 }
 

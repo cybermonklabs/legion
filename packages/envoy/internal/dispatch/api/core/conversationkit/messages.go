@@ -109,10 +109,11 @@ func (s *Server) CreateStoredMessage(
 		return model.Message{}, nil, err
 	}
 	message := plan.Message
-	if err := s.Hooks.BeforeMessageCommit(ctx, tx, message, plan.intents); err != nil {
-		return model.Message{}, nil, err
+	err = s.Hooks.BeforeMessageCommit(ctx, tx, message, plan.intents)
+	if err == nil {
+		err = tx.Commit(ctx)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil {
 		return model.Message{}, nil, err
 	}
 	s.Publish(ctx, plan.Event)
@@ -253,6 +254,7 @@ func (s *Server) PrepareStoredMessage(
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
+		*input.MentionPeople = nil
 		mentionTargets, err = core.VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
 			return nil, err
