@@ -34,7 +34,7 @@ func TestSessionMail_LV10_TheMailboxSaysWhatWasBeforeUnderANewLiveName(t *testin
 		r.isReadUpTo(42)
 		r.signedIn(topicOne)
 		grown := rights("other")
-		grown.Projects = []string{"ACME", "OPS"}
+		grown.Projects, grown.NamesProjects = []string{"ACME", "OPS"}, true
 		r.SetRights(grown)
 		after(2 * time.Second)
 		if conn, at := r.svc.state().conn, r.mailbox().Number; conn.number != 2 || at != 42 {

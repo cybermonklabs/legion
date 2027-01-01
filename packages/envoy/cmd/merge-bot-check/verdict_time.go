@@ -24,7 +24,7 @@ func verdictTimeCommand() subcommand {
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 		fs.StringVar(&o.verdictTime.Branch, "branch", "", "branch the bot merges into, without refs/heads/; required for a live run")
 		fs.Int64Var(&o.verdictTime.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts the bot check and writes the "+heldLabel+" label; required for a live run")
-		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal; a day that ended at or before it expects no label write, a later day whose labels route answers 404 is UNKNOWN, and without this setting so is any day whose route answers 404")
+		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal, or empty for no cutoff. A day that ended at or before the cutoff expects no label write. A 404 from the labels route gives UNKNOWN for a later day or when the cutoff is unset.")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
@@ -32,13 +32,20 @@ func verdictTimeCommand() subcommand {
 		}
 		return o.verdictTime.validate()
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		_, labelsFromErr := o.verdictTime.labelsFrom()
+		return validateReplayArguments(fs,
+			replayArgument{"day", validReplayTime(o.day, time.DateOnly), "be YYYY-MM-DD"},
+			replayArgument{"branch", validBranch(o.verdictTime.Branch) == nil, "name a GitHub branch without refs/heads/"},
+			replayArgument{"merge-bot-app-id", o.verdictTime.MergeBotAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"labels-from", labelsFromErr == nil, "be empty or an RFC 3339 time"},
+		)
+	}
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		if o.fromFile == "" {
 			return nil
 		}
-		given := make(map[string]string)
-		fs.Visit(func(f *flag.Flag) { given[f.Name] = f.Value.String() })
-		return data.(*verdictTimeRecord).replayTarget(o.verdictTime, given)
+		return data.(*verdictTimeRecord).replayTarget(o.verdictTime, fs)
 	}
 	return command
 }
@@ -81,26 +88,31 @@ func (t verdictTimeTarget) labelsFrom() (time.Time, error) {
 // replayTarget holds a replay to the repository, branch and App the record was read under. A
 // flag that names another value is refused. A record made before verdict-time recorded a
 // setting takes it from the flag, and without the flag the required settings cannot be judged.
-func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, given map[string]string) error {
-	if repo, ok := given["repo"]; ok && !strings.EqualFold(repo, r.Repo) {
-		return fmt.Errorf("--repo=%q differs from recorded %q", repo, r.Repo)
+func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, fs *flag.FlagSet) error {
+	if suppliedFlag(fs, "repo") {
+		repo := fs.Lookup("repo").Value.String()
+		if !strings.EqualFold(repo, r.Repo) {
+			return fmt.Errorf("--repo=%q differs from recorded %q", repo, r.Repo)
+		}
 	}
 	var absent, needed []string
 	for _, setting := range []struct {
 		flag, name, recorded string
-		unrecorded, optional bool
+		unrecorded           bool
 	}{
+		{flag: "day", recorded: r.Day},
 		{flag: "branch", name: "branch", recorded: r.Branch, unrecorded: r.Branch == ""},
 		{flag: "merge-bot-app-id", name: "merge bot App ID", recorded: strconv.FormatInt(r.MergeBotAppID, 10), unrecorded: r.MergeBotAppID == 0},
-		{flag: "labels-from", name: "labels-route start", recorded: r.LabelsFrom, unrecorded: r.LabelsFrom == "", optional: true},
 	} {
-		value, ok := given[setting.flag]
+		explicit := suppliedFlag(fs, setting.flag)
 		switch {
 		case !setting.unrecorded:
-			if ok && value != setting.recorded {
-				return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, value, setting.recorded)
+			if explicit {
+				if value := fs.Lookup(setting.flag).Value.String(); value != setting.recorded {
+					return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, value, setting.recorded)
+				}
 			}
-		case !ok && !setting.optional:
+		case !explicit:
 			absent, needed = append(absent, setting.name), append(needed, "--"+setting.flag)
 		}
 	}
@@ -113,8 +125,18 @@ func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, given map[stri
 	if r.MergeBotAppID == 0 {
 		r.MergeBotAppID = flags.MergeBotAppID
 	}
-	if r.LabelsFrom == "" {
-		r.LabelsFrom = flags.LabelsFrom
+	if suppliedFlag(fs, "labels-from") {
+		if r.LabelsFrom == "" {
+			r.LabelsFrom = flags.LabelsFrom
+		} else {
+			recorded, err := r.labelsFrom()
+			if err != nil {
+				return err
+			}
+			if err := matchReplayTime("--labels-from", flags.LabelsFrom, recorded); err != nil {
+				return err
+			}
+		}
 	}
 	return r.verdictTimeTarget.validate()
 }
