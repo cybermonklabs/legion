@@ -4,13 +4,14 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useStat
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
+import { ApiError, canReadAgain } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import {
   armAcceptedPress,
@@ -26,6 +27,7 @@ import { useReadAgainFocus } from "../../components/read-again-focus";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
@@ -54,7 +56,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { LateAccessPanel } from "./LateAccessPanel";
@@ -120,7 +121,11 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
     <ProjectPageContent
       finishedPages={{
         failed: query.isError
-          ? { retry: () => void query.refetch(), retrying: query.isFetching }
+          ? {
+              error: query.error,
+              retry: () => void query.refetch(),
+              retrying: query.isFetching,
+            }
           : undefined,
         focus,
         page: query.data,
@@ -187,6 +192,9 @@ function ProjectPageContent({
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
   const sourcesFailed = standsFailed(sources) || sources.isError;
+  const sourcesError =
+    useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
+    sources.error;
   const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");
@@ -229,6 +237,7 @@ function ProjectPageContent({
   }
   const sourceError = (
     <QueryError
+      error={sourcesError}
       message="Could not load this project's architecture sources."
       onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
@@ -323,9 +332,11 @@ function ProjectPageContent({
               role="alert"
             >
               Could not check for an architecture.
-              <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
-                Retry
-              </Button>
+              {canReadAgain(sourcesError) ? (
+                <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
+                  Retry
+                </Button>
+              ) : null}
             </span>
           ) : (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">

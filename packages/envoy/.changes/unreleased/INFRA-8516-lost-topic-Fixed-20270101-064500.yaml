@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A session is told that messages may be missing when a registration, a restart or a repair finds that
+  its consumer had stopped following a topic of the session: in the registration's answer
+  (`delivery.gap: true`), or with its next frame. Where that frame reached nobody, or the session did
+  not take it, the session is told again. Before, the topic was put back and nobody was told.
+  A session also receives a message whole where only the mark of a lost-message gap made its frame
+  too large: the gap goes with the next frame, in place of a `too_large` notice for the message. And
+  a clean stop now waits up to 125 ms to confirm a message that the session answered while its relay
+  was paused on it, so the next listener does not send that message again.
+time: 2027-01-01T06:45:00Z
+custom:
+    Issue: INFRA-8516

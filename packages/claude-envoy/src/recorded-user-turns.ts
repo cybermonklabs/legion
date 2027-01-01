@@ -16,6 +16,7 @@ import {
   wordsKey,
 } from "@legion/envoy-client/host/identity"
 import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover"
+import { MessageStopped } from "@legion/envoy-client/host/placed"
 import {
   COMMAND_LATE_REPLY,
   COMMAND_START_LIMIT_MS,
@@ -45,7 +46,6 @@ import { ModRequestGoneError, ModRequestUnansweredError } from "./mod-link"
 import {
   ComposerSendUnsure,
   type MessageEnd,
-  MessageStopped,
   MessageWithdrawn,
   NoteRefused,
   PromptDropped,

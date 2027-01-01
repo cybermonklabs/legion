@@ -9,7 +9,13 @@ import {
 } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
-import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import {
+  api,
+  apiErrorMessage,
+  errorWorthRetry,
+  isSourceNotFound,
+  removedEvenIfGone,
+} from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
@@ -52,6 +58,7 @@ function sourcesKey(project: string): QueryKey {
 function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
   const failed = reads.filter((read) => read.isError);
   return {
+    error: errorWorthRetry(failed.map((read) => read.error)),
     isError: failed.length > 0,
     isFetching: failed.some((read) => read.isFetching),
     isPending: reads.some((read) => read.isPending),
@@ -309,6 +316,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           {sources.isError ? (
             <div className="mt-6">
               <QueryError
+                error={sources.error}
                 message="Couldn't load architecture sources."
                 onRetry={sources.refetch}
                 retrying={sources.isFetching}

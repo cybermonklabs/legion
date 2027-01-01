@@ -8,11 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/legion-outages", Caller: core.CallerRule{Kind: core.CallerProjectDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/projects/{key}/outages"},
 		Sight:    core.SightPathForAPI,
 		Resource: "legion-outages", Kind: core.KindComputationForAPI,
 		Description: "Join or end the project's Legion outage. Only its own proven daemon may call this route; a bearer that proves no session is 400 ACTOR_KIND. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has. A status write of the outage's issue that the parent-status rule refuses is 409 PARENT_STATUS_CONFLICT. " +
@@ -23,19 +25,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.LegionOutageRecord{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-				{Status: http.StatusConflict, Body: core.ErrorBody{}},
-				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
+				{Status: http.StatusConflict, Body: apirefusal.ErrorBody{}},
+				{Status: http.StatusServiceUnavailable, Body: apirefusal.ErrorBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, ProjectScopedCallers: true,
 		Replay:    core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayOutage),
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
-		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, issues.GraphMovedRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.OutageNotYet, Code: apicode.OutageNotReady},
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-			{Condition: apicode.OutageEffectReused, Code: apicode.KeyReused},
+			core.ProjectNotCoveredRefusal,
+			{Condition: apicode.RequestKeyReused, Code: apicode.KeyReused},
 			{Condition: apicode.OutageCallerProvesNoSession, Code: apicode.ActorKind},
 			issues.ParentStatusConflictRefusal,
 			{Condition: apicode.OutageIssueWithoutGrant, Code: apicode.IssueCreateScopeRequired},
@@ -44,12 +46,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.LegionOutageEndedAgain, Code: apicode.IssueClosed},
 			{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			core.DocumentPastSizeBoundRefusal, core.DocumentNewerContentRefusal, core.DocumentServiceDownRefusal,
+			core.DocumentPastSizeBoundRefusal,
 			{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},
-		}...),
-		RefusalForm: core.RefusalProblem,
+		}...)...),
 	}
 })

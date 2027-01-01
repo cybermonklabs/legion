@@ -5,15 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -21,21 +24,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"time"
 )
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
@@ -108,7 +108,7 @@ var (
 
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
 		LabelsInvalidRefusal,
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
@@ -129,7 +129,7 @@ var (
 
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
 		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 	}, more...)
 }
@@ -172,22 +172,25 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 	"the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry."
 
 var (
-	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
+	v2ClaimRefusals = []routing.StatusBody{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 	Project        []string `query:"project"`
 	Ref            *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -500,12 +503,13 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -521,6 +525,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -536,7 +541,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -618,7 +623,7 @@ func (s *Server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 			Legion: agent.Legion,
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
+	routing.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
 		Page:           core.PageOf(rows, core.V2Query[issueCollaboratorsV2Query](r).PageQuery),
 		IssueKey:       key,
 		LegionRegistry: collaborators.LegionRegistry,
@@ -637,7 +642,7 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, coverage)
+	routing.WriteJSON(w, http.StatusOK, coverage)
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
@@ -676,7 +681,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		present.TextSHA256 = kept.TextSHA256
 		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
 		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
+			routing.WriteJSON(w, http.StatusOK, *kept)
 			return
 		}
 	}
@@ -685,7 +690,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	routing.WriteJSON(w, http.StatusOK, keep)
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
@@ -735,7 +740,7 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
@@ -758,7 +763,7 @@ func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	})
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readReferenceSummaryV2(ctx context.Context, who model.Actor, issueKey string, mentions bool) (referenceSummaryV2, error) {
@@ -825,7 +830,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -876,7 +881,7 @@ func (s *Server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(StepRecordsOf(tasks), query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(StepRecordsOf(tasks), query.PageQuery))
 }
 
 func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
@@ -884,7 +889,7 @@ func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
 }
 
 func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
@@ -1050,12 +1055,12 @@ var continuationRefusals = []apicode.Refusal{
 	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 }
 
-var IssuePinnedAuthority = core.AuthorityRuleForAPI{
-	Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "pinned"}, Value: "true", Scopes: core.RouteScopeSet{model.ScopePerson},
+var IssuePinnedAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "pinned"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},
 }
 
-var IssueUnreadAuthority = core.AuthorityRuleForAPI{
-	Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "unread"}, Value: "true", Scopes: core.RouteScopeSet{model.ScopePerson},
+var IssueUnreadAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "unread"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},
 }
 
 var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted, and no row names or "+
@@ -1128,12 +1133,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
-	issuekit.IssuePriorityFields, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, 2*core.MaxListLimitForAPI,
-	core.MaxListLimitForAPI, DefaultListLimitForAPI)
+	issuekit.IssuePriorityFields, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, 2*routing.MaxListLimit,
+	routing.MaxListLimit, routing.DefaultListLimit)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
-	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
-	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
 
 const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
@@ -1155,7 +1158,7 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	V2IssueList  = core.ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	V2IssueList  = routing.ListBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
 )
 
@@ -1168,25 +1171,25 @@ type IssueFiltersV2 struct {
 	core.PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         core.QuerySort `query:"sort" enum:"status,rank" default:"status"`
-	Status       []string       `query:"status"`
-	Parent       string         `query:"parent"`
-	Label        []string       `query:"label"`
-	Priority     []string       `query:"priority"`
-	Advances     []string       `query:"advances"`
-	Own          bool           `query:"own"`
-	RouteStatus  string         `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
-	Open         bool           `query:"open"`
-	Moved        bool           `query:"moved"`
-	Pinned       bool           `query:"pinned"`
-	UpdatedFrom  *time.Time     `query:"updated_from"`
-	UpdatedTo    *time.Time     `query:"updated_to"`
-	ClosedFrom   *time.Time     `query:"closed_from"`
-	ClosedTo     *time.Time     `query:"closed_to"`
-	Ancestor     *string        `query:"ancestor"`
-	Key          []string       `query:"key"`
-	ChangedAfter *int64         `query:"changed_after" min:"0"`
-	Include      []string       `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
+	Sort         routing.QuerySort `query:"sort" enum:"status,rank" default:"status"`
+	Status       []string          `query:"status"`
+	Parent       string            `query:"parent"`
+	Label        []string          `query:"label"`
+	Priority     []string          `query:"priority"`
+	Advances     []string          `query:"advances"`
+	Own          bool              `query:"own"`
+	RouteStatus  string            `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
+	Open         bool              `query:"open"`
+	Moved        bool              `query:"moved"`
+	Pinned       bool              `query:"pinned"`
+	UpdatedFrom  *time.Time        `query:"updated_from"`
+	UpdatedTo    *time.Time        `query:"updated_to"`
+	ClosedFrom   *time.Time        `query:"closed_from"`
+	ClosedTo     *time.Time        `query:"closed_to"`
+	Ancestor     *string           `query:"ancestor"`
+	Key          []string          `query:"key"`
+	ChangedAfter *int64            `query:"changed_after" min:"0"`
+	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -1324,7 +1327,23 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
-		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		return
+	}
+	shared := func() []any {
+		return []any{
+			projects, statuses, parent,
+			store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+			priorities, unsetPriority,
+			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+			advances, noAdvances, anyAdvances,
+			filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo),
+			viewerArg,
+		}
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery)
 		return
 	}
 	noProjectSeen := false
@@ -1340,17 +1359,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			priorities, unsetPriority = []int16{}, false
 		}
 	}
-	common := []any{
-		projects, statuses, parent,
-		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
-		priorities, unsetPriority,
-		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-		advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo,
-		store.MicrosecondCeiling(filters.UpdatedTo),
-		viewerArg,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
-	}
+	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.rank()

@@ -223,7 +223,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	var rawPayload []byte
 	var publishedAt *time.Time
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select payload, published_at from events
+		select payload, published_at from event_delivery
 		where issue_key = $1
 		  and type = 'subscription.removed'
 		  and payload -> 'reported' = 'true'::jsonb
@@ -808,7 +808,6 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 		{"an agent with no person and no project, on a personal token", unplaced, token, open.Issue},
 		{"an agent with no person and no project, on the shared token", unplaced, "agent-token", open.Issue},
 		{"an agent of an open project, on a personal token", placed, token, open.Issue},
-		{"an agent of an open project that its limited member does not see", placed, carols, open.Issue},
 		{"an agent of the caller's own person in a project that the person does not see", bobs, token, hidden.Issue},
 	} {
 		t.Run(agent.name, func(t *testing.T) {
@@ -822,6 +821,13 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 			}
 		})
 	}
+	t.Run("a limited member's token, for an agent of nobody in an open project that the member does not see", func(t *testing.T) {
+		request := seedAgentUnsubscribeRequest(t, rig, placed, core.IssueOwnerForTest(open.Issue), contracts.LegacyDispatchIssueSubject(open.Issue, ">"))
+		if listed := openUnsubscribeRequests(t, rig, placed, carols); len(listed) != 0 {
+			t.Errorf("the agent lists %v, want nothing", listed)
+		}
+		apitest.WantStatus(t, "the agent's report", reportUnsubscribed(t, rig, placed, request, carols), http.StatusNotFound)
+	})
 }
 
 func TestAnUnsubscribeRequestOfAProjectThatItsCallerDoesNotSeeIsLeftOut(t *testing.T) {

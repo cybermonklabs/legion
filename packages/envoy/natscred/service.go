@@ -74,6 +74,14 @@ const ConnectionCutUser = "connection-cut"
 // hold row reads held, in that account.
 const OperatorUserPrefix = "operator-"
 
+// ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the
+// tag envoy-layout-native, jsread-<account word>. Elsewhere that reader signs in as ServiceUser.
+const ReaderUserPrefix = "jsread-"
+
+// BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
+// tag envoy-layout-native, backup-<account word>.
+const BackupUserPrefix = "backup-"
+
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
@@ -254,13 +262,13 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 // Failed does nothing: each login reads the token again.
 func (c *serviceCredential) Failed(error) {}
 
-// Keep tries to log nc in again before the hub ends its login: at the moment it drew for the login
-// and the token it counts from (of the tokens the credential presented, on any connection, since
-// nc's login before and still alive at nc's last login, refused ones included, the one that expires
-// first, or else the last token the credential read), it probes the token the reader holds, and
-// reconnects nc once the hub admits the probe, a reconnect that Renewals counts as a planned renewal;
-// the reconnect reads the token again. It counts each login from the moment nc reads itself
-// connected, so a reconnect nats.go makes by itself starts the count again.
+// Keep tries to log nc in again before the hub ends its login. It counts from one token: of the
+// tokens the credential presented, on any connection, since nc's login before and still alive at
+// nc's last login, refused ones included, the one that expires first, or else the last token the
+// credential read. At the moment it drew from that login and that token, it probes the token the
+// reader holds, and it reconnects nc once the hub admits the probe, a reconnect that Renewals counts
+// as a planned renewal; the reconnect reads the token again. It counts each login from the moment nc
+// reads itself connected, so a reconnect nats.go makes by itself starts the count again.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
