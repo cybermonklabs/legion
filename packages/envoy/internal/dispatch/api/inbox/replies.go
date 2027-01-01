@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -499,6 +500,9 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 	}
+	if err := s.keepSeenTitles(ctx, tx, titles); err != nil {
+		return displaymodel.MyRepliesResponse{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -510,6 +514,19 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	reader.Resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
 	return response, nil
+}
+
+func (s *Server) keepSeenTitles(ctx context.Context, q core.Queryer, titles map[string]string) error {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || viewer.Open || len(titles) == 0 {
+		return nil
+	}
+	seen, err := s.ProjectVisibleSessions(ctx, q, slices.Collect(maps.Keys(titles)), viewer)
+	if err != nil {
+		return fmt.Errorf("read which agents of their threads a limited member sees: %w", err)
+	}
+	maps.DeleteFunc(titles, func(session, _ string) bool { return !seen[session] })
+	return nil
 }
 
 func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]displaymodel.ApprovalGateLine, titles map[string]string, trees bool) {

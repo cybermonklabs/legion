@@ -149,7 +149,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	known, err := s.MayWriteToAgent(r.Context(), w, session)
 	if err == nil && messageInput.InReplyTo != nil {
 		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
 	}
@@ -157,7 +157,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messageInput.ReturnPending = !seen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
+	messageInput.ReturnPending = !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		messageInput.SendRequestKey = &claim.Logical
@@ -169,7 +169,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	if !seen {
+	if !known {
 		core.WithholdWriteRecipients(r.Context())
 	}
 	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
@@ -626,11 +626,15 @@ func agentConversationRoots(readable, viewer string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), "")
-	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), "$4")
+	agentConversationRootsCTE   = agentConversationRoots(core.AgentConversationRootClause(core.EveryRowReader, "m", "$3::text", "$4"), "")
+	openConversationRootsCTE    = agentConversationRoots(core.AgentConversationRootClause(core.OpenReader, "m", "$3::text", "$4"), "$4")
+	limitedConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(core.LimitedReader, "m", "$3::text", "$4"), "$4")
 
-	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
-	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)
+	agentConversationsFor = [...]agentConversationStatements{
+		core.EveryRowReader: agentConversationStatementsOf(agentConversationRootsCTE),
+		core.OpenReader:     agentConversationStatementsOf(openConversationRootsCTE),
+		core.LimitedReader:  agentConversationStatementsOf(limitedConversationRootsCTE),
+	}
 )
 
 type agentConversationStatements struct{ window, page, count string }
@@ -695,10 +699,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	access.KeepReader(ctx, viewer)
-	statements := everyAgentConversation
-	if !access.SeesEveryRow(viewer) {
-		statements = seenAgentConversations
-	}
+	statements := agentConversationsFor[core.ConversationReaderOf(viewer)]
 	statement := statements.window
 	args := append(core.UnreadDirectRepliesArgs(actor.ID, &session), access.VisibilityArgument(viewer))
 	var total int

@@ -398,11 +398,7 @@ func recordedStepConversations(ctx context.Context, q store.Queryer, viewer mode
 		return recorded, nil
 	}
 
-	roots := seenStepConversationRoots
-	if access.SeesEveryRow(viewer) {
-		roots = everyStepConversationRoots
-	}
-	rows, err := q.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, stepConversationRootsFor[core.ConversationReaderOf(viewer)], sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
 	}
@@ -504,13 +500,14 @@ func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.V
 // session and the roots that one of its deliveries names, each passed by
 // core.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
 // with no further check, and the page shows the reader that root.
-var (
-	everyStepConversationRoots = stepConversationRoots(true)
-	seenStepConversationRoots  = stepConversationRoots(false)
-)
+var stepConversationRootsFor = [...]string{
+	core.EveryRowReader: stepConversationRoots(core.EveryRowReader),
+	core.OpenReader:     stepConversationRoots(core.OpenReader),
+	core.LimitedReader:  stepConversationRoots(core.LimitedReader),
+}
 
-func stepConversationRoots(seesEveryRow bool) string {
-	readable := core.AgentConversationRootClause(seesEveryRow, "m", "session.id", "$2")
+func stepConversationRoots(reader core.ConversationReader) string {
+	readable := core.AgentConversationRootClause(reader, "m", "session.id", "$2")
 	return `
 	select session.id, exists (
 		select from messages m
