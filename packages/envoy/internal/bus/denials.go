@@ -677,7 +677,7 @@ type DefiniteDial func(ctx context.Context, settings nats.Option) (*nats.Conn, e
 func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	refused := make(chan error, 1)
-	nc, err := dialWithin(ctx, dial, definiteSettings(refused))
+	nc, err := dial(ctx, definiteSettings(refused))
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
@@ -699,31 +699,10 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 		}
 		return got.value, got.err
 	case <-ctx.Done():
+		// A call that does not watch ctx, such as a nats.go call whose wait its own options set, ends
+		// when nc closes; the caller does not wait for it.
 		go nc.Close()
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
-	}
-}
-
-func dialWithin(ctx context.Context, dial DefiniteDial, settings nats.Option) (*nats.Conn, error) {
-	type dialed struct {
-		nc  *nats.Conn
-		err error
-	}
-	done := make(chan dialed, 1)
-	go func() {
-		nc, err := dial(ctx, settings)
-		done <- dialed{nc: nc, err: err}
-	}()
-	select {
-	case got := <-done:
-		return got.nc, got.err
-	case <-ctx.Done():
-		go func() {
-			if got := <-done; got.nc != nil {
-				got.nc.Close()
-			}
-		}()
-		return nil, context.Cause(ctx)
 	}
 }
 
