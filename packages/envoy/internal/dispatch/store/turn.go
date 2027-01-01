@@ -281,7 +281,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	defer func() {
 		took := time.Since(w.started)
 		if !granted {
-			w.leave()
+			w.end(false)
 		}
 		if w.request != nil {
 			w.request.noteWait(took)
@@ -308,8 +308,9 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	}
 }
 
-func (w *turnWriter) leave() {
-	if !w.repeat.keep(w) {
+func (w *turnWriter) end(stored bool) {
+	w.forgetLoad()
+	if stored || !w.repeat.keep(w) {
 		w.queue.end(w.turn)
 	}
 }
@@ -804,11 +805,7 @@ func (t *turnTx) leave(stored bool) {
 	}
 	t.over, t.endedAt = true, time.Now()
 	t.writer.onLine.ReleaseLock()
-	if stored {
-		t.writer.queue.end(t.writer.turn)
-	} else {
-		t.writer.leave()
-	}
+	t.writer.end(stored)
 }
 
 func turnOf(tx any) *turnTx {
