@@ -23,15 +23,20 @@ import (
 // at another number or gave no answer.
 var ErrAnswer = errors.New("the log failed the load")
 
-// LoadConfig is how Load writes a window.
+// LoadConfig is how Load writes a window. With Shared others write to the log too, so Load takes the numbers
+// that the log gives. NoLists leaves the sessions' lists to whoever else writes them, and needs Shared.
 type LoadConfig struct {
 	InFlight int
 	Standing func(ctx context.Context, last uint64) error
+	Shared   bool
+	NoLists  bool
 }
 
 // Loaded is what Load wrote: the numbers of the log that the window took and, for each of its
-// messages in order, the log number of its first set, which the other sets' follow.
+// messages in order, the log number of its first set, which the other sets' follow. In a log that is Shared
+// they need not follow it, so Seqs then holds the number of each set of each message.
 type Loaded struct {
+	Shared            bool `json:",omitempty"`
 	FirstSeq, LastSeq uint64
 	Messages, Lists   int64
 	Grown             int64
@@ -45,15 +50,40 @@ type Loaded struct {
 	Began             time.Time
 }
 
+// EachSeq gives do the number of each message of a load of sets sets that has one, with the message's place in
+// the window.
+func (l *Loaded) EachSeq(sets int, do func(message, set int, seq uint64)) {
+	if l.Shared {
+		for i, seq := range l.Seqs {
+			do(i/sets, i%sets, seq)
+		}
+		return
+	}
+	for i, first := range l.Seqs {
+		for set := range sets {
+			do(i, set, first+uint64(set))
+		}
+	}
+}
+
 // Load writes the window into the rig's log in order, with each publish acknowledged. A load that keeps
 // the day's pace waits for no answer before its next message. No message is sent again, since that would
 // change the order of the log: a refused one, or one with no answer, ends the load, and Load gives what
 // it wrote until then beside the error. It writes the lists in force at the start, and then each message
-// and list as many times as the arrangement has sets.
+// and list as many times as the arrangement has sets. In a Shared log the names of its messages end with the
+// log's last number at its start, since the log remembers those of an earlier load for days.
 // Envelope messages keep their stored size, source, subject, forwarding class and header names.
 // Records with no source remain unreadable at their stored size; the capture also includes control
 // objects that are not message envelopes.
 func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loaded, error) {
+	switch {
+	case cfg.NoLists && !cfg.Shared:
+		return nil, errors.New("a load without its lists is one beside whoever writes them")
+	case cfg.Shared && !w.Arrangement.NoConditions:
+		return nil, fmt.Errorf("%s names the last number of a subject, which another writer can change", w.Arrangement.Name)
+	case cfg.NoLists:
+		w = w.withoutLists()
+	}
 	if cfg.InFlight <= 0 {
 		cfg.InFlight = 4096
 	}
@@ -68,14 +98,19 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 	if err != nil {
 		return nil, err
 	}
-	if err := awaitLists(ctx, js); err != nil {
-		return nil, err
+	if !cfg.NoLists {
+		if err := awaitLists(ctx, js); err != nil {
+			return nil, err
+		}
 	}
 	info, err := log.Info(ctx)
 	if err != nil {
 		return nil, err
 	}
 	l := newLoader(ctx, js, w, cfg.InFlight, info.State.LastSeq)
+	if cfg.Shared {
+		l.share()
+	}
 	if err := l.checkHeaders(); err != nil {
 		return nil, err
 	}
@@ -110,6 +145,7 @@ type loader struct {
 	sessions map[string]bool
 	pad      []byte
 	blocked  time.Duration
+	named    string
 	loaded   *Loaded
 }
 
@@ -120,6 +156,23 @@ func newLoader(ctx context.Context, js jetstream.JetStream, w *Window, inFlight 
 		l.sessions[session] = true
 	}
 	return l
+}
+
+func (l *loader) share() {
+	l.named = "-" + strconv.FormatUint(l.loaded.LastSeq, 36)
+	l.loaded.Shared, l.loaded.FirstSeq = true, 0
+}
+
+func (l *loader) id(seq uint64, set int) string {
+	return messageID(seq, set, l.w.Arrangement.Sets) + l.named
+}
+
+func (l *loader) next() (seq uint64, text string) {
+	if l.loaded.Shared {
+		return l.loaded.LastSeq + 1, fmt.Sprintf("%d or a later one", l.loaded.LastSeq+1)
+	}
+	seq = l.loaded.LastSeq - uint64(len(l.queue)-1)
+	return seq, strconv.FormatUint(seq, 10)
 }
 
 func (l *loader) standing() error {
@@ -171,7 +224,8 @@ func (l *loader) settle(keep int) error {
 		case err := <-future.Err():
 			return l.answered(future, nil, err)
 		case <-time.After(answerWithin):
-			return fmt.Errorf("%w: no answer in %s to %s, which would be its number %d", ErrAnswer, answerWithin, future.Msg().Subject, l.loaded.LastSeq-uint64(len(l.queue)-1))
+			_, want := l.next()
+			return fmt.Errorf("%w: no answer in %s to %s, which would be its number %s", ErrAnswer, answerWithin, future.Msg().Subject, want)
 		case <-l.ctx.Done():
 			return l.ctx.Err()
 		}
@@ -197,19 +251,33 @@ func (l *loader) collect() error {
 }
 
 func (l *loader) answered(future jetstream.PubAckFuture, ack *jetstream.PubAck, err error) error {
-	want := l.loaded.LastSeq - uint64(len(l.queue)-1)
+	next, want := l.next()
 	l.queue = l.queue[1:]
 	switch {
 	case err != nil:
 		l.loaded.Refused++
-		return fmt.Errorf("%w: it refused %s, which would be its number %d: %w", ErrAnswer, future.Msg().Subject, want, err)
+		return fmt.Errorf("%w: it refused %s, which would be its number %s: %w", ErrAnswer, future.Msg().Subject, want, err)
 	case ack.Duplicate:
 		l.loaded.Repeated++
-		return fmt.Errorf("%w: it took %s, which would be its number %d, for the message at %d", ErrAnswer, future.Msg().Subject, want, ack.Sequence)
-	case ack.Stream != bus.Stream || ack.Sequence != want:
-		return fmt.Errorf("%w: it stored %s at %s %d, want %s %d", ErrAnswer, future.Msg().Subject, ack.Stream, ack.Sequence, bus.Stream, want)
+		return fmt.Errorf("%w: it took %s, which would be its number %s, for the message at %d", ErrAnswer, future.Msg().Subject, want, ack.Sequence)
+	case ack.Stream != bus.Stream || ack.Sequence < next || ack.Sequence > next && !l.loaded.Shared:
+		return fmt.Errorf("%w: it stored %s at %s %d, want %s %s", ErrAnswer, future.Msg().Subject, ack.Stream, ack.Sequence, bus.Stream, want)
 	}
+	l.writeDown(future, ack.Sequence)
 	return nil
+}
+
+func (l *loader) writeDown(future jetstream.PubAckFuture, seq uint64) {
+	if !l.loaded.Shared {
+		return
+	}
+	if l.loaded.FirstSeq == 0 {
+		l.loaded.FirstSeq = seq
+	}
+	l.loaded.LastSeq = seq
+	if future.Msg().Header.Get(FixtureListWriteHeader) == "" {
+		l.loaded.Seqs = append(l.loaded.Seqs, seq)
+	}
 }
 
 func (l *loader) countRest() {
@@ -219,6 +287,8 @@ func (l *loader) countRest() {
 		case ack := <-future.Ok():
 			if ack.Duplicate {
 				l.loaded.Repeated++
+			} else if l.loaded.Refused+l.loaded.Repeated == 0 {
+				l.writeDown(future, ack.Sequence)
 			}
 		case <-future.Err():
 			l.loaded.Refused++
@@ -242,8 +312,10 @@ func (l *loader) send(msg *nats.Msg) error {
 		return fmt.Errorf("publish %s: %w", msg.Subject, err)
 	}
 	l.queue = append(l.queue, future)
-	l.loaded.LastSeq++
-	l.lastOn[msg.Subject] = l.loaded.LastSeq
+	if !l.loaded.Shared {
+		l.loaded.LastSeq++
+		l.lastOn[msg.Subject] = l.loaded.LastSeq
+	}
 	return nil
 }
 
@@ -274,7 +346,7 @@ func (l *loader) list(list ReplayList) error {
 func (l *loader) message(m ReplayMessage) error {
 	sets := l.w.Arrangement.Sets
 	for set := range sets {
-		of, id := m, messageID(m.Seq, set, sets)
+		of, id := m, l.id(m.Seq, set)
 		var err error
 		if of.Subject, err = l.subject(m.Subject, set); err != nil {
 			return fmt.Errorf("message %d: %w", m.Seq, err)
@@ -294,7 +366,7 @@ func (l *loader) message(m ReplayMessage) error {
 		if err := l.send(msg); err != nil {
 			return err
 		}
-		if set == 0 {
+		if set == 0 && !l.loaded.Shared {
 			l.loaded.Seqs = append(l.loaded.Seqs, l.loaded.LastSeq)
 		}
 	}
@@ -320,7 +392,7 @@ func (l *loader) checkHeaders() error {
 			continue
 		}
 		for set := range a.Sets {
-			header, err := dayHeader(*r.Message, messageID(r.Message.Seq, set, a.Sets), 1, a.NoConditions)
+			header, err := dayHeader(*r.Message, l.id(r.Message.Seq, set), 1, a.NoConditions)
 			if err != nil {
 				return err
 			}
@@ -409,6 +481,33 @@ func dayHeader(m ReplayMessage, id string, last uint64, noConditions bool) (nats
 	return header, nil
 }
 
+// dispatchEvent is the event that Dispatch's message on topic carries, by which fan-out tells whose project the
+// message is of. The topic says all of it: an event of two issues names its own one twice, and a topic of no
+// project gets none.
+func dispatchEvent(topic string) (string, error) {
+	rest, ofDispatch := strings.CutPrefix(topic, "notifications.dispatch.")
+	tokens, project, typeAt := strings.Split(rest, "."), "", 3
+	if _, legacy, _ := contracts.IssueEventKey(topic); legacy || tokens[0] == "project" {
+		typeAt = 2
+	}
+	if ofDispatch && len(tokens) >= typeAt {
+		project, _, _ = contracts.SubjectProject(topic)
+	}
+	if project == "" || project == contracts.NoProject {
+		return "", nil
+	}
+	kind, payload := strings.Join(tokens[typeAt:], "."), map[string]string{}
+	event := map[string]any{"id": 1, "type": kind, "issue_key": nil, "project": project, "actor": map[string]string{"kind": "user", "id": "alex"}, "payload": payload}
+	if tokens[0] == "issue" || tokens[0] == "record" {
+		event["issue_key"] = tokens[typeAt-1]
+		if second := contracts.DispatchSecondIssueField(kind); second != "" {
+			payload[second] = tokens[typeAt-1]
+		}
+	}
+	encoded, err := json.Marshal(event)
+	return string(encoded), err
+}
+
 func dayMessage(m ReplayMessage, id string, last uint64, noConditions bool, pad []byte) (*nats.Msg, bool, error) {
 	envelope := listenerwire.Envelope{EventID: id, Source: m.Source, SourceEventID: id, Topic: m.Subject, DedupeKey: id, IssuedAt: m.Time.UnixMilli(), PayloadSummary: "x", TraceID: id}
 	switch m.RoleForward {
@@ -420,6 +519,12 @@ func dayMessage(m ReplayMessage, id string, last uint64, noConditions bool, pad 
 	}
 	if m.DeadLetter {
 		envelope.DedupeKey = deadLetterKeyPrefix + id
+	}
+	if m.Source == "dispatch" {
+		var err error
+		if envelope.Payload, err = dispatchEvent(m.Subject); err != nil {
+			return nil, false, err
+		}
 	}
 	var data []byte
 	if m.Source == "" {
