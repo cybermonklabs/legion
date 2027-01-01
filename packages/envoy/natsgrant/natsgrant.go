@@ -773,7 +773,6 @@ func DispatchStaged() Permissions {
 			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
 			bus.ControllerDeliveryServicePrefix + "*",
 			bus.ControllerDeliveryReplyPrefix + "*",
-			bus.ControllerProjectionReplyPrefix + "*",
 			topology.MarkedExpirySubject,
 			jsAPI + "CONSUMER.INFO." + markedConsumer,
 			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
