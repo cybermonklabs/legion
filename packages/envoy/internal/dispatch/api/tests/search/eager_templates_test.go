@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -279,7 +280,10 @@ func (f *fillTB) run(fill func() error) error {
 	f.ctx = ctx
 	f.mu.Unlock()
 	var err error
+	began := time.Now()
+	fmt.Fprintf(os.Stderr, "PROOF %s fill starts: %s\n", began.UTC().Format(time.RFC3339Nano), f.name)
 	onGoroutine(func() { err = fill() })
+	fmt.Fprintf(os.Stderr, "PROOF %s fill ends after %s: %s\n", time.Now().UTC().Format(time.RFC3339Nano), time.Since(began), f.name)
 	cancel()
 	for cleanup := f.lastCleanup(); cleanup != nil; cleanup = f.lastCleanup() {
 		onGoroutine(cleanup)

@@ -341,6 +341,7 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	time.Sleep(40 * time.Second)
 	at := store.TextVersions{Cut: built.cut.Time()}
 	identity := (&apitest.FakeEmbedder{}).Identity()
 	walked := func(statement explaintest.Statement) []string {
@@ -818,6 +819,9 @@ func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutR
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
+			if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
+				time.Sleep(35 * time.Second)
+			}
 			buildCutReadsCorpus(t, database, counts, options)
 			return nil
 		},
@@ -951,6 +955,7 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	time.Sleep(65 * time.Second)
 	for name, failure := range map[string]error{"the query is embedded": nil, "the embedding fails": errors.New("the model service refused the query")} {
 		t.Run(name, func(t *testing.T) {
 			trace := &apitest.StatementTrace{}
