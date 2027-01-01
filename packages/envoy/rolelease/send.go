@@ -141,8 +141,8 @@ func (in SendInput) repeat() SendAnswer {
 		return answer
 	}
 	holder := Holder{Session: answer.Holder.Session}
-	if now := in.Lease.Holder; now != nil && now.Session == holder.Session {
-		holder = *now
+	if now := in.Held(); now.Holds && now.Holder.Session == holder.Session {
+		holder = *now.Holder
 	}
 	if in.By.seesSession(holder, in.Public) != Yes {
 		answer.Holder = nil

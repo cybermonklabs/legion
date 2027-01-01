@@ -172,6 +172,15 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		r.empty(t, leasesStream)
 		s.refuses(s.stores.Leases.Read(t.Context(), role))
 	})
+	t.Run("none is refused after one of a later release that was the first one read", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		r.put(t, bus.RoleLeasesBucket, role, []byte(`{"v":2,"what":"a later release wrote"}`))
+		if _, err := s.stores.Leases.Read(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		r.empty(t, leasesStream)
+		s.refuses(s.stores.Leases.Read(t.Context(), role))
+	})
 	t.Run("a value under the revision that it had in a former bucket is read by itself", func(t *testing.T) {
 		r.lose(t, leasesStream)
 		s := newMemoryScene(t, r)

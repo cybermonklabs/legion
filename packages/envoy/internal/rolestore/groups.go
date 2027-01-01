@@ -98,7 +98,10 @@ func openGroups(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roles
 	}
 	if silent != nil && !seen.groupsWritten.Load() {
 		if len(away) < len(g.stores) {
-			g.stores[1].read(ctx, groupKeys)
+			read := g.stores[1].read(ctx, groupKeys)
+			for _, key := range groupKeys {
+				seen.groups.Ask(key).Hears(1, read.records[key].GroupAnswer)
+			}
 		}
 		if !seen.groupsWritten.Load() {
 			return groups{}, fmt.Errorf("nobody can say whether the records of the groups are written yet: %w", silent)
@@ -287,7 +290,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (st
 }
 
 func (s storedGroup) found() bool {
-	return s.Group.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
+	return s.given() || s.Said == roles.GroupSpoiled
 }
 
 func (s storedGroup) given() bool {

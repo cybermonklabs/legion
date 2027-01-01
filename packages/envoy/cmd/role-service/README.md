@@ -371,7 +371,8 @@ The caller's inbox beside that prefix is refused too, because what reads it may 
 `projects` in a request decides nothing.
 
 Where this service serves the role, it stores the message and answers `delivered`, with the holder, if an agent that runs holds the role and may see it, and else `stored`.
-It leaves the holder out where the sender may not see it, and in the answer to a repeat also where that session holds the role no more.
+It leaves the holder out where the sender may not see it.
+In the answer to a repeat, a sender that does not see every holder also hears of none once that session holds the role no more.
 Four sends are kept only for a holder that runs: a `connected_only` one, a daemon's, an operator's that names no session to tell of its end, and an unnamed sender's.
 To anyone else they are `refused`, as a listener refuses them.
 

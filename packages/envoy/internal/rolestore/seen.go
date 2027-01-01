@@ -48,6 +48,7 @@ type sight struct {
 	value    []byte
 	lease    rolelease.Lease
 	refused  bool
+	unread   bool
 }
 
 type losses struct{ small, rest, restored time.Time }
@@ -75,7 +76,7 @@ func (s *Seen) ask(key string) func(revision uint64, value []byte) error {
 			return nil
 		}
 		now := s.leases[key]
-		if revision < before.revision && (revision > 0 || !before.lease.MayBeGone(s.now(), s.lossOf(key))) {
+		if revision < before.revision && (revision > 0 || before.unread || !before.lease.MayBeGone(s.now(), s.lossOf(key))) {
 			now.refused = true
 			s.leases[key] = now
 			return errOlder
@@ -88,7 +89,7 @@ func (s *Seen) ask(key string) func(revision uint64, value []byte) error {
 			if notDecoded != nil {
 				lease = now.lease
 			}
-			s.leases[key] = sight{revision: revision, value: value, lease: lease}
+			s.leases[key] = sight{revision: revision, value: value, lease: lease, unread: notDecoded != nil && (now.revision == 0 || now.unread)}
 		}
 		return nil
 	}

@@ -235,6 +235,8 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 		{"unclaimed", sending(t, facts(leaseless()), fromDaemon), nil},
 		{"lapsed, and stored before", sending(t, facts(heldBy(), seen(time.Hour)), fromDaemon, alreadyThere), nil},
 		{"delivered before, to a holder that it sees", sending(t, facts(heldBy(), seen(time.Hour)), fromSession, before), live},
+		{"delivered before, to a holder that gave the role back a minute ago", sending(t, facts(heldBy(handedBack(time.Minute)), seen(0)), fromSession, before), live},
+		{"delivered before, to a holder that gave the role back six minutes ago", sending(t, facts(heldBy(handedBack(6*time.Minute)), seen(0)), fromSession, before), nil},
 		{"delivered before, to a holder that it sees no more", sending(t, facts(elsewhere, seen(0)), fromSession, before), nil},
 		{"delivered before, while nobody can say of the holder's project", sending(t, facts(elsewhere, seen(0)), fromSession, before, nobodySays), nil},
 		{"delivered before, to a session that holds the role no more", sending(t, facts(leaseless()), fromSession, before), nil},

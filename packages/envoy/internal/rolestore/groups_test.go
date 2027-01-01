@@ -1040,6 +1040,19 @@ func TestTheFirstStoreOfTheGroupsDoesNotAnswer(t *testing.T) {
 	}
 	s.reads("by the second store", roleservice.SideService, roleservice.SideService, true)
 
+	s = newGroupScene(t, r)
+	for _, key := range bothGroups {
+		s.writes(copyBucket, key, onService(9))
+	}
+	first.Misdirect(0, 1000, failing)
+	if err := s.tries(first.URL()); err != nil {
+		t.Fatal(err)
+	}
+	s.writes(copyBucket, bus.RoleGroupRest, onService(8))
+	if got := s.engine.Claim(testwait.Context(t), agent("ses_1"), claim); got.Result != native.RoleClaimResultUnavailable {
+		t.Errorf("a claim by a lower number than the one at the start hears %+v, want unavailable", got)
+	}
+
 	s = newProcess(t, r)
 	s.opens()
 	r.empty(t, copyStream)
