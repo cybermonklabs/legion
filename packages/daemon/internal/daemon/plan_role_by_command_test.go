@@ -182,6 +182,8 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 	checker := ofPlan("checker", stepplan.TypeReview)
 	checker.Repository, checker.PullRequest = pacedLaunchRepo, pacedLaunchPull
 	prober := dispatch.WorkflowTask{ID: "check", BlockID: "check", Role: "prober", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+	builder := ofPlan("checker", stepplan.TypeImplementation)
+	builder.Repository, builder.PullRequest, builder.Attests = pacedLaunchRepo, pacedLaunchPull, []string{"build"}
 	for _, tc := range []struct {
 		name     string
 		task     dispatch.WorkflowTask
@@ -191,6 +193,8 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 	}{
 		{name: "a reviewer of the plan", task: checker, servesAs: claim.RoleReviewer, asks: []string{`"verdict"`, `"commit": "` + pacedLaunchHead + `"`}, never: `"body"`},
 		{name: "a tester of the repository, whose task has no type", task: prober, servesAs: claim.RoleTester, asks: []string{`"verdict"`, `"commit": "` + pacedLaunchHead + `"`}, never: `"body"`},
+		{name: "an implementer of the plan that checks another task", task: builder, servesAs: claim.RoleImplementer,
+			asks: []string{`"verdict"`, `"commit": "` + pacedLaunchHead + `"`}, never: `"body"`},
 		{name: "a retro", task: retro, servesAs: claim.RoleImplementer, asks: []string{`"rating": 4`, `"rating_reason"`}, never: `"verdict"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -310,8 +314,8 @@ func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 				t.Errorf("the start saved %d texts of its task, want %d", len(got), texts)
 			}
 			c, found, err := p.st.ReadClaim(t.Context(), worker)
-			if err != nil || !found || (c.Pending == nil) != (texts == 1) || c.ServedRole() != servesAs {
-				t.Errorf("the started claim = %+v, found %t, %v, want it to serve as %q with a typed delivery only on the old way", c, found, err, servesAs)
+			if err != nil || !found || texts == 1 && c.Pending != nil || c.ServedRole() != servesAs {
+				t.Errorf("the started claim = %+v, found %t, %v, want it to serve as %q, with no typed delivery for an agent by command", c, found, err, servesAs)
 			}
 		})
 	}
