@@ -62,8 +62,8 @@ type Deps struct {
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
 	Callers []identity.CallerVerifier
 	// Groups is the set of group members the broker keeps in its store, which PUT /v1/groups
-	// replaces (groups.Directory.Replace). Nil answers that route 503 GROUPS_OFF. No admission
-	// check reads it.
+	// replaces (groups.Directory.Replace), and which every admission check that names a group
+	// reads. Nil answers that route 503 GROUPS_OFF.
 	Groups       *groups.Directory
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
@@ -976,8 +976,8 @@ func pathRecordID(w http.ResponseWriter, r *http.Request, name, code string) (st
 // APPROVER_REQUIRED: every UI route names the human it acts for, whether a decision's or a
 // revoke's approver field or a list's ?approver= query. A login spelled as a group
 // (record.GroupOf) is no human either, and is refused 400 APPROVER_IS_GROUP: a group's records and
-// grants are listed and revoked by naming a member, whom the group reader admits, never by naming
-// the group.
+// grants are listed and revoked by naming a member, whom the set of group members the broker holds
+// lists, never by naming the group.
 func requireApprover(w http.ResponseWriter, login string) bool {
 	canonical := record.CanonicalLogin(login)
 	if canonical == "" {

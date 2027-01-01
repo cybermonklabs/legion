@@ -83,7 +83,7 @@ func behind(t *testing.T, m *Machine, loader policy.Loader) (ahead *policy.Curre
 }
 
 // rebind gives m a policy of its own, loader's first load on m's database and m's clock, and a
-// chain verifier that reads that policy's judge tags, keeping the group reader m's verifier had.
+// chain verifier that reads that policy's judge tags, keeping the group members m's verifier had.
 func rebind(t *testing.T, m *Machine, loader policy.Loader) {
 	t.Helper()
 	m.Policy = policytest.Bound(t, loader, m.Store, m.Clock)
@@ -734,8 +734,9 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 // name a person approves every release of, whose other name is withheld but approvable, whose
 // earlier name's requesters group is unread, or whose other name lost its judge tag before the
 // write, which the scope digest the run read does not cover (record.MayJudge would refuse the
-// judge that request). A requesters group not read in the last two hours is the one Deny a fresh
-// read could prove wrong: alone, it writes nothing and leaves the request pending for its person.
+// judge that request). A requesters group the broker holds no fresh member list of is the one Deny
+// a fresh set could prove wrong: alone, it writes nothing and leaves the request pending for its
+// person.
 //
 // Controls: let currentPolicyAdmits take only the requesters list's, a restricted member's and a
 // project's denies as set's own, and the first three rows write nothing; answer every withheld

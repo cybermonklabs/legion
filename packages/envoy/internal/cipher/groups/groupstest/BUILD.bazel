@@ -5,5 +5,8 @@ go_library(
     srcs = ["groupstest.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/groups/groupstest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/fold"],
+    deps = [
+        "//packages/envoy/internal/fold",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

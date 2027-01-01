@@ -248,7 +248,7 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 }
 
 // TestAPauseOfOneNameNeverHidesAnEndOfAnother: one grant of two names behind a requester role.
-// A_READER's requesters group has no read in the last two hours, which alone pauses the grant
+// A_READER's requesters group has no fresh member list, which alone pauses the grant
 // (the control). Then TEAM_READER's group is read afresh without the person, which is a real end.
 // The proxy's read of the values and the connection read each end the grant for good, and neither
 // answers the pause. A_READER sorts first, so each check meets the pause before the end. The named

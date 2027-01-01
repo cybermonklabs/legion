@@ -4893,11 +4893,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Group members
 
-- The secrets broker reads each group's members from Google Workspace (`groups.Reader`), and every admission check reads that reader.
-  Beside it, the caller `group-sync`, whose one power is `setsGroups`, may tell the broker every group's members at once, at `PUT /v1/groups`, and the broker keeps that set in its database (`groups.Directory`, tables `group_members_head` and `group_member_lists`).
+- The secrets broker reads no identity provider: the caller `group-sync`, whose one power is `setsGroups`, tells it every group's members at once, at `PUT /v1/groups`, and it keeps that set in its database (`groups.Directory`, tables `group_members_head` and `group_member_lists`).
+  A set read no later than the one it holds is refused, so no write takes the broker back to an older read.
+  A group the set leaves out, or a set more than 15 minutes old, admits nobody, so a stopped sync stops admission by group instead of freezing it.
   Each process loads the set at start, follows every process's write on the `broker_group_members` channel (`Directory.Listen`) and exports its age (`broker_group_members_age_seconds`).
-  No admission check reads the stored set yet, so a write changes nobody's access.
-  A set read no later than the one the broker holds is refused, so no write takes the store back to an older read.
+  A first load that fails leaves the process holding a set of no group, which admits nobody by group, until the listener's catch-up reads the set.
+
+- Each fenced operation of the request machine, the airlock's connection read among them, first brings its process to the database's revision of the set, and the airlock proxy's values are keyed by the group members' version, which names that revision and whether the set is fresh, so a removed member is refused at the next call on every process, a credential a grant already holds included.
+  So a proxied call served from values the proxy holds still runs one query of the set's one-row head.
+  Every other reader follows the set's notification and reloads the set when its listener connects.
 
 ## Token facts
 

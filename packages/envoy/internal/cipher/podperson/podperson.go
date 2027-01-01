@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -166,7 +164,7 @@ func (s RosterSnapshot) Err() error {
 	case s.notRostered != "":
 		return fmt.Errorf("%w: %s: %s", ErrNotRostered, s.subject, s.notRostered)
 	case !s.Fresh:
-		return fmt.Errorf("%w: the roster group %s of the namespace %q has no read two hours old or newer, so it admits nobody now, %s among them", ErrRosterUnavailable, s.group, s.namespace, s.person)
+		return fmt.Errorf("%w: the broker holds no fresh member list of the roster group %s of the namespace %q, so it admits nobody now, %s among them", ErrRosterUnavailable, s.group, s.namespace, s.person)
 	case !s.Listed:
 		return fmt.Errorf("%w: the roster group %s of the namespace %q does not list %s", ErrNotEntitled, s.group, s.namespace, s.person)
 	default:
@@ -341,10 +339,6 @@ func unavailable(err error) error {
 	return fmt.Errorf("%w: %w", ErrClusterUnavailable, err)
 }
 
-func RosterGroups(rosters map[string]string) []string {
-	return slices.Compact(slices.Sorted(maps.Values(rosters)))
-}
-
 const rosterForm = "<namespace>=<group address>"
 
 var namespacePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -363,7 +357,7 @@ func ParseRosters(value string) (map[string]string, error) {
 		case !policy.ValidGroupOwner(record.GroupPrefix + group):
 			return nil, fmt.Errorf("%s: %q must name its group by the group's lowercase email, such as engineering@example.com", RosterSetting, text)
 		case namespace == TrialNamespace:
-			return nil, fmt.Errorf("%s: %q names a roster for the namespace %s, and no person's pod runs there yet: a trial ends at a date its membership carries, which the group reader does not read, so it could not end a trial person's access when the trial ends; take the entry out", RosterSetting, text, TrialNamespace)
+			return nil, fmt.Errorf("%s: %q names a roster for the namespace %s, and no person's pod runs there yet: a trial ends at a date its membership carries, which no set of group members a sync tells the broker carries, so it could not end a trial person's access when the trial ends; take the entry out", RosterSetting, text, TrialNamespace)
 		}
 		if _, named := rosters[namespace]; named {
 			return nil, fmt.Errorf("%s names the namespace %s twice, the second time as %q: one namespace is one role, with one roster group", RosterSetting, namespace, text)

@@ -311,11 +311,11 @@ func main() {
 		projectClient.Keep(st, slog.Default(), registry)
 		projectAccess = projectClient
 	}
-	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
-	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
+	members := followGroupSet(ctx, st, registry)
+	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, members)
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
-	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
+	loader := policyLoader(cfg, st, secretStore, profiles, registry, members, newGitHubApp(cfg, retry, kms))
 	address, err := servingAddress(cfg.PublicURL)
 	fatal(err)
 	replica := newPolicyReplica(st, address)
@@ -335,9 +335,10 @@ func main() {
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
-			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&cfg)...)
+			return loadFirstPolicy(serving, loader, registry, brokerPrivateSecrets(&cfg)...)
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
+			go members.Listen(serving, st.Listener)
 			go (&reread.Listener{
 				Sender:      senderID,
 				Dial:        st.Listener,
@@ -393,7 +394,7 @@ func main() {
 	mux := http.NewServeMux()
 	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: mux}, apiClock)
 	fatal(err)
-	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch.reader, groupReader)
+	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch.reader, members)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers = identities.Issuers
 	reqMachine.Persons = enr
@@ -515,7 +516,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: members,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -1477,9 +1478,10 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // broker's one read of Dispatch (judgeDispatch), nil where
 // BROKER_JUDGE_DISPATCH_URL is unset; where it is set it also names a Legion pod's issue's
 // assignee, whose Inbox lists that pod's request for a shared secret.
-// groupReader is the broker's one reader of group members (newGroupReader), which the machine's
-// decisions, revokes and lists and its chain check ask who is a member of a group.
-func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, kms *secrets.KMS, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
+// members is the broker's one set of group members (groups.Directory), which the machine's
+// decisions, revokes and lists and its chain check ask who is a member of a group, and nil for a
+// machine that admits nobody to a group.
+func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, kms *secrets.KMS, dispatch *judge.Dispatch, members requests.GroupMembers) *requests.Machine {
 	githubApp := newGitHubApp(cfg, retry, kms)
 	githubApp.Listings = &secrets.InstallationListings{}
 	slackLogin := &secrets.SlackLogin{Retry: retry}
@@ -1526,12 +1528,12 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldOff:        cfg.PolicyConfiguration.GitHubAppFieldOff,
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
-		Groups:                   groupReader,
+		Groups:                   members,
 		BoxRequesterRoles:        cfg.BoxRequesterRoles,
 		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
-	m.Chain.Groups = groupReader
+	m.Chain.Groups = members
 	if dispatch != nil {
 		m.Assignees = dispatch
 	}
@@ -1619,43 +1621,27 @@ func projectRepositoriesClient(baseURL, tokenFile string) *projectrepos.Client {
 	return client
 }
 
-// The broker's group reader answers every question a decision site asks of group members.
-var _ record.Directory = (*groups.Reader)(nil)
-
-// newGroupReader is the broker's one reader of Google group members: it reads the Directory API
-// at BROKER_DIRECTORY_URL (Google's when unset) with the token of the reader account
-// BROKER_DIRECTORY_ACCOUNT names, which it mints at IAM's generateAccessToken (iamURL, Google's
-// when empty, where a test names its stand-in) with own, this pod's own Google credential. With no
-// reader account it reads no group, and every group admits nobody. The first policy load starts it
-// on the serving context (loadFirstPolicy).
-func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *groups.Reader {
-	return &groups.Reader{
-		BaseURL: cfg.DirectoryURL,
-		Source:  groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, IAMCredentialsURL: iamURL, Default: own}),
-		Log:     slog.Default(),
-	}
-}
+// The broker's group members answer every question the request machine asks of them.
+var _ requests.GroupMembers = (*groups.Directory)(nil)
 
 // groupSetStartReadFailed is the line followGroupSet logs at WARN when its first read of the
 // stored set fails.
 const groupSetStartReadFailed = "group members: the stored set could not be read at start; the listener reads it again"
 
 // followGroupSet is the set of group members a sync last told the broker (PUT /v1/groups), as this
-// process holds it: read from the store, kept following every process's write until serving ends
-// (groups.Directory.Listen), and its age exported as groups.AgeMetric, so the set's freshness can
-// be measured before any decision reads it. No admission decision reads it. Nothing here stops the
-// broker from starting, since no decision reads the set: a read that fails is logged at WARN, and
-// the listener reads the store again at each listen connection it makes, dialled again with a
-// backoff while it cannot connect, and at each notification; until one of those reads succeeds the
-// gauge reads NaN, as before any sync told a set. An empty store, before the first write, is a set
-// of no group, and the gauge reads NaN.
-func followGroupSet(serving context.Context, st *store.Store, registry *metrics.Registry) *groups.Directory {
+// process holds it: read from the store at start, and its age exported as groups.AgeMetric. Every
+// decision that names a group reads it. The boot's StartListener keeps it following every
+// process's write until serving ends (groups.Directory.Listen). A first read that fails does not
+// stop the broker: it is logged at WARN, and the listener reads the store again at each listen
+// connection it makes, dialled again with a backoff while it cannot connect, and at each
+// notification. Until one of those reads succeeds, the set is one of no group, which admits nobody
+// by group, and the gauge reads NaN, as before any sync told a set.
+func followGroupSet(ctx context.Context, st *store.Store, registry *metrics.Registry) *groups.Directory {
 	set := &groups.Directory{Pool: st.Pool}
-	if err := set.Load(serving); err != nil {
+	if err := set.Load(ctx); err != nil {
 		slog.Warn(groupSetStartReadFailed, "error", err)
 	}
 	set.NewAgeGauge(registry)
-	go set.Listen(serving, st.Listener)
 	return set
 }
 
@@ -1669,19 +1655,19 @@ const personPodCallTimeout = 10 * time.Second
 // generateAccessToken (iamURL, Google's when empty, where a test names its stand-in) with own,
 // this pod's own Google credential; every audience the broker takes a pod's token for
 // (BROKER_K8S_OIDC_AUDIENCE and BROKER_EXCHANGE_K8S_AUDIENCE), which each TokenReview names;
-// reader, the broker's group reader, for the roster groups; and the accounts the broker's settings
-// name (settingsNamed), which are no person's pods at any decision.
-func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader record.Groups) *podperson.Persons {
+// members, the broker's group members, for the roster groups; and the accounts the broker's
+// settings name (settingsNamed), which are no person's pods at any decision.
+func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, members record.Groups) *podperson.Persons {
 	if len(cfg.PersonRosters) == 0 {
 		return nil
 	}
 	return &podperson.Persons{
-		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
+		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: members,
 		Named:                settingsNamed(cfg),
 		SandboxAttestedAfter: cfg.PersonPodAttestedAfter,
 		Cluster: &podperson.APIServer{
 			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
-			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
+			Source: podperson.NewTokenSource(podperson.TokenOptions{Account: cfg.PersonPodAccount, IAMCredentialsURL: iamURL, Default: own}),
 		},
 	}
 }
@@ -1715,32 +1701,21 @@ func settingsNamed(cfg config.Config) map[string]string {
 // name whose minting source is a one-live-token account, policy.ReasonOneLiveTokenMintSource), the
 // project check and whether the uppercase names are off; beside it, revisions, the
 // policy head every load commits to, the profiles file, the store-read counter on registry,
-// groupReader, which the loader's Current stamps on every set it makes live and names each full
-// load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
-// broker's GitHub App minter, whose check of each github-app-kms binding
+// members, the broker's group members, which the loader's Current stamps on every set it makes
+// live, and githubApp, the broker's GitHub App minter, whose check of each github-app-kms binding
 // (secrets.GitHubApp.CheckValue) the first load and each new binding run, so a pod serves no
 // binding GitHub answers another App for, and whose record of the checks that passed, a release's
 // mint's among them (secrets.GitHubApp.ValueChecked), ends a parked check at once.
-func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory, githubApp secrets.GitHubApp) policy.Loader {
+func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, members record.Directory, githubApp secrets.GitHubApp) policy.Loader {
 	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
-		CheckValue: githubApp.CheckValue, ValueChecked: githubApp.ValueChecked}
+		StoreReads: policy.NewStoreReads(registry), Groups: members, CheckValue: githubApp.CheckValue,
+		ValueChecked: githubApp.ValueChecked}
 }
 
-// firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
-// before the pod serves: a read is a token mint and a page or two of members, well inside it, and
-// a Directory that does not answer holds the boot no longer than this.
-const firstGroupReadsWait = 15 * time.Second
-
-// loadFirstPolicy is the broker's first policy load (the boot's LoadPolicy): it starts the group
-// reader on serving, as the reload does, so a read a load starts and the hourly read end when the
-// broker stops serving rather than at the signal, and a draining pod still admits the members it
-// read; it loads the policy, which names its groups to the reader and starts their reads; and it
-// waits up to wait for those reads, so the pod does not serve its first requests with no group
-// read yet. A read still under way after the wait goes on, and its group admits nobody until it
-// ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
-	groupReader.Start(serving)
+// loadFirstPolicy is the broker's first policy load (the boot's LoadPolicy), on serving, with its
+// gauges on registry; private names the secrets the broker reads as its own credentials and never
+// serves (brokerPrivateSecrets).
+func loadFirstPolicy(serving context.Context, loader policy.Loader, registry *metrics.Registry, private ...string) (*policy.Current, error) {
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
 		if errors.Is(err, policyrev.ErrHeadMoved) {
@@ -1748,9 +1723,6 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 		}
 		return nil, err
 	}
-	firstReads, cancel := context.WithTimeout(serving, wait)
-	groupReader.WaitReads(firstReads)
-	cancel()
 	policy.NewPolicyGauges(registry, current)
 	policy.NewUnservableSecrets(registry, current, private...)
 	return current, nil

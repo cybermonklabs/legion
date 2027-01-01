@@ -251,7 +251,7 @@ type grantJudged struct {
 // pod that acts for no person now (unmappedPersonPod, enroll.Service.ActingPerson), as for a
 // service's pod and a machine's own session, which carry none. A person's pod acts for no person
 // once BROKER_POD_OPERATORS no longer maps its account to its person, or, for a person's pod of a
-// role namespace, once no read of its namespace's roster group two hours old or newer lists them.
+// role namespace, once no fresh set of its namespace's roster group's members lists them.
 // requester, the person rule's exemption (namedOnGrant), mayRevoke and the grant list read it.
 // The member-kind read does not: restrictedOperator asks about the person enr was made for.
 func (m *Machine) operatorOf(enr enrollmentRow) *string {

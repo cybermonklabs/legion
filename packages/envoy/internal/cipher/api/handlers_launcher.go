@@ -191,7 +191,7 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 
 // rosterUnavailable answers err 503 ROSTER_UNAVAILABLE with a Retry-After, and reports that it
 // did, where err is podperson.ErrRosterUnavailable. Mostly that is a person's pod whose namespace's
-// roster group has no read two hours old or newer, wherever that surfaces (its login and enrolment
+// roster group the broker holds no fresh member list of, wherever that surfaces (its login and enrolment
 // through writePodPersonRefusal, a proof of its login in launcherCaller and of its enrollment in
 // sessionCaller, its renewal among them, and its requests and grants): such a group admits nobody,
 // and its answer says nothing about the person, so the pod sends the call again rather than
@@ -200,7 +200,7 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 // person than the reading its authentication took (requests.Machine.Create): the pod sends it
 // again, its authentication reads the roster afresh, and the request is decided on that one
 // reading; the log line says the roster moved. It is also a grant one of whose names' requesters
-// tag names a Google group with no read two hours old or newer (requests.RequesterGroupUnread), at
+// tag names a group the broker holds no fresh member list of (requests.RequesterGroupUnread), at
 // its release and at a request that would reuse it: the list may still name the session's person,
 // so the grant is paused, not ended, and the session sends the call again; the log line names the
 // name. The answer names the operation alone, as every unavailable answer does

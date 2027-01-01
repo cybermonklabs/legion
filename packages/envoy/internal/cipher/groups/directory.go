@@ -1,7 +1,7 @@
-// Package groups holds the broker's two records of who is a member of each group. Reader reads
-// them from Google Workspace's Directory API, and every admission check reads Reader. Directory
-// is the whole set a sync last told the broker (PUT /v1/groups, Directory.Replace), kept in the
-// store and followed on every process; no admission check reads it.
+// Package groups holds the broker's one record of who is a member of each group: Directory, the
+// whole set a sync last told the broker (PUT /v1/groups, Directory.Replace), kept in the store and
+// followed on every process. Every admission check that names a group reads it; the broker reads
+// no directory itself.
 package groups
 
 import (
@@ -30,7 +30,7 @@ import (
 // SetStaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three
 // sends of a sync that tells the set every five minutes. Past it every group reads as one the
 // broker was not told (Membership's fresh false), so a sync that stopped, or lost a removal it
-// never sends again, fails closed within that bound. Reader's StaleAfter bounds Reader alone.
+// never sends again, fails closed within that bound.
 const SetStaleAfter = 15 * time.Minute
 
 // Channel is the Postgres channel a write notifies, so every process's snapshot follows it
@@ -67,10 +67,10 @@ type View struct {
 }
 
 // Directory is this process's copy of the set: Membership, GroupsOf and GroupsListing answer from
-// one View, which Load, CatchUp and Replace move forward and never back. No admission check calls
-// them yet; the broker loads the set at start, follows every process's write (Listen) and exports
-// the set's age (NewAgeGauge). Now is the clock its freshness reads (time.Now when nil); Log where
-// its lines go (slog.Default when nil).
+// one View, which Load, CatchUp and Replace move forward and never back. Every admission check that
+// names a group calls them; the broker loads the set at start, follows every process's write
+// (Listen) and exports the set's age (NewAgeGauge). Now is the clock its freshness reads (time.Now
+// when nil); Log where its lines go (slog.Default when nil).
 type Directory struct {
 	Pool *pgxpool.Pool
 	Now  func() time.Time

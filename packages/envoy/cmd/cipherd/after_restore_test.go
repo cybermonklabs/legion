@@ -39,6 +39,8 @@ approve grants deleted: 1
 kept answers "full member" deleted: 3
 kept answers "not held" deleted: 2
 kept answers about projects deleted: 1
+group member lists deleted: 1
+group members' set forgotten: 1
 `
 )
 
@@ -102,6 +104,10 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 		t.Fatalf("the trade of %s, whom Dispatch holds = %d %v, want 400 %s", held.person, status, body, oauthwire.MembershipHeld)
 	}
 	stop(first)
+	tellGroupsInDatabase(t, liveURL, map[string][]string{restoredGroup: {loser.person}})
+	if lists, told := groupSetOf(t, liveURL); lists != 1 || !told {
+		t.Fatalf("the backup holds %d group lists, told %t; want the one a sync told", lists, told)
+	}
 	if standing := keptAnswers(t, liveURL); standing != (kept{full: 3, notHeld: 2, held: 1, projects: 1, rights: 4}) {
 		t.Fatalf("the backup keeps %+v, want three full members, one of them held, an answer about the project and four tokens", standing)
 	}
@@ -144,6 +150,9 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 	}
 	if standing := keptAnswers(t, restoredURL); standing != (kept{held: 1}) {
 		t.Errorf("the restored database keeps %+v after broker %s, want only that %s is held", standing, afterRestoreCommand, held.person)
+	}
+	if lists, told := groupSetOf(t, restoredURL); lists != 0 || told {
+		t.Errorf("the restored database holds %d group lists, told %t, after broker %s; want none, told by no sync", lists, told, afterRestoreCommand)
 	}
 
 	dispatch.SetDown(true)
@@ -222,6 +231,27 @@ func addOneOfEachGrant(t *testing.T, databaseURL string) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+}
+
+// restoredGroup is the group a sync told the database before its backup.
+const restoredGroup = "team@example.com"
+
+// groupSetOf is how many group lists the database holds, and whether a sync told it the set
+// (group_members_head.as_of).
+func groupSetOf(t *testing.T, databaseURL string) (lists int, told bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	st, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Pool.QueryRow(ctx, `select (select count(*) from group_member_lists),
+		(select as_of is not null from group_members_head)`).Scan(&lists, &told); err != nil {
+		t.Fatalf("read the group set: %v", err)
+	}
+	return lists, told
 }
 
 // kept counts the answers of Dispatch that a database keeps, and its live tokens and grants.

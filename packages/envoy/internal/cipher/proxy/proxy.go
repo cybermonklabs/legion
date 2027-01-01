@@ -110,10 +110,11 @@ type GrantSource interface {
 	// for the grant are spent by their time alone (carriedValues), so a call that carries a token
 	// has no next token minted for it, and the grant is still checked.
 	AirlockCheck(ctx context.Context, grantID string) (string, error)
-	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
-	// are the ones a read made under one version, and a version that has moved since is what
-	// says they must be read again: the broker's periodic reload reaches this and reaches no
-	// value a pod already holds any other way.
+	// PolicyVersion is the version of the policy and the group members the broker holds now. The
+	// values a pod holds are the ones a read made under one version, and a version that has moved
+	// since is what says they must be read again: the broker's policy reload, a write of the group
+	// members and the members going stale reach this, and reach no value a pod already holds any
+	// other way.
 	PolicyVersion() string
 	// AirlockAccessPlaceholder is the placeholder that stands for one access token the proxy
 	// exchanged a grant's federated token for (azure.go): minted on the first exchange of that
@@ -748,8 +749,8 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
-//   - A grant one of whose names has a requesters group the broker has not read in the last two
-//     hours (requests.RequesterGroupUnread) is paused, not ended: 503 ROSTER_UNAVAILABLE, in words
+//   - A grant one of whose names has a requesters group the broker holds no fresh member list
+//     of (requests.RequesterGroupUnread) is paused, not ended: 503 ROSTER_UNAVAILABLE, in words
 //     that name that name and its unread groups and end in "try again", so the command makes the
 //     call again and no call the grant carries ends (carryRead). A person's pod whose roster group has no fresh read
 //     (podperson.ErrRosterUnavailable) is 503 ROSTER_UNAVAILABLE as well, in fixed words that name

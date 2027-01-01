@@ -42,8 +42,8 @@ func groupSetAge(t *testing.T, b *brokerProcess, asOf time.Time) (age, low, high
 
 // TestEachBrokerProcessExportsTheAgeOfTheSetASyncTold: cipherd reads the stored set of group
 // members at start, exports its age, and follows a write that another process took by that write's
-// notification, so the set's freshness can be measured on every process before any decision reads
-// it.
+// notification, so the set's freshness, which every decision that names a group reads, can be
+// measured on every process.
 func TestEachBrokerProcessExportsTheAgeOfTheSetASyncTold(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -149,6 +149,9 @@ func TestABrokerWhoseFirstReadOfTheSetFailsServesAndFollowsAWrite(t *testing.T) 
 	expectAgeOf(t, "the broker whose first read failed", broker, asOf)
 }
 
+// removedSettingIgnored is config.Load's WARN line for a removed setting it ignores.
+const removedSettingIgnored = "broker: a removed setting is set, and the broker ignores it"
+
 const (
 	groupSetTeam            = "team@example.com"
 	groupSetStoredMember    = "stored-member@example.com"
@@ -158,37 +161,38 @@ const (
 )
 
 // startGroupSetDirectory is the Directory API's stand-in: to the token the fake IAM endpoint mints,
-// it lists workspace-member in team@example.com, and nobody else, and counts the reads it answers.
-func startGroupSetDirectory(t *testing.T) (url string, reads *atomic.Int64) {
+// it lists workspace-member in team@example.com, and nobody else. It counts every call it gets,
+// answered or refused.
+func startGroupSetDirectory(t *testing.T) (url string, calls *atomic.Int64) {
 	t.Helper()
-	reads = &atomic.Int64{}
+	calls = &atomic.Int64{}
 	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken || r.URL.Path != "/admin/directory/v1/groups/"+groupSetTeam+"/members" {
 			http.Error(w, `{"error":{"code":403,"errors":[{"reason":"forbidden"}]}}`, http.StatusForbidden)
 			return
 		}
-		reads.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{"members": []map[string]string{{"email": groupSetWorkspaceMember, "type": "USER", "role": "MEMBER"}}})
 	}))
 	t.Cleanup(directory.Close)
-	return directory.URL, reads
+	return directory.URL, calls
 }
 
-// TestNoDecisionReadsTheSetGroupSyncWrote: the broker as main wires it decides a group's secret by
-// the members it reads from Google Workspace, and not by the set PUT /v1/groups keeps. The
-// Directory API's stand-in lists workspace-member in team@example.com, and the set group-sync
-// writes lists stored-member there instead. workspace-member's session is granted the group's
-// agent-tier secret at once and reads its value, a release that checks the group again, and
-// stored-member's session waits for the group's approval. Its control is a main that hands the
-// stored set to the policy as its group reader: both asks turn round.
-func TestNoDecisionReadsTheSetGroupSyncWrote(t *testing.T) {
+// TestEveryDecisionReadsTheSetGroupSyncWrote: the broker as main wires it decides a group's secret
+// by the set PUT /v1/groups keeps, and reads nothing from Google Workspace, even where the removed
+// Directory settings are still set. The Directory API's stand-in, which those settings name, lists
+// workspace-member in team@example.com, and the set group-sync writes lists stored-member there
+// instead. stored-member's session is granted the group's agent-tier secret at once and reads its
+// value, a release that checks the group again, and workspace-member's session waits for the
+// group's approval. Neither the stand-in nor the IAM mint of its reader account is called.
+func TestEveryDecisionReadsTheSetGroupSyncWrote(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
 	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
 	google := startFakeGoogle(t)
-	directoryURL, reads := startGroupSetDirectory(t)
+	directoryURL, directoryCalls := startGroupSetDirectory(t)
 	secrets := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
 		requesterRow(groupSetSecret, record.GroupPrefix+groupSetTeam, policy.TierAgent, "team-value", nil),
 	}}
@@ -218,6 +222,11 @@ func TestNoDecisionReadsTheSetGroupSyncWrote(t *testing.T) {
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
 		t.Fatalf("the broker refused a secret at boot, %v; it must serve %s:\n%s", refused, groupSetSecret, broker.Boot)
 	}
+	for _, setting := range []string{"BROKER_DIRECTORY_ACCOUNT", "BROKER_DIRECTORY_URL"} {
+		if len(recordsWith(broker.Boot, removedSettingIgnored, map[string]any{"setting": setting})) != 1 {
+			t.Errorf("the broker's boot log has no %q line for %s, want one:\n%s", removedSettingIgnored, setting, broker.Boot)
+		}
+	}
 
 	plain := newPlainBroker(broker.Addr)
 	body := fmt.Sprintf(`{"as_of": %q, "groups": {%q: [%q]}}`, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), groupSetTeam, groupSetStoredMember)
@@ -233,8 +242,8 @@ func TestNoDecisionReadsTheSetGroupSyncWrote(t *testing.T) {
 		exit          int
 		why           string
 	}{
-		{groupSetWorkspaceMember, "granted", 0, "Workspace lists them in the group that owns it, and a member's agent-tier secret needs no approval"},
-		{groupSetStoredMember, "pending", cliExitPending, "only the stored set lists them, which no decision reads, so the group approves"},
+		{groupSetStoredMember, "granted", 0, "the stored set lists them in the group that owns it, and a member's agent-tier secret needs no approval"},
+		{groupSetWorkspaceMember, "pending", cliExitPending, "only Workspace lists them, which the broker does not read, so the group approves"},
 	} {
 		host := strings.TrimSuffix(ask.person, "@example.com") + "-devbox"
 		login := machineLoginFor(t, plain, base, ask.person, host, dispatchToken)
@@ -245,12 +254,17 @@ func TestNoDecisionReadsTheSetGroupSyncWrote(t *testing.T) {
 				groupSetSecret, ask.person, code, state, ask.exit, ask.state, ask.why, stdout, stderr)
 		}
 	}
-	code, stdout, stderr := sessions[groupSetWorkspaceMember].run(t, cli, base, groupSetSecret, "--", "sh", "-c", `printf %s "$`+groupSetSecret+`"`)
+	code, stdout, stderr := sessions[groupSetStoredMember].run(t, cli, base, groupSetSecret, "--", "sh", "-c", `printf %s "$`+groupSetSecret+`"`)
 	if code != 0 || stdout != "team-value" {
-		t.Errorf("agent-secrets %s as %s exited %d with stdout %q, want 0 and its value: the release checks the group again, by Workspace\nstderr: %s",
-			groupSetSecret, groupSetWorkspaceMember, code, stdout, stderr)
+		t.Errorf("agent-secrets %s as %s exited %d with stdout %q, want 0 and its value: the release checks the group again, by the stored set\nstderr: %s",
+			groupSetSecret, groupSetStoredMember, code, stdout, stderr)
 	}
-	if reads.Load() == 0 {
-		t.Fatal("the Directory API's stand-in answered no read of the group, so no decision above read Workspace: the test is blind")
+	if calls := directoryCalls.Load(); calls != 0 {
+		t.Errorf("the Directory API's stand-in got %d calls, want none: the broker reads no Workspace", calls)
+	}
+	for _, minted := range google.mintRequests() {
+		if strings.Contains(minted.path, groupSetReader) {
+			t.Errorf("the broker minted a token for the directory reader %s at %s, want none", groupSetReader, minted.path)
+		}
 	}
 }

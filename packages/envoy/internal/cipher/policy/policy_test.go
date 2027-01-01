@@ -247,8 +247,8 @@ func TestRequesters(t *testing.T) {
 // person an access list admitted from outside the sign-in domain — is denied every secret the set
 // serves, restricted-member, before owner, tier and the requesters tag are read: a shared
 // agent-tier secret, one the person owns, one whose requesters list names them, a human-tier one
-// that would have been an approval request, and a service's. A Google group the set's group reader
-// lists the person in, fresh, makes no difference: an agent-tier secret the group owns, a
+// that would have been an approval request, and a service's. A Google group a fresh set of group
+// members lists the person in makes no difference: an agent-tier secret the group owns, a
 // human-tier one it owns, and a shared one whose requesters list names only the group are denied
 // the same way. The control is the same requester unmarked, who is answered exactly as before,
 // the group's secrets included. A name the set does not serve is still ErrUnknownSecret.

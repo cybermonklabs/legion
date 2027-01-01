@@ -33,7 +33,7 @@ import (
 // cannot be asked.
 //
 // A Google group that owns a secret, or that a secret's requesters list names, gives a restricted
-// member of it nothing either (groupSecrets, over a group reader that lists the person, fresh):
+// member of it nothing either (groupSecrets, over a fresh set of group members that lists the person):
 // once the machine asks, an ask for the group's agent-tier secret is denied and the grant of it
 // the session got as a member ended, the release of its grant of a secret listed by the group is
 // refused and that grant ended, a fresh ask for that secret is denied, a human-tier secret listed

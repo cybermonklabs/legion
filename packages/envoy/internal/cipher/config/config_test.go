@@ -4338,96 +4338,18 @@ func TestHoldRequiresDeadlineIsAnOnOffSetting(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheDirectoryURLIsGooglesUnlessSet(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DirectoryURL != "" {
-		t.Fatalf("with BROKER_DIRECTORY_URL unset the broker reads %q; want nothing, so the reader calls Google's own address", cfg.DirectoryURL)
-	}
-
-	for value, want := range map[string]string{
-		" https://directory.internal.example:8443// ": "https://directory.internal.example:8443",
-		"http://127.0.0.1:8080/":                      "http://127.0.0.1:8080",
-		"http://localhost:8080":                       "http://localhost:8080",
-	} {
-		e := validEnv()
-		e["BROKER_DIRECTORY_URL"] = value
-		if cfg, err = Load(env(e)); err != nil {
-			t.Fatalf("Load(BROKER_DIRECTORY_URL=%q) = %v; want it taken", value, err)
-		}
-		if cfg.DirectoryURL != want {
-			t.Fatalf("BROKER_DIRECTORY_URL %q is read as %q; want %q, without its spaces and trailing slashes", value, cfg.DirectoryURL, want)
-		}
-	}
-
-	for _, bad := range []string{"directory.internal.example", "//directory.internal.example", "ftp://directory.internal.example", "http://", "http://%zz", "http://directory.internal.example:8080", "https://"} {
-		e := validEnv()
-		e["BROKER_DIRECTORY_URL"] = bad
-		_, err := Load(env(e))
-		if err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_URL") || !strings.Contains(err.Error(), "absolute https URL, or http to a loopback host") {
-			t.Errorf("Load(BROKER_DIRECTORY_URL=%q) = %v; want a refusal naming the variable and the rule", bad, err)
-		}
-	}
-}
-
-const groupReaderAccount = "group-reader@example-project.iam.gserviceaccount.com"
-
-// If this test fails because it is brittle, delete it.
-func TestTheDirectoryAccountIsAServiceAccount(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DirectoryAccount != "" {
-		t.Fatalf("with BROKER_DIRECTORY_ACCOUNT unset the broker reads %q; want no reader account", cfg.DirectoryAccount)
-	}
-
+// TestTheDirectorySettingsAreIgnored: BROKER_DIRECTORY_URL and BROKER_DIRECTORY_ACCOUNT, the
+// settings of the group reader the broker no longer runs, still let a broker start, so a
+// deployment that sets them boots the image that ignores them, and neither is a setting the
+// broker reads: values a broker that read them refused at start, a URL that is not https and an
+// account that is no service account, start one now.
+func TestTheDirectorySettingsAreIgnored(t *testing.T) {
+	t.Parallel()
 	e := validEnv()
-	e["BROKER_DIRECTORY_ACCOUNT"] = " " + groupReaderAccount + "\n"
-	if cfg, err = Load(env(e)); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DirectoryAccount != groupReaderAccount {
-		t.Fatalf("BROKER_DIRECTORY_ACCOUNT is read as %q; want %q", cfg.DirectoryAccount, groupReaderAccount)
-	}
-
-	for _, c := range []struct{ name, account, want string }{
-		{"a person", "reader@example.com", "user-managed Google service account"},
-		{"an upper-case address", "Group-Reader@example-project.iam.gserviceaccount.com", "user-managed Google service account"},
-		{"a list", groupReaderAccount + " other-reader@example-project.iam.gserviceaccount.com", "user-managed Google service account"},
-		{"a service agent", "service-123456789012@gcp-sa-example.iam.gserviceaccount.com", "Google-managed service agent"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := validEnv()
-			e["BROKER_DIRECTORY_ACCOUNT"] = c.account
-			_, err := Load(env(e))
-			if err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("Load(BROKER_DIRECTORY_ACCOUNT=%q) = %v; want a refusal naming the setting and %q", c.account, err, c.want)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestADirectoryAccountThatASecretBindsIsRefused(t *testing.T) {
-	e := validEnv()
-	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com GROUP_READER=" + groupReaderAccount
-	e["BROKER_DIRECTORY_ACCOUNT"] = groupReaderAccount
-	_, err := Load(env(e))
-	if err == nil || !strings.Contains(err.Error(), "the directory account is bound to a secret") || !strings.Contains(err.Error(), "GROUP_READER") || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") {
-		t.Fatalf("Load with BROKER_DIRECTORY_ACCOUNT bound to GROUP_READER = %v; want a refusal saying the directory account is bound to a secret, naming it", err)
-	}
-
-	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com"
-	cfg, err := Load(env(e))
-	if err != nil {
-		t.Fatalf("Load with a reader account no secret binds = %v; want it loaded", err)
-	}
-	if cfg.DirectoryAccount != groupReaderAccount {
-		t.Fatalf("BROKER_DIRECTORY_ACCOUNT is read as %q; want %q", cfg.DirectoryAccount, groupReaderAccount)
+	e["BROKER_DIRECTORY_URL"] = "http://directory.example.com"
+	e["BROKER_DIRECTORY_ACCOUNT"] = "Group-Reader@example.com"
+	if _, err := Load(env(e)); err != nil {
+		t.Fatalf("Load(the old directory settings, as values the old reader refused) = %v; want a start that ignores them", err)
 	}
 }
 

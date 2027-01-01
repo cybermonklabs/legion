@@ -43,6 +43,7 @@ import (
 
 const (
 	dispatchAccount  = "system:serviceaccount:example-ns:example-dispatch"
+	groupSyncAccount = "system:serviceaccount:example-ns:example-group-sync"
 	dispatchAudience = "agent-secrets"
 	testApprover     = "sami@example.com"
 	otherPerson      = "ben@example.com"
@@ -55,19 +56,21 @@ type e2eServer struct {
 	Store   *store.Store
 	Secrets *memory.Store
 	Log     fmt.Stringer
-	Groups  *groups.Reader
+	Groups  *groups.Directory
 	uiToken string
-	issuer  *oidctest.Issuer
-	reloads *clocktest.Fake
+	// syncToken is the token of the group-sync caller, which PUT /v1/groups takes.
+	syncToken string
+	issuer    *oidctest.Issuer
+	reloads   *clocktest.Fake
 }
 
 type e2eOptions struct {
-	secrets                                []memory.Secret
-	profiles                               string
-	directoryURL, directoryAccount, iamURL string
-	anthropicURL                           string
-	serviceAccounts                        map[string]string
-	now                                    func() time.Time
+	secrets         []memory.Secret
+	profiles        string
+	iamURL          string
+	anthropicURL    string
+	serviceAccounts map[string]string
+	now             func() time.Time
 }
 
 const (
@@ -98,16 +101,12 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	local := memory.New(o.secrets...)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	reader := &groups.Reader{
-		BaseURL: o.directoryURL, Now: o.now,
-		Source: groups.NewTokenSource(groups.TokenOptions{
-			Account: o.directoryAccount, IAMCredentialsURL: o.iamURL,
-			Default: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podOwnBearer}),
-		}),
+	members := &groups.Directory{Pool: st.Pool, Now: o.now}
+	if err := members.Load(ctx); err != nil {
+		t.Fatalf("load the group members: %v", err)
 	}
-	reader.Start(ctx)
 	loader := policytest.Loader(local)
-	loader.Groups = reader
+	loader.Groups = members
 	if o.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, o.profiles)
 	}
@@ -128,7 +127,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		PendingTTL: 12 * time.Hour,
 		Clock:      reloads,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
-		Groups:          reader,
+		Groups:          members,
 		AirlockProxyURL: e2eProxyURL,
 		ProxyRoots:      func() string { return e2eCACertificate },
 		Minters: map[string]requests.TypeMinter{
@@ -136,7 +135,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		},
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
-	reqMachine.Chain.Groups = reader
+	reqMachine.Chain.Groups = members
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "signing-key")
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
@@ -150,10 +149,14 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	}
 
 	api.Register(mux, api.Deps{
-		PublicURL:   srv.URL,
-		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, dispatchAccount): ciphertest.Caller(t, "dispatch")},
-		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), dispatchAudience),
-		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
+		PublicURL: srv.URL,
+		APIAccounts: map[identity.Account]api.Account{
+			ciphertest.ClusterAccount(t, dispatchAccount):  ciphertest.Caller(t, "dispatch"),
+			ciphertest.ClusterAccount(t, groupSyncAccount): ciphertest.Caller(t, "group-sync"),
+		},
+		Groups:  members,
+		Callers: ciphertest.ClusterCallers(t, issuer.URL(), dispatchAudience),
+		Enroll:  enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
@@ -162,9 +165,12 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 
 	callerClaims := issuer.Claims(dispatchAccount, dispatchAudience)
 	callerClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	syncClaims := issuer.Claims(groupSyncAccount, dispatchAudience)
+	syncClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return &e2eServer{
-		URL: srv.URL, Store: st, Secrets: local, Log: logged, Groups: reader,
-		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer, reloads: reloads,
+		URL: srv.URL, Store: st, Secrets: local, Log: logged, Groups: members,
+		uiToken: issuer.Mint(t, issuerKey, callerClaims), syncToken: issuer.Mint(t, issuerKey, syncClaims),
+		issuer: issuer, reloads: reloads,
 	}
 }
 

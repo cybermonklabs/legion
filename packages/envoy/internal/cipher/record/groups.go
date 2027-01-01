@@ -24,7 +24,6 @@ type Directory interface {
 	Groups
 	GroupsOf(login string) []string
 	GroupsListing(login string) []string
-	Want(groups []string)
 }
 
 func GroupStanding(groups Groups, approver, login string) (group string, listed, fresh, ok bool) {
@@ -79,7 +78,7 @@ func (e ApproverNotAdmittedError) Error() string {
 	if e.Fresh {
 		return fmt.Sprintf("decided by %q, who is not a member of %s now", e.Login, e.Group)
 	}
-	return fmt.Sprintf("decided by %q as a member of %s, whose members were not read in the last two hours", e.Login, e.Group)
+	return fmt.Sprintf("decided by %q as a member of %s, whose members the broker holds no fresh list of", e.Login, e.Group)
 }
 
 func (e ApproverNotAdmittedError) Is(target error) bool {

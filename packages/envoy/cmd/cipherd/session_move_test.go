@@ -150,6 +150,7 @@ func TestTheBrokerMovesOnlyAnAttestedLegacySession(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	t.Cleanup(cluster.Close)
+	tellGroupsInDatabase(t, databaseURL, map[string][]string{podPersonEngineering: {personPodPerson}})
 	google := startFakeGoogle(t)
 	broker := startBroker(t, brokerOptions{Env: append([]string{
 		"BROKER_DATABASE_URL=" + databaseURL,
@@ -165,8 +166,6 @@ func TestTheBrokerMovesOnlyAnAttestedLegacySession(t *testing.T) {
 		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
 		"BROKER_PERSON_POD_ATTESTED_AFTER=engineering=2025-01-01T00:00:00Z",
 		"BROKER_PERSON_DOMAIN=example.com",
-		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
-		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_K8S_ISSUER=central,legacy",
 		"BROKER_EXCHANGE_ACCOUNTS=" + legacyAccount + "====legacy " + fixedAccount + "===" + fixedSession,

@@ -994,7 +994,7 @@ var refusalSentences = map[string]string{
 	refusedPolicy:      "still pending; it was not decided: the current policy no longer lets you approve it.",
 	refusedChain:       "still pending; it was not decided: its approval chain no longer verifies.",
 	refusedError:       "still pending; it was not decided: the secrets broker could not decide it. Try again shortly.",
-	refusedGroupUnread: "still pending; it was not decided: who may ask for it names a Google group the broker has not read in the last two hours. Approve it again once the group is read.",
+	refusedGroupUnread: "still pending; it was not decided: who may ask for it names a group whose members no sync has told the broker in the last 15 minutes. Approve it again once the broker is told.",
 	refusedRestricted:  "still pending; it was not decided: Dispatch called you a restricted member, who decides no secret request.",
 	refusedScope:       "still pending; it was not decided: the request changed after the page was made. Open the request again to read its current scope.",
 	refusedTerminal:    "",
@@ -1041,8 +1041,9 @@ const codePolicyStale = "POLICY_STALE"
 // names someone else is said by the page it lands on in its own words ("not yours to decide"), and
 // carries no code; one for a record the person may still see and decide is the current policy's —
 // its owner, a max-grant or a withheld name moved since the page was printed — or, where a name's
-// requesters name a group the broker has not read in the last two hours, that group's
-// (requests.ErrRequestersGroupUnread), which the same approval passes once the group is read.
+// requesters name a group the broker holds no fresh member list of, that group's
+// (requests.ErrRequestersGroupUnread), which the same approval passes once a sync tells the broker
+// the group's members.
 func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session, shownDigest string) (outcome, refusal string, made, ended bool) {
 	login := sess.Login
 	kind, err := p.cfg.Machine.RecordKind(ctx, id)

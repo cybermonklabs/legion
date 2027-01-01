@@ -214,12 +214,11 @@ type Config struct {
 	// service, reaches the App operations that read the App and its installations alone
 	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that tells the
 	// broker every group's members, reaches PUT /v1/groups alone, where it replaces the set the
-	// broker keeps in its store (no admission check reads that set yet; BROKER_DIRECTORY_ACCOUNT's
-	// reader still decides who is a member). Dispatch's server is deliberately not
-	// given the grant log: it already holds approval authority over every person's secrets, and the
-	// review is a reader, so the two stay
-	// separate names and separate accounts. A name the broker does not know refuses the boot naming
-	// it and the names it knows, so a typo never quietly produces a caller that reaches nothing, and
+	// broker keeps in its store and every decision that names a group reads. Dispatch's server is
+	// deliberately not given the grant log: it already holds approval authority over every person's
+	// secrets, and the review is a reader, so the two stay separate names and separate accounts. A
+	// name the broker does not know refuses the boot naming it and the names it knows, so a typo
+	// never quietly produces a caller that reaches nothing, and
 	// a new caller is a deliberate edit to the broker's own table (api.AccountFor). A listed caller
 	// reaching a route its name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact
 	// from an account that is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default
@@ -740,26 +739,6 @@ type Config struct {
 	// signed. An account no entry names keeps its operations unscoped. Each account's list is kept
 	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
 	AppOperations map[string]appops.Binding
-	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
-	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
-	// run on one machine, since the reader account's token goes to it; read without the slashes it
-	// ends in. Unset, it is Google's own, https://admin.googleapis.com; a test sets it to its
-	// stand-in. The broker calls it only when a served secret names a group, as its owner or in
-	// its requesters, and only its members.list, with the token of the reader account
-	// BROKER_DIRECTORY_ACCOUNT names.
-	DirectoryURL string
-	// BROKER_DIRECTORY_ACCOUNT: the reader account, the one Google service account whose token the
-	// broker reads group members with (internal/cipher/groups): a user-managed account, by its
-	// email, that holds Workspace's Groups Reader role and no other, and on which the broker's own
-	// credential holds roles/iam.serviceAccountTokenCreator. The broker mints its access token at
-	// IAM Service Account Credentials' generateAccessToken with the one scope
-	// admin.directory.group.member.readonly, spending its own credential, and sends that token to
-	// the Directory API alone: the Admin SDK refuses a pod's own metadata-server token. Unset, the
-	// broker reads no group, and every group a secret names admits nobody. Load refuses an address
-	// that is no user-managed service account's, a Google-managed service agent, and an account
-	// BROKER_SERVICE_ACCOUNT_SECRETS binds to a secret, since a grant of that secret would release
-	// the token the group read uses.
-	DirectoryAccount string
 	// BROKER_SERVICES: the registered services, whitespace-separated name=<service account>
 	// entries, such as legion-daemon=system:serviceaccount:legion:legion-worker. A name (lowercase
 	// letters, digits and hyphens, at most 64, not shared) is what a secret's owner tag may name; the
@@ -973,17 +952,18 @@ type Config struct {
 	// pod with no approval, and a request for one of the person's human-tier secrets waits for the
 	// person. The broker asks the cluster (BROKER_PERSON_POD_API) at the pod's login, its enrolment
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
-	// admits the person only while the group of the pod's namespace lists them in a read two hours
-	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
-	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
-	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
-	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
-	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
-	// BROKER_POD_REGISTRARS, BROKER_SESSION_ACCOUNT_PAIRS or BROKER_SESSION_HANDOVERS entry that
-	// names a roster namespace's agent-session account, since every member of that role can run a
-	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
-	// BROKER_POD_OPERATORS.
+	// admits the person only while the group of the pod's namespace lists them in the members a
+	// sync last told the broker at PUT /v1/groups (groups.Directory), told within 15 minutes
+	// (groups.SetStaleAfter), at every decision. The pod's session is named for its UID,
+	// pod/<UID>, and its grants are bound to that UID, except where
+	// BROKER_PERSON_POD_ATTESTED_AFTER proves the session the pod runs. Needs
+	// BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API, BROKER_PERSON_POD_ACCOUNT and
+	// BROKER_PERSON_DOMAIN, and refuses the namespace trial. It refuses too a
+	// BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS,
+	// BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES, BROKER_POD_REGISTRARS,
+	// BROKER_SESSION_ACCOUNT_PAIRS or BROKER_SESSION_HANDOVERS entry that names a roster
+	// namespace's agent-session account, since every member of that role can run a pod as it
+	// (personPodAccountRefusal). Unset, no pod acts for a person but by BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
 	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
 	// roster namespaces on the person pods' issuer. An entry starts Sandbox attestation for Pods
@@ -1010,7 +990,7 @@ type Config struct {
 	// its email: a user-managed account on which the broker's own credential holds
 	// roles/iam.serviceAccountTokenCreator, whose cluster rights are create of tokenreviews and
 	// get of pods in the roster namespaces alone. The broker mints its access token at IAM's
-	// generateAccessToken, as it mints the directory reader's.
+	// generateAccessToken, as it mints a google-service-account secret's token.
 	PersonPodAccount string
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
@@ -1616,7 +1596,11 @@ var removedVars = []struct{ name, reason string }{
 
 var ignoredVars = []struct{ name, reason string }{
 	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
+	{"BROKER_DIRECTORY_URL", noGroupReads},
+	{"BROKER_DIRECTORY_ACCOUNT", noGroupReads},
 }
+
+const noGroupReads = "the broker reads no group from Google Workspace or any other directory; a sync outside it tells it each group's members at PUT /v1/groups, as the caller BROKER_API_ACCOUNTS names group-sync"
 
 type NATSCallout struct {
 	URLs                                   []string
@@ -2383,10 +2367,10 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 		return nil
 	}
 	for _, need := range []struct{ name, value string }{
-		{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}, {"BROKER_DIRECTORY_ACCOUNT", cfg.DirectoryAccount},
+		{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account},
 	} {
 		if need.value == "" {
-			return fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
+			return fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with", podperson.RosterSetting, need.name)
 		}
 	}
 	if strings.Contains(issuer, ",") {
@@ -3447,24 +3431,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
 		return Config{}, err
-	}
-	if cfg.DirectoryURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_DIRECTORY_URL")), "/"); cfg.DirectoryURL != "" {
-		if !signInIssuerOK(cfg.DirectoryURL) {
-			return Config{}, errors.New("BROKER_DIRECTORY_URL must be an absolute https URL, or http to a loopback host")
-		}
-	}
-	if cfg.DirectoryAccount = strings.TrimSpace(getenv("BROKER_DIRECTORY_ACCOUNT")); cfg.DirectoryAccount != "" {
-		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
-			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
-		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
-			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
-		}
-		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
-			if cfg.PolicyConfiguration.ServiceAccounts[name] == cfg.DirectoryAccount {
-				return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: the directory account is bound to a secret, and a grant of that secret would release the token the group read uses; name a reader account no secret binds", cfg.DirectoryAccount, name)
-			}
-		}
 	}
 	if cfg.Identity, err = boot.LoadWithServiceBindings(getenv, policyInputs.ServiceBindings); err != nil {
 		return Config{}, err

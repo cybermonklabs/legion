@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Every decision of the secrets broker that names a group now reads the set of group members a sync told it at `PUT /v1/groups`, and the broker no longer reads Google Workspace. A set more than 15 minutes old, or a group the set leaves out, admits nobody. The airlock proxy reads a grant's values again at the next call after the set changes or goes stale, so a person removed from a group is refused at that call, on every broker process; a decision rests on one revision of the set, and an approver's lists, revokes and dismissals read the latest one. A direct release of a person's pod whose roster no longer admits its person is refused as the airlock refuses it. `BROKER_DIRECTORY_URL` and `BROKER_DIRECTORY_ACCOUNT` are ignored, with a warning, and `BROKER_PERSON_ROSTER_GROUPS` no longer needs a directory account. `broker after-restore` now clears the stored set, so a restored database admits nobody by group until the sync's next write.
+  Before deploying this release, run the group sync against every broker and check that `broker_group_members_age_seconds` is below 900 on every broker process: a broker that no sync has told a fresh set admits nobody by group.
+time: 2026-12-30T03:59:46Z
+custom:
+  Issue: INFRA-9380

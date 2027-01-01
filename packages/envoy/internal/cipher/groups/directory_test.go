@@ -322,3 +322,57 @@ func TestTheAgeGaugeIsTheHeldSetsAgeAtEachScrape(t *testing.T) {
 		}
 	}
 }
+
+// TestARestoredSetAdmitsNobodyUntilTheNextSync: a database restored from a backup holds the set a
+// sync told before the backup, which may list a person a group dropped since. The restore rule
+// (store.TakeRestoredRights) forgets it: a Directory loaded after it lists nobody, holds no group
+// as fresh, reads the set's age as NaN and holds a revision past the restored one, and the sync's
+// next set is taken. Its control is the restored set read before the rule: listed and fresh.
+func TestARestoredSetAdmitsNobodyUntilTheNextSync(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	c := &setClock{now: read.Add(time.Second)}
+	backedUp, _ := storedDirectory(t, st, c)
+	if _, err := backedUp.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if got := membership(backedUp, team, ada); got != [2]bool{true, true} {
+		t.Fatalf("before the restore rule Membership(team, ada) = %v, want listed and fresh: the checks below would prove nothing", got)
+	}
+
+	taken, err := st.TakeRestoredRights(t.Context())
+	if err != nil {
+		t.Fatalf("TakeRestoredRights: %v", err)
+	}
+	restored, _ := storedDirectory(t, st, c)
+	if got := membership(restored, team, ada); got != [2]bool{false, false} {
+		t.Errorf("after the restore rule Membership(team, ada) = %v, want neither listed nor fresh", got)
+	}
+	if got := restored.GroupsListing(ada); got != nil {
+		t.Errorf("after the restore rule GroupsListing(ada) = %v, want none", got)
+	}
+	r := metrics.New()
+	restored.NewAgeGauge(r)
+	if age := ageSample(t, r); !math.IsNaN(age) {
+		t.Errorf("after the restore rule the age gauge is %v, want NaN: no sync has told this database a set", age)
+	}
+	if revision, asOf := head(t, st); revision != 2 || asOf != nil {
+		t.Errorf("after the restore rule the head is revision %d as of %v; want revision 2 and no as_of", revision, asOf)
+	}
+	counted := map[string]int64{}
+	for _, right := range taken {
+		counted[right.What] = right.Rows
+	}
+	if counted["group member lists deleted"] != 1 || counted["group members' set forgotten"] != 1 {
+		t.Errorf("TakeRestoredRights answered %+v; want one group list deleted and the set forgotten once", taken)
+	}
+
+	replaced, err := restored.Replace(t.Context(), read.Add(time.Second), map[string][]string{team: {bob}}, "group-sync")
+	if err != nil || replaced != (groups.Replaced{Revision: 3, Changed: true}) {
+		t.Fatalf("the sync's next Replace = %+v, %v; want revision 3, changed", replaced, err)
+	}
+	if got := membership(restored, team, bob); got != [2]bool{true, true} {
+		t.Errorf("after the sync's next set Membership(team, bob) = %v, want listed and fresh", got)
+	}
+}

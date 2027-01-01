@@ -36,7 +36,7 @@ func TestMayDecideAdmitsAMemberOfAGroupApprover(t *testing.T) {
 		{"a member", KindAgentSecret, testGroupForm, testMember, fresh, true},
 		{"a member in another casing", KindAgentSecret, testGroupForm, " Member@Example.com ", fresh, true},
 		{"a non-member", KindAgentSecret, testGroupForm, testOutsider, fresh, false},
-		{"a member with no group reader", KindAgentSecret, testGroupForm, testMember, nil, false},
+		{"a member with no group members", KindAgentSecret, testGroupForm, testMember, nil, false},
 		{"a member of a stale group", KindAgentSecret, testGroupForm, testMember, stale, false},
 		{"the group's own form as a login", KindAgentSecret, testGroupForm, testGroupForm, fresh, false},
 		{"the group's address as a login", KindAgentSecret, testGroupForm, testGroup, fresh, false},

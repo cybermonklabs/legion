@@ -14,8 +14,8 @@ type Requester struct {
 	// Operator is the email of the person whose machine login the session enrolled under. For a
 	// pod it is the person a person's pod login carried, while the pod still acts for that person
 	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
-	// pod's account to them, or, for a person's pod of a role namespace, a read of its namespace's
-	// roster group two hours old or newer lists them. Empty for any other pod.
+	// pod's account to them, or, for a person's pod of a role namespace, a fresh set of its
+	// namespace's roster group's members lists them. Empty for any other pod.
 	Operator string
 	// Service is the service the session asks as (requests.Machine.serviceOf). For a pod it is
 	// the service BROKER_SERVICES binds the pod's verified service account to, while that service
@@ -205,18 +205,19 @@ func (s *Set) RequesterRestriction(name string, r Requester) (reason string, unr
 // session is told nothing of a profile, its source or why it fails, and a name neither the store
 // nor the file holds is ErrUnknownSecret to it as to anyone. A secret whose requesters are listed
 // (Secret.Requesters) is denied, ReasonRequesterNotListed, to every requester the list does not
-// name, a group entry naming those the set's group reader admits (Set.Groups), before owner and
-// tier are read at all; ReasonRequesterGroupUnread where a group entry's group is not read fresh
-// and might name the person, with those groups in Decision.UnreadGroups. A secret tagged with a project (Secret.Project, which a profile
-// holds from its source) is then read by ProjectRule: no state is ErrNoProjectState, a project
-// Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project is
-// denied to a credential that does not name it (ReasonProjectNotNamed); a public project, and a
-// private one r names, go on to owner and tier unchanged. An agent-tier secret a group owns goes
-// to a session whose person the group reader admits to that group, and is an approval request to
-// the group for anyone else. A name withheld from r (Requester.Withheld), or served from the
-// source of a name that is (Set.Withholds), is decided as a human-tier secret: what r would have
-// got at once is an approval request to the owner, or to anyone for a shared secret, and a
-// service's own secret, which no person approves, is denied.
+// name, a group entry naming those a fresh set of the group's members lists (Set.Groups), before
+// owner and tier are read at all; ReasonRequesterGroupUnread where the broker holds no fresh member
+// list of a group entry's group, which might name the person, with those groups in
+// Decision.UnreadGroups. A secret tagged with a project (Secret.Project, which a profile holds from
+// its source) is then read by ProjectRule: no state is ErrNoProjectState, a project Dispatch does
+// not hold is denied to everyone (ReasonProjectMissing), and a private project is denied to a
+// credential that does not name it (ReasonProjectNotNamed); a public project, and a private one r
+// names, go on to owner and tier unchanged. An agent-tier secret a group owns goes to a session
+// whose person a fresh set of that group's members lists, and is an approval request to the group
+// for anyone else. A name withheld from r (Requester.Withheld), or served from the source of a
+// name that is (Set.Withholds), is decided as a human-tier secret: what r would have got at once
+// is an approval request to the owner, or to anyone for a shared secret, and a service's own
+// secret, which no person approves, is denied.
 func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	secret, ok := s.Secrets[name]
 	if !ok {

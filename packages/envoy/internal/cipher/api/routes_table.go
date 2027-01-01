@@ -110,10 +110,11 @@ const (
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
 	// setsGroups is telling the broker who is a member of each group (PUT /v1/groups): the whole
-	// set the broker keeps in its store (groups.Directory). A caller that wrote itself into a group
-	// would be a member of it, so once the broker decides by that set this is an approval authority
-	// over every group-owned secret, and the sync that reads the identity provider alone holds it,
-	// under a name of its own, group-sync, which holds nothing else.
+	// set the broker keeps in its store (groups.Directory), which group owners, requesters entries
+	// and roster groups are decided by. A caller that wrote itself into a group would be a member
+	// of it, so this is an approval authority over every group-owned secret, and the sync that
+	// reads the identity provider alone holds it, under a name of its own, group-sync, which holds
+	// nothing else.
 	setsGroups
 	// servesSessions is telling the broker that the caller is about to serve a session on its old mail
 	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
@@ -758,8 +759,8 @@ func routes() []apiRoute {
 		// the pod logs in again with its token under a new login while BROKER_SERVICE_LOGINS names
 		// its account, or, for a person's pod of a role namespace, while the cluster still holds the
 		// pod and its namespace's roster group lists its owner. That login acts for the person only
-		// while BROKER_POD_OPERATORS still maps the account to the person, or a read of that roster
-		// group two hours old or newer lists them (enroll.Service.ActingPerson). A person Dispatch
+		// while BROKER_POD_OPERATORS still maps the account to the person, or a fresh set of that
+		// roster group's members lists them (enroll.Service.ActingPerson). A person Dispatch
 		// calls a restricted member ends their own logins alone: a service's is 404 NOT_FOUND to
 		// them, as an id no login has, and so it is to anyone while Dispatch cannot say what kind of
 		// member the person is, who still ends their own, but for a person it last answered a full
@@ -882,13 +883,16 @@ func routes() []apiRoute {
 		// broker read them from its identity provider: {"as_of": the RFC 3339 time the sync read
 		// them, "groups": {"<group address>": ["<member address>", …], …}}. It replaces the set
 		// the broker keeps in its store (groups.Directory) in one transaction, so a group the body
-		// leaves out is one the set does not hold from then on. A set whose as_of is not after the
-		// held one is 409 GROUPS_OUTDATED, whose held_as_of is the held set's as_of, and writes
-		// nothing; one more than a minute past the broker's clock is 400 GROUPS_AS_OF_AHEAD; a group
-		// the body names twice, in one spelling or two, is 400 GROUP_NAMED_TWICE; a body that gives
-		// as_of or groups twice, or any other key, is 400 GROUPS_BODY; a body past 8 MiB is 413
-		// REQUEST_TOO_LARGE. No admission check reads the set yet: every group a secret, a
-		// requesters entry or a roster names is still read from Google Workspace (groups.Reader).
+		// leaves out is one the broker was not told from then on, which pauses the grants it
+		// decides and admits nobody to it. A set whose as_of is not after the held one is 409
+		// GROUPS_OUTDATED, whose held_as_of is the held set's as_of, and writes nothing; one more
+		// than a minute past the broker's clock is 400 GROUPS_AS_OF_AHEAD; a group the body names
+		// twice, in one spelling or two, is 400 GROUP_NAMED_TWICE; a body that gives as_of or
+		// groups twice, or any other key, is 400 GROUPS_BODY; a body past 8 MiB is 413
+		// REQUEST_TOO_LARGE. The set holds for 15 minutes after its as_of, and past that every
+		// group reads as not told. Every broker process reads the write before its next airlock
+		// call and fenced operation, and the airlock proxy reads again every grant's values it
+		// holds once the set changes.
 		// Answers {"revision", "changed"}. It is the one route setsGroups reaches.
 		{http.MethodPut, "/v1/groups", accountAuth(setsGroups, (*server).replaceGroups)},
 		// Make one GitHub App operation as the App BROKER_GITHUB_APP_OPERATIONS binds the caller

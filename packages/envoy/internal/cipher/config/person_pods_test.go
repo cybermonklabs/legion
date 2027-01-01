@@ -15,7 +15,6 @@ func personPodsEnv() map[string]string {
 		"BROKER_PERSON_POD_API":       "https://central.cluster.example",
 		"BROKER_PERSON_POD_ACCOUNT":   "pod-reader@example-project.iam.gserviceaccount.com",
 		"BROKER_PERSON_DOMAIN":        "example.com",
-		"BROKER_DIRECTORY_ACCOUNT":    "group-reader@example-project.iam.gserviceaccount.com",
 	})
 	return e
 }
@@ -94,7 +93,6 @@ func TestPersonPodSettingsRefuseWhatTheyCannotServe(t *testing.T) {
 		{"no issuer", func(e map[string]string) { delete(e, "BROKER_PERSON_POD_ISSUER") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ISSUER"}},
 		{"no API server", func(e map[string]string) { delete(e, "BROKER_PERSON_POD_API") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_API"}},
 		{"no account", func(e map[string]string) { delete(e, "BROKER_PERSON_POD_ACCOUNT") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ACCOUNT"}},
-		{"no directory account", func(e map[string]string) { delete(e, "BROKER_DIRECTORY_ACCOUNT") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_DIRECTORY_ACCOUNT"}},
 		{"no person domain", func(e map[string]string) { delete(e, "BROKER_PERSON_DOMAIN") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_DOMAIN"}},
 		{"the issuer with no rosters", func(e map[string]string) { onlyCluster(e, "BROKER_PERSON_POD_ISSUER") }, []string{"BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_ROSTER_GROUPS"}},
 		{"the API server with no rosters", func(e map[string]string) { onlyCluster(e, "BROKER_PERSON_POD_API") }, []string{"BROKER_PERSON_POD_API", "BROKER_PERSON_ROSTER_GROUPS"}},

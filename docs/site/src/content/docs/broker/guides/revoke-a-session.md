@@ -29,7 +29,7 @@ Dispatch's **Settings** page lists your **Live grants**.
 It lists each live grant for which one of these is true:
 
 - Its recorded approver is you: a grant you approved, or one the model judge approved in your stead, on anyone's session.
-- Its recorded approver is a Google group that the broker's last read lists you in, however old that read is, whichever member approved it ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+- Its recorded approver is a Google group that the set of group members the broker holds lists you in, however old that set is, whichever member approved it ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
 - A session that acts for you now holds it, whether it was granted automatically or approved by someone.
 
 It lists no other grant.
@@ -43,7 +43,7 @@ The session's next read of it is refused `GRANT_NOT_LIVE`.
 The broker allows the revoke when you are the grant's approver or the person its session acts for, whatever project the grant touches and whether or not Dispatch answers: you are named on the grant, and a revoke only takes access away.
 A grant revoked by someone it does not name is asked about first.
 One of a private Dispatch project they are not on, by a secret's project tag, a project its session's credential names, or an issue key its reason names, answers `404 NOT_FOUND`, as for a grant id no grant has, and a Dispatch that does not answer gets `503 PROJECT_ACCESS_UNAVAILABLE`, revoking nothing.
-Of the grants they may see, they end one whose approver is `anyone`, and one whose approver is a group the broker's last read of it lists them in, however old that read is, and the broker refuses them any other with `NOT_APPROVER`.
+Of the grants they may see, they end one whose approver is `anyone`, and one whose approver is a group that the set of group members the broker holds lists them in, however old that set is, and the broker refuses them any other with `NOT_APPROVER`.
 A revoke names the grant by its id, and your list does not limit it.
 You may end a grant whose approver is `anyone` when you may see it, though your list shows that grant only when a session that acts for you holds it: end it by its id with `agent-secrets grant revoke <grant id>` ([below](#revoke-a-grant-from-your-shell)).
 Such an id comes from the session that holds the grant: run `agent-secrets self --json` inside that existing session, and each `grants[].grant_id` of its answer is one of that session's live grants ([Revoke a grant from its session](#revoke-a-grant-from-its-session)).

@@ -71,6 +71,9 @@ import (
 // The rule and the member kind of one attempt are one decision (settled), so a loss of access that
 // comes while the second is read takes from the person what the rule gave.
 func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor string) error {
+	if err := m.catchUpGroups(ctx); err != nil {
+		return err
+	}
 	type answered struct {
 		judged   grantJudged
 		standing approverStanding

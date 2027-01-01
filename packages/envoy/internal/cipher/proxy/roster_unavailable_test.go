@@ -12,7 +12,7 @@ import (
 )
 
 // TestAnAirlockRefusalOfAStaleRosterIsUnavailable: a grant whose session is a person's pod of a
-// role namespace whose roster group has no read two hours old or newer is refused 503
+// role namespace whose roster group the broker holds no fresh member list of is refused 503
 // ROSTER_UNAVAILABLE, which a command sends again, and never 407 GRANT_NOT_LIVE, which it reads as
 // final and stops on. The grant is not ended: the broker leaves it for the read that recovers. A
 // grant one of whose names has a requesters group with no fresh read is refused the same way, in
@@ -28,7 +28,7 @@ import (
 // name no secret.
 func TestAnAirlockRefusalOfAStaleRosterIsUnavailable(t *testing.T) {
 	t.Parallel()
-	stale := fmt.Errorf("%w: the roster group engineering@example.com of the namespace %q has no read two hours old or newer", podperson.ErrRosterUnavailable, "engineering")
+	stale := fmt.Errorf("%w: the roster group engineering@example.com of the namespace %q has no fresh member list", podperson.ErrRosterUnavailable, "engineering")
 	for _, row := range []struct {
 		name   string
 		why    error
@@ -38,7 +38,7 @@ func TestAnAirlockRefusalOfAStaleRosterIsUnavailable(t *testing.T) {
 	}{
 		{"a stale roster", stale, http.StatusServiceUnavailable, codeRosterUnavailable, "try again"},
 		{"an unread requesters group", requests.RequesterGroupUnread{Name: "TEAM_READER", Groups: "approvers@example.com"}, http.StatusServiceUnavailable, codeRosterUnavailable,
-			"TEAM_READER's requesters name the group approvers@example.com, whose members the broker has not read in the last two hours; the grant is paused, not ended, until a fresh read of that group; try again"},
+			"TEAM_READER's requesters name the group approvers@example.com, whose members no sync has told the broker in the last 15 minutes; the grant is paused, not ended, until a sync tells the broker a fresh set of them; try again"},
 		{"the control: an ended grant", requests.ErrGrantNotLive, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error()},
 	} {
 		t.Run(row.name+"/connection read", func(t *testing.T) {

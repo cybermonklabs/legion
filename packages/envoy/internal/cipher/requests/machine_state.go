@@ -574,11 +574,14 @@ type Machine struct {
 	// the profile's proxy block, so this list, and not the requester list, is what says which App
 	// may leave the airlock at all.
 	GitHubAppFieldSecrets []string
-	// Groups is the broker's group reader (groups.Reader), the one the policy's sets carry
+	// Groups is the broker's group members (groups.Directory), the ones the policy's sets carry
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
-	// and grants (PendingForApprover, GrantsForApprover). A nil reader admits nobody to a group.
-	Groups            record.Directory
+	// and grants (PendingForApprover, GrantsForApprover). Every fenced operation and every
+	// airlock connection read catches it up to the store's committed revision first (CatchUp),
+	// and the airlock proxy's held values rest on its Version (PolicyVersion). Nil admits nobody
+	// to a group.
+	Groups            GroupMembers
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
@@ -715,8 +718,8 @@ type enrollmentRow struct {
 	// that enrolled it. It is nil for a machine's own session, and for a pod whose login carried
 	// no person. A pod acts for this person only while the enroll service's ActingPerson still
 	// names them (unmappedPersonPod, which requester reads): while BROKER_POD_OPERATORS maps its
-	// account to that person, or, for a person's pod of a role namespace, while a read of its
-	// namespace's roster group two hours old or newer lists them. Service is the service of the
+	// account to that person, or, for a person's pod of a role namespace, while a fresh set of its
+	// namespace's roster group's members lists them. Service is the service of the
 	// launcher credential that enrolled it, nil for a person's machine. Subject is a pod's verified
 	// service account or the credential subject a machine's session recorded, nil for every other
 	// session. Issuer is the URL of the issuer whose token proved a pod's Subject
@@ -2036,8 +2039,8 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // cancels its own requests alone, so the moved session cancels the request that moved with it and
 // a box it moved off that records no owner is ErrNotOwner. A person's pod cancels its person's
 // requests only while it acts for that person (unmappedPersonPod): while BROKER_POD_OPERATORS
-// maps its account to them, or, for a person's pod of a role namespace, while a read of its
-// namespace's roster group two hours old or newer lists them. Otherwise the pod cancels its own
+// maps its account to them, or, for a person's pod of a role namespace, while a fresh set of its
+// namespace's roster group's members lists them. Otherwise the pod cancels its own
 // requests alone, and its person cancels none of the pod's requests.
 //
 // The audit row endPendingRequests writes names the enrollment the request hangs off, and the
@@ -2156,13 +2159,13 @@ type Dismissal struct {
 // with a new request. A record is dismissed once, for every list that holds it, so a shared
 // request one person dismisses leaves everybody's list.
 //
-// Its refusals are pgx.ErrNoRows for an id that names no record, and for a secret request login
-// may not see (HideUnseen: one of a private project they are not on), which is the answer every
-// other read of the record gives them, so a person outside a private project learns nothing of its
-// records from a dismissal that names one; ErrProjectAccessUnavailable where Dispatch could not
-// say whether login may see it; record.ErrNotApprover when the record's approver is neither
-// record.CanonicalLogin(login), record.AnyoneApprover, nor a group the group reader admits login
-// to now (record.GroupAdmits), which is the list's own rule for whose list holds a record
+// Its refusals are pgx.ErrNoRows for an id that names no record, and for a secret request login may
+// not see (HideUnseen: one of a private project they are not on), which is the answer every other
+// read of the record gives them, so a person outside a private project learns nothing of its
+// records from a dismissal that names one; ErrProjectAccessUnavailable where Dispatch could not say
+// whether login may see it; record.ErrNotApprover when the record's approver is neither
+// record.CanonicalLogin(login), record.AnyoneApprover, nor a group the broker's group members admit
+// login to now (record.GroupAdmits), which is the list's own rule for whose list holds a record
 // (dismissAdmits), for an empty login, one that is record.AnyoneApprover itself, or one spelled as
 // a group, which name nobody; ErrRestrictedDismissal, which is record.ErrNotApprover, when Dispatch
 // calls login a restricted member and the record waits on login only as one of its approvers
@@ -2203,6 +2206,9 @@ type Dismissal struct {
 // the first's insert returns the row it wrote, and the second inserts nothing and reads the first
 // one's row back.
 func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissal, error) {
+	if err := m.catchUpGroups(ctx); err != nil {
+		return Dismissal{}, err
+	}
 	login = record.CanonicalLogin(login)
 	type answered struct {
 		personal bool
@@ -2284,9 +2290,9 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 
 // dismissAdmits is whose list holds a record whose approver is approver, which is who may dismiss
 // it (Dismiss): login, canonical, when the record's approver is login itself,
-// record.AnyoneApprover, or a group the group reader admits login to now (record.GroupAdmits). An
-// empty login, record.AnyoneApprover itself and a login spelled as a group name nobody, and are
-// admitted by no record.
+// record.AnyoneApprover, or a group the broker's group members admit login to now
+// (record.GroupAdmits). An empty login, record.AnyoneApprover itself and a login spelled as a group
+// name nobody, and are admitted by no record.
 func dismissAdmits(groups record.Groups, approver, login string) bool {
 	_, loginIsGroup := record.GroupOf(login)
 	return login != "" && login != record.AnyoneApprover && !loginIsGroup &&
@@ -2577,7 +2583,7 @@ const (
 	DeniedByVerdict JudgeDenial = iota
 	// DeniedByCheck is a final check of the judge's run, made before any model was asked. Every
 	// Deny the fenced set gives one of the request's names (policy.Set.Evaluate) but a requesters
-	// group not read in the last two hours, which leaves the request to its person, commits as
+	// group the broker holds no fresh member list of, which leaves the request to its person, commits as
 	// that set's own denial, whatever the request's other names are, ahead of the judge's
 	// withheld and administrator guards (currentPolicyAdmits) and its keys' judge tags
 	// (record.MayJudge). A session whose person Dispatch calls a restricted member is given that
@@ -2613,12 +2619,12 @@ var ErrJudgeHolds = errors.New("the model judge is deciding this request; it goe
 // ErrJudgeHoldEnded is the judge's own write refused on a request it does not hold.
 var ErrJudgeHoldEnded = errors.New("the model judge no longer holds this request")
 
-// ErrRequestersGroupUnread is a decision refused because a name's requesters tag names a Google
-// group the broker has not read in the last two hours (policy.ReasonRequesterGroupUnread): the
-// list may still name the session's person, so the request stays pending, and the same decision
-// is taken once the group is read. It is always wrapped beside record.ErrNotApprover, so a caller
-// that knows only that refusal reads it as one.
-var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google group the broker has not read in the last two hours")
+// ErrRequestersGroupUnread is a decision refused because a name's requesters tag names a group
+// the broker holds no fresh member list of (policy.ReasonRequesterGroupUnread): the list may still
+// name the session's person, so the request stays pending, and the same decision is taken once a
+// sync tells the broker the group's members. It is always wrapped beside record.ErrNotApprover, so
+// a caller that knows only that refusal reads it as one.
+var ErrRequestersGroupUnread = errors.New("who may ask for it names a group whose members no sync has told the broker in the last 15 minutes")
 
 // DenyJudged ends recordID as the model judge running as modelID refusing it: the one way a
 // request the judge holds ends other than in the judge's grant, its hand-over to its person
@@ -3040,7 +3046,7 @@ func (d decider) grantApprover(recordApprover string) string {
 
 // maySettle reports whether this decider may settle a name the current policy routes to
 // policyApprover, on a record whose own approver is recordApprover (currentPolicyAdmits), with
-// groups the set's group reader.
+// groups the set's group members.
 //
 // A person is held to the rule they are held to everywhere: the policy's own approver for the
 // name must admit them (record.MayDecide). The judge is no login and MayDecide admits none of
@@ -3579,7 +3585,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 			return err
 		}
 		if d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread {
-			return fmt.Errorf("%w: %w: %s; it stays pending until the group is read", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
+			return fmt.Errorf("%w: %w: %s; it stays pending until a sync tells the broker the group's members", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
 		}
 		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
 			return &policyDenial{name: g.name, reason: policy.CallerReason(d.Reason)}
@@ -3777,11 +3783,11 @@ func anyListed(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.Secrets[g.name].Requesters != "" })
 }
 
-// anyGroupOwned is the release re-check's gate (checkRelease, reuseLiveGrant) for a group's
-// secret: who is a member of the group rests on the group reader's last read, which the policy's
-// version does not cover, so a grant holding a name a group owns is re-checked on every use, and
-// an automatic grant of it ends at its next use once the group is stale or the member left. A
-// group entry in a requesters tag is anyListed's already.
+// anyGroupOwned is the release re-check's gate (checkRelease, reuseLiveGrant) for a group's secret:
+// who is a member of the group rests on the last set a sync told the broker, which the policy's
+// version does not cover, so a grant holding a name a group owns is re-checked on every use, and an
+// automatic grant of it ends at its next use once the group is stale or the member left. A group
+// entry in a requesters tag is anyListed's already.
 func anyGroupOwned(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.GroupOwned(g.name) })
 }
@@ -3825,7 +3831,7 @@ func (m *Machine) rosterDecides(e enrollmentRow) bool {
 // group that goes stale, or is read afresh, while one decision runs cannot have one check answer
 // from a fresh read and the next from a stale one, which would answer a roster that said nothing
 // about the person as a pod that acts for nobody. A row the roster decides nothing about
-// (rosterDecides) takes no reading and asks the group reader nothing.
+// (rosterDecides) takes no reading and asks the group members nothing.
 func (m *Machine) rosterRead(e enrollmentRow) rosterReading {
 	if !m.rosterDecides(e) {
 		return rosterReading{}
@@ -3835,7 +3841,7 @@ func (m *Machine) rosterRead(e enrollmentRow) rosterReading {
 }
 
 // readRoster takes the one roster reading of each row a statement has just scanned (rosterRead),
-// so every check the decision then makes reads that reading and not the group reader.
+// so every check the decision then makes reads that reading and not the group members.
 func (m *Machine) readRoster(rows ...*enrollmentRow) {
 	for _, row := range rows {
 		row.roster = m.rosterRead(*row)
@@ -3843,7 +3849,7 @@ func (m *Machine) readRoster(rows ...*enrollmentRow) {
 }
 
 // rosterOf is the reading a check of e reads, and whether the roster decides whom e acts for at
-// all. A row carrying its decision's reading answers that one, and asks the group reader nothing.
+// all. A row carrying its decision's reading answers that one, and asks the group members nothing.
 // A row that carries none — one a caller read without rosterRead, or built by hand — is read here,
 // so no check goes without an answer; two checks of such a row read the roster twice, as every
 // check did before a row carried a reading.

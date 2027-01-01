@@ -177,7 +177,7 @@ func TestPersonOfPodRefuses(t *testing.T) {
 		}, podperson.ErrNotEntitled, "grace@example.com"},
 		{"an owner whose roster group has no fresh read", func(r rig, _ *identity.PodClaims) {
 			r.groups.MarkStale(engineering)
-		}, podperson.ErrRosterUnavailable, "no read two hours old or newer"},
+		}, podperson.ErrRosterUnavailable, "no fresh member list of the roster group"},
 		{"a cluster that does not answer", func(r rig, _ *identity.PodClaims) {
 			r.cluster.down = errors.New("dial tcp: connection refused")
 		}, podperson.ErrClusterUnavailable, "connection refused"},
@@ -308,13 +308,6 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	}
 	if got := r.persons.NotRostered(cluster, "system:serviceaccount:legion:agent-session"); !strings.Contains(got, `"legion"`) {
 		t.Errorf("NotRostered(a namespace no roster names, no setting naming it) = %q, want the roster's reason", got)
-	}
-}
-
-func TestRosterGroupsIsEachGroupOnce(t *testing.T) {
-	rosters := map[string]string{"engineering": engineering, "research": research, "platform": engineering}
-	if got, want := podperson.RosterGroups(rosters), []string{engineering, research}; !slices.Equal(got, want) {
-		t.Fatalf("RosterGroups(%v) = %v, want %v", rosters, got, want)
 	}
 }
 

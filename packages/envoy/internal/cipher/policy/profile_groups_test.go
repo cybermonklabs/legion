@@ -1,7 +1,6 @@
 package policy_test
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -11,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// profiledWithGroups is profiled with fake as the loader's group reader, so every set the policy
-// makes live asks fake who is a member of a group, and each full load names its groups to fake.
+// profiledWithGroups is profiled with fake as the loader's group members (Loader.Groups), so every
+// set the policy makes live asks fake who is a member of a group.
 func profiledWithGroups(t *testing.T, stored []memory.Secret, fake *groupstest.Directory, profiles ...string) *policy.Current {
 	t.Helper()
 	loader := policytest.Loader(memory.New(stored...), daemonService)
@@ -43,20 +42,14 @@ func evaluated(t *testing.T, set *policy.Set, name, what string, r policy.Reques
 	}
 }
 
-// TestAGroupOnlyAProfileNamesIsNamedToTheReaderAtTheLoad: a full load names to the group reader
-// every group the profiles name as well as the stored secrets'. TEAM_READ's requesters name
-// approversGroup, which its source, with no requesters tag, does not, so only the profile names
-// it: the load names it, a member of it is then put to the source's owner as any listed requester
-// is, and an outsider is denied requester-not-listed. A load that named only its stored secrets'
-// groups would leave the reader never told of the group, which then admits nobody, and the profile
-// would serve none of its members.
-func TestAGroupOnlyAProfileNamesIsNamedToTheReaderAtTheLoad(t *testing.T) {
+// TestAGroupOnlyAProfileNamesAdmitsItsMembers: TEAM_READ's requesters name approversGroup, which
+// its source, with no requesters tag, does not, so only the profile names it: a member of it is
+// put to the source's owner as any listed requester is, and an outsider is denied
+// requester-not-listed.
+func TestAGroupOnlyAProfileNamesAdmitsItsMembers(t *testing.T) {
 	fake := groupstest.New()
 	cur := profiledWithGroups(t, []memory.Secret{appSource()}, fake, readProfile,
 		`{"name": "TEAM_READ", "source": "LEGION_IMPLEMENT_APP", "requesters": ["`+approversOwner+`"], `+acmeRead+`}`)
-	if got := fake.Wants(); !slices.EqualFunc(got, [][]string{{approversGroup}}, slices.Equal) {
-		t.Fatalf("the load named %v to the reader, want [[%s]]", got, approversGroup)
-	}
 	fake.Set(approversGroup, groupMember)
 	set := cur.Get()
 	evaluated(t, set, "TEAM_READ", "a member", policy.Requester{Operator: groupMember}, policy.Approval, "")

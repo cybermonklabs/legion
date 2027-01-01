@@ -17,10 +17,11 @@ const ReasonRequesterNotListed = "requester-not-listed"
 
 // ReasonRequesterGroupUnread is the Reason of a Deny the requesters tag decided while it cannot
 // say whether the requester is on it: no entry names the session's person or the service it proves,
-// and a group entry names a group whose members the broker has not read in the last two hours, so
-// the person may be a member. A new request is refused for it until the group is read; a live
-// grant is paused, not ended (requests' stillAllowed), and releases again once a read lists the
-// person; and no approval of a pending request is recorded while it stands.
+// and a group entry names a group the broker holds no fresh member list of (groups.Directory: one
+// the last set a sync told it left out, or a set older than groups.SetStaleAfter), so the person
+// may be a member. A new request is refused for it until a sync tells the broker the group's
+// members; a live grant is paused, not ended (requests' stillAllowed), and releases again once a
+// fresh set lists the person; and no approval of a pending request is recorded while it stands.
 const ReasonRequesterGroupUnread = "requester-group-unread"
 
 // requesterNames is Requesters as a list of the emails, groups and service names it holds, nil
@@ -48,14 +49,14 @@ func (secret Secret) requesterNames() []string {
 // (requests.Machine.requester).
 //
 // unread is, for a requester the list does not name, the address of each group that keeps it from
-// saying so, in the tag's order: the requester has a person, and a group entry names a group whose
-// last good read is not fresh (or a set with no group reader), so the person may be on it. A grant
-// is paused for that and not ended (ReasonRequesterGroupUnread), and the pause names these groups
-// (requests' RequesterGroupUnread), so whoever reads it knows which group's read to wait for. It is
-// nil for a requester the list names, and for one it does not name with every group read fresh.
-// Each group entry is looked at once, so its members, its freshness and the groups the pause names
-// all come from one read: a read that lands just after the look cannot leave a pause that names no
-// group.
+// saying so, in the tag's order: the requester has a person, and a group entry names a group the
+// broker holds no fresh member list of (or a set with no group members), so the person may be on
+// it. A grant is paused for that and not ended (ReasonRequesterGroupUnread), and the pause names
+// these groups (requests' RequesterGroupUnread), so whoever reads it knows which group's members
+// to wait for. It is nil for a requester the list names, and for one it does not name with every
+// group fresh. Each group entry is looked at once, so its members, its freshness and the groups
+// the pause names all come from one read: a set that lands just after the look cannot leave a
+// pause that names no group.
 func (secret Secret) lists(r Requester, groups record.Groups) (listed bool, unread []string) {
 	operator := record.CanonicalLogin(r.Operator)
 	service := r.Service
