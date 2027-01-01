@@ -1493,6 +1493,22 @@ describe("the timeline holds each run and the handoff it reports", () => {
     });
   });
 
+  test("M2: runs with no time made last in their task stand at the last run before them that has one", () => {
+    seq = 0;
+    const runs = stepsOf([
+      runOf("first", "2026-11-15T09:00:00Z"),
+      runOf("second", "2026-11-15T10:00:00Z"),
+      runOf("waits", null),
+      runOf("waits-too", null),
+    ]);
+    expect(runPlaces({ handoffs: [], runs })).toEqual({
+      "run:first": "2026-11-15T09:00:00Z",
+      "run:second": "2026-11-15T10:00:00Z",
+      "run:waits": "2026-11-15T10:00:00Z",
+      "run:waits-too": "2026-11-15T10:00:00Z",
+    });
+  });
+
   test("each run takes its own record's time and report, in whatever order the steps model gives its rows", () => {
     seq = 0;
     const runs = stepsOf(

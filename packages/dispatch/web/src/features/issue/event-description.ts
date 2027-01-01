@@ -22,6 +22,7 @@ import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { taskWords } from "../steps/steps-model";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
 
@@ -400,7 +401,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.role_failed": {
       const { cause, kind, launch, role, task } = event.payload;
-      const of = task === undefined ? role : `${role} of task ${task}`;
+      const of = task === undefined ? role : `${role} of ${taskWords(task)}`;
       return kind === "start_failed"
         ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
         : `Agent process lost: ${of}, launch ${launch} (${cause})`;
@@ -507,7 +508,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "workflow.report.accepted":
       return "Run report accepted";
     case "workflow.task.changed":
-      return `Workflow state changed for task ${event.payload.task}.`;
+      return `Workflow state changed for ${taskWords(event.payload.task)}.`;
     case "workflow.task.github_readiness.changed":
       return `GitHub readiness changed for ${event.payload.repository}#${event.payload.number}.`;
     case "workflow.wait.acknowledged":

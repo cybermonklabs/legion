@@ -22,6 +22,7 @@ export const VIEW_WORDS = {
     failed: "failed",
     passed: "passed",
     running: "running",
+    starting: "starting",
     stopped: "stopped",
   },
   waits: TREE_WORDS.waits,

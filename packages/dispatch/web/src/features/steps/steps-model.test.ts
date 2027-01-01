@@ -210,6 +210,58 @@ test("stepTasks keeps a run whose result or kind it does not know, in the server
   ]);
 });
 
+test("stepTasks calls a run starting until it names an agent, ends or has a result", () => {
+  const taken = { agent: "", ended_at: null, model: "", result: "" } as const;
+  const [plan, task] = stepTasks({
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [
+          record({
+            ...taken,
+            generation: 0,
+            id: "plan-1",
+            role: "planner",
+            step: 1,
+            task: "@plan",
+            type: "",
+          }),
+        ],
+        task: "@plan",
+      },
+      {
+        document: null,
+        needs: null,
+        steps: [
+          record({ ...taken, id: "taken" }),
+          record({ ...taken, id: "has-agent", agent: "legion-core-core-1-implementer" }),
+          record({ ...taken, id: "has-session", session: "omp:first-launch" }),
+          record({ ...taken, id: "has-model", model: "anthropic/claude-opus-5" }),
+          record({ ...taken, id: "has-commit", start_commit: "a1b2c3d4e5" }),
+          record({ ...taken, ended_at: "2026-11-16T09:40:00Z", id: "ended" }),
+          record({ ...taken, id: "has-result", result: "stopped" }),
+        ],
+        task: "default",
+      },
+    ],
+  });
+
+  expect(plan?.rows.map((row) => [row.id, row.state, row.answered])).toEqual([
+    ["plan-1", "starting", ""],
+  ]);
+  expect(task?.rows.map((row) => [row.id, row.state])).toEqual([
+    ["taken", "starting"],
+    ["has-agent", "running"],
+    ["has-session", "running"],
+    ["has-model", "running"],
+    ["has-commit", "running"],
+    ["ended", "running"],
+    ["has-result", "stopped"],
+  ]);
+});
+
 test("stepVariant names the experiment and the variant the newest run's records name", () => {
   const named = { experiment: "planning", variant: "b" };
   expect(

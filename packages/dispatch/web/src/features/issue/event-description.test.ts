@@ -667,6 +667,48 @@ test.each([
   expect(describe(event)).toEqual([sentence]);
 });
 
+test.each([
+  [
+    "issue history",
+    eventDescription,
+    "Workflow state changed for the plan.",
+    "Agent failed to start: planner of the plan, launch 1 (no room)",
+  ],
+  [
+    "activity",
+    activityDescription,
+    "updated the plan",
+    "recorded that the planner of the plan failed to start, launch 1 (no room)",
+  ],
+] as const)("the plan's task is called the plan in %s", (_surface, describe, changed, failed) => {
+  const event = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 8,
+    issue_key: "OPS-52",
+    notify: false,
+    seq: 8,
+  } as const;
+  const lines = [
+    describe({ ...event, payload: { task: "@plan" }, type: "workflow.task.changed" }),
+    describe({
+      ...event,
+      payload: {
+        at: "2026-10-26T00:00:00Z",
+        cause: "no room",
+        key: "OPS-52",
+        kind: "start_failed",
+        launch: 1,
+        role: "planner",
+        task: "@plan",
+      },
+      type: "issue.role_failed",
+    }),
+  ];
+
+  expect(lines).toEqual([[changed], [failed]]);
+});
+
 test("eventDescription and the activity line name a person's spec edit by its versions", () => {
   const event: Extract<DispatchEvent, { type: "artifact.human_edited" }> = {
     actor: { id: "person@example.com", kind: "user" },

@@ -125,6 +125,11 @@ test("a step says the state of its newest run, says passed only once every plann
     ["runs not read", undefined, undefined],
     ["no run yet", runsOf(["not started"]), undefined],
     ["running after a failure", runsOf([], { result: "failed" }, { result: "" }), "running"],
+    [
+      "starting after a failure",
+      runsOf([], { result: "failed" }, { agent: "", ended_at: null, model: "", result: "" }),
+      "starting",
+    ],
     ["failed after a pass", runsOf(["passed", "failed"], {}, { result: "failed" }), "failed"],
     ["stopped", runsOf([], { result: "stopped" }), "stopped"],
     ["one of three passed", runsOf(["passed", "not started", "not started"], {}), "1 of 3 passed"],
