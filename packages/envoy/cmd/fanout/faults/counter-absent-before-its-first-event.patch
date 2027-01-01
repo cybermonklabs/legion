@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/service/metrics.go
++++ b/packages/envoy/internal/fanout/service/metrics.go
+@@ -42,7 +42,7 @@
+ 	}
+ 	login := metrics.Label{Name: "login", Values: []string{natscred.FanoutUser, natscred.FanoutAnswerUser}}
+ 	return series{
+-		lost: registry.NewFixedCounter("envoy_fanout_ownership_lost_total", "Claims on a slice that ended without a release, by reason.", partition, metrics.Label{Name: "reason", Values: []string{
++		lost: metrics.New().NewFixedCounter("envoy_fanout_ownership_lost_total", "Claims on a slice that ended without a release, by reason.", partition, metrics.Label{Name: "reason", Values: []string{
+ 			string(owner.AnotherProcess), string(owner.AnotherRevision), string(owner.NoOwner), string(owner.LivenessUnproven),
+ 			string(owner.LivenessGone), string(owner.ProcessIdle), string(owner.NumberLowered),
+ 		}}),

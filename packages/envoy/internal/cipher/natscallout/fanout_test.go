@@ -203,7 +203,7 @@ func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout
 		case store && natslayout.IsOperatorUser(occupant.User):
 			grant = storeOperatorGrant(layout, account)
 		case phase == natsgrant.OperatorPhaseHeld:
-			grant = natsgrant.Operator(natsgrant.OperatorPhasePrepare)
+			grant = natsgrant.HeldClientsOperator()
 		default:
 			grant = natsgrant.Operator(phase)
 		}

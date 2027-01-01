@@ -656,7 +656,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
-		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
+		var away nativeRecipient
+		if !aliasTarget {
+			away = d.recipientOf(ctx, recipientSession, found, err)
+		}
+		if hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away); confErr != nil {
 			record.refuseBusUnavailable(w, confErr)
 			return
 		} else if hidden {
@@ -664,7 +668,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		hold := d.privateProjects.holdOf(r)
-		sought, err := d.sought(hold, recipientSession, found, foundState, err)
+		sought, err := d.soughtAway(ctx, hold, recipientSession, found, foundState, err, away)
 		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
 			record.refuseBusUnavailable(w, unread)
 			return
@@ -715,7 +719,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, hold: hold, read: &entryRead, probe: probe,
+			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, hold: hold, read: &entryRead, probe: probe,
 			readAgent: func(ctx context.Context) error {
 				_, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen})
 				return sendAnswered(answered)
@@ -781,6 +785,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
 			target.judgeEntry(ctx, logger, probe)
+		}
+		if target.onNewPath() {
+			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 		}
 		if repeat == nil {
 			if err := d.stampedTooLarge(item); err != nil {

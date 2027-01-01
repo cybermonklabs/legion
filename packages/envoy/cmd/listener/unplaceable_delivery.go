@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
@@ -163,6 +164,9 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 		decideStoppedAgentMessage(cfg, message, item, sessionID)
 		return
 	}
+	if decidedOnNewPath(cfg, message, item, sessionID, session.SessionEntry{}, false) {
+		return
+	}
 	heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, cfg.probeRequest, sessionID)
 	switch verdict := judgeSession(sessionReading{heard: heard}); {
 	case verdict.runs():
@@ -176,6 +180,24 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 	default:
 		decideStoppedAgentMessage(cfg, message, item, sessionID)
 	}
+}
+
+func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, entry session.SessionEntry, registered bool) bool {
+	recipient := cfg.recipients.look(context.Background(), sessionID, entry, registered)
+	if recipient.path == onNewPath {
+		recipient = cfg.recipients.present(context.Background(), sessionID, recipient)
+	}
+	switch {
+	case recipient.path == onOldPath:
+		return false
+	case recipient.err != nil && !errors.Is(recipient.err, errRecipientAbsenceUnknown) && sendBackBeforeLast(cfg, message, item, sessionID):
+		return true
+	case recipient.runs:
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+	default:
+		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+	}
+	return true
 }
 
 func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
