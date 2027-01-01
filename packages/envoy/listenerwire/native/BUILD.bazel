@@ -14,6 +14,7 @@ go_library(
         "context_records.go",
         "copy_generated.go",
         "dead_letter.go",
+        "delivery_mode.go",
         "digest.go",
         "doc.go",
         "envelope_generated.go",
@@ -70,6 +71,7 @@ go_test(
         "context_records_vectors_test.go",
         "context_vectors_test.go",
         "dead_letter_vectors_test.go",
+        "delivery_mode_test.go",
         "digest_vectors_test.go",
         "envelope_number_test.go",
         "envelope_vectors_test.go",
@@ -107,6 +109,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/dead-letter.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/delivery-mode.json",  # keep
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/fanout.json",  # keep
