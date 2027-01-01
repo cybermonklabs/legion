@@ -73,16 +73,18 @@ func CurlCredentialOption(arg string) bool {
 // curl reads it), before a blank or =. curlValue is its value: the word after it as a shell reads
 // it, of quoted and unquoted parts up to a blank outside quotes (joe:"my pass"), where a backslash
 // keeps the character after it in the word, a blank among them (a=1\;\ sid=…), also a quote inside
-// double quotes ("sid=a\" b"), and the inside of a word that one pair of quotes holds whole. A
-// quote that no quote closes runs to the line's end. A value may start with -: curl takes the word
-// after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans reads such a word as an
-// option too, as the broker's reader of an argument vector does, so the cluster of curl -oindex,
-// whose first of those letters is the x at its end, hides its -b and the cookie after it. A letter
-// of those inside the value of another short option is read as one too (the u of -oout.txt), as
-// that reader reads it: more is hidden, not less.
+// double quotes ("sid=a\" b"), and the inside of a word that one pair of quotes holds whole. A quote
+// that backslashes escape (\", \' or \\\") opens a part that runs to the next such quote, as a
+// command inside another pair of quotes (a JSON string, an argument to ssh) writes its value's
+// quotes. A quote that no quote closes runs to the line's end. A value may start with -: curl takes
+// the word after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans reads such a
+// word as an option too, as the broker's reader of an argument vector does, so the cluster of curl
+// -oindex, whose first of those letters is the x at its end, hides its -b and the cookie after it.
+// A letter of those inside the value of another short option is read as one too (the u of
+// -oout.txt), as that reader reads it: more is hidden, not less.
 const (
 	curlOption = `[ \t\r\n](?:-[0-9A-Za-z#]*?[<curl-short-options>][ \t]*|--(?:<curl-long-options>)(?:[ \t]+|=))`
-	curlValue  = `(?:"((?:[^"\\\r\n]|\\[^\r\n])*)"(?:\s|$)|'([^'\r\n]*)'(?:\s|$)|((?:"(?:[^"\\\r\n]|\\[^\r\n])*"?|'[^'\r\n]*'?|\\[^\r\n]?|[^\s"'\x60\\])+))`
+	curlValue  = `(?:"((?:[^"\\\r\n]|\\[^\r\n])*)"(?:\s|$)|'([^'\r\n]*)'(?:\s|$)|((?:"(?:[^"\\\r\n]|\\[^\r\n])*"?|'[^'\r\n]*'?|\\+"[^"\r\n]*"?|\\+'[^'\r\n]*'?|\\[^\r\n]?|[^\s"'\x60\\])+))`
 )
 
 // curlOptionAt is curlOption with its slots filled from credentials.go's lists, cookieOptionAt is
@@ -186,9 +188,10 @@ func gitleaksConfig(extra string) (config.Config, error) {
 // that is no ASCII letter or digit. azureOpenEnd, which it puts in the place of azureEnd, ends one
 // at a word boundary without reading the mark there, or before a mark that is no blank: that rule
 // reads the blank, quote or assignment's mark before a secret, so a second secret one blank after a
-// first needs that blank left to its start. A secret that ends in a - . or ~ before a blank so
-// ends before that mark, which stays outside its span. openStart, which openEnded puts in the place
-// of a \b before a token, also starts one after a _.
+// first needs that blank left to its start. This end stops a secret that ends in a - . or ~ before
+// a blank before that mark, and finds none of the shortest length, which has no character to give
+// back, so credentials.toml's azure-ad-client-secret-mark-end reads such a secret whole. openStart,
+// which openEnded puts in the place of a \b before a token, also starts one after a _.
 const (
 	gitleaksEnd  = `(?:[\x60'"\s;]|\\[nr]|$)`
 	azureEnd     = `(?:$|[\\'"\x60\s<),])`
@@ -445,10 +448,12 @@ var curlWord = stdregexp.MustCompile(`\bcurl\b`)
 // the word curl before it, as a command a log prints over several lines puts one on a line of its
 // own, also at the line's start and after a quoted value; a cookie that holds the word curl
 // (sid=a1-curl-z9) is read whole. It reads no -b there: the -b of another command (git checkout -b)
-// names no cookie. Where both read one value, Spans merges the two spans.
+// names no cookie. Where a \ ends a line after an option, the first word of the next line, after
+// the blanks that indent it, is that option's value. Where both read one value, Spans merges the
+// two spans.
 func curlSpans(text string) [][]int {
 	var found [][]int
-	continued := false
+	continued, pending := false, false
 	for start := 0; start < len(text); {
 		end, next := len(text), len(text)
 		if i := strings.IndexAny(text[start:], "\r\n"); i >= 0 {
@@ -458,8 +463,15 @@ func curlSpans(text string) [][]int {
 			}
 		}
 		line := text[start:end]
+		if pending {
+			if span := curlValueSpan(text, end-len(strings.TrimLeft(line, " \t")), end); span != nil {
+				found = append(found, span)
+			}
+		}
+		pending = false
 		if strings.Contains(line, "--cookie") {
-			found = append(found, curlValues(text, start, end, cookieOptionAt)...)
+			values, more := curlValues(text, start, end, cookieOptionAt)
+			found, pending = append(found, values...), more
 		}
 		from := -1
 		if continued {
@@ -468,7 +480,8 @@ func curlSpans(text string) [][]int {
 			from = start + at[1]
 		}
 		if from >= 0 {
-			found = append(found, curlValues(text, from, end, curlOptionAt())...)
+			values, more := curlValues(text, from, end, curlOptionAt())
+			found, pending = append(found, values...), pending || more
 		}
 		continued = from >= 0 && strings.HasSuffix(strings.TrimRight(line, " \t"), `\`)
 		start = next
@@ -477,30 +490,61 @@ func curlSpans(text string) [][]int {
 }
 
 // curlValues is the span of the value of each option that option finds in text[from:to], the rest
-// of a line after the word curl or a line with no curl. A value that starts with - is read as an
-// option too, as curlOption says.
-func curlValues(text string, from, to int, option *stdregexp.Regexp) [][]int {
-	var found [][]int
+// of a line after the word curl or a line with no curl, and whether the last option's value is on
+// the next line. A \ after an option with only blanks after it to the line's end is a shell's mark
+// that the line goes on, and a \ and blanks before a value are that mark where the text's line
+// breaks were taken out (withoutLineBreaks), so neither is a value. A value that starts with - is
+// read as an option too, as curlOption says. An option that starts inside a value read before is
+// not read again, so the reader reads each byte in one value at most, and its work grows with the
+// line, where a value can run over the rest of a line (--cookie=-a\ --cookie=-a\ …).
+func curlValues(text string, from, to int, option *stdregexp.Regexp) (found [][]int, pending bool) {
+	read := from
 	for from < to {
 		at := option.FindStringIndex(text[from:to])
 		if at == nil {
 			break
 		}
 		value := from + at[1]
-		match := curlValueAt.FindStringSubmatchIndex(text[value:to])
-		g := firstGroup(match, nil)
-		if g < 0 {
+		if value < read {
 			from = value
 			continue
 		}
-		found = append(found, []int{value + match[2*g], value + match[2*g+1]})
+		if value < to && text[value] == '\\' {
+			after := value + 1
+			for after < to && (text[after] == ' ' || text[after] == '\t') {
+				after++
+			}
+			if after == to {
+				return found, true
+			}
+			if after > value+1 {
+				value = after
+			}
+		}
+		span := curlValueSpan(text, value, to)
+		if span == nil {
+			from = value
+			continue
+		}
+		found = append(found, span)
+		read = span[1]
 		if text[value] == '-' {
 			from = value - 1
 		} else {
-			from = value + match[2*g+1]
+			from = span[1]
 		}
 	}
-	return found
+	return found, false
+}
+
+// curlValueSpan is the span of the value that starts at text[at] and ends by to (curlValue), or nil
+// where none does.
+func curlValueSpan(text string, at, to int) []int {
+	match := curlValueAt.FindStringSubmatchIndex(text[at:to])
+	if g := firstGroup(match, nil); g >= 0 {
+		return []int{at + match[2*g], at + match[2*g+1]}
+	}
+	return nil
 }
 
 // firstGroup is the first capture group of match, as FindStringSubmatchIndex returns it, that is

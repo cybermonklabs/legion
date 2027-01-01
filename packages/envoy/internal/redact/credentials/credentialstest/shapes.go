@@ -257,6 +257,7 @@ func gateShapes() []Shape {
 	awsSecret := "+" + noise(base64, 39, 29)
 	accountKey := "/" + noise(base64, 85, 31) + "=="
 	openAIDash := join("sk-", "proj-", noise(base64URL, 58, 37), "T3Blbk", "FJ", noise(base64URL, 57, 41), "-")
+	azureDot := join(noise(alnum, 3, 43), noise(digits, 1, 5), "Q~", noise(alnum, 30, 47), ".")
 	return []Shape{
 		{"a PGPASSWORD that starts with true", join("PGPASS", "WORD=", startsTrue, " psql"), []string{startsTrue}, ""},
 		{"a --password= flag that holds false", join("mysqladmin --pass", "word=", holdsFalse, " status"), []string{holdsFalse}, ""},
@@ -276,6 +277,7 @@ func gateShapes() []Shape {
 		{"an AWS secret access key that starts with +", join("aws_secret_access", "_key=", awsSecret), []string{awsSecret}, ""},
 		{"an Azure account key that starts with /", join("… Account", "Key=", accountKey, ";EndpointSuffix=core.windows.net"), []string{accountKey}, ""},
 		{"an OpenAI project key that ends in -", "… " + openAIDash + " ok", []string{openAIDash}, ""},
+		{"an Azure client secret of the shortest length that ends in a . before a blank", "… " + azureDot + " ok", []string{azureDot}, ""},
 	}
 }
 

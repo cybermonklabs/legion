@@ -6,4 +6,4 @@ body: |-
   name, so it read as a check with no text.
 time: 2027-01-01T22:32:52Z
 custom:
-  Issue: INFRA-7964-ci-line-mark
+  Issue: INFRA-7964
