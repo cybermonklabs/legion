@@ -230,7 +230,7 @@ func TestTheGitHubProxysRestrictedMemberReadFailureLogsItsCause(t *testing.T) {
 		t.Fatalf("it wrote %d ERROR lines, want one naming the cause:\n%s", len(faults), written)
 	}
 	for _, want := range []string{
-		`msg="dispatch: the GitHub proxy could not read whether its caller is a restricted member"`,
+		`msg="dispatch: the GitHub proxy could not read what its caller sees"`,
 		`sentinels=[context.DeadlineExceeded]`,
 	} {
 		if !strings.Contains(faults[0], want) {

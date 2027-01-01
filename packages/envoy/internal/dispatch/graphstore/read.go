@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -58,102 +56,6 @@ func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds 
 		return nil, fmt.Errorf("read current relations into %s/%s: %w", toKind, toID, err)
 	}
 	return scanTuples(rows)
-}
-
-func CurrentValue(ctx context.Context, q store.Queryer, fromKind, fromID, attribute string) (string, bool, error) {
-	var value string
-	var asserted bool
-	err := q.QueryRow(ctx, `
-		select to_id, asserted
-		from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = '`+KindValue+`'
-		order by seq desc
-		limit 1
-	`, fromKind, fromID, attribute).Scan(&value, &asserted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read attribute %s of %s/%s: %w", attribute, fromKind, fromID, err)
-	}
-	if !asserted {
-		return "", false, nil
-	}
-	return value, true, nil
-}
-
-func AsOfOut(ctx context.Context, q store.Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select distinct on (kind, to_kind, to_id) `+tupleColumns+`
-			from graph_tuples
-			where from_kind = $1 and from_id = $2 and at <= $3
-				and ($4::text[] is null or kind = any($4::text[]))
-			order by kind, to_kind, to_id, at desc, seq desc
-		) newest
-		where asserted
-		order by kind, to_kind, to_id
-	`, fromKind, fromID, at, kindList(kinds))
-	if err != nil {
-		return nil, fmt.Errorf("read relations out of %s/%s as of %s: %w", fromKind, fromID, at, err)
-	}
-	return scanTuples(rows)
-}
-
-func AsOfIn(ctx context.Context, q store.Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select distinct on (kind, from_kind, from_id) `+tupleColumns+`
-			from graph_tuples
-			where to_kind = $1 and to_id = $2 and to_kind <> '`+KindValue+`' and at <= $3
-				and ($4::text[] is null or kind = any($4::text[]))
-			order by kind, from_kind, from_id, at desc, seq desc
-		) newest
-		where asserted
-		order by kind, from_kind, from_id
-	`, toKind, toID, at, kindList(kinds))
-	if err != nil {
-		return nil, fmt.Errorf("read relations into %s/%s as of %s: %w", toKind, toID, at, err)
-	}
-	return scanTuples(rows)
-}
-
-func TuplesIntoNode(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
-	if limit < 1 {
-		return nil, fmt.Errorf("read tuples into %s/%s: limit %d is below one row", toKind, toID, limit)
-	}
-	args := make([]any, 0, 3+len(kinds))
-	args = append(args, toKind, toID, limit)
-	branches := make([]string, 0, max(len(kinds), 1))
-	if len(kinds) == 0 {
-		branches = append(branches, inboxBranch(""))
-	}
-	named := make([]string, 0, len(kinds))
-	for _, kind := range kinds {
-		if slices.Contains(named, kind) {
-			continue
-		}
-		named = append(named, kind)
-		args = append(args, kind)
-		branches = append(branches, inboxBranch(" and kind = $"+strconv.Itoa(len(args))))
-	}
-	statement := strings.Join(branches, "\nunion all\n")
-	if len(branches) > 1 {
-		statement += "\norder by at desc, seq desc\nlimit $3"
-	}
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read tuples into %s/%s: %w", toKind, toID, err)
-	}
-	return scanTuples(rows)
-}
-
-func inboxBranch(kind string) string {
-	return `(select ` + tupleColumns + `
-		from graph_tuples
-		where to_kind = $1 and to_id = $2 and to_kind <> '` + KindValue + `'` + kind + `
-		order by at desc, seq desc
-		limit $3)`
 }
 
 func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {

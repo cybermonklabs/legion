@@ -1,0 +1,16 @@
+# nats-hub-file-own-tag-vouches-for-nothing: our own tag does not vouch for an image, so a repaired image waits for a release that lists its digest.
+# package: ./natsversion/
+# must fail: TestAnImageCarriesWhatTheBuildInItCarries
+# package: ./infra/gcp/
+# must fail: TestHubFileWithTheGlobalAccountNeedsAnImageThatTakesIt
+--- a/packages/envoy/natsversion/hubbuild.go
++++ b/packages/envoy/natsversion/hubbuild.go
+@@ -193,7 +193,7 @@
+ // serves the same image.
+ func (r HubRule) ImageCarries(image, member string) bool {
+ 	name, digest, _ := strings.Cut(image, "@")
+-	if member == MemberGlobalAccount && tagFrom(name, ":"+FirstTagWithGlobalAccount) {
++	if member == "" && tagFrom(name, ":"+FirstTagWithGlobalAccount) {
+ 		return true
+ 	}
+ 	return slices.ContainsFunc(r.Marks, func(mark HubBuildMark) bool {

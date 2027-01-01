@@ -11,7 +11,6 @@ import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
@@ -44,11 +43,35 @@ function documentHolding(
   );
 }
 
-interface DocumentCreate {
-  readonly close: () => void;
-  readonly form: (idle: ReactNode, opener?: () => HTMLElement | null) => ReactNode;
+interface DocumentFormProps {
+  readonly onCancel: () => void;
+  readonly onTitleChange: (() => void) | undefined;
+  readonly onTitleSubmit: (title: string) => void;
   readonly open: boolean;
-  readonly start: () => void;
+  readonly opener?: () => HTMLElement | null;
+  readonly pending: boolean;
+  readonly problem: string | undefined;
+  readonly refusal: string | null;
+  readonly refusalShownBy: string | undefined;
+  readonly unanswered: string | undefined;
+}
+
+export function DocumentForm({
+  children,
+  unanswered,
+  ...form
+}: DocumentFormProps & { readonly children?: ReactNode }): ReactNode {
+  return (
+    <TitleForm
+      {...form}
+      busyLabel="Creating…"
+      formLabel={NEW_DOCUMENT_LABEL}
+      submitLabel="Create"
+      unanswered={unanswered === undefined ? undefined : `Document ${unanswered}`}
+    >
+      {children}
+    </TitleForm>
+  );
 }
 
 function useDocumentCreate({
@@ -61,7 +84,7 @@ function useDocumentCreate({
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
-}): DocumentCreate {
+}): { readonly form: DocumentFormProps; readonly start: () => void } {
   const [creating, setCreating] = useState(false);
   const [takenBy, setTakenBy] = useState<Pick<Artifact, "kind" | "name" | "slug"> | undefined>();
   const queryClient = useQueryClient();
@@ -108,31 +131,17 @@ function useDocumentCreate({
   };
 
   return {
-    close,
-    form: (idle, opener) => (
-      <TitleForm
-        busyLabel="Creating…"
-        formLabel={NEW_DOCUMENT_LABEL}
-        idle={idle}
-        onCancel={close}
-        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
-        onTitleSubmit={submit}
-        open={creating}
-        opener={opener}
-        pending={create.isPending}
-        problem={problem}
-        refusal={refusal}
-        refusalShownBy={refusalShownBy}
-        submitLabel="Create"
-      >
-        {create.unanswered === undefined ? null : (
-          <div className="w-full">
-            <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
-          </div>
-        )}
-      </TitleForm>
-    ),
-    open: creating,
+    form: {
+      onCancel: close,
+      onTitleChange: takenBy === undefined ? undefined : () => setTakenBy(undefined),
+      onTitleSubmit: submit,
+      open: creating,
+      pending: create.isPending,
+      problem,
+      refusal,
+      refusalShownBy,
+      unanswered: create.unanswered?.variables,
+    },
     start: () => {
       setCreating(true);
       setTakenBy(undefined);
@@ -143,16 +152,14 @@ function useDocumentCreate({
 
 export function useNewDocument({
   documents,
-  opener,
   owner,
   refusal,
 }: {
   readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
-  readonly opener: () => HTMLElement | null;
   readonly owner: DocumentOwner;
   readonly refusal: BarActionRefusal | undefined;
-}): { action: BarActionProps; form: ReactNode } {
-  const create = useDocumentCreate({
+}): { action: BarActionProps; form: DocumentFormProps } {
+  const { form, start } = useDocumentCreate({
     documents,
     owner,
     refusal: refusal?.words ?? null,
@@ -162,10 +169,10 @@ export function useNewDocument({
     action: {
       icon: PLUS_GLYPH,
       label: NEW_DOCUMENT_LABEL,
-      onPress: create.open ? create.close : create.start,
+      onPress: form.open ? form.onCancel : start,
       refusal,
     },
-    form: create.form(null, opener),
+    form,
   };
 }
 
@@ -176,16 +183,23 @@ export function CreateDocument({
   readonly documents: readonly Pick<Artifact, "kind" | "name" | "slug">[];
   readonly owner: DocumentOwner;
 }): ReactNode {
-  const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
-  return create.form(
-    <Button
-      onClick={(event) => {
-        armHeldClick(event);
-        create.start();
-      }}
-      variant="secondary-compact"
-    >
-      {NEW_DOCUMENT_LABEL}
-    </Button>
+  const { form, start } = useDocumentCreate({
+    documents,
+    owner,
+    refusal: null,
+    refusalShownBy: undefined,
+  });
+  return (
+    <DocumentForm {...form}>
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          start();
+        }}
+        variant="secondary-compact"
+      >
+        {NEW_DOCUMENT_LABEL}
+      </Button>
+    </DocumentForm>
   );
 }

@@ -1,6 +1,7 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,32 @@ func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 			t.Errorf("after observation %d: HeldBack(%d), the safe of a reader that read before it, = %t, want %t", step+1, before, got, want.earlier)
 		}
 	}
+}
+
+func TestHorizonHeldBackAsksForAnotherLookOnceAnotherReaderForgotIt(t *testing.T) {
+	t.Parallel()
+	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
+		{newest: 8, xid: 103, selfProves: true},
+		{newest: 8, xid: 104, selfProves: true},
+	}})
+	requireHeldBack := func(when string, want bool) {
+		t.Helper()
+		if got := horizon.HeldBack(8); got != want {
+			t.Errorf("%s, HeldBack(8) = %t, want %t", when, got, want)
+		}
+	}
+	observe := func() {
+		t.Helper()
+		if safe, err := horizon.Safe(t.Context()); err != nil || safe != 8 {
+			t.Fatalf("Safe = %d, %v, want 8", safe, err)
+		}
+	}
+	observe()
+	requireHeldBack("with nothing above the horizon", false)
+	horizon.Reset()
+	requireHeldBack("once a reset forgot what stood above it", true)
+	observe()
+	requireHeldBack("after the next observation", false)
 }
 
 func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
@@ -507,8 +534,8 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonStaysBelowAnOpenLowerWrite(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -544,11 +571,12 @@ func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
 	defer cancel()
 	storetest.HoldTransactionIDInThePostgresDatabase(ctx, t)
 	holdTransactionIDWithoutAnEvent(ctx, t, database)
+	holdDocumentCheckpoint(ctx, t, database)
 
 	id := commitHorizonEvent(ctx, t, database)
 	horizon := NewHorizon(database.Pool)
 	if safe, err := horizon.Safe(ctx); err != nil || safe < id || horizon.Gap() != GapNone {
-		t.Fatalf("Safe while a transaction is open in another database and one that wrote no event is open here = %d, %v, gap %d; want at least %d and no gap",
+		t.Fatalf("Safe while a transaction is open in another database and two that wrote no event, one of them a document's checkpoint, are open here = %d, %v, gap %d; want at least %d and no gap",
 			safe, err, horizon.Gap(), id)
 	}
 	bounded, cancelBounded := context.WithTimeout(ctx, horizonStallAfter)
@@ -574,8 +602,8 @@ func TestHorizonProvesItsOwnObservationWithNoEventWriteOpen(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -601,8 +629,8 @@ func TestHorizonDoesNotProveItsOwnObservationWhileAnEventWriteIsOpen(t *testing.
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestHorizonIsHeldByASessionOnlyOnceItWritesAnEvent(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -640,12 +668,13 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	before := commitHorizonEvent(ctx, t, database)
+	observation := storetest.NewRunningStatements(pausedObservationStatement)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil)}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
-	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	awaitObservationAtGate(t, gate, observation, answered, "between its two reads")
 	writer, _ := openEventWriter(ctx, t, database)
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
@@ -665,8 +694,8 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireHorizonBelow reads Await running out of a 300 ms context as Await waiting behind the writer, a window load could spend before Await waits at all.
 func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -699,12 +728,13 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	}
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
+	observation := storetest.NewRunningStatements(pausedXactIDFunction)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil), withinWriters: true}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool, withinWriters: true}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
-	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
+	awaitObservationAtGate(t, gate, observation, answered, "inside its read of the event writers")
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
 	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
@@ -779,23 +809,16 @@ func holdObservationGate(ctx context.Context, t *testing.T, database *store.Stor
 	return gate
 }
 
-func awaitObservationAtGate(ctx context.Context, t *testing.T, database *store.Store, where string) {
+func awaitObservationAtGate(t *testing.T, gate pgx.Tx, observation *storetest.RunningStatements, answered <-chan observationAnswer, where string) {
 	t.Helper()
-	testwait.Until(t, "the observation to reach the gate "+where, func() (bool, bool) {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_locks
-				where locktype = 'advisory' and not granted
-					and database = (select oid from pg_database where datname = current_database())
-					and classid = 0 and objid = $1 and objsubid = 1)
-		`, pausedObservationLock).Scan(&waiting); err != nil {
-			t.Fatalf("read whether the observation waits on the gate: %v", err)
-		}
-		return waiting, waiting
-	})
+	if _, got, early := storetest.WaitForRunningQueuedBehind(t, gate, observation, answered); early {
+		t.Fatalf("the observation answered %d, %v before it reached the gate %s", got.safe, got.err, where)
+	}
 }
 
 const pausedObservationLock = 4913
+
+const pausedObservationStatement = `select pg_advisory_xact_lock($1)`
 
 const observerXactIDCall = "pg_current_xact_id_if_assigned()"
 
@@ -822,7 +845,7 @@ func (db *pausedHorizonDB) send(ctx context.Context, conn HorizonConn, batch *pg
 		case index == 3 && db.withinWriters:
 			sql = strings.Replace(sql, observerXactIDCall, pausedXactIDFunction+"()", 1)
 		case index == 3:
-			paused.Queue(`select pg_advisory_xact_lock($1)`, pausedObservationLock)
+			paused.Queue(pausedObservationStatement, pausedObservationLock)
 		}
 		paused.Queue(sql, query.Arguments...)
 	}
@@ -964,6 +987,49 @@ func TestHorizonResetForgetsTheOldLog(t *testing.T) {
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe != head {
 		t.Fatalf("Await after Reset = %d, %v; want the new head %d", safe, err, head)
+	}
+}
+
+func TestHorizonForgetsItsLogOnceAnObservationSeesAnother(t *testing.T) {
+	t.Parallel()
+	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
+		{newest: 8, xid: 101, selfProves: true, log: "old"},
+		{newest: 9, writer: 90, xid: 102, log: "old"},
+		{newest: 8, writer: 103, xid: 104, log: "new"},
+		{newest: 8, xid: 105, selfProves: true, log: "new"},
+	}})
+	for _, want := range []struct {
+		name string
+		safe int64
+		log  string
+		gap  Gap
+	}{
+		{"an event of the old log, proven", 8, "old", GapNone},
+		{"one more above an open write", 8, "old", GapUnproven},
+		{"the new log's event at the old horizon, above an open write", 0, "new", GapUnproven},
+		{"the new log's event, proven", 8, "new", GapNone},
+	} {
+		answered, err := horizon.Safe(t.Context())
+		if err != nil {
+			t.Fatalf("observe %s: %v", want.name, err)
+		}
+		safe, log := horizon.ProvenLog()
+		if answered != want.safe || safe != want.safe || log != want.log || horizon.Gap() != want.gap {
+			t.Errorf("once it saw %s the horizon answers %d and stands at %d of the %s log with gap %d, want %d of the %s log with gap %d",
+				want.name, answered, safe, log, horizon.Gap(), want.safe, want.log, want.gap)
+		}
+	}
+}
+
+func TestHorizonTakesNoObservationAndNoMarkOfALogItCannotName(t *testing.T) {
+	t.Parallel()
+	nameless := scriptedObservation{newest: 8, xid: 101, selfProves: true, unknownLog: true}
+	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{nameless, nameless}})
+	if safe, err := horizon.Safe(t.Context()); err == nil || safe != 0 || horizon.Newest() != 0 {
+		t.Errorf("Safe over a log with no known identity = %d, %v, with newest %d recorded; want an error and nothing recorded", safe, err, horizon.Newest())
+	}
+	if mark, err := horizon.Mark(t.Context()); err == nil {
+		t.Errorf("Mark of a log with no known identity = %+v, want an error", mark)
 	}
 }
 
@@ -1593,10 +1659,35 @@ func requireHorizonBelow(ctx context.Context, t *testing.T, horizon *Horizon, id
 	if horizon.Gap() == GapNone {
 		t.Fatalf("no gap open while a committed id above the open write's %d is observed", id)
 	}
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	if safe, err := horizon.Await(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, safe, err)
+	recorded := func() uint64 {
+		horizon.mu.Lock()
+		defer horizon.mu.Unlock()
+		return horizon.recorded
+	}
+	before := recorded()
+	callersClock := clocktest.New(time.Now())
+	awaiting, leave := callersClock.WithTimeout(ctx, time.Hour)
+	defer leave()
+	answered := make(chan observationAnswer, 1)
+	go func() {
+		safe, err := horizon.Await(awaiting)
+		answered <- observationAnswer{safe, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "five observations of its own", fmt.Sprintf("Await while the write holding id %d is open", id), answered, func() (uint64, bool) {
+		if fake, held := horizon.clock.(*clocktest.Fake); held {
+			fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 || armed[0].Sub(now) > horizonBackoffMax {
+					return now, false
+				}
+				return armed[0], true
+			})
+		}
+		made := recorded() - before
+		return made, made >= 5
+	})
+	callersClock.Advance(time.Hour)
+	if got := testwait.Receive(t, "Await to return at its deadline", answered); !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("Await while the write holding id %d is open = %d, %v; want it to wait", id, got.safe, got.err)
 	}
 }
 
@@ -1665,10 +1756,40 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 	}
 }
 
+func holdDocumentCheckpoint(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HELD', 'Held', 'alice')`); err != nil {
+		t.Fatalf("create the document's project: %v", err)
+	}
+	var document string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('HELD', 'held', 'Held', 'doc', '{"kind":"user","id":"alice"}') returning id`).Scan(&document); err != nil {
+		t.Fatalf("create the document: %v", err)
+	}
+	holder, _ := openEventWriter(ctx, t, database)
+	if _, err := holder.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling, state) values ($1, 1, '\x00')`, document); err != nil {
+		t.Fatalf("write the document's checkpoint: %v", err)
+	}
+}
+
 func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
 		t.Fatalf("reset the event log: %v", err)
+	}
+}
+
+func overEachReset(t *testing.T, check func(t *testing.T, reset string)) {
+	t.Helper()
+	for _, row := range []struct{ name, sql string }{
+		{"truncated", `truncate events restart identity cascade`},
+		{"deleted with its ids restarted", `delete from events; alter sequence public.events_id_seq restart`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			check(t, row.sql)
+		})
 	}
 }
 
@@ -1684,6 +1805,8 @@ type scriptedObservation struct {
 	newestAt   time.Time
 	writer     uint64
 	xid        uint64
+	log        string
+	unknownLog bool
 	selfProves bool
 	err        error
 }
@@ -1751,6 +1874,9 @@ func (r *scriptedResults) QueryRow() pgx.Row {
 			*dest[1].(**time.Time) = &at
 		}
 		*dest[2].(*string) = strconv.FormatUint(r.observation.xid, 10)
+		if !r.observation.unknownLog {
+			*dest[3].(*string) = cmp.Or(r.observation.log, "a log")
+		}
 		return nil
 	})
 }
@@ -1868,6 +1994,34 @@ func TestWriterFloorPassesOverAMarkFromBeforeAReset(t *testing.T) {
 	if floor, ok, err := horizon.WriterFloor(ctx, before); err != nil || ok || floor != 0 {
 		t.Fatalf("WriterFloor with only a mark from before the reset = %d, %t, %v; want H (0), not ok", floor, ok, err)
 	}
+}
+
+func TestWriterFloorPassesOverAHorizonAndAMarkAtTheNewestIDOfALogSinceReset(t *testing.T) {
+	t.Parallel()
+	overEachReset(t, func(t *testing.T, reset string) {
+		database := storetest.Open(t)
+		resetEventLog(t.Context(), t, database)
+		horizon := NewHorizon(database.Pool)
+		commitHorizonEvent(t.Context(), t, database)
+		old := commitHorizonEvent(t.Context(), t, database)
+		if safe, err := horizon.Await(t.Context()); err != nil || safe != old {
+			t.Fatalf("the old log's horizon = %d, %v; want %d", safe, err, old)
+		}
+		before, err := horizon.Mark(t.Context())
+		if err != nil || before.Newest != old {
+			t.Fatalf("mark before the reset = %+v, %v; want newest %d", before, err, old)
+		}
+
+		sequenceSQL(t, database, reset)
+		writer, _ := openEventWriter(t.Context(), t, database)
+		open := insertHorizonEvent(t.Context(), t, writer)
+		if newest := commitHorizonEvent(t.Context(), t, database); newest != old || open >= old {
+			t.Fatalf("the new log holds event %d open and %d committed, want one below %d and %d", open, newest, old, old)
+		}
+		if floor, ok, err := horizon.WriterFloor(t.Context(), before); err != nil || ok || floor != 0 {
+			t.Errorf("WriterFloor from the old log's horizon and mark = %d, %t, %v while event %d of the new log is open; want 0, not ok", floor, ok, err, open)
+		}
+	})
 }
 
 func TestWriterFloorIgnoresATransactionThatHasInsertedNoEvent(t *testing.T) {

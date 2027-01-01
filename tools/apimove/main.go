@@ -7,11 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/format"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -85,12 +90,39 @@ func run(args []string, diagnostic io.Writer) error {
 	}
 	rewrite.ctx = load.ctx
 	rewrite.upper = upperState
-	output, err := rewrite.prepare(root)
+	if dir, module, ok := moduleOf(p.apiDir(), p.apiPath()); ok {
+		if rewrite.callers, err = rewrite.rewriteCallers(dir, diagnostic); err != nil {
+			return err
+		}
+		if err := load.loadExportPaths([]string{module + "/..."}); err != nil {
+			return err
+		}
+		load.module = true
+		interfaces, err := rewrite.interfacesOfMovedMethods(dir)
+		if err != nil {
+			return err
+		}
+		for _, line := range interfaces {
+			fmt.Fprintln(diagnostic, line)
+		}
+	} else {
+		fmt.Fprintf(diagnostic, "%s is not at internal/dispatch/api of a module: its callers are not rewritten\n", p.path)
+	}
+	for _, line := range rewrite.requestTypeReport() {
+		fmt.Fprintln(diagnostic, line)
+	}
+	output, err := rewrite.prepare(p.apiDir())
+	for _, line := range rewrite.twinReport {
+		fmt.Fprintln(diagnostic, line)
+	}
 	if err != nil {
 		return err
 	}
-	if err := load.checkOutput(root, output); err != nil {
+	if err := load.checkOutput(p.apiDir(), output); err != nil {
 		return err
+	}
+	for _, line := range rewrite.lostRegistrations(load.imports) {
+		fmt.Fprintln(diagnostic, line)
 	}
 	if *manifest != "" {
 		if err := writeManifest(*manifest, rewrite); err != nil {
@@ -119,7 +151,7 @@ func commaList(s string) []string {
 }
 
 func (l *loader) program() (*pkg, error) {
-	files, _, err := l.read()
+	files, leftOut, err := l.read()
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +164,12 @@ func (l *loader) program() (*pkg, error) {
 	if len(program) == 0 {
 		return nil, fmt.Errorf("no program files at %s", l.dir)
 	}
+	// The tests inside the package name its private declarations, so they move with these.
+	for _, f := range files {
+		if f.kind == "test" {
+			program = append(program, f)
+		}
+	}
 	if err := l.loadExports(program); err != nil {
 		return nil, err
 	}
@@ -139,45 +177,59 @@ func (l *loader) program() (*pkg, error) {
 	if len(faults) != 0 {
 		return nil, errors.Join(faults...)
 	}
+	p.dir = l.dir
+	p.leftOut = leftOut
 	p.collect()
 	return p, nil
 }
 
+// prepare gives every file that the move changes, with its text after the move. root is the api
+// directory.
 func (rw *rewriter) prepare(root string) (fileChanges, error) {
-	result := fileChanges{}
+	result := maps.Clone(rw.callers)
+	if result == nil {
+		result = fileChanges{}
+	}
+	home := rw.p.home()
 	for _, f := range rw.p.files {
 		groups := make(map[string][]renderedDecl)
 		for _, d := range rw.p.decls {
 			if d.file != f {
 				continue
 			}
-			piece, err := rw.fragment(d)
-			if err != nil {
-				return nil, fmt.Errorf("%s:%d (%s): %w", f.name, rw.fset.Position(d.node.Pos()).Line, d.name(), err)
+			for _, name := range rw.destinations(d) {
+				piece, err := rw.fragment(d, name)
+				if err != nil {
+					return nil, fmt.Errorf("%s:%d (%s): %w", f.name, rw.fset.Position(d.node.Pos()).Line, d.name(), err)
+				}
+				groups[name] = append(groups[name], piece)
 			}
-			name := rw.dest[d]
-			groups[name] = append(groups[name], piece)
 		}
 		for _, name := range sorted(groups) {
-			if name == "api" && len(groups) == 1 && unchanged(groups[name]) {
+			if name == home && len(groups) == 1 && unchanged(groups[name]) {
 				continue
 			}
 			filename := filepath.Join(packageDir(root, name), f.name)
-			content, err := renderFile(rw.fset, f, name, groups[name])
+			content, err := renderFile(rw.fset, f, packageName(name), groups[name])
 			if err != nil {
 				return nil, fmt.Errorf("render %s: %w", filename, err)
 			}
-			if name != "api" {
-				if err := result.create(filename, content); err != nil {
+			if name != home {
+				if err := result.createOrMerge(filename, content); err != nil {
 					return nil, err
 				}
 			} else if !bytes.Equal(content, f.src) {
 				result[filename] = content
 			}
 		}
-		if _, stays := groups["api"]; !stays && len(groups) > 0 {
-			result[filepath.Join(root, f.name)] = nil
+		if _, stays := groups[home]; !stays && len(groups) > 0 {
+			result[filepath.Join(packageDir(root, home), f.name)] = nil
 		}
+	}
+	report, err := rw.moveTwinFiles(root, result)
+	rw.twinReport = report
+	if err != nil {
+		return nil, err
 	}
 	if err := rw.addServers(root, result); err != nil {
 		return nil, err
@@ -186,12 +238,6 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 		return nil, err
 	}
 	if err := rw.rewriteExternal(root, result); err != nil {
-		return nil, err
-	}
-	if err := rw.rewriteIssueDependencyLabelNames(root, result); err != nil {
-		return nil, err
-	}
-	if err := rw.rewriteRoutePolicyFields(root, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -206,25 +252,30 @@ func unchanged(parts []renderedDecl) bool {
 	return true
 }
 
-func packageDir(root, name string) string {
-	switch name {
+// packageDir is the directory of a label's package. root is the api directory.
+func packageDir(root, label string) string {
+	switch label {
 	case "api":
 		return root
 	case "app":
 		return filepath.Join(filepath.Dir(root), "app")
 	default:
-		return filepath.Join(root, name)
+		return filepath.Join(root, filepath.FromSlash(label))
 	}
 }
 
-func (rw *rewriter) packagePath(name string) string {
-	if name == "app" {
-		return strings.TrimSuffix(rw.p.path, "/api") + "/app"
+// packageName is the name that the package of a label declares.
+func packageName(label string) string { return path.Base(label) }
+
+func (rw *rewriter) packagePath(label string) string {
+	switch label {
+	case "api":
+		return rw.p.apiPath()
+	case "app":
+		return strings.TrimSuffix(rw.p.apiPath(), "/api") + "/app"
+	default:
+		return rw.p.apiPath() + "/" + label
 	}
-	if name == "api" {
-		return rw.p.path
-	}
-	return rw.p.path + "/" + name
 }
 
 func writeManifest(path string, rw *rewriter) error {
@@ -321,6 +372,232 @@ func (fc fileChanges) create(path string, content []byte) error {
 		return fmt.Errorf("destination %s already contains other source", path)
 	}
 	return nil
+}
+
+// createOrMerge stages a file of moved declarations. Where the destination package already has a
+// file of that name, on disk or as this move rewrites it, the declarations join that file.
+func (fc fileChanges) createOrMerge(path string, content []byte) error {
+	prior, err := externalSource(path, fc)
+	switch {
+	case errors.Is(err, os.ErrNotExist) || err == nil && prior == nil:
+		fc[path] = content
+		return nil
+	case err != nil:
+		return err
+	case bytes.Equal(prior, content):
+		return nil
+	}
+	merged, err := mergeGoFile(prior, content)
+	if err != nil {
+		return fmt.Errorf("merge moved declarations into %s: %w", path, err)
+	}
+	fc[path] = merged
+	return nil
+}
+
+// mergeGoFile appends the declarations of added to existing, a file of the same package, and adds
+// the imports that existing lacks.
+func mergeGoFile(existing, added []byte) ([]byte, error) {
+	fset := token.NewFileSet()
+	old, err := parser.ParseFile(fset, "existing.go", existing, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	add, err := parser.ParseFile(fset, "added.go", added, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	if old.Name.Name != add.Name.Name {
+		return nil, fmt.Errorf("package %s cannot take declarations of package %s", old.Name.Name, add.Name.Name)
+	}
+	if ast.IsGenerated(old) {
+		return nil, errors.New("the existing file is generated")
+	}
+	if a, b := buildConstraint(old), buildConstraint(add); a != b {
+		return nil, fmt.Errorf("the existing file is built under %q and the moved declarations under %q", a, b)
+	}
+	type importKey struct{ name, path string }
+	key := func(spec *ast.ImportSpec) importKey {
+		k := importKey{path: importPath(spec)}
+		if spec.Name != nil {
+			k.name = spec.Name.Name
+		}
+		return k
+	}
+	have := map[importKey]bool{}
+	for _, spec := range old.Imports {
+		have[key(spec)] = true
+	}
+	var missing strings.Builder
+	for _, spec := range add.Imports {
+		k := key(spec)
+		if have[k] {
+			continue
+		}
+		have[k] = true
+		missing.WriteByte('\t')
+		if k.name != "" {
+			missing.WriteString(k.name + " ")
+		}
+		missing.WriteString(strconv.Quote(k.path) + "\n")
+	}
+
+	addFile, oldFile := fset.File(add.Package), fset.File(old.Package)
+	bodyStart := addFile.Offset(add.Name.End())
+	for _, d := range add.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
+			bodyStart = addFile.Offset(g.End())
+		}
+	}
+	var out bytes.Buffer
+	if missing.Len() == 0 {
+		out.Write(existing)
+	} else {
+		var last *ast.GenDecl
+		for _, d := range old.Decls {
+			if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
+				last = g
+			}
+		}
+		switch {
+		case last == nil:
+			at := oldFile.Offset(old.Name.End())
+			out.Write(existing[:at])
+			out.WriteString("\n\nimport (\n" + missing.String() + ")\n")
+			out.Write(existing[at:])
+		case last.Rparen.IsValid():
+			at := oldFile.Offset(last.Rparen)
+			out.Write(existing[:at])
+			out.WriteString(missing.String())
+			out.Write(existing[at:])
+		default:
+			at := oldFile.Offset(last.End())
+			out.Write(existing[:at])
+			out.WriteString("\n\nimport (\n" + missing.String() + ")\n")
+			out.Write(existing[at:])
+		}
+	}
+	out.WriteString("\n")
+	out.Write(added[bodyStart:])
+	return format.Source(out.Bytes())
+}
+
+// buildConstraint returns the //go:build line of f, or "" where it has none.
+func buildConstraint(f *ast.File) string {
+	for _, group := range f.Comments {
+		if group.Pos() >= f.Package {
+			break
+		}
+		for _, c := range group.List {
+			if strings.HasPrefix(c.Text, "//go:build ") {
+				return c.Text
+			}
+		}
+	}
+	return ""
+}
+
+// existingNames reads the packages that an earlier move wrote under the api directory and returns
+// the names already declared there: package-level names under the package's own name, and the
+// methods and fields of each type T under "<package>.T". The methods of a package's Server also
+// count under "<package>.server", the namespace of the api server's methods that move there.
+func existingNames(p *pkg, placements map[*decl]string) (map[string]map[string]bool, error) {
+	names := map[string]map[string]bool{}
+	if p.dir == "" {
+		return names, nil
+	}
+	packages := map[string]bool{}
+	for _, dest := range placements {
+		if dest != p.home() && dest != "api" && dest != "app" {
+			packages[dest] = true
+		}
+	}
+	add := func(scope, name string) {
+		if names[scope] == nil {
+			names[scope] = map[string]bool{}
+		}
+		names[scope][name] = true
+		if before, after, ok := strings.Cut(scope, "."); ok && after == "Server" {
+			add2 := before + ".server"
+			if names[add2] == nil {
+				names[add2] = map[string]bool{}
+			}
+			names[add2][name] = true
+		}
+	}
+	for _, pkg := range sorted(packages) {
+		dir := packageDir(p.apiDir(), pkg)
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		fset := token.NewFileSet()
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			if file.Name.Name != packageName(pkg) {
+				continue
+			}
+			for _, d := range file.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					if d.Recv == nil || len(d.Recv.List) == 0 {
+						add(pkg, d.Name.Name)
+					} else if recv := receiver(d); recv != "" {
+						add(pkg+"."+recv, d.Name.Name)
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						switch spec := spec.(type) {
+						case *ast.TypeSpec:
+							add(pkg, spec.Name.Name)
+							if shape, ok := spec.Type.(*ast.StructType); ok {
+								for _, field := range shape.Fields.List {
+									for _, n := range field.Names {
+										add(pkg+"."+spec.Name.Name, n.Name)
+									}
+									if len(field.Names) == 0 {
+										if n := embeddedName(field.Type); n != "" {
+											add(pkg+"."+spec.Name.Name, n)
+										}
+									}
+								}
+							}
+						case *ast.ValueSpec:
+							for _, n := range spec.Names {
+								add(pkg, n.Name)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return names, nil
+}
+
+func embeddedName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return embeddedName(e.X)
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	case *ast.Ident:
+		return e.Name
+	case *ast.IndexExpr:
+		return embeddedName(e.X)
+	case *ast.IndexListExpr:
+		return embeddedName(e.X)
+	}
+	return ""
 }
 
 func (fc fileChanges) apply() error {

@@ -107,7 +107,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	t.Cleanup(stop)
 	step := docs.NewDecisionStep(database, headBuildStamp, nil)
 	if err := releasePasses[decisionsReleasePass].run(ctx, releasePassEnv{
-		Database: database, Build: headBuildStamp, DecisionStep: step, HoldDecisionsStep: boot.HoldDecisionsStep,
+		Database: database, Build: headBuildStamp, DecisionStep: step, DecisionsStepHold: boot.DecisionsStepHold,
 	}); err != nil {
 		t.Fatalf("run the held candidate's decisions release pass: %v", err)
 	}
@@ -272,7 +272,7 @@ func migrateToBaseline(t *testing.T, ctx context.Context, database *store.Store,
 	for _, covered := range migrations[at].Baseline.Covers {
 		versions = append(versions, covered.Version)
 	}
-	if _, err := database.MigrateVersions(ctx, nil, versions); err != nil {
+	if _, err := storetest.MigrateVersions(ctx, database, versions); err != nil {
 		t.Fatalf("apply the baseline %d: %v", version, err)
 	}
 }
@@ -296,7 +296,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	t.Cleanup(migrated.Pool.Close)
 	migrateToBaseline(t, ctx, migrated, baseReleaseSchema)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	for _, project := range []string{"GONE", "GSA", "GSB"} {

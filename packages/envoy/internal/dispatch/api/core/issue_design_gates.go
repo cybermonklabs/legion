@@ -21,6 +21,12 @@ type IssueDesignGate struct {
 	Holds      *bool  `json:"holds"`
 }
 
+// GatesOpen is the design_gates_open a request sent: whether the issue's gate is open, nil where
+// its daemon does not know.
+type GatesOpen struct {
+	Open *bool `json:"-" dispatch:"private"`
+}
+
 type DesignGatePublication struct {
 	By          model.Actor `json:"-" dispatch:"private"`
 	Daemon      bool        `json:"-" dispatch:"private"`

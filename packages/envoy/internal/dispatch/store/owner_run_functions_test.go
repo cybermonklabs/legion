@@ -25,14 +25,46 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"delivery_mirror_attribution",
+	"delivery_mirror_deploy",
+	"delivery_pull_requests_changed",
 	"delivery_rank_commit_inputs",
 	"delivery_rank_issue_revision",
 	"delivery_rank_link_revision",
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"delivery_run_jobs_changed",
+	"delivery_runs_changed",
+	"delivery_session_groups_changed",
+	"delivery_settings_changed",
+	"embedding_windows_dequeue",
+	"embedding_windows_enqueue",
+	"events_session_projects_inserted",
 	"file_text_search_items_queue",
+	"issue_sessions_session_projects_inserted",
+	"meaning_vectors_document_marked",
+	"meaning_vectors_document_unmarked",
+	"meaning_vectors_owner_changed",
+	"meaning_vectors_owner_hidden",
+	"meaning_vectors_queue_repeats",
+	"meaning_vectors_queue_text_change",
+	"merge_bot_mirror_mark",
+	"merge_bot_mirror_marker",
+	"merge_bot_mirror_queue_read",
+	"merge_window_mirror_queue",
+	"note_search_items_unwritten",
 	"priority_members_recompute",
+	"search_upkeep_artifact_versions_mark",
+	"search_upkeep_artifacts_mark",
+	"search_upkeep_count_rows",
+	"search_upkeep_embedding_rows",
+	"search_upkeep_issues_mark",
+	"search_upkeep_off",
+	"search_upkeep_preserve_truncated_markdown",
+	"search_upkeep_queue_truncate_refused",
+	"search_upkeep_touch_slots",
+	"search_upkeep_truncated",
 }
 
 var (
@@ -140,6 +172,30 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
 		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+	}
+}
+
+// TestALateReplacementLeavesAFunctionToItsOwner: 20261222230008 replaces a function that 20261229080219 has run as its
+// owner. A database can hold the second migration before it runs the first one, or before an operator runs its down file.
+func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
+	t.Parallel()
+	const replaced = `p.proname = 'meaning_vectors_owner_changed'`
+	database := openTestStore(t)
+	before := publicFunctionRights(t, database, replaced)
+	runLate := func(name string) string {
+		t.Helper()
+		execFixture(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
+		return publicFunctionRights(t, database, replaced)
+	}
+	const up, down = "20261222230008_meaning_vectors_hides_queue_no_repair.up.sql", "20261222230008_meaning_vectors_hides_queue_no_repair.down.sql"
+	for _, name := range []string{down, up} {
+		if after := runLate(name); after != before {
+			t.Errorf("%s, run after every migration, leaves the function %s, want %s", name, after, before)
+		}
+	}
+	execFixture(t, t.Context(), database, "forget the migration that gave the owner's rights", `delete from schema_migrations where version = 20261229080219`)
+	if after := runLate(up); after == before {
+		t.Errorf("control: without the migration that gives the owner's rights the function still stands as %s", after)
 	}
 }
 

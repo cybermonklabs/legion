@@ -24,7 +24,9 @@ export function TimelineBlock({ block }: { readonly block: BlockOf<"timeline"> }
             <FixedTimestamp at={at} className={`shrink-0 tabular-nums ${textMutedOnSurface}`}>
               {Number.isNaN(when.getTime()) ? at : when.toLocaleString()}
             </FixedTimestamp>
-            <span className={`shrink-0 rounded-full px-2 py-0.5 ${badgeLow.bg} ${badgeLow.text}`}>
+            <span
+              className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 ${badgeLow.bg} ${badgeLow.text}`}
+            >
               {cellText(row.lane)}
             </span>
             <span className={`min-w-0 flex-1 ${textPrimaryOnSurface}`}>{cellText(row.label)}</span>
