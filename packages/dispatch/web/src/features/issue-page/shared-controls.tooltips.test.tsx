@@ -244,7 +244,7 @@ function answerDefaults(stalledSeen?: number): void {
     entries: [],
     open_questions: [],
   });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],

@@ -5,7 +5,8 @@ package rest_test
 var _ = shotReadPathsByModule.Add("shotReadPathsByModule", map[string]func(c shotCorpus) map[string]string{
 	"issues": func(c shotCorpus) map[string]string {
 		return map[string]string{
-			"/api/v1/issues/{key}/map": "/api/v1/issues/" + c.issue + "/map",
+			"/api/v1/issues/{key}/map":         "/api/v1/issues/" + c.issue + "/map",
+			"/api/v2/issues/{key}/subscribers": "/api/v2/issues/" + c.issue + "/subscribers?limit=200&offset=0&sort=session_id",
 		}
 	},
 })
