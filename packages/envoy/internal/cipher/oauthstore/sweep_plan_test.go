@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -55,16 +54,6 @@ func sweptTables() []sweptTable {
 		{refreshTokens, "oauth_refresh_tokens", `insert into oauth_refresh_tokens (signature, request_id, request, expires_at)
 			select '%[1]s'||i, '%[1]s'||i, '{}', %[2]s from generate_series(1, %[3]d) i`},
 	}
-}
-
-func sweptTableNamed(t *testing.T, name string) sweptTable {
-	t.Helper()
-	tables := sweptTables()
-	at := slices.IndexFunc(tables, func(x sweptTable) bool { return x.name == name })
-	if at < 0 {
-		t.Fatalf("no swept table has the name %s", name)
-	}
-	return tables[at]
 }
 
 const (
@@ -187,7 +176,7 @@ func TestAFailedDeleteOfASweepIsReportedAndLeavesItsConnectionAsItWas(t *testing
 	t.Parallel()
 	pool := poolWith(t, storetest.URL(t), oneConnection)
 	s := oauthstore.New(pool)
-	nonces := sweptTableNamed(t, "oauth_dpop_nonces")
+	nonces := sweptTables()[2]
 	nonces.add(t, pool, "spent-", spent, 3)
 	planCacheMode := func() (mode string) {
 		t.Helper()
@@ -297,7 +286,7 @@ func TestWhoHoldsASessionsNameIsReadByOnePlan(t *testing.T) {
 	t.Parallel()
 	pool := poolWith(t, storetest.URL(t), oneConnection)
 	s := oauthstore.New(pool)
-	bindings := sweptTableNamed(t, "oauth_session_bindings")
+	bindings := sweptTables()[5]
 	bindings.add(t, pool, "session-", stillLive, 5000)
 	execute(t, pool, `analyze `+bindings.name)
 	for i := range 20 {
