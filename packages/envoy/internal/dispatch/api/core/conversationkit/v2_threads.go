@@ -30,7 +30,8 @@ var (
 
 // CommentWriteRefusals adds the refusals of a comment that can anchor to a document's text.
 func CommentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal)...)...)
+	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal,
+		apicode.Refusal{Condition: apicode.CommentVisibilityInvalid, Code: apicode.InvalidAttributeValue})...)...)
 }
 
 // UnanchoredCommentRefusals adds the refusals of a comment that reads no document.
@@ -46,8 +47,8 @@ func UnanchoredCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

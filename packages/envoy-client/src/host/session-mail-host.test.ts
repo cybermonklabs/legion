@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_STREAM_INTERRUPT_ANSWER_MS } from "@legion/contracts";
+import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  type Envelope,
+  uncapturedTopicWarning,
+} from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { gapIdOf } from "../../test/native/hex-id";
@@ -16,14 +20,21 @@ import {
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
-import type { RoleNotice } from "../native/host";
+import { systemClock } from "../native/clock";
+import type { CiWithoutText, HostWord, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
+import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
-import { type ConfirmedOutcome, type HostRecordPayloads, projectRecords } from "./records";
+import {
+  type ConfirmedOutcome,
+  type DurableEffect,
+  type HostRecordPayloads,
+  projectRecords,
+} from "./records";
 import {
   type NativeSessionPayload,
   newsOf,
@@ -32,12 +43,14 @@ import {
 } from "./records-native";
 import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
-import type { CiWithoutText, SessionItem, SessionNews } from "./session-mail";
+import type { SessionItem, SessionNews } from "./session-mail";
 import type {
+  Acceptance,
   HandledBefore,
   SessionMailHarness,
   SessionMailHostSetup,
   StopEnd,
+  TakenBack,
 } from "./session-mail-host";
 import {
   AT,
@@ -264,6 +277,13 @@ const DURABLE: readonly Row[] = [
     ],
   },
   {
+    what: "a topic whose messages no stream stores",
+    saves: {
+      list: { ...list("a.b"), leavesOut: [{ topic: "a.b", what: ["not_stored"] }] },
+    },
+    reads: [uncapturedTopicWarning("a.b", SESSION)],
+  },
+  {
     what: "a topic that a move or another program added",
     seeds: [follows("alerts")],
     saves: {
@@ -278,6 +298,24 @@ const DURABLE: readonly Row[] = [
       "This session follows these topics too, from Envoy's old path: deploys, builds.",
       takenOnWords("reviews"),
     ],
+  },
+  {
+    what: "a topic of the old path whose list was saved before anything said where it came from",
+    seeds: [
+      follows("alerts", "deploys"),
+      native({
+        list: {
+          topics: ["alerts", "deploys"],
+          leavesOut: [],
+          at: { ...SAVED_AT, untold: ["deploys"] },
+        },
+      }),
+    ],
+    saves: {
+      list: list("alerts", "deploys"),
+      takenOn: [{ topic: "deploys", reason: "move" }],
+    },
+    reads: ["This session follows these topics too, from Envoy's old path: deploys."],
   },
   {
     what: "in one answer, a topic that is gone, one that is new and one that is added back",
@@ -503,6 +541,31 @@ describe("what the agent reads on native", () => {
     for (const { rendered } of world.shown) expect(rendered.content).not.toContain("the reference");
   });
 
+  test("a CI event without its text shows once, also where a later program gets it with its text, at whichever write the first one ends", async () => {
+    const event = (envelope: Partial<Envelope>, item: Parameters<typeof message>[2] = {}) => {
+      const { source_session: _, ...own } = message("ci").envelope;
+      return message("ci", "", { envelope: { ...own, ...envelope }, ...item });
+    };
+    const reference = event(
+      { source: "envoy" },
+      { ciWithoutText: ciEvent({ kind: "check_run", action: "completed", id: 4711 }, "ended") }
+    );
+    const withText = event({ event_id: "the-event", source: "github" });
+    const clean = new World();
+    const process = await clean.start();
+    const first = clean.writes + 1;
+    await process.handle(reference);
+    for (let at = first; at <= clean.writes; at += 1)
+      for (const when of ["before", "after"] as const)
+        for (const next of [withText, reference]) {
+          const world = new World();
+          world.kill = { at, when };
+          await (await world.start()).handle(reference);
+          await (await world.start()).handle(next);
+          expect({ at, when, read: world.read }).toEqual({ at, when, read: [expect.anything()] });
+        }
+  });
+
   test("a role's gap names the role, and its content nowhere", async () => {
     const world = new World();
     const process = await world.start();
@@ -638,6 +701,7 @@ describe("what the agent reads on native", () => {
 
   test.each([
     [{ kind: "no-rights" }, "does not say what this session may see."],
+    [{ kind: "path-unknown", reason: "try_again" }, "on which path this session is (try_again)."],
     [{ kind: "presence-refused", code: "too_old" }, "Envoy refused this session (too_old)."],
   ] as const satisfies readonly (readonly [SessionMailNotice, string])[])(
     "%o is told once, and its end once mail arrives",
@@ -1273,6 +1337,9 @@ describe("what the agent reads of a role's silence", () => {
 
 describe("since when mail may be missing", () => {
   const storedAt = (first_at: number) => ({ mail: { first_at } });
+  const toProto = (first_at: number) => ({
+    mail: { first_at, origin_subject: `notifications.agent.${PROTO}` },
+  });
   const openGap = (hours: number, fields: Parameters<typeof gap>[0] = {}) =>
     gap({ since: T0 + hours * HOUR, open_start: true, ...fields });
   const since = (time: string) => expect.stringContaining(` since ${time} may be missing.`);
@@ -1424,7 +1491,7 @@ describe("since when mail may be missing", () => {
       const process = await world.start();
       const known = T0 + HOUR + 5 * MINUTE;
       world.mailTimes = { listConfirmedAt: known, nothingMissingAt: new Map([[session, known]]) };
-      await process.handle(message("m-1", "own", storedAt(T0 + 5 * MINUTE)));
+      await process.handle(message("m-1", "own", toProto(T0 + 5 * MINUTE)));
       await process.handle(openGap(5, { session: PROTO }));
       expect(world.read.at(-1)).toEqual(since(time));
     }
@@ -1434,7 +1501,7 @@ describe("since when mail may be missing", () => {
     const own = new ProtoWorld();
     const process = await own.start();
     own.mailTimes = { listConfirmedAt: T0 + 4 * HOUR };
-    await process.handle(message("m-1", "own", storedAt(T0 + HOUR + 5 * MINUTE)));
+    await process.handle(message("m-1", "own", toProto(T0 + HOUR + 5 * MINUTE)));
     await (await own.start()).handle(openGap(5, { session: PROTO }));
     expect(own.read.at(-1)).toEqual(since(ONE));
 
@@ -2058,15 +2125,41 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
   });
 
-  test("a session's message that an earlier process had begun to hand on says that it may be a repeat", async () => {
+  test.each([
+    { knows: "does not know the end of", knowsHandOver: false, lines: [MAY_BE_A_REPEAT] },
+    { knows: "knows not to have shown", knowsHandOver: true, lines: [] },
+  ])(
+    "a session's message with a saved hand-over that the harness $knows says so",
+    async ({ knowsHandOver, lines }) => {
+      const world = new World();
+      world.knowsHandOver = knowsHandOver;
+      world.isBusy = true;
+      (await world.start()).give(message("m-1", "hello"));
+      await world.settle();
+      const [{ identity } = expect.unreachable()] = world.shown;
+      world.seed({ kind: "hand-over", payload: { identity } });
+      world.isBusy = false;
+      await (await world.start()).handle(message("m-1", "hello"));
+      expect(world.read).toEqual([[...lines, "hello"].join("\n")]);
+    }
+  );
+
+  test("a card that was queued at a kill says that it may be a repeat, and one that was taken back does not", async () => {
     const world = new World();
+    world.savesHandOver = true;
     world.isBusy = true;
-    (await world.start()).give(message("m-1", "hello"));
+    const process = await world.start();
+    const takenBack = process.give(message("m-1", "hello"));
     await world.settle();
-    const [{ identity } = expect.unreachable()] = world.shown;
-    world.seed({ kind: "hand-over", payload: { identity } });
+    process.mail.host.tellSession({ kind: "project-gone", project: "project-a" });
+    await world.settle();
+    expect(process.answerTo(takenBack)).toBe("not-now");
+    process.give(message("m-1", "hello"));
+    await world.settle();
+    expect(world.shown.map(({ lines }) => lines)).toEqual([[], []]);
+    const next = await world.start();
     world.isBusy = false;
-    await (await world.start()).handle(message("m-1", "hello"));
+    await next.handle(message("m-1", "hello"));
     expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
   });
 
@@ -2090,6 +2183,45 @@ describe("the order before the agent", () => {
     expect(world.commands).toEqual([]);
     expect(world.posts).toEqual([{ id: POST, result: { body: COMMAND_NOT_RUN, followUp: true } }]);
   });
+
+  test.each([
+    { what: "messages", isCommand: false },
+    { what: "commands of a person", isCommand: true },
+  ])(
+    "of sixteen waiting $what that another session handled, four wait as cards and the others are saved as lines, also for the next start",
+    async ({ isCommand }) => {
+      const world = new World();
+      world.hasQueue = true;
+      world.isBusy = true;
+      const process = await world.start();
+      const ids = Array.from({ length: 16 }, (_, index) => `m-${index + 10}`);
+      const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+      const mailOf = (id: string) => {
+        const elsewhere = { mail: { handled_elsewhere: "yes" } } as const;
+        return isCommand
+          ? personsMessage(id, `!deploy words ${id}`, elsewhere, { post: postOf(id) })
+          : message(id, `words ${id}`, elsewhere);
+      };
+      const giveAll = (to: typeof process) => ids.map((id) => to.give(mailOf(id)));
+      const words = (answer: HostWord) => ids.map((_, index) => (index < 4 ? undefined : answer));
+      const given = giveAll(process);
+      await world.settle();
+      expect(given.map((key) => process.answerTo(key))).toEqual(words("handled"));
+
+      const next = await world.start();
+      const again = giveAll(next);
+      await world.settle();
+      expect(again.map((key) => next.answerTo(key))).toEqual(words("handled-before"));
+      expect(world.read).toEqual([]);
+      await world.becomeFree();
+      for (const id of ids) {
+        const shown = world.read.filter((line) => line.includes(`words ${id}`));
+        expect(shown).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)]);
+      }
+      expect(world.commands).toEqual([]);
+      expect(world.posts.map(({ id }) => id).sort()).toEqual(isCommand ? ids.map(postOf) : []);
+    }
+  );
 
   test("mail of a replaced session says that it may be a repeat, unless this process ended that session", async () => {
     const world = new World();
@@ -2138,7 +2270,7 @@ describe("the order before the agent", () => {
     const world = new World();
     const process = await world.start();
     const instruction = agentInputSubject("acme", SESSION, "instruction");
-    const subagent = `${OWN_TOPIC}.task-1`;
+    const subagent = `notifications.agent.${taskSubagentAddress(SESSION, "task-1")}`;
     const verified = { mail: { origin_subject: instruction, origin_project: "ACME" } };
     await process.handle(message("m-1", "do it", verified));
     await process.handle(message("m-2", instruction));
@@ -2155,6 +2287,25 @@ describe("the order before the agent", () => {
 });
 
 describe("a person's message", () => {
+  test.each([
+    { left: "an earlier process left open", stop: {}, isNew: true },
+    { left: "its person stopped", stop: { stoppedAt: T0 + 1 }, isNew: false },
+  ])("an attempt that $left may run again: $isNew", async ({ stop, isNew }) => {
+    const world = new World();
+    world.accept = noWord;
+    (await world.start()).give(personsMessage("m-1", "look"));
+    await world.settle();
+    const [attempt = expect.unreachable()] = (await world.view()).attempts.values();
+    world.seed({ kind: "acceptance-attempt", payload: { ...attempt.payload, ...stop } });
+    const answers: boolean[] = [];
+    world.accept = async (delivery, _signal, ask) => {
+      answers.push(await ask());
+      return { kind: "taken", delivery };
+    };
+    await (await world.start()).handle(personsMessage("m-1", "look"));
+    expect(answers).toEqual([isNew]);
+  });
+
   test("without Dispatch's word it is a card after one minute, and late ones do not add up", async () => {
     const world = new World();
     const process = await world.start();
@@ -2770,7 +2921,7 @@ describe("a person's message", () => {
           config: { url: "http://dispatch.test", credential: bearerCredential("reply-token") },
           env: {},
         }).then(
-          ({ details }) => details.posted,
+          ({ details }) => details["posted"],
           ({ code }: DispatchServiceError) => code
         );
         expect(await answer).toBe(isNamed ? true : "REPLY_FORBIDDEN");
@@ -3703,6 +3854,19 @@ describe("a message that an operator gives again", () => {
   });
   const shown = `${GIVEN_AGAIN}\nhello`;
 
+  test("does not show where the session before had handled it, also in a later program", async () => {
+    const world = new World(replaced());
+    const start = { handledBefore: [`m-1 ${T0}`], endedHere: ["old-a"] };
+    for (const setup of [start, {}]) {
+      const process = await world.start(setup);
+      expect(await process.handle({ ...again(T0), from: "old-a" })).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
+    const process = await world.start();
+    await process.handle({ ...again(T0 + 1), from: "old-a" });
+    expect(world.read).toEqual([shown]);
+  });
+
   test("shows once for each time that he gives it, at whichever write the process ends", async () => {
     const clean = new World();
     const process = await clean.start();
@@ -4069,18 +4233,14 @@ describe("a record that is gone or older than the mail", () => {
     expect(world.read).toEqual([RECORD_LOST, UNSEEN, LAST_DAYS]);
   });
 
-  test.each([
-    ["counts as handled where the agent read it", true, []],
-    ["shows again where the agent did not read it", false, [`${MAY_BE_A_REPEAT}\nhello`]],
-  ])("a line in the conversation %s", async (_what, wasRead, again) => {
+  test("a line in the conversation counts as handled after its record was lost", async () => {
     const world = new World();
     await (await world.start()).handle(message("m-1", "hello", { mail: { first_at: T0 - 1 } }));
     world.loseRecord();
-    world.wasRead = wasRead;
     const process = await world.start({ record: "gone-beside-native-lines" });
     const item = message("m-1", "hello", { mail: { first_at: T0 - 1 } });
     expect(await process.handle(item)).toBe("handled");
-    expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello", ...again]);
+    expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello"]);
     expect(world.read).toContain(RECORD_LOST);
   });
 
@@ -4484,6 +4644,100 @@ describe("what a start gives back", () => {
     };
     return free;
   };
+
+  test("the first list leaves a topic that was followed on the relay alone, and the next registration asks Envoy for it", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { host } = (await world.start()).mail;
+    const asked: string[] = [];
+    const registry = createNativeRegistry({
+      sessionID: BINDING.sessionId,
+      clientInstanceID: "instance",
+      native: {
+        change: async (changes: readonly Pick<TopicChange, "topic" | "kind">[]) => {
+          asked.push(...changes.map(({ kind, topic }) => `${kind} ${topic}`));
+        },
+      } as unknown as NativeRegistryOptions["native"],
+      view: () => world.view(),
+      directory: () => "/work",
+      listener: {} as NativeRegistryOptions["listener"],
+      wasNative: () => true,
+      clock: systemClock,
+      began: () => undefined,
+      ended: () => undefined,
+      roleMoved: () => undefined,
+    });
+    await registry.follow(["alerts", "deploys"]);
+    const beforeTheList = [...asked];
+    await host.save(news({ list: list("alerts") }));
+    await registry.follow(["alerts", "deploys"]);
+    expect({ beforeTheList, asked, saved: await topicsOf(world) }).toEqual({
+      beforeTheList: [],
+      asked: ["follow deploys"],
+      saved: ["alerts", "deploys"],
+    });
+  });
+
+  test.each([
+    ["as Envoy spells it", "notifications.dispatch.issue.CORE.CORE-1.message"],
+    ["in its older spelling", "notifications.dispatch.issue.CORE-1.message"],
+  ])("a topic that a person takes off with the first list ends, saved %s", async (_how, saved) => {
+    const topic = "notifications.dispatch.issue.CORE.CORE-1.message";
+    const world = new World(follows("alerts", saved));
+    const { host } = (await world.start()).mail;
+    await host.save(news({ list: list("alerts"), takenOff: [{ topic, reason: "person" }] }));
+    expect(await topicsOf(world)).toEqual(["alerts"]);
+  });
+
+  test.each([
+    ["older", "newer", "CORE-1", "CORE.CORE-1"],
+    ["newer", "older", "CORE.CORE-1", "CORE-1"],
+  ])(
+    "a topic stays saved where another process leaves its %s spelling and follows its %s one",
+    async (_left, _followed, left, followed) => {
+      const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+      const world = new World(follows("alerts", spelled(left)));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts", spelled(left)) }));
+      await host.save(
+        news({
+          list: newer("alerts", spelled(followed)),
+          takenOff: [{ topic: spelled(left), reason: "changed_elsewhere" }],
+          takenOn: [{ topic: spelled(followed), reason: "changed_elsewhere" }],
+        })
+      );
+      expect(await topicsOf(world)).toEqual(["alerts", spelled(followed)]);
+    }
+  );
+
+  test.each([
+    ["older", "newer", "CORE-1", "CORE.CORE-1"],
+    ["newer", "older", "CORE.CORE-1", "CORE-1"],
+  ])(
+    "a topic stays saved in its %s spelling where Envoy refuses its %s one without a list",
+    async (_held, _refused, held, refused) => {
+      const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+      const world = new World(follows("alerts", spelled(held)));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts", spelled(held)) }));
+      await host.save(news({ refused: [{ topic: spelled(refused), reason: "list_too_large" }] }));
+      expect(await topicsOf(world)).toEqual(["alerts", spelled(held)]);
+    }
+  );
+
+  test("a topic stays saved where its other spelling is taken off, and a follow of that one still waits", async () => {
+    const [held, waiting] = ["CORE-1", "CORE.CORE-1"].map(
+      (key) => `notifications.dispatch.issue.${key}.message`
+    ) as [string, string];
+    const world = new World(follows("alerts", held));
+    const { host } = (await world.start()).mail;
+    await host.save(
+      news({
+        changes: [{ id: "waits", topic: waiting, kind: "follow" }],
+        takenOff: [{ topic: waiting, reason: "changed_elsewhere" }],
+      })
+    );
+    expect(await topicsOf(world)).toEqual(["alerts", held, waiting].sort());
+  });
 
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
@@ -5462,7 +5716,8 @@ describe("what a start gives back", () => {
   test("a list without the session's own name does not end that name on the relay", async () => {
     const world = new World(follows(OWN_TOPIC, "alpha", "zeta"));
     const { host } = (await world.start()).mail;
-    await host.save(news({ list: list("alpha") }));
+    await host.save(news({ list: list("alpha", "zeta") }));
+    await host.save(news({ list: newer("alpha") }));
     expect(savedFollows(await world.view()).state).toEqual({
       topics: ["alpha"],
       unfollowed: ["zeta"],
@@ -5574,6 +5829,25 @@ describe("what a start gives back", () => {
     expect((await saved()).state).toEqual({ topics: [wide], unfollowed: [topic] });
   });
 
+  test("a name that another process of the session saved stays, and an own one that the agent took back goes", async () => {
+    const [deploys, alerts] = ["notifications.team.deploys", "notifications.team.alerts"];
+    const world = new World();
+    const { mail } = await world.start();
+    const other = (await world.openBeside()).mail;
+    await handedOn(mail, [
+      { topic: deploys, kind: "follow" },
+      { topic: alerts, kind: "follow" },
+    ]);
+    const asked = async () => savedFollows(await world.view()).asked;
+    await mail.saveAsked([deploys]);
+    await other.saveAsked([alerts]);
+    expect(await asked()).toEqual([deploys, alerts]);
+    await other.saveAsked([]);
+    expect(await asked()).toEqual([deploys]);
+    await (await world.start()).mail.saveAsked([]);
+    expect(await asked()).toEqual([]);
+  });
+
   describe("a role that moves from the session before", () => {
     const copy = roleCopy(message("m-1", "for the role"));
     const nextAfter = (...sessions: readonly (readonly [string, World])[]): World => {
@@ -5655,6 +5929,19 @@ describe("what a start gives back", () => {
       }
     );
 
+    test("a message that the old session refused for good is refused here too", async () => {
+      const before = new World();
+      before.isNeverShown = true;
+      const old = await before.start();
+      const refused = old.giveRole(ROLE, copy);
+      await before.settle();
+      expect(old.answerTo(refused)).toBe("never");
+      const { world, process } = await moveFrom(before);
+      const again = process.giveRole(ROLE, copy);
+      await world.settle();
+      expect([process.answerTo(again), world.read]).toEqual(["never", []]);
+    });
+
     test("a message from after the move is no repeat where the clock is an hour fast", async () => {
       const before = new World();
       before.store.setOutage("read");
@@ -5732,18 +6019,25 @@ describe("what a start gives back", () => {
       expect([process.answerTo(again), world.read]).toEqual(["handled-before", []]);
     });
 
-    test("a message that the old session had begun says that it may be a repeat", async () => {
-      const before = new World();
-      before.isBusy = true;
-      (await before.start()).giveRole(ROLE, copy);
-      await before.settle();
-      const [{ identity } = expect.unreachable()] = before.shown;
-      before.seed({ kind: "hand-over", payload: { identity } });
-      const { world, process } = await moveFrom(before);
-      process.giveRole(ROLE, copy);
-      await world.settle();
-      expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nfor the role`]);
-    });
+    test.each([
+      { knows: "does not know the end of", knowsHandOver: false, lines: [MAY_BE_A_REPEAT] },
+      { knows: "knows not to have shown", knowsHandOver: true, lines: [] },
+    ])(
+      "a message that the old session had begun and that the harness $knows says so",
+      async ({ knowsHandOver, lines }) => {
+        const before = new World();
+        before.isBusy = true;
+        (await before.start()).giveRole(ROLE, copy);
+        await before.settle();
+        const [{ identity } = expect.unreachable()] = before.shown;
+        before.seed({ kind: "hand-over", payload: { identity } });
+        const { world, process } = await moveFrom(before);
+        world.knowsHandOver = knowsHandOver;
+        process.giveRole(ROLE, copy);
+        await world.settle();
+        expect(world.read).toEqual([[...lines, "for the role"].join("\n")]);
+      }
+    );
 
     test.each(["read", "findRow"] as const)(
       "where the old record does not answer a %s, a message from before the move says that it may be a repeat",
@@ -5820,10 +6114,7 @@ describe("what a start gives back", () => {
       })
     );
     const { mail } = await world.start();
-    expect(mail.options.replaced).toEqual([
-      { session: "old-b" },
-      { session: "old-a", answer: "held" },
-    ]);
+    expect(mail.options.replaced).toEqual([{ session: "old-b" }, held]);
     await mail.host.save(news({ replaced: [{ session: "old-b", answer: "taken" }, held] }));
     await world.settle();
     expect(world.read).toEqual([]);
@@ -6041,6 +6332,158 @@ describe("a list's answer that names a loss or a move", () => {
   });
 });
 
+describe("a person's message that the program still holds from the path before", () => {
+  const behindASlowOne = async (takesBack: TakenBack) => {
+    const world = new World();
+    const asked: (boolean | undefined)[] = [];
+    const written = Promise.withResolvers<DurableEffect>();
+    world.takeOver = ({ person }) =>
+      person?.id === OTHER_POST
+        ? {
+            admitted: Promise.resolve(),
+            effect: written.promise,
+            async takeBack(forStop) {
+              asked.push(forStop);
+              return takesBack;
+            },
+          }
+        : undefined;
+    const slow = Promise.withResolvers<Acceptance>();
+    world.accept = () => slow.promise;
+    const process = await world.start();
+    process.give(personsMessage("m-1", "slow"));
+    const held = process.give(personsMessage("m-2", "held", {}, { post: OTHER_POST }));
+    await world.settle();
+    return { world, process, held, asked, written, slow };
+  };
+
+  test.each([
+    ["taken", "not-run"],
+    ["not-known", "not-known"],
+    ["seen", "not-known"],
+  ] as const)(
+    "a Stop that comes while an earlier message waits takes it back, and answers by the program's word: %s",
+    async (word, end) => {
+      const { world, process, held, asked, written } = await behindASlowOne(word);
+      const stopping = process.mail.stop();
+      await world.settle();
+      const stopped = (await stopping).map(({ delivery, end }) => [delivery.id, end]);
+      expect({ asked, stopped }).toEqual({
+        asked: [true],
+        stopped: [
+          [POST, "not-run"],
+          [OTHER_POST, end],
+        ],
+      });
+      written.resolve(EFFECT);
+      await world.settle();
+      expect(process.answerTo(held)).toBe("handled");
+      const { completions } = await world.view();
+      const ends = new Map(
+        completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])
+      );
+      expect(ends.get(OTHER_POST)).toBe(
+        ({ taken: "withdrawn", "not-known": "stop-not-known", seen: "conversation" } as const)[word]
+      );
+    }
+  );
+
+  test.each(["taken", "seen"] as const)(
+    "a move back to the relay asks for it too, and waits for its end only where the program keeps it: %s",
+    async (word) => {
+      const { world, process, held, asked, written } = await behindASlowOne(word);
+      const handed = process.mail.handBack();
+      await world.settle();
+      const unfinished = await handed;
+      expect({ asked, isOpen: unfinished !== undefined }).toEqual({
+        asked: [undefined],
+        isOpen: word === "seen",
+      });
+      if (word === "taken") return expect(process.answerTo(held)).toBe("not-now");
+      written.resolve(EFFECT);
+      await world.settle();
+      await unfinished?.ended;
+      const { completions } = await world.view();
+      expect(completions.map(({ identity }) => identity.person?.id)).toEqual([OTHER_POST]);
+    }
+  );
+});
+
+test("a move back to the relay lets a Stop that is under way end, and the record has its end", async () => {
+  const world = new World();
+  const process = await world.start();
+  world.isBusy = true;
+  process.give(personsMessage("m-1", "look"));
+  await world.settle();
+  const takingBack = Promise.withResolvers<void>();
+  world.takingBack = takingBack.promise;
+  const stopping = process.mail.stop();
+  const handed = process.mail.handBack();
+  await world.settle();
+  takingBack.resolve();
+  await world.settle();
+  expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+  await handed;
+  const { completions } = await world.view();
+  expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["withdrawn"]);
+});
+
+describe("a card that waits and is saved as a debt", () => {
+  const saved = async () => {
+    const world = new World();
+    world.hasQueue = true;
+    world.isBusy = true;
+    const process = await world.start();
+    const key = process.give(message("m-1", "look"));
+    await world.settle();
+    expect(process.answerTo(key)).toBeUndefined();
+    void world.owes.get("look")?.();
+    await world.settle();
+    return { world, process, word: process.answerTo(key) };
+  };
+  const owedBy = async (world: World) =>
+    (await world.view()).owed.map(({ debt, messageId }) => [debt.kind, messageId]);
+
+  test("is answered at once, and its record ends with the line", async () => {
+    const { world, process, word } = await saved();
+    expect({ word, owed: await owedBy(world) }).toEqual({
+      word: "handled",
+      owed: [["card", "m-1"]],
+    });
+    expect(await process.handle(message("m-1", "look"))).toBe("handled-before");
+    await world.becomeFree();
+    expect({ read: world.read, owed: await owedBy(world) }).toEqual({ read: ["look"], owed: [] });
+  });
+
+  test("stays with the harness at a move back to the relay, until its line is there", async () => {
+    const { world, process } = await saved();
+    const handed = process.mail.handBack();
+    await world.settle();
+    const unfinished = await handed;
+    expect(unfinished).toBeDefined();
+    await world.becomeFree();
+    await unfinished?.ended;
+    expect({ read: world.read, owed: await owedBy(world) }).toEqual({ read: ["look"], owed: [] });
+  });
+
+  test("a Stop still takes back a person's card", async () => {
+    const world = new World();
+    world.hasQueue = true;
+    world.isBusy = true;
+    world.accept = async () => ({ kind: "card" });
+    const process = await world.start();
+    const key = process.give(personsMessage("m-1", "look"));
+    await world.settle();
+    void world.owes.get("look")?.();
+    await world.settle();
+    expect(process.answerTo(key)).toBe("handled");
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    expect(await owedBy(world)).toEqual([]);
+  });
+});
+
 describe("a change that waits when the session goes back to the relay", () => {
   const kindsOf = (changes: readonly TopicChange[]) =>
     changes.map(({ topic, kind }) => [topic, kind]);
@@ -6071,6 +6514,18 @@ describe("a change that waits when the session goes back to the relay", () => {
     expect(world.store.raw).toHaveLength(saved);
   });
 
+  test("a list ends what the one before had, and leaves what another process followed on the relay", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds", "deploys"] });
+    await mail.host.save(news({ list: list("alerts", "releases") }));
+    const { state } = savedFollows(await world.view());
+    expect(new Set(state?.topics)).toEqual(new Set(["alerts", "deploys", "releases"]));
+  });
+
   test.each([
     ["follow", "unfollow"],
     ["unfollow", "follow"],
@@ -6094,6 +6549,112 @@ describe("a change that waits when the session goes back to the relay", () => {
       expect(savedFollows(await world.view()).state?.topics).toEqual(topics);
     }
   );
+});
+
+const closedAdmission = () => {
+  const opening = Promise.withResolvers<void>();
+  const admission = {
+    closed: true,
+    enter: (): Promise<void> | undefined => (admission.closed ? opening.promise : undefined),
+    open: (): void => {
+      admission.closed = false;
+      opening.resolve();
+    },
+  };
+  return admission;
+};
+
+describe("while turn admission is closed", () => {
+  test("a command waits ten minutes, runs once at the opening, and no silence is told of the wait", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    const { host } = process.mail;
+    process.onAnswer = () => host.tellSession({ kind: "mail-answers" });
+    const key = process.give(personsMessage("m-1", "!deploy"));
+    await world.pass(2 * MINUTE);
+    host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.pass(8 * MINUTE);
+    expect(process.answerTo(key)).toBeUndefined();
+    expect(process.mail.unsettled()).toBe(0);
+    expect(world.posts).toEqual([]);
+    turnAdmission.open();
+    await world.settle();
+    expect(process.answerTo(key)).toBe("handled");
+    expect(world.commands).toEqual(["!deploy"]);
+    expect(world.posts).toEqual([
+      { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
+    ]);
+    expect(world.read).toEqual([]);
+  });
+
+  test("a silence that outlasts the held messages is told after the last of them", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    process.give(message("m-1", "first"));
+    process.give(message("m-2", "second"));
+    await world.pass(2 * MINUTE);
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.settle();
+    expect(world.read).toEqual([]);
+    turnAdmission.open();
+    await world.settle();
+    expect(world.read).toEqual([
+      "first",
+      "second",
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
+    ]);
+  });
+
+  test("a silence during the close is not told where the session leaves the native path", async () => {
+    const world = new World();
+    const process = await world.start({ turnAdmission: closedAdmission() });
+    const key = process.give(message("m-1", "held"));
+    await world.pass(2 * MINUTE);
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await process.mail.close();
+    await world.settle();
+    expect(process.answerTo(key)).toBe("not-now");
+    expect(world.read).toEqual([]);
+  });
+
+  test("a Stop ends a held message, which then never comes and is not taken at Dispatch", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    const taken: string[] = [];
+    world.accept = async (delivery) => {
+      taken.push(delivery.id);
+      return { kind: "taken", delivery };
+    };
+    const key = process.give(personsMessage("m-1", "!deploy"));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    turnAdmission.open();
+    await world.settle();
+    expect(process.answerTo(key)).toMatch(/^handled/);
+    expect([taken, world.commands, world.read]).toEqual([[], [], []]);
+  });
+
+  test("news of missing messages waits, and a message whose project is gone is put off", async () => {
+    const world = new World();
+    const turnAdmission = closedAdmission();
+    const process = await world.start({ turnAdmission });
+    const lost = process.give(gap());
+    const gone = process.give(message("m-1", "gone", { mail: { origin_project: "secret" } }));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "project-gone", project: "secret" });
+    await world.settle();
+    expect([lost, gone].map((key) => process.answerTo(key))).toEqual([undefined, "not-now"]);
+    expect(world.read).toEqual([]);
+    turnAdmission.open();
+    await world.settle();
+    expect(process.answerTo(lost)).toBe("handled");
+    expect(world.read).toHaveLength(1);
+  });
 });
 
 test("the envelope alone says who sent a role's copy, whatever its origin subject", async () => {

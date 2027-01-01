@@ -1,35 +1,19 @@
 import type { EnvoyPresence, SessionMessageCopy } from "@legion/contracts/envoy-native";
-import type { SessionMailOptions as LibraryOptions } from "../native/follows";
+import type { SessionMailOptions } from "../native/follows";
 import type { HostWord, MailHost, MailStatus, RoleGiven } from "../native/host";
-import type { SignedIn } from "../native/mail-connection";
-import type { RoleMail } from "../native/mail-open";
-import type {
-  SessionNews as LibraryNews,
-  SessionWord as LibraryWord,
-  TopicChange,
-} from "../native/session-news";
+import type { SignIn } from "../native/mail-connection";
+import type { RoleMail, TakeOrder } from "../native/mail-open";
+import type { SessionNews as LibraryNews, TopicChange } from "../native/session-news";
 import type { SessionItem as LibraryItem, SessionMailNotice } from "../native/session-state";
 import type { ReplacedAnswer } from "./records-native";
 
-export interface CiWithoutText {
-  readonly reason: "ended" | "too_large" | "unavailable";
-  readonly kind: string;
-  readonly action: string;
-  readonly repository: string;
-  readonly commit: string;
-  readonly check?: string;
-  readonly id?: number;
-  readonly attempt?: number;
-}
+export type { SessionMailOptions } from "../native/follows";
+export type { TakeOrder } from "../native/mail-open";
 
 type GapWord = Parameters<Extract<RoleGiven, { readonly kind: "gap" }>["answer"]>[0];
 
 type MessageItem = Omit<Extract<LibraryItem, { readonly kind: "message" }>, "mail"> & {
   readonly mail: SessionMessageCopy;
-  readonly from?: string;
-  readonly givenAgain?: true;
-  readonly givenAt?: number;
-  readonly ciWithoutText?: CiWithoutText;
 };
 type NewsItem = Exclude<LibraryItem, { readonly kind: "message" }>;
 
@@ -39,12 +23,9 @@ export type SessionGiven =
   | (MessageItem & { readonly answer: (word: HostWord) => void })
   | (NewsItem & { readonly answer: (word: GapWord) => void });
 
-export type SessionWord =
-  | LibraryWord
-  | { readonly kind: "project-lost"; readonly project: string; readonly since: number };
+export type { SessionWord } from "../native/session-news";
 
-export interface SessionNews extends Omit<LibraryNews, "notices" | "replaced"> {
-  readonly notices?: readonly SessionWord[];
+export interface SessionNews extends Omit<LibraryNews, "replaced"> {
   readonly replaced?: readonly ReplacedAnswer[];
 }
 
@@ -60,28 +41,15 @@ export interface SessionMailHost extends Pick<MailHost, "tell"> {
   wholeList(): Promise<readonly TopicChange[] | "not-known">;
 }
 
-export interface SessionMailOptions extends LibraryOptions {
-  readonly replaced?: readonly {
-    readonly session: string;
-    readonly answer?: ReplacedAnswer["answer"];
-  }[];
-  readonly handledBefore?: readonly string[] | Promise<readonly string[]>;
-}
-
 export interface SessionMailOpening {
   readonly session: string;
   readonly process: string;
-  readonly signIn: (signal: AbortSignal) => Promise<SignedIn>;
+  readonly signIn: SignIn;
   readonly presence: () => EnvoyPresence;
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
   readonly host: SessionMailHost;
   readonly start: SessionMailOptions;
 }
-
-export type TakeOrder = (
-  order: Uint8Array,
-  reply?: (answer: Uint8Array) => boolean
-) => void | Promise<void>;
 
 export interface Ended {
   readonly handled: readonly string[];
@@ -92,9 +60,9 @@ export interface SessionMail extends Pick<RoleMail, "want" | "take" | "release" 
   change(changes: readonly TopicChange[]): void;
   status(): Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
   close(withinMs?: number): Promise<void>;
-  end(withinMs?: number): Promise<Ended>;
+  end(withinMs?: number, why?: "replaced"): Promise<Ended>;
   sendFrame(frame: Uint8Array): boolean;
   onOrder(take: TakeOrder): void;
 }
 
-export type OpenSessionMail = (options: SessionMailOpening) => SessionMail;
+export type OpenSessionMail = (options: SessionMailOpening) => SessionMail | Promise<SessionMail>;

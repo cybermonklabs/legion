@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { SESSION } from "../../test/native/hub-bench";
-import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { randomFrom } from "../../test/native/random";
 import { hasErrnoCode } from "../errors";
 import {
@@ -110,6 +110,7 @@ async function brokenRules(seed: number): Promise<string[]> {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: { kind: "pending" },
     broker: {

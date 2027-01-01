@@ -1,5 +1,6 @@
 import type { Envelope } from "@legion/contracts";
 import type {
+  CiReference,
   HeartbeatMail,
   SessionCallAnswer,
   SessionHandled,
@@ -12,22 +13,41 @@ import type {
   SessionMailPageGap,
   SessionMailRequest,
   SessionPlaces,
+  SessionReadOneRequest,
+  SessionReadOneResult,
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
+import type { GivenAgain, NamedCopy } from "./given-again";
 import type { HostWord, SessionNotice } from "./host";
 import type { ListRow } from "./list-row";
 import { type ReadCall, type ReadReason, TRY_MS } from "./mailbox";
 import { type Mailboxes, type ReceiptOfAll, storeOf } from "./other-mailboxes";
 import type { Row } from "./row";
+import type { CiLookups } from "./session-ci";
 import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
 import type { SessionUnder } from "./session-rights";
 import { type Pace, sent } from "./session-waits";
 import type { SessionWatch, WatchNotice } from "./session-watch";
+import { PAUSES } from "./wait";
+
+/** What the reference of a CI event says of it, and why its text is missing: its store has it no more (`ended`), it is
+ * too large to be sent, or the store did not answer in time (`unavailable`). `check` is the name of a check, and `id`
+ * GitHub's id of the run or the number of the pull request. */
+export interface CiWithoutText {
+  readonly reason: "ended" | "too_large" | "unavailable";
+  readonly kind: string;
+  readonly action: string;
+  readonly repository: string;
+  readonly commit: string;
+  readonly check?: string | undefined;
+  readonly id?: number | undefined;
+  readonly attempt?: number | undefined;
+}
 
 export type SessionItem =
   | {
@@ -38,6 +58,12 @@ export type SessionItem =
       readonly from?: string;
       /** Another session has handled the message, or may have. */
       readonly handledElsewhere?: "yes" | "maybe";
+      /** The message is a CI event without its text. `mail` and `envelope` are then only the reference to it. */
+      readonly ciWithoutText?: CiWithoutText;
+      /** An operator gives the message again, or a server brought it late, and when, in milliseconds since 1970. Both stand
+       * together. The host shows it once for each pair of `message_id` and `givenAt`, although it can know the id. */
+      readonly givenAgain?: true;
+      readonly givenAt?: number;
     }
   | {
       readonly kind: "unreadable";
@@ -48,13 +74,25 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
+interface SignInRefused {
+  readonly kind: "sign-in-refused";
+  readonly differs?: "projects" | "access" | "identity";
+}
+
 export type SessionMailNotice =
   | SessionNotice
   | WatchNotice
   | { readonly kind: "last-handled"; readonly messageId: string }
-  | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
-  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
-  | { readonly kind: "project-gone"; readonly project: string };
+  | {
+      readonly kind: "call-unfit";
+      readonly call: "list" | "mail" | "receipt" | "refuse" | "read";
+    }
+  | SignInRefused
+  | { readonly kind: "project-gone"; readonly project: string }
+  /** No connection opens while the sign-in gives this reason for naming no path. It is asked again. */
+  | { readonly kind: "path-unknown"; readonly reason: string }
+  /** The session's mail is on the old path, and this object opens no connection any more. None of the changes had an answer here. */
+  | { readonly kind: "old-path"; readonly changes: readonly TopicChange[] };
 
 export type SessionRequest =
   | {
@@ -64,11 +102,16 @@ export type SessionRequest =
         | Omit<SessionListEnd, "request_id">;
     }
   | { readonly verb: "mail"; readonly request: Omit<SessionMailRequest, "request_id"> }
-  | { readonly verb: "receipt"; readonly request: Omit<SessionReceiptRequest, "request_id"> }
-  | { readonly verb: "refuse"; readonly request: Omit<SessionRefuseRequest, "request_id"> };
+  | { readonly verb: "receipt"; readonly request: ReceiptRequest }
+  | { readonly verb: "refuse"; readonly request: Omit<SessionRefuseRequest, "request_id"> }
+  | { readonly verb: "read"; readonly request: Omit<SessionReadOneRequest, "request_id"> };
 
 export type SessionAnswer = SessionCallAnswer<
-  SessionListResult | SessionMailPage | SessionPlaces | { readonly status: string }
+  | SessionListResult
+  | SessionMailPage
+  | SessionPlaces
+  | SessionReadOneResult
+  | { readonly status: string }
 >;
 
 export interface HeartbeatFence {
@@ -88,11 +131,13 @@ export type SessionEvent =
         | "down"
         | "rights-ended"
         | "no-rights"
+        | "old-path"
         | "beat"
         | "presence-ended"
         | "roles-ended"
         | "signed-in-again";
     }
+  | SignInRefused
   | {
       readonly kind: "live";
       readonly own: boolean;
@@ -111,6 +156,7 @@ export type SessionEvent =
   | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
+  | { readonly kind: "path-unknown"; readonly reason: string }
   | { readonly kind: "changes"; readonly changes: readonly TopicChange[] }
   | { readonly kind: "whole"; readonly words: readonly TopicChange[] | "not-known" }
   | { readonly kind: "whole-failed" }
@@ -147,8 +193,14 @@ export type Queued =
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
       readonly isOnlyLive?: true;
+      /** @internal The message is the reference of a CI event, whose text is still to come. */
+      readonly reference?: CiReference;
+      /** @internal The copies of it whose text has ended, while another copy is asked for. */
+      readonly ended?: readonly NamedCopy[];
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
+
+export type ReceiptRequest = Omit<SessionReceiptRequest, "request_id">;
 
 export type Attempt = {
   readonly call: number;
@@ -160,11 +212,27 @@ export type Attempt = {
   | { readonly kind: "mail"; readonly read: ReadCall }
   | {
       readonly kind: "receipt";
-      readonly request: Omit<SessionReceiptRequest, "request_id"> & ReceiptOfAll;
+      readonly request: ReceiptRequest & ReceiptOfAll;
     }
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
+
+/** @internal What this connection knows of a record that has no room for a further gap. */
+export interface FullRecord {
+  /** @internal The newest call when a refusal said so. One read goes for the gaps after it. */
+  readonly readAfter?: number;
+  /** @internal The gaps that flagged pages have brought, with the mailbox and the log of the newest. */
+  readonly page?: {
+    readonly mailbox_id: string;
+    readonly log_id: string;
+    readonly gaps: ReadonlySet<string>;
+  };
+}
+
+/** @internal A flagged page counts until an ordinary page comes, or another mailbox than its own becomes the `present` one after it. */
+export const withoutFullPage = ({ page, ...full }: FullRecord, present?: string): FullRecord =>
+  page !== undefined && page.mailbox_id === present ? { ...full, page } : full;
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
@@ -183,12 +251,14 @@ export interface Session extends Mailboxes {
   readonly follows: Follows;
   readonly awaitsHandled?: true | undefined;
   readonly row: Row<Queued>;
+  readonly again: GivenAgain;
   readonly refusals: Refusals;
   readonly calls: number;
   readonly bound: CallBound;
   readonly attempts: readonly Attempt[];
   readonly past: ReadonlyMap<number, PastTry>;
   readonly lanes: Readonly<Record<Lane, Pace>>;
+  readonly ci: CiLookups;
   readonly elsewhere: Elsewheres;
   readonly handledAnswered: SessionHandled | null;
   readonly listConfirmedAt?: number;
@@ -211,11 +281,15 @@ export interface Session extends Mailboxes {
    * last. */
   readonly furthest: ReadonlyMap<string, ReadonlyMap<string, bigint>>;
   readonly gapDemand?: number | undefined;
+  readonly full: FullRecord;
+  /** @internal A sign-in of this connection is stored. */
+  readonly hasSignedIn?: true | undefined;
   readonly unknownSince?: number | undefined;
   readonly offSince?: number | undefined;
   readonly whole?: { readonly until?: number } | undefined;
   readonly saving?: { readonly id: number; readonly until?: number } | undefined;
-  readonly changeSince: ReadonlyMap<string, number>;
+  /** @internal A change that the session starts with gets its time with the first event. */
+  readonly changeSince: ReadonlyMap<string, number | undefined>;
   readonly mailHeldSince?: number | undefined;
   readonly watched: SessionWatch;
   readonly quietBeats: number;
@@ -294,8 +368,8 @@ export function send(
   return call;
 }
 
-export function waiting(turn: Turn, name: Lane, call: number, most = 30_000): void {
-  const pace = sent(turn.state.lanes[name], call, turn.now, turn.random, most);
+export function waiting(turn: Turn, name: Lane, call: number, pauses = PAUSES): void {
+  const pace = sent(turn.state.lanes[name], call, turn.now, turn.random, pauses);
   lane(turn, name, pace);
   later(turn, pace.wait?.until);
 }

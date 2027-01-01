@@ -1,9 +1,8 @@
+import type { Actor } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
-import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";

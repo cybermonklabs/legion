@@ -44,6 +44,9 @@ type personSubjectRevokedResponse = wire.PersonSubjectRevokedResponse
 // recorded for that account under the address, so it signs in and approves there again. It lifts
 // nothing else, and only a caller that relays decisions (relaysDecisions), the power that recorded
 // the refusal, can lift one.
+//
+// The line it logs names the key thumbprint of each sign-in it ended, for the same use as the line of
+// one sign-in's revoke (revokePersonSignIn). A repeat ended none, so its line names none.
 func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, callerName string) {
 	var body revokePersonSubjectBody
 	if !readJSON(w, r, &body, "INVALID_REVOKE") {
@@ -88,7 +91,7 @@ func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, cal
 	}
 	slog.Info("person subject revocation relayed", answer.ClipFields([]any{"caller", callerName, "person", person, "issuer", issuer,
 		"subject", body.Subject, "holder_subject", body.HolderSubject, "session_generation", *body.SessionGeneration,
-		"signins", revoked.SignIns, "machine_logins", revoked.MachineLogins, "tokens_ended", revoked.Tokens,
+		"signins", revoked.SignIns, "thumbprints", revoked.Thumbprints, "machine_logins", revoked.MachineLogins, "tokens_ended", revoked.Tokens,
 		"approval_sessions", revoked.ApprovalSessions})...)
 	writeJSON(w, http.StatusOK, personSubjectRevokedResponse{
 		State: wire.PersonSubjectRevoked, SignIns: revoked.SignIns, MachineLogins: revoked.MachineLogins, TokensEnded: revoked.Tokens,

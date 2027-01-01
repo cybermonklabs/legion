@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -75,32 +76,80 @@ func NewDisplacedFile(t *testing.T, dir string) *DisplacedFile {
 // prompt from the normal argument and finds the displaced bytes through that prompt.
 const ObserveRecoveryPrompt = `
 observe_recovery_prompt() {
+    reader=$2
     exchange=$1
-    shift
+    shift 2
     pwd -P > "$exchange/cwd"
     : > "$exchange/ready"
     while [ ! -f "$exchange/release" ]; do sleep 0.01; done
     while [ "$#" -gt 0 ] && [ "$1" != --append-system-prompt ]; do shift; done
     [ "$#" -ge 2 ] || return 1
-    /bin/cat "$2" > "$exchange/prompt"
-    while IFS= read -r line; do
-        while [ "${line#*\"}" != "$line" ]; do
-            line=${line#*\"}
-            archive=${line%%\"*}
-            [ "$archive" != "$line" ] || break
-            line=${line#*\"}
-            case "$archive" in
-                /*/.jj/legion-stale-replay-*/removed)
-                    printf '%s\n' "$archive" > "$exchange/archive"
-                    /bin/cat "$archive/0" > "$exchange/bytes"
-                    break 2
-                    ;;
-            esac
-        done
-    done < "$exchange/prompt"
-    : > "$exchange/done"
+    "$reader" --observe-workspace-recovery "$exchange" "$2"
 }
 `
+
+// RunRecoveryObserver lets the worker read Go-quoted paths without interpreting them as shell input.
+func RunRecoveryObserver() {
+	if len(os.Args) < 2 || os.Args[1] != "--observe-workspace-recovery" {
+		return
+	}
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "the recovery observer needs the exchange directory and prompt file")
+		os.Exit(1)
+	}
+	if err := observeRecoveryArchive(os.Args[2], os.Args[3]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func observeRecoveryArchive(exchange, prompt string) error {
+	body, err := os.ReadFile(prompt)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(exchange, "prompt"), body, 0o600); err != nil {
+		return err
+	}
+	findArchive := func() string {
+		for line := range strings.SplitSeq(string(body), "\n") {
+			for {
+				at := strings.IndexByte(line, '"')
+				if at < 0 {
+					break
+				}
+				quoted, err := strconv.QuotedPrefix(line[at:])
+				if err != nil {
+					line = line[at+1:]
+					continue
+				}
+				path, err := strconv.Unquote(quoted)
+				line = line[at+len(quoted):]
+				parent := filepath.Dir(path)
+				if err == nil && filepath.IsAbs(path) && filepath.Base(path) == "removed" &&
+					strings.HasPrefix(filepath.Base(parent), "legion-stale-replay-") &&
+					filepath.Base(filepath.Dir(parent)) == ".jj" {
+					return path
+				}
+			}
+		}
+		return ""
+	}
+	if archive := findArchive(); archive != "" {
+		contents, err := os.ReadFile(filepath.Join(archive, "0"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(exchange, "archive"), []byte(archive+"\n"), 0o600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(exchange, "bytes"), contents, 0o600); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(filepath.Join(exchange, "done"), nil, 0o600)
+}
 
 // WriteBeforePrompt waits until the worker starts, then writes through the old
 // descriptor before allowing the worker to read its prompt.

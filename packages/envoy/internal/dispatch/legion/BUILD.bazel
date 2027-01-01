@@ -38,6 +38,7 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
@@ -71,6 +72,7 @@ go_test(
         "golden_state_test.go",
         "hold_takeover_test.go",
         "intake_backoff_test.go",
+        "intake_hooks_test.go",
         "intake_starting_point_test.go",
         "intake_test.go",
         "issue_test.go",
@@ -81,6 +83,7 @@ go_test(
         "projection_test.go",
         "read_rule_model_test.go",
         "released_hold_test.go",
+        "reported_tree_length_test.go",
         "session_title_test.go",
         "setting_write_test.go",
         "sqlstate_sites_test.go",
@@ -119,6 +122,7 @@ go_test(
         }]),
     },  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -139,6 +143,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",

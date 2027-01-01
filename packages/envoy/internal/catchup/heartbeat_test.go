@@ -101,11 +101,14 @@ func TestTheMailOfAHeartbeatStandsInItsPresence(t *testing.T) {
 	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_heartbeat_mail_total{outcome="known"}`))
 }
 
+// A replica asks for the list of private projects by itself once it has signed in, so the test listens only after that
+// question has its answer. It listens to requests alone, since the NATS server also publishes below $JS for each of them.
 func TestAHeartbeatWithoutMailIsAnsweredByItsOneWrite(t *testing.T) {
 	t.Parallel()
 	b := startBench(t, benchWith{})
+	b.service.PrivateList(t.Context())
 	sent := make(chan *natsgo.Msg, 64)
-	for _, subjects := range []string{"$KV.>", "$JS.>"} {
+	for _, subjects := range []string{"$KV.>", "$JS.API.>"} {
 		_, err := b.conn.ChanSubscribe(subjects, sent)
 		require.NoError(t, err)
 	}
@@ -144,6 +147,37 @@ func TestAMailPartHoldsNoPlaceOfAPresence(t *testing.T) {
 	requireUnknownMail(t, answer, calls.RetryMin, calls.RetryMax)
 }
 
+func TestAHeartbeatDoesNotWaitForTheLook(t *testing.T) {
+	t.Parallel()
+	looks, found := make(chan []map[string]uint64, 1), make(chan *calls.Owed)
+	b := startBench(t, benchWith{calls: &fakeCalls{
+		stands: func(string) (native.HeartbeatMail, error) {
+			return native.HeartbeatMail{
+				State: native.HeartbeatMailStateKnown, MailboxID: "m1", LogID: "l1", Newest: map[string]uint64{benchSession: 9}, TakenOff: map[string][]string{},
+			}, nil
+		},
+		owed: func(session string, programs []map[string]uint64) (*calls.Owed, error) {
+			require.Equal(t, benchSession, session)
+			looks <- programs
+			return <-found, nil
+		},
+	}})
+	defer close(found)
+	mail := &native.HeartbeatMailRequest{MailboxID: "m1", AtHost: map[string]uint64{benchSession: 5}}
+	b.beat(t, "c1", mail)
+	b.beat(t, "c2", nil)
+	b.awaitMetric(t, `envoy_catchup_heartbeats_total{outcome="stands"}`, 2)
+	b.clock.Advance(time.Minute)
+	b.beat(t, "c1", mail)
+	require.Equal(t, []map[string]uint64{{benchSession: 5}}, testwait.Receive(t, "the look to begin", looks), "a program that reads no mail has a say")
+	b.beat(t, "c1", mail)
+	b.awaitMetric(t, `envoy_catchup_heartbeats_total{outcome="stands"}`, 4)
+	require.Zero(t, b.metric(t, "envoy_catchup_oldest_owed_seconds"))
+	require.True(t, b.service.Settled(), "a look holds a place of the heartbeats")
+	found <- &calls.Owed{Mailbox: benchSession, Behind: 5, Seq: 6, StoredAt: b.clock.Now().Add(-time.Minute)}
+	b.awaitMetric(t, "envoy_catchup_oldest_owed_seconds", 60)
+}
+
 func TestAMailPartThatHangsIsAnsweredInTime(t *testing.T) {
 	t.Parallel()
 	hung := make(chan struct{})
@@ -160,6 +194,34 @@ func TestAMailPartThatHangsIsAnsweredInTime(t *testing.T) {
 	require.NoError(t, err)
 	requireUnknownMail(t, answer, calls.RetryMin, calls.RetryMax)
 	require.NoError(t, b.service.Failure(), "a fault of the mail counts as a presence that was not written")
+}
+
+func TestAHeartbeatDoesNotWaitForItsNames(t *testing.T) {
+	t.Parallel()
+	entered, held := make(chan struct{}, 2), make(chan struct{})
+	seq := uint64(7)
+	known := native.HeartbeatMail{
+		State: native.HeartbeatMailStateKnown, MailboxID: "m1", LogID: "l1", ListSeq: &seq, ListWrite: strings.Repeat("a", 32), ListRead: true,
+		Newest: map[string]uint64{benchSession: 9}, TakenOff: map[string][]string{},
+	}
+	b := startBench(t, benchWith{calls: &fakeCalls{
+		stands: func(string) (native.HeartbeatMail, error) { return known, nil },
+		follows: func() {
+			entered <- struct{}{}
+			<-held
+		},
+	}})
+	defer close(held)
+	for range 2 {
+		id := b.postBeat(t, "c1", &native.HeartbeatMailRequest{})
+		answer, err := native.DecodeHeartbeatAnswer(b.answer(t, id))
+		require.NoError(t, err)
+		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence)
+		require.NotNil(t, answer.Mail)
+		require.Equal(t, native.HeartbeatMailStateKnown, answer.Mail.State)
+		testwait.Receive(t, "the look at the names to begin", entered)
+	}
+	require.True(t, b.service.Settled(), "the look at the names holds a place of the heartbeats")
 }
 
 func TestAFaultOfTheMailLeavesThePresence(t *testing.T) {

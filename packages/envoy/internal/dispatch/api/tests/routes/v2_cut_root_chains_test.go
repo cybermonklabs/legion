@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -64,7 +65,7 @@ func cutChainCondition(stored cutChainAnswer, from string) string {
 // (cutChainWholeReader and the two below it), and each tree of cutChains is a shape a descent from
 // a cut root must get right. Before it reads, the test holds the stored rows of priority_members
 // and issue_resolved to what the whole chain resolves, so the triggers wrote them as production's
-// writes do, and holds each tree to changing what some restricted reader reads against those rows,
+// writes do, and holds each tree to changing what some reader of fewer projects reads against those rows,
 // so no tree stops deciding anything.
 //
 // Each read, each level, none, the four levels, every level with none, advances= of each priority
@@ -72,10 +73,10 @@ func cutChainCondition(stored cutChainAnswer, from string) string {
 // over issues every reader pinned, when the server sends the walking texts, and without it, when
 // it sends the stored texts, each priority= read once on each side
 // of the stored rows (prioritySideDrops); each page is held to the texts of its phase and side.
-// For each restricted reader the fixture holds issues it may read in each condition its stored
+// For each reader of fewer projects the fixture holds issues it may read in each condition its stored
 // row of issue_resolved and the project of that row's source can put it in (cutChainConditions),
 // and the stored texts answer each such issue on the read of its stored level and on
-// priority=none as its stored row does. A text that ends a restricted reader's priority at the
+// priority=none as its stored row does. A text that ends the priority of such a reader at the
 // first issue it may not read answers SEEN-2 to priority=none for the reader of SEEN and SIDE,
 // where it resolves SEEN-1's level.
 func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
@@ -89,11 +90,11 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		t.Fatalf("read every project but HIDE: %v", err)
 	}
 	readers := []cutChainReader{
-		{"the reader who sees every project", apitest.CutChainWholeReader, issues.V2ReaderSeesEveryProjectForTest, func(apitest.StoredIssueMeta) bool { return true }},
-		{"the reader of SEEN and SIDE", apitest.CutChainSeenReader, issues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
-		{"the reader of every project but HIDE", apitest.CutChainHiddenReader, issues.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project != "HIDE" }},
+		{"the reader who sees every project", apitest.CutChainWholeReader, lists.V2ReaderSeesEveryProjectForTest, func(apitest.StoredIssueMeta) bool { return true }},
+		{"the reader of SEEN and SIDE", apitest.CutChainSeenReader, lists.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project == "SEEN" || m.Project == "SIDE" }},
+		{"the reader of every project but HIDE", apitest.CutChainHiddenReader, lists.V2ReaderCutsForTest, func(m apitest.StoredIssueMeta) bool { return m.Project != "HIDE" }},
 	}
-	restrictedSees := map[string][]string{apitest.CutChainSeenReader: {"SEEN", "SIDE"}, apitest.CutChainHiddenReader: everyProjectButHide}
+	fewerSees := map[string][]string{apitest.CutChainSeenReader: {"SEEN", "SIDE"}, apitest.CutChainHiddenReader: everyProjectButHide}
 	for _, reader := range readers {
 		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: reader.login, Credential: core.PersonCredentialForTest, Proven: true})
 		if err != nil {
@@ -103,7 +104,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select `+strings.ReplaceAll(reader.class, "$19", "$1"), access.VisibilityArgument(viewer)).Scan(&holds); err != nil || !holds {
 			t.Fatalf("%s, who sees %v, reads as the class the test reads it by: %t (%v), want true", reader.name, viewer.Sees, holds, err)
 		}
-		if want, restricted := restrictedSees[reader.login]; restricted && !slices.Equal(slices.Sorted(slices.Values(viewer.Sees)), want) {
+		if want, fewer := fewerSees[reader.login]; fewer && !slices.Equal(slices.Sorted(slices.Values(viewer.Sees)), want) {
 			t.Fatalf("%s sees %v, want %v", reader.name, viewer.Sees, want)
 		}
 	}
@@ -130,7 +131,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 			}
 		}
 		if !decides {
-			t.Errorf("each restricted reader reads every issue of %q as the stored rows answer it, so the tree decides nothing", chain.Name)
+			t.Errorf("each reader of fewer projects reads every issue of %q as the stored rows answer it, so the tree decides nothing", chain.Name)
 		}
 	}
 	sourceBy := func(reader cutChainReader, key string) string {
@@ -369,7 +370,7 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *testserver.Spee
 		if response.Code != http.StatusOK {
 			return response
 		}
-		summaries := issues.V2IssueListTextKeyNameForTest((*issues.NewV2IssueListTextKeyForTest(issues.V2IssueListTextKeyFieldsForTest{Filters: issues.V2IssueFilterSetForTest{Key: true}})))
+		summaries := lists.V2IssueListTextKeyNameForTest((*lists.NewV2IssueListTextKeyForTest(lists.V2IssueListTextKeyFieldsForTest{Filters: lists.V2IssueFilterSetForTest{Key: true}})))
 		var texts []string
 		for _, statement := range sent {
 			if name, ok := names[statement.Sql]; ok && name != summaries {

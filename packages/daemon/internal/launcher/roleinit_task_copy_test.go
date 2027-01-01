@@ -314,10 +314,14 @@ func TestASandboxTaskFindsALateWriteInItsRecoveryArchive(t *testing.T) {
 	f := newFleet(t, waitBound(t), role)
 	conn := f.role(role)
 	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
+	reader, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	start := conn.start(shimwire.LauncherStart{
 		ID: "start-assigned", Generation: generation,
 		Argv: []string{"/bin/sh", "-ec", fixturegit.ObserveRecoveryPrompt + `observe_recovery_prompt "$@"`,
-			"capture-role-prompt", held.Exchange, "--append-system-prompt", promptFile},
+			"capture-role-prompt", held.Exchange, reader, "--append-system-prompt", promptFile},
 		Env: []string{
 			"PATH=" + p.path, "HOME=" + filepath.Join(p.layout.Root, "home"),
 			"LEGION_ISSUE=" + p.issueID, "LEGION_WORKSPACE=" + p.issue.Dir,

@@ -508,6 +508,7 @@ go_test(
     env = _CIPHER_TEST_ENV,  # keep
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tools = [
         "git",
@@ -559,6 +560,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "//packages/envoy/tlsalert/tlsalerttest",
         "//packages/envoy/tlstimeout",

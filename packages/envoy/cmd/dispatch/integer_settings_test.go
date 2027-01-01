@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,8 +86,8 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			key, pemText := githubtest.Key(t)
 			github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 			redeliver := func(value string) (int, string) {
-				var stdout, stderr bytes.Buffer
-				code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+				var stdout bytes.Buffer
+				code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 					"NATS_URLS":                url,
 					"DATABASE_URL":             database.Pool.Config().ConnString(),
 					"XDG_CONFIG_HOME":          t.TempDir(),
@@ -95,7 +95,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 					"DISPATCH_APP_PEM_B64":     pemText,
 					"DISPATCH_GITHUB_API_BASE": github.URL(),
 					envoybus.ReplicasEnvVar:    value,
-				}), &stdout, &stderr)
+				}), &stdout, envoybustest.Logger(t))
 				return code, stdout.String()
 			}
 			if code, stdout := redeliver("1"); code != 0 {
@@ -111,6 +111,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},
+		"DISPATCH_SEARCH_PAGES_WARM_BYTES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_SEARCH_PAGES_WARM_BYTES", "107374182400")
+		},
 		"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "4")
 		},
@@ -121,7 +124,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
 		},
 		meaningSlotsSetting: func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "8")
+			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "7")
 		},
 		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")
@@ -152,13 +155,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")
 		},
-		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":          "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":     "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval",
-			}), "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", "123456")
-		},
 		"DISPATCH_APP_ID": func(t *testing.T) {
 			load := func(value string) (*auth.AppConfig, error) {
 				app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": value}), t.TempDir())
@@ -173,6 +169,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_VERDICT_APP_ID", "5341240")
+		},
+		"DISPATCH_DEPLOY_RECORDER_ORIGIN": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_DEPLOY_RECORDER_ORIGIN", "917360522")
 		},
 		"DISPATCH_OUTBOX_LANE_WINDOW": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OUTBOX_LANE_WINDOW", "200")

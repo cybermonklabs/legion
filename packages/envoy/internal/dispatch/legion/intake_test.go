@@ -514,6 +514,8 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 	}
 }
 
+type stopBudgetSetter interface{ SetStopBudget(time.Duration) }
+
 // begin runs an intake on a NATS client of its own, with source as its clock (Intake.clock), until
 // the test ends or stop is called, and returns once its take-over has bound the durable on a deliver
 // subject of its own (runIntake). The intake tells the rig of each wake it handles (handledWake),
@@ -538,7 +540,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
 	if r.stopBudget != 0 {
-		durable, tagged := any(intake.durable).(interface{ SetStopBudget(time.Duration) })
+		durable, tagged := any(intake.durable).(stopBudgetSetter)
 		if !tagged {
 			r.t.Fatal("this test sets the intake's stop budget: run it with -tags testhooks")
 		}
@@ -1735,9 +1737,8 @@ func TestAGapTheStreamNoLongerHoldsMakesOneWholeRead(t *testing.T) {
 // state all the same, so each row it writes, a `null` for a field it no longer carries included,
 // lands after the field's newest row, and legion_current (what ReadCurrent answers) holds the
 // read's values rather than the older events'. Every row the read writes is at one moment, 1 µs
-// after the project's newest row, though some of its fields have older newest rows than others:
-// that one moment is how the metrics tell an issue a read dropped from a slot released (metrics'
-// slotSpans). The read's own legion_reads row keeps the read's time.
+// after the project's newest row, though some of its fields have older newest rows than others.
+// The read's own legion_reads row keeps the read's time.
 func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -3040,67 +3041,6 @@ func TestAMessagePastTheSequenceOfTheReadItCalledForWritesNothing(t *testing.T) 
 	if served := daemon.served(); served != 2 {
 		t.Errorf("the daemon served %d reads, want the starting one and the gap's", served)
 	}
-}
-
-// TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet: R3 takes a project's first starting
-// point only once no Dispatch process of an earlier build is in the fleet, since such a build's
-// sampler reads every daemon whole each minute and its rows could land after the starting point. A
-// server_processes row of the build before this one (legion_state_intake at its default, 0) keeps
-// the take-over's starting point from being taken and the next message's too: the message writes
-// nothing, makes no cursor and is finished, and the line is logged once. Once that process has
-// deregistered, the next message takes the starting point and is applied on it.
-func TestNoStartingPointIsTakenWhileAnEarlierBuildIsInTheFleet(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	// A process of the build before this one: it writes the owner lock protocol and no Legion
-	// state intake.
-	var earlier string
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1)
-		returning instance::text`, []string{"k0"}).Scan(&earlier); err != nil {
-		t.Fatalf("register a process of the build before this one: %v", err)
-	}
-
-	rig.start()
-	rig.awaitLogRecords(earlierBuildLine, 1)
-	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.settled()
-	if served := daemon.served(); served != 0 {
-		t.Errorf("the daemon served %d reads while an earlier build is in the fleet, want none", served)
-	}
-	if reads := readRecords(t, rig.database, "INFRA"); len(reads) != 0 {
-		t.Errorf("legion_reads = %v, want none", reads)
-	}
-	if rows := observations(t, rig.database, "INFRA"); len(rows) != 0 {
-		t.Errorf("observations = %v, want none", rows)
-	}
-	var cursors int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from legion_event_cursors`).Scan(&cursors); err != nil {
-		t.Fatalf("count the cursors: %v", err)
-	}
-	if cursors != 0 {
-		t.Errorf("%d cursors, want none: no starting point is taken", cursors)
-	}
-	if lines := rig.logRecords(earlierBuildLine); len(lines) != 1 || lines[0]["project"] != "INFRA" {
-		t.Errorf("logged %v, want one line for INFRA per dropLogEvery", lines)
-	}
-
-	if _, err := rig.database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, earlier); err != nil {
-		t.Fatalf("deregister the process of the earlier build: %v", err)
-	}
-	daemon.serves(daemonState("INFRA", 11, strings.Replace(planning("INFRA"), `"planning"`, `"implementing"`, 1)))
-	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	rig.settled()
-	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart}) {
-		t.Errorf("whole reads %v, want the starting point the first message after the fleet cleared took", reasons)
-	}
-	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"implementing"`, `"testing"`}) {
-		t.Errorf("the phase's history is %v, want the starting read's implementing, then the message's testing", got)
-	}
-	requireLastSeq(t, rig.database, "INFRA", 12)
 }
 
 // TestASplitTransactionIsAppliedOnlyWhole: R3 applies a transaction the daemon split over several

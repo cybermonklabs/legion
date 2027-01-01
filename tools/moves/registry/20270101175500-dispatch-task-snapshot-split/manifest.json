@@ -1,0 +1,31 @@
+{
+  "id": "20270101175500-dispatch-task-snapshot-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/workflowstore/task_snapshot.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/workflowstore/native_steps.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_deliveries.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_published_checks.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_pulls.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_snapshot_views.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_standing.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/task_snapshot.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/task_snapshot.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/workflowstore/task_snapshot.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/workflowstore/task_snapshot.go",
+    "packages/envoy/internal/dispatch/workflowstore/native_steps.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_deliveries.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_published_checks.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_pulls.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_snapshot_views.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_standing.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "b5548a2f98640d88f2a93e6154ce1f869be838ce"
+}

@@ -1,5 +1,7 @@
+import { AGENT_TOPIC_PREFIX } from "@legion/contracts";
 import type {
   CanonicalScope,
+  SessionGivenCopy,
   SessionHandledElsewhere,
   SessionMailCopy,
   SessionMailPage,
@@ -8,19 +10,23 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { maySee } from "./copies";
+import { givenOf } from "./given-again";
 import { inheritedBy } from "./handover-view";
 import type { Ledger } from "./ledger";
+import { isClosedLane } from "./topics";
 import type { CopyEntry, Entry, SessionRecord } from "./types";
 
 const bytes = new TextEncoder();
 const YOUNG_MS = 3_000;
 const MOST_COPIES = 100;
 const MOST_GAPS = 32;
+const MOST_GIVEN_AGAIN = 16;
 const MOST_BYTES = 1_048_576;
 const MOST_INHERITED = 64;
 
-/** @internal How long a page asks its reader to wait, but for a copy so young that fan-out's row can be behind it. */
+/** @internal How long a page asks its reader to wait, but for a copy or a handover so young that fan-out can be behind it. */
 export const PAGE_WAIT_MS = 5_000;
+const YOUNG_WAIT_MS = 1_000;
 
 /** @internal Why the reading of a mailbox stopped: at its end, where the page is full, or before a copy that nobody can judge yet. */
 type Stop = "end" | "full" | { readonly retry: number };
@@ -32,14 +38,26 @@ function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): numb
   );
 }
 
+const cameByTopic = ({ copy, message }: CopyEntry): boolean =>
+  !message.mentions.includes(copy.session) &&
+  !message.origin_subject.startsWith(AGENT_TOPIC_PREFIX) &&
+  !isClosedLane(message.origin_subject);
+
 function elsewhere(
-  { woke, others_place, maybe_up_to = 0n }: SessionRecord,
-  { seq, message }: CopyEntry,
+  { woke, others_place, maybe_up_to = 0n, former_handled }: SessionRecord,
+  entry: CopyEntry,
   isOwn: boolean
 ): SessionHandledElsewhere {
+  const { seq, message } = entry;
   if (message.isInstruction || (isOwn && woke !== true)) return "no";
   if (seq <= maybe_up_to) return "maybe";
-  return isOwn && seq <= (others_place?.seq ?? 0n) ? "yes" : "no";
+  if (!isOwn) return "no";
+  if (seq <= (others_place?.seq ?? 0n)) return "yes";
+  const isMaybe =
+    former_handled?.log_id === message.log_id &&
+    message.log_seq <= former_handled.log_seq &&
+    cameByTopic(entry);
+  return isMaybe ? "maybe" : "no";
 }
 
 /** @internal One page over the mailboxes of the replaced sessions and then the own one, which share its room. */
@@ -65,10 +83,15 @@ export class Page {
     for (const { session, from } of inherited) this.#begin(session, from, after.get(session));
     let stop: Stop = "end";
     for (const { session } of inherited) if (stop === "end") stop = this.#read(session);
-    const isOwnHeld = all.some(
+    const awaited = all.filter(
       ({ isPassed, awaitedUntil }, i) => now < awaitedUntil && !(isPassed && i < MOST_INHERITED)
     );
-    if (stop === "end" && isOwnHeld) stop = { retry: PAGE_WAIT_MS };
+    if (stop === "end" && awaited.length > 0) {
+      const isYoung = awaited.every(
+        ({ isPassed, takenAt }) => !isPassed && now - takenAt < YOUNG_MS
+      );
+      stop = { retry: isYoung ? YOUNG_WAIT_MS : PAGE_WAIT_MS };
+    }
     if (stop === "end") {
       this.#begin(this.session, record.place, after.get(this.session));
       stop = this.#read(this.session);
@@ -86,7 +109,7 @@ export class Page {
         ? { more_mailboxes: BigInt(all.length - MOST_INHERITED) }
         : {}),
       gaps: this.#gaps,
-      given_again: [],
+      given_again: this.#givenAgain([...inherited.map(({ session }) => session), this.session]),
       copies: this.#copies,
       ...(after.size === 0 && record.handled !== undefined ? { host_handled: record.handled } : {}),
     };
@@ -132,6 +155,18 @@ export class Page {
     return "end";
   }
 
+  /** @internal They take the room that the ordinary copies leave, and end before the first one that does not fit. */
+  #givenAgain(sessions: readonly string[]): SessionGivenCopy[] {
+    const all = sessions.flatMap((session) => givenOf(this.ledger, session, this.scope));
+    const end = all.findIndex(({ entry }) => {
+      this.#size += sizeOf(entry.message);
+      return this.#size > MOST_BYTES;
+    });
+    return all
+      .slice(0, Math.min(end === -1 ? all.length : end, MOST_GIVEN_AGAIN))
+      .map(({ given }) => given);
+  }
+
   #isShown(session: string, entry: Entry): entry is CopyEntry {
     return (
       entry.type === "copy" &&
@@ -158,6 +193,6 @@ export class Page {
     const missing = this.ledger.entries(this.session).find(({ seq }) => seq > through);
     const storedAt = missing?.type === "gap" ? missing.first_at : missing?.storedAt;
     const isYoung = storedAt !== undefined && this.ledger.clock.now() - storedAt < YOUNG_MS;
-    return { retry: isYoung ? 1_000 : PAGE_WAIT_MS };
+    return { retry: isYoung ? YOUNG_WAIT_MS : PAGE_WAIT_MS };
   }
 }

@@ -6,21 +6,30 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
+
+type configHooks struct {
+	enqueued func(ctx context.Context, tx pgx.Tx, key string, action QueueAction) error
+}
+
+func (h configHooks) runEnqueued(ctx context.Context, tx pgx.Tx, key string, action QueueAction) error {
+	if h.enqueued == nil {
+		return nil
+	}
+	return h.enqueued(ctx, tx, key, action)
+}
 
 type runnerHooks struct {
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeReconcileWrite func(context.Context) error
-	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
+	beforeWindowsDrop    func(context.Context) error
 	beforeHeldRetry      func()
 }
 
-func (h runnerHooks) runAfterIssueMarks(ctx context.Context) error {
-	if h.afterIssueMarks == nil {
-		return nil
+func (h runnerHooks) runAfterIssueMarks(ctx context.Context, keys []string, err error) error {
+	if err != nil || len(keys) == 0 || h.afterIssueMarks == nil {
+		return err
 	}
 	return h.afterIssueMarks(ctx)
 }
@@ -32,25 +41,20 @@ func (h runnerHooks) runBeforeBatchCommit(ctx context.Context) error {
 	return h.beforeBatchCommit(ctx)
 }
 
-func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx) error {
-	if h.beforeActivationFill == nil {
-		return nil
+func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx, err error) error {
+	if err != nil || h.beforeActivationFill == nil {
+		return err
 	}
 	return h.beforeActivationFill(ctx, tx)
 }
 
-func (h runnerHooks) runBeforeReconcileWrite(ctx context.Context) error {
-	if h.beforeReconcileWrite == nil {
-		return nil
+func (h runnerHooks) runBeforeWindowsDrop(ctx context.Context, drop func() error) error {
+	if h.beforeWindowsDrop != nil {
+		if err := h.beforeWindowsDrop(ctx); err != nil {
+			return err
+		}
 	}
-	return h.beforeReconcileWrite(ctx)
-}
-
-func (h runnerHooks) runAfterPendingBatch(ctx context.Context, at pgtype.Timestamptz, kind, id string) error {
-	if h.afterPendingBatch == nil {
-		return nil
-	}
-	return h.afterPendingBatch(ctx, at, kind, id)
+	return drop()
 }
 
 func (h runnerHooks) runBeforeHeldRetry() {

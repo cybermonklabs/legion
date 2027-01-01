@@ -3,12 +3,12 @@
 # must fail: TestTheReadOfOneKeptProjectTakesASecondOfAListsTime
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -446,7 +446,7 @@
- func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
- 	// One slow read is not to take the time of a list's other rows, whose whole time can be longer.
- 	whole, cancelWhole := keptContext(ctx)
--	readCtx, cancel := context.WithTimeout(whole, keptReadTimeout)
-+	readCtx, cancel := context.WithCancel(whole)
- 	standing, found, readErr := c.kept.keeper.KeptProjectStanding(readCtx, key.person, key.project)
- 	cancel()
- 	cancelWhole()
+@@ -153,7 +153,7 @@
+ // second of real time.
+ func keptReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+ 	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+-		return within.clock.WithTimeout(within.whole, keptReadTimeout)
++		return context.WithCancel(within.whole)
+ 	}
+ 	return keptContext(ctx)
+ }

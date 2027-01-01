@@ -14,6 +14,7 @@ test("the README's programs are the files that the type check compiles", () => {
   expect([...section.matchAll(/```ts\n([\s\S]*?)```/g)].map(([, code]) => code)).toEqual([
     text("test/native/readme-session-mail.ts"),
     text("test/native/readme-clear.ts"),
+    text("test/native/readme-session-move.ts"),
   ]);
 });
 

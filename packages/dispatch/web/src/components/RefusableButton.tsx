@@ -7,6 +7,7 @@ import {
   pageSend,
   primaryButton,
   primaryButtonDisabled,
+  splitButtonRefusedAction,
 } from "../theme/classes";
 import {
   borderDefault,
@@ -26,6 +27,7 @@ import { useTooltips } from "./tooltips";
 
 const LOOKS = {
   card: `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  "card-action": `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} refused:bg-surface ${splitButtonRefusedAction}`,
   "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder} ${secondaryButtonDisabledText}`,
   "chip-remove": chipRemoveButton,
   "page-send": pageSend,
@@ -37,6 +39,7 @@ const LOOKS = {
 
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
   card: `${dsControlBox} font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  "card-action": `${dsControlBox} font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-paper refused:text-page-quiet`,
   "card-secondary": `${dsControlBox} border font-medium ${pageLineBorder} ${pageMutedText} refused:text-page-quiet`,
   "chip-remove": `font-medium ${pageMutedText} hover:text-page-failed refused:cursor-not-allowed refused:opacity-50`,
   "page-send": pageSend,
@@ -50,10 +53,8 @@ export function RefusableButton({
   busy,
   children,
   className = "",
-  describedBy,
   held = false,
   look = "primary",
-  onMouseDown,
   onPress,
   onRefusedPress,
   ref,
@@ -63,13 +64,11 @@ export function RefusableButton({
   type = "button",
   wordsMark,
 }: {
-  readonly busy?: string;
+  readonly busy?: string | true;
   readonly children: ReactNode;
   readonly className?: string;
-  readonly describedBy?: string;
   readonly held?: boolean;
   readonly look?: keyof typeof LOOKS;
-  readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: MouseEventHandler<HTMLButtonElement>;
   readonly onRefusedPress?: () => void;
   readonly ref?: Ref<HTMLButtonElement>;
@@ -82,11 +81,10 @@ export function RefusableButton({
   const tooltips = useTooltips();
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
-  const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
   return (
     <>
       <button
-        aria-describedby={description === "" ? undefined : description}
+        aria-describedby={reasonId}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
         onClick={(event) => {
@@ -106,14 +104,13 @@ export function RefusableButton({
           armHeldClick(event);
           onPress?.(event);
         }}
-        onMouseDown={onMouseDown}
         ref={ref}
         tabIndex={tabIndex}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
         {...wordsMark}
       >
-        {busy ?? children}
+        {typeof busy === "string" ? busy : children}
       </button>
       {refusal === null || refusalShownBy !== undefined ? null : (
         <span className="sr-only" id={ownReasonId}>

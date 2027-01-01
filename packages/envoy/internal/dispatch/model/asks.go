@@ -228,15 +228,6 @@ type AskEditEventPayload struct {
 	ScopeArtifactID string          `json:"scope_artifact_id,omitempty"`
 }
 
-// TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
-// ask's question (Body), options and choice, and any other kind's body.
-type TextWording struct {
-	Title    string      `json:"title,omitempty"`
-	Body     string      `json:"body"`
-	Options  []AskOption `json:"options,omitempty"`
-	Multiple bool        `json:"multiple,omitempty"`
-}
-
 // NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
 // scope at the write (AskEventPayload.ScopeArtifactID).
 func NewAskEditEventPayload(
@@ -305,7 +296,7 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 // shows: the labels it selected, ", " between them, then " - " and the text it was given, with
 // either half alone where the other is empty, and nothing where both are. An ask's answer part
 // (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
-// event (outbox's payloadSummary) and the Inbox's reply row of an answer (api's answerReplyRows)
+// event (outbox's payloadSummary) and the Inbox's reply row of an answer (api's answerReply)
 // are each this line. The TypeScript client renders its own copy (askAnswerText in
 // packages/envoy-client/src/ask-answer.ts); the shared cases of
 // testdata/cases/ask-answer-lines.json hold both to the same line.

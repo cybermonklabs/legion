@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -44,6 +45,7 @@ type composedWorkerInput struct {
 	Boot, Session, SessionFile       string
 	Claim                            claim.Token
 	Generation                       uint64
+	ReadCheckout                     bool
 	CaptureBrief                     bool
 }
 
@@ -60,6 +62,7 @@ type composedWorkerStart struct {
 	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
 	Delivery            string      `json:"delivery"`
+	Checkout            string      `json:"checkout,omitempty"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
 }
 
@@ -87,12 +90,19 @@ func (o *composedWorkerOutput) Read(p []byte) (int, error) {
 
 type composedWorkerReportInput struct {
 	Facts                                   report.Facts
+	ReportCheckout                          bool
+	Edit                                    *composedCheckoutEdit
 	Replay                                  bool
 	AwaitNextTask                           bool
 	ExpectClosedStream                      bool
 	WaitForStop                             bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *composedWorkerReviewInput
+}
+
+type composedCheckoutEdit struct {
+	Path, Contents string
+	Commit         bool
 }
 
 type composedWorkerReviewInput struct {
@@ -114,6 +124,7 @@ type composedWorkerMessage struct {
 	Refusal       *composedWorkerRefusal `json:"refusal,omitempty"`
 	Review        *githubReviewAnswer    `json:"review,omitempty"`
 	Error         string                 `json:"error,omitempty"`
+	Checkout      string                 `json:"checkout,omitempty"`
 	Brief         string                 `json:"brief,omitempty"`
 }
 
@@ -427,6 +438,16 @@ func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.
 
 func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role claim.Role, task string, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
+	return f.workerForTask(r, issue, role, task, false, excluding...)
+}
+
+func (f *composedOutside) workerForTask(r *personHandoverRig, issue string, role claim.Role, task string, worktree bool, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
+	return f.workerForTaskAfter(r, issue, role, task, worktree, 0, excluding...)
+}
+
+func (f *composedOutside) workerForTaskAfter(r *personHandoverRig, issue string, role claim.Role, task string, worktree bool, generation uint64, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
 	ctx := f.t.Context()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -436,7 +457,8 @@ func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role cla
 	var bound store.SavedTaskLaunch
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon's "+string(role)+" process start for "+issue, func() bool {
 		for _, candidate := range f.workerRuntimes[r].launchesFor(issue) {
-			if candidate.spec.Role != role || (task != "" && task != candidate.task) || slices.Contains(excluding, candidate.spec.Claim) ||
+			if candidate.spec.Generation <= generation || candidate.spec.Role != role ||
+				(task != "" && task != candidate.task) || slices.Contains(excluding, candidate.spec.Claim) ||
 				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
 				continue
 			}
@@ -458,7 +480,7 @@ func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role cla
 		f.t.Fatalf("the launch for %s/%s has claim %s in %s, want the executing issue %s in %s",
 			issue, launch.task, launch.spec.Claim, launch.spec.Issue, launch.teamIssue, r.cfg.Project)
 	}
-	return f.connectWorker(r, launch.spec, bound)
+	return f.connectWorker(r, launch.spec, bound, worktree)
 }
 
 func (f *composedOutside) registerRole(r *personHandoverRig, session string, generation uint64) *rigRole {
@@ -479,7 +501,7 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 	return role
 }
 
-func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch) composedWorker {
+func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch, worktree bool) composedWorker {
 	f.t.Helper()
 	session := "composed-" + uuid.NewString()
 	role := f.registerRole(r, session, launch.Generation)
@@ -489,6 +511,22 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	}
 	command := exec.Command(binary, "-test.run=^TestComposedWorkflowWorkerProcess$")
 	command.Dir = role.home
+	if worktree {
+		if launch.Repository.String() != composedSourceRepo {
+			f.t.Fatalf("launch %s/%s did not request the source repository: got %s",
+				bound.Task, bound.Attempt, launch.Repository)
+		}
+		revision := launch.ReviewHead
+		if revision == "" {
+			if launch.DefaultBranch == "" {
+				f.t.Fatalf("launch %s/%s named neither an assigned revision nor a default branch", bound.Task, bound.Attempt)
+			}
+			revision = "refs/heads/" + launch.DefaultBranch
+		}
+		command.Dir = filepath.Join(role.home, "checkout")
+		fixturegit.Isolated(f.t, role.home).Run(role.home, "git", "--git-dir="+f.gitHome.Dir(),
+			"worktree", "add", "--detach", command.Dir, revision)
+	}
 	command.Env = append(os.Environ(), "LEGION_E2E_COMPOSED_WORKER=1", "HOME="+role.home,
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
@@ -545,7 +583,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
-		CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
+		ReadCheckout: worktree, CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -615,6 +653,18 @@ func (f *composedOutside) report(w composedWorker, facts report.Facts, other ...
 	return f.submitWorkerReport(w, input)
 }
 
+func (w composedWorker) editCheckout(t *testing.T, path, contents string, commit bool) string {
+	t.Helper()
+	if err := w.input.Encode(composedWorkerReportInput{Edit: &composedCheckoutEdit{Path: path, Contents: contents, Commit: commit}}); err != nil {
+		t.Fatal(err)
+	}
+	head := w.read(t).Checkout
+	if head == "" {
+		t.Fatalf("worker %s did not report its checkout after editing %s", w.start.Session, path)
+	}
+	return head
+}
+
 func (f *composedOutside) submitWorkerReport(w composedWorker, input composedWorkerReportInput) report.Receipt {
 	f.t.Helper()
 	if err := w.input.Encode(input); err != nil {
@@ -629,8 +679,18 @@ func (f *composedOutside) submitWorkerReport(w composedWorker, input composedWor
 		composedCapture(f.t, f.name+"-stale-completion.json", message.Refusal)
 	}
 	reply := message.Receipt
-	if reply == nil || !reply.ForLaunch(w.start.Issue, w.start.Attempt, w.start.Launch, w.start.Session) ||
-		!reply.Facts.SameAs(input.Facts) || reply.Status != report.Accepted {
+	if reply == nil {
+		f.t.Fatal("the receiver did not return a report")
+	}
+	facts := reply.Facts
+	if input.ReportCheckout {
+		if input.Facts.Commit != "" || facts.Commit == "" {
+			f.t.Fatal("the checkout report must have a commit supplied only by the worker")
+		}
+		facts.Commit = ""
+	}
+	if !reply.ForLaunch(w.start.Issue, w.start.Attempt, w.start.Launch, w.start.Session) ||
+		!facts.SameAs(input.Facts) || reply.Status != report.Accepted {
 		f.t.Fatalf("worker's report did not keep the observed attempt, launch, session and submitted facts: %+v", reply)
 	}
 	if input.Replay {
@@ -747,6 +807,35 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 	}, nil, http.StatusNoContent); err != nil {
 		return err
 	}
+	git := func(args ...string) (string, error) {
+		text, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("worker %s: git %v: %w: %s", setup.Session, args, err, text)
+		}
+		return strings.TrimSpace(string(text)), nil
+	}
+	checkoutHead := func() (string, error) { return git("rev-parse", "--verify", "HEAD") }
+	editCheckout := func(edit *composedCheckoutEdit) error {
+		if !setup.ReadCheckout || !filepath.IsLocal(edit.Path) {
+			return fmt.Errorf("worker %s received checkout edit outside its assigned worktree: %q", setup.Session, edit.Path)
+		}
+		if err := os.WriteFile(edit.Path, []byte(edit.Contents), 0o600); err != nil {
+			return err
+		}
+		if edit.Commit {
+			if _, err := git("add", "--", edit.Path); err != nil {
+				return err
+			}
+			if _, err := git("-c", "user.name=Worker", "-c", "user.email=worker@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Keep local work", "--", edit.Path); err != nil {
+				return err
+			}
+		}
+		head, err := checkoutHead()
+		if err != nil {
+			return err
+		}
+		return output.Encode(composedWorkerMessage{Checkout: head})
+	}
 	var next bool
 	runTask := func() error {
 		next = false
@@ -766,6 +855,13 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			case shimwire.GetState:
 				stream.answerState(frame.ID, false)
 			case shimwire.Prompt:
+				if frame.TaskLaunch == nil && strings.HasPrefix(frame.DeliveryID, "relaunch:") {
+					stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+					stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
+					stream.send(shimwire.AgentEnd{})
+					stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+					continue
+				}
 				prompt = frame
 			}
 		}
@@ -796,6 +892,13 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return err
 		}
 		start.BindingID = binding
+		if setup.ReadCheckout {
+			checked, err := checkoutHead()
+			if err != nil {
+				return err
+			}
+			start.Checkout = checked
+		}
 		message := composedWorkerMessage{Start: &start}
 		if setup.CaptureBrief {
 			message.Brief = prompt.Message
@@ -811,6 +914,12 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return nil
 			} else if err != nil {
 				return err
+			}
+			if submission.Edit != nil {
+				if err := editCheckout(submission.Edit); err != nil {
+					return err
+				}
+				continue
 			}
 			if submission.Review == nil {
 				break
@@ -831,6 +940,16 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			if err := output.Encode(composedWorkerMessage{Review: &review}); err != nil {
 				return err
 			}
+		}
+		if submission.ReportCheckout {
+			if !setup.ReadCheckout || submission.Facts.Commit != "" {
+				return errors.New("the worker must supply the report revision from its own checkout")
+			}
+			head, err := checkoutHead()
+			if err != nil {
+				return err
+			}
+			submission.Facts.Commit = head
 		}
 		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
 		path := runPath + "/reports"
@@ -924,8 +1043,20 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			if err := output.Encode(composedWorkerMessage{Receipt: &receipt, ReplayReceipt: replayed, ReportKey: key}); err != nil {
 				return err
 			}
-			_, err := io.Copy(io.Discard, os.Stdin)
-			return err
+			for {
+				var action composedWorkerReportInput
+				if err := input.Decode(&action); errors.Is(err, io.EOF) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if action.Edit == nil {
+					return errors.New("a reported worker can only edit its checkout while it waits for stop")
+				}
+				if err := editCheckout(action.Edit); err != nil {
+					return err
+				}
+			}
 		}
 		endErr := stream.writer.WriteFrame(shimwire.AgentEnd{})
 		if submission.ExpectClosedStream {

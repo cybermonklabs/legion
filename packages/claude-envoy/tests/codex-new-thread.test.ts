@@ -39,6 +39,7 @@ import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 const openConversation = codexConversations()
 const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
+const LAST = "01a2b5d3-56bd-7681-b489-339810d0ce51"
 const SEND = "019c0000-0000-7000-8000-000000000001"
 const ROLE = "team.keeper"
 
@@ -621,6 +622,39 @@ test("a role that the next session took on its own does not hide its mail for wh
   expect(await run.relayUntilTaken(toRole)).toBe("queued")
   expect(await shows(run, next)).toContain("to each session that follows")
 })
+
+test.each([
+  ["comes back with", "ends"],
+  ["comes back with", "is killed"],
+  ["goes to a third thread with", "ends"],
+] as const)(
+  "a role %s the person where the server of the thread that they leave %s before the next one starts",
+  async (way, how) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    await startWithRole(run, first)
+    await holdsRole(run, first)
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    await run.record(next)
+    await holdsRole(run, next)
+    await run.until("the next thread's role record", () =>
+      existsSync(roleStateFile(run.state, NEXT)),
+    )
+    const { toRole } = directAndRole(run, "shown")
+    run.send(toRole)
+    expect(await shows(run, next)).toContain("shown, to the role")
+
+    await (how === "ends" ? run.end() : run.kill())
+    expect(await run.prompt(first, "user")).toBe(FIRST)
+    const isBack = way === "comes back with"
+    const current = isBack ? first : run.rollout({ thread: LAST, made: 3 })
+    if (!isBack) expect(await run.prompt(current, "user")).toBe(LAST)
+    await run.start(current)
+    await holdsRole(run, current)
+    expect(await run.relayUntilTaken(listenerCopy(toRole, current))).toBe("done")
+    expect(run.queuedRuns()).toBe(1)
+  },
+)
 
 const RELEASES = ["this release", "the release before it"] as const
 

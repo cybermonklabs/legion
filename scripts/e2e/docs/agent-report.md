@@ -12,10 +12,9 @@ The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `repl
 The fault starts when the implementer has its task, because it reads the task from Dispatch.
 
 **Two controls come first.**
-The pass-through remembers which of them have passed since it started.
-Until both have, every other case exits 2:
+Run them before every other case of a slot, and run no other case when one of them does not hold.
 
-- `through` has no fault: the report arrives, and the pass-through has seen requests of the pod and of the daemon, and a report.
+- `through` has no fault: the report arrives, and the pass-through has met requests of the pod and of the daemon, and a report.
 
 - `other` has the fault of `killed` for an issue that does not exist: the report of this issue arrives all the same.
   It shows that the fault goes by the issue that a request names.
@@ -24,7 +23,7 @@ Until both have, every other case exits 2:
 **The cases.**
 The launcher of the agent program sends each saved report to Dispatch itself; the daemon sends none.
 "Away" means that no new request from the pod of the issue reaches Dispatch, and no report of the issue.
-In each case but `refused`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
+In `lost-answer`, `killed` and `replaced`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
 Two minutes later no agent may have started again for work that Dispatch has a report of.
 The plan has one task for the implementer, so a second attempt is an agent that started again too.
 
@@ -45,31 +44,35 @@ When the log does not say so at the end of the fault, the run shows nothing and 
 When the pod is replaced before a reading saw the answer on the old pod, the run exits 2.
 When the pod is still there 30 minutes after the answer, the case does not hold and the run exits 1.
 
-`AGENT_REPORT_HOLD` changes the seconds, and the line `ok` of a case names them.
+**A lost disk.**
+In these three cases the run deletes the issue's pod without a grace period (`do ISSUE lose-pod`), so a saved report goes with the pod's disk.
+
+|Case|What happens|What must hold|
+|---|---|---|
+|`lost-disk-counted`|Dispatch has the report, then the pod is lost|For 10 minutes no new launch starts, and the receipt does not change|
+|`lost-disk`|Away until the report is saved, then the pod is lost and the fault ends|One new launch of the same attempt starts and Dispatch counts one report, from that launch. It names the pull request of the saved report, and a commit that is the head of that pull request at the loss or comes after it|
+|`lost-disk-unread`|As `lost-disk`, and from just before the loss each `GET` of the daemon that names the issue is refused|For 10 minutes, while that holds, no new launch starts and no agent runs in a pod of the issue. After the fault, as `lost-disk`|
+
+The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`.
+When the pod still has the same ID 5 minutes after the deletion, the run exits 2.
+The saved reports are on the issue's volume, which goes with the pod where it is an ephemeral volume; a kept issue volume of a microVM stays.
+When the new pod's disk holds the saved report, the disk was not lost, and `lost-disk` and `lost-disk-unread` exit 2.
+`lost-disk-unread` does not refuse a read of the daemon that does not name the issue, such as a list of the project's work: when the daemon learns of the ended launch that way, an agent can start, and the case does not hold.
+
+`AGENT_REPORT_HOLD` changes the seconds of the fault, or of the watch after the loss in `lost-disk-counted` and `lost-disk-unread`, and the line `ok` of a case names them.
 Each case holds for one issue, so the cases can run side by side.
 The receipt in Dispatch is compared with the answer on the disk, and with what the report of that answer says, when a reading saw them: the launcher removes both when the agent no longer needs them.
 
 ## The fault
 
-`AGENT_REPORT_FAULT` is the absolute path of [`agent-report-fault.ts`](../agent-report-fault.ts) on staging.
-Its head says which request it matches how, and what it does not cut.
-`agent-report-fault.ts serve` is a pass-through that runs in the namespace `legion` for the time of the slot, with `AGENT_REPORT_DISPATCH` as Dispatch's own address, `http://HOST:PORT` without a path.
-It listens on the port of that address, or on 80.
-Its pod has the label `app=agent-report-fault` and an image with `bun` and `kubectl`, and no second pod has that label.
-For that time `dispatch_url` of the daemon, the Deployment `legion-infra-daemon`, names the Service of the pass-through, whose name ends in `.svc.cluster.local`.
-It goes back at the end of the same operation, also when a case broke off.
-The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started in the slot goes through the pass-through.
-`DISPATCH_PROOF_ORIGINS` of Dispatch must name that address too, since the daemon signs the address that it calls.
+`AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts).
+[Its guide](agent-staging.md) says what its pass-through needs, which requests it meets and what it cannot cut.
+The script uses the door `dispatch` alone.
+The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started behind the pass-through goes through it.
 
 Each run prints how many requests each rule of its case met, and how often a report came with the same key.
 A case in which one of them met none exits 2.
-When the pass-through cannot list the pods while a case runs, it refuses each request from the pod of a case or from an address that it does not know, such as the daemon's; the sender tries again.
 The run ends its fault also when it breaks off.
-When nobody could end it, the pass-through does after three hours.
-
-It needs `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`, and from outside the cluster `AGENT_REPORT_CONTEXT`.
-Its account needs, in the namespace `legion` only: get and list pods, `pods/exec` and `pods/log`, and get the daemon's Deployment.
-The pass-through itself needs to list pods.
 
 ## Results
 

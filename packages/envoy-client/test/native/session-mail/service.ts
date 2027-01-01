@@ -7,6 +7,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import { Fanout } from "./fanout";
 import type { GapWords } from "./gaps";
+import { bringLate, type GivenAgainAnswer, giveAgain } from "./given-again";
 import { Handovers } from "./handovers";
 import { Ledger } from "./ledger";
 import { growLog } from "./log";
@@ -90,6 +91,7 @@ export class SessionService {
             replacedWords: new Map(),
             emptyLooks: new Map(),
             holds: {},
+            reading: new Map(),
             serial: 0,
             connectionSerial: 0,
             noticeSerial: 0,
@@ -242,7 +244,11 @@ export class SessionService {
   }
 
   store(session: string, message: StoredMessage) {
-    return this.#fanout.store(session, message)?.seq;
+    return this.#fanout.store([session], message)[0]?.seq;
+  }
+
+  storeForAll(sessions: readonly string[], message: StoredMessage): void {
+    this.#fanout.store(sessions, message);
   }
 
   copyAgain(session: string, id: string): bigint {
@@ -274,6 +280,16 @@ export class SessionService {
 
   hide(session: string, seq: bigint, isHidden: boolean): void {
     this.#copy(session, seq).hidden = isHidden;
+  }
+
+  /** @internal An operator gives the handled copies of this mailbox again, of messages from `since` on. */
+  giveAgain(session: string, since?: number): GivenAgainAnswer {
+    return giveAgain(this.#ledger, session, since);
+  }
+
+  /** @internal A server brings a copy late, and the answer is its `given_at`. */
+  bringLate(session: string, seq: bigint): number {
+    return bringLate(this.#ledger, session, seq);
   }
 
   noteGap(session: string, words: GapWords = {}): SessionMailPageGap {

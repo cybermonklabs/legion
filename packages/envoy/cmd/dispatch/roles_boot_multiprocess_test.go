@@ -206,7 +206,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobSearchPagesWarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -233,7 +233,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-health"
 		case "health retirement":
 			continue
-		case "GitHub bulk GraphQL", "GitHub targeted GraphQL", "listener: event relay":
+		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
 			continue
 		case "registry":
 			name = "dispatch-registry"
@@ -305,7 +305,7 @@ func eventLogListeners(t *testing.T, database *store.Store) []string {
 		select application_name || ': ' || query from pg_stat_activity
 		where datname = current_database() and pid <> pg_backend_pid()
 			and (query ~* ('listen ' || $1::text || '\M') or strpos(application_name, $2::text) > 0)
-	`, events.EventsChannel, store.RelayListenerApplicationName)
+	`, events.EventsChannel, "dispatch-event-relay")
 	if err != nil {
 		t.Fatalf("query the connections that listen on %s: %v", events.EventsChannel, err)
 	}
@@ -437,15 +437,17 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		defaults := store.DefaultPoolSizes(workerRole)
 		wantDemand := store.ConnectionsFor(workerRole, defaults) - (*defaults.Shared - size)
 		fields := roleLogFields(t, p, roleBootLog)
-		if fields["shared"] != strconv.Itoa(size) || fields["connections"] != strconv.Itoa(wantDemand) {
-			t.Errorf("worker %s logged %v, want shared=%d connections=%d", id, fields, size, wantDemand)
+		requests, system := store.SharedPartsFor(workerRole, store.PoolSizes{Shared: new(size)})
+		if fields["shared"] != strconv.Itoa(size) || fields["shared_requests"] != strconv.Itoa(requests) ||
+			fields["shared_system"] != strconv.Itoa(system) || fields["connections"] != strconv.Itoa(wantDemand) {
+			t.Errorf("worker %s logged %v, want shared=%d shared_requests=%d shared_system=%d connections=%d", id, fields, size, requests, system, wantDemand)
 		}
 		for _, row := range defaults.Settings() {
 			if row.Setting != "DISPATCH_POOL_SIZE_SHARED" && *row.Size != nil && fields[row.LogKey] != strconv.Itoa(**row.Size) {
 				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
-		requireWorkerPoolSizes(t, p, size-store.IndexBuildConnections)
+		requireWorkerPoolSizes(t, p, requests, system)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -467,7 +469,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			requireRepairBootRunning(t, p)
 			var published, indexed, embedded int
 			if err := database.Pool.QueryRow(ctx, `
-				select (select count(*) from events where id = any($1) and published_at is not null),
+				select (select count(*) from event_delivery where id = any($1) and published_at is not null),
 				       (select count(*) from search_items where project_key = $2 and kind = 'issue'),
 				       (select count(*) from embeddings where project_key = $2 and kind = 'issue' and embedding is not null)
 			`, eventIDs, textversionstest.Project).Scan(&published, &indexed, &embedded); err != nil {
@@ -514,7 +516,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 	}
 }
 
-func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
+func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, requests, system int) {
 	t.Helper()
 	want := make(map[string]int)
 	lanes := make(map[string]int)
@@ -525,7 +527,8 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		label, size := row.Field, row.DefaultFor(workerRole)
 		switch row.Field {
 		case "pool":
-			label, size = "requests", shared
+			want["request-role"] = requests
+			label, size = "requests", system
 		case "rooms", "documentChecks", "roomAppends":
 			continue
 		case "hnswFreeze", "":
@@ -642,12 +645,10 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	p.createProject(t, project, "Pool floors")
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	expected := contracts.TopicForms(contracts.DispatchIssueTopicPrefix + project + "-1.issue.created")
-	publication := make(chan *natsgo.Msg, len(expected))
-	for _, subject := range expected {
-		if _, err := nc.ChanSubscribe(subject, publication); err != nil {
-			t.Fatalf("subscribe to %s: %v", subject, err)
-		}
+	subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.created")
+	publication := make(chan *natsgo.Msg, 1)
+	if _, err := nc.ChanSubscribe(subject, publication); err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the NATS subscriptions: %v", err)

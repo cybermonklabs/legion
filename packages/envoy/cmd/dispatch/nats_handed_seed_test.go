@@ -48,14 +48,14 @@ var serverConnections = map[string]dialServerConnection{
 		return dialedConnection{client.Connected, client.Close}, nil
 	},
 	"agent stream": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
-		conn, err := dialAgentStream(urls, lookup, credential, logger)
+		conn, err := dialAgentStream("dispatch-agent-stream", urls, lookup, credential, logger)
 		if err != nil {
 			return dialedConnection{}, err
 		}
 		return dialedConnection{conn.IsConnected, conn.Close}, nil
 	},
 	"outbox": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
-		path, err := dialOutbox(urls, lookup, credential, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, logger)
+		path, err := dialOutbox(urls, lookup, credential, natsgrant.DispatchOutboxInbox("example-dispatch"), unobserved, logger)
 		if err != nil {
 			return dialedConnection{}, err
 		}

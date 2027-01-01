@@ -1,3 +1,4 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
@@ -15,7 +16,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
@@ -25,13 +25,14 @@ import {
   issueStepsQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { IssueDetails, UserState } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -281,7 +282,15 @@ export function IssueHistory({
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
-  const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
+  const [pagesBefore, setPagesBefore] = useState(0);
+  const refilling =
+    pagesBefore > pagesHeld &&
+    log.isFetched &&
+    (log.data === undefined || (log.hasNextPage && !readFailed));
+  if (log.data !== undefined && !refilling && pagesHeld !== pagesBefore) {
+    setPagesBefore(pagesHeld);
+  }
+  const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -312,7 +321,10 @@ export function IssueHistory({
       setOlderReadsEnded((ended) => ended + 1);
     });
   };
-  const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
+  const readsOn =
+    seeksThread ||
+    (short && settled && !log.isFetching && !readFailed) ||
+    (refilling && log.data !== undefined && !log.isFetching);
   useEffect(() => {
     if (readsOn) readOlderPage();
   });
@@ -418,6 +430,13 @@ export function IssueHistory({
       );
     }
   };
+  const listFocus = useReadAgainFocus({
+    attribute: HISTORY_ENTRY_ATTRIBUTE,
+    holder: heading,
+    land: handTo,
+    readingAgain: !listDrawn,
+    rows: anchorRoot,
+  });
   useLayoutEffect(() => {
     const press = pressed.held();
     const reads = press?.kind === "retry" || press?.reads === true;
@@ -505,7 +524,7 @@ export function IssueHistory({
   ];
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
-    <div ref={failure}>
+    <div ref={failure} {...listFocus}>
       <DetailsErrorLine
         error={log.error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
@@ -564,9 +583,9 @@ export function IssueHistory({
         runs={runs}
       />
       {!listDrawn && !logFailed ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
           {ANSWER_LINES.loading_history}
-        </p>
+        </LoadingLine>
       ) : listDrawn ? (
         <ViewportAnchor
           enabled={holdsPlace}
@@ -579,6 +598,7 @@ export function IssueHistory({
           <ol
             aria-label={CONTROL_LABELS.history_list}
             className="flex min-w-0 flex-col gap-1"
+            {...listFocus}
             {...authorText}
           >
             {drawn.days.map((day) => (
@@ -616,7 +636,7 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className="flex self-start">
+        <div className="flex self-start" {...listFocus}>
           <Button
             onClick={(event) => {
               const control = event.currentTarget;

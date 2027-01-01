@@ -10,6 +10,7 @@ go_library(
         "job.go",
         "proofs.go",
         "roll.go",
+        "stores.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/accountgate",
     visibility = ["//visibility:public"],
@@ -41,16 +42,19 @@ go_test(
     srcs = [
         "gate_test.go",
         "proofs_test.go",
+        "readers_test.go",
         "servers_test.go",
     ],
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
+    shards = 4,  # keep
     deps = [
         ":accountgate",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/accountgatetest",
+        "//packages/envoy/infra/topology",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natslevel",
         "//packages/envoy/natsproof",

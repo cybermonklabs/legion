@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -55,15 +56,15 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			written := *apiissues.NewEntryJSONForTest(apiissues.EntryJSONFieldsForTest{Out: []byte{'['}})
+			written := *lists.NewEntryJSONForTest(apiissues.EntryJSONFieldsForTest{Out: []byte{'['}})
 			for index := range row.issues {
 				if index > 0 {
-					(*apiissues.EntryJSONOutForTest(&written)) = append((*apiissues.EntryJSONOutForTest(&written)), ',')
+					(*lists.EntryJSONOutForTest(&written)) = append((*lists.EntryJSONOutForTest(&written)), ',')
 				}
-				apiissues.WriteIssueSummaryJSONForTest(&written, &row.issues[index])
+				lists.WriteIssueSummaryJSONForTest(&written, &row.issues[index])
 			}
-			if got := append((*apiissues.EntryJSONOutForTest(&written)), ']'); apiissues.EntryJSONErrForTest(&written) != nil || !bytes.Equal(got, want) {
-				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, apiissues.EntryJSONErrForTest(&written), want)
+			if got := append((*lists.EntryJSONOutForTest(&written)), ']'); lists.EntryJSONErrForTest(&written) != nil || !bytes.Equal(got, want) {
+				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, lists.EntryJSONErrForTest(&written), want)
 			}
 		})
 	}
@@ -130,7 +131,9 @@ func (agent namedAgent) word(member, path string) string {
 	case "kind":
 		return agent.kind
 	case "id":
-		return agent.id
+		if !strings.Contains(path, ".Advances[") {
+			return agent.id
+		}
 	case "session":
 		return agent.session
 	case "project":
@@ -172,6 +175,8 @@ func TestAListedIssueLosesTheOriginOfAHiddenAgentAtEveryPlaceThatCanHoldOne(t *t
 		{name: "an agent that the reader sees, through a hidden one", kind: "session", id: seenAgent, session: hiddenAgent, project: "OPEN"},
 		{name: "an agent that the reader sees, in a hidden project", kind: "session", id: seenAgent, session: seenAgent, project: "PRIV"},
 		{name: "an agent that the reader sees, through the daemon of a hidden project", kind: "session", id: seenAgent, session: daemon, project: "OPEN", hidden: true},
+		{name: "the daemon of a hidden project", kind: "session", id: daemon, session: daemon, project: "PRIV", hidden: true},
+		{name: "a person through the daemon of a hidden project", kind: "user", id: "alice", session: daemon, project: "OPEN", hidden: true},
 		{name: "an agent that the reader sees", kind: "session", id: seenAgent, session: seenAgent, project: "OPEN", shown: true},
 		{name: "the reader", kind: "session", id: reader, session: reader, project: "PRIV", shown: true},
 		{name: "a person through a hidden agent", kind: "user", id: "alice", session: hiddenAgent, project: "OPEN", hidden: true},
@@ -185,7 +190,7 @@ func TestAListedIssueLosesTheOriginOfAHiddenAgentAtEveryPlaceThatCanHoldOne(t *t
 	}
 	encode := func(origins *core.StreamOrigins, issues []displaymodel.IssueSummary) []byte {
 		t.Helper()
-		encoded, err := apiissues.EncodeIssuesForTest(t.Context(), origins, issues)
+		encoded, err := lists.EncodeIssuesForTest(t.Context(), origins, issues)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +209,7 @@ func TestAListedIssueLosesTheOriginOfAHiddenAgentAtEveryPlaceThatCanHoldOne(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := named.HideOrigins(core.AgentsHiddenFrom(viewer, seen))
+	want := named.HideOrigins(core.AgentsHiddenFrom(viewer, seen), core.NamesDaemonTo(viewer))
 	got := encode(core.NewStreamOriginsForTest(viewer, seen), issues)
 
 	wholeRows, wantRows, gotRows := rows(whole), rows(want), rows(got)
@@ -221,6 +226,11 @@ func TestAListedIssueLosesTheOriginOfAHiddenAgentAtEveryPlaceThatCanHoldOne(t *t
 	}
 	if !bytes.Equal(got, want) {
 		t.Error("the encoded block differs from the cut of its text")
+	}
+	for _, named := range []string{`"kind":"session","id":"` + daemon, `"session":"` + daemon} {
+		if bytes.Contains(got, []byte(named)) || !bytes.Contains(whole, []byte(named)) {
+			t.Errorf("the encoded block names the daemon of a hidden project as %s, or its whole text does not", named)
+		}
 	}
 }
 
@@ -246,7 +256,7 @@ func TestActorsAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			if got := apiissues.AppendActorJSONForTest(nil, row.actor); !bytes.Equal(got, want) {
+			if got := lists.AppendActorJSONForTest(nil, row.actor); !bytes.Equal(got, want) {
 				t.Errorf("appendActorJSON = %q, want encoding/json's %q", got, want)
 			}
 		})

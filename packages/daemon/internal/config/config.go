@@ -36,6 +36,7 @@ type Runtime struct {
 	Name       string
 	Kubernetes *Kubernetes
 	Tmux       *Tmux
+	Actors     *Actors
 }
 
 type ControllerLaunch string
@@ -83,6 +84,9 @@ type Config struct {
 	WorkerBootRegistrationDeadlineIntervals int
 	WorkerRPCTimeout                        time.Duration
 	WorkerStopTimeout                       time.Duration
+	ToolCallLimit                           time.Duration
+	WaitCallLimit                           time.Duration
+	ModelCallLimit                          time.Duration
 	TreeStopTimeout                         time.Duration
 	SlowCommandTimeout                      time.Duration
 	ProbeInterval                           time.Duration
@@ -98,6 +102,7 @@ type Config struct {
 	StateTokenFile             string
 	EnvoyURL                   string
 	NatsURLs                   []string
+	NativeNatsURLs             []string
 	EnvoyTokenFile             string
 	NatsNkeySeedFile           string
 	NatsDaemonNkeySeedFile     string
@@ -212,6 +217,7 @@ type fileConfig struct {
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	CallerRecords    *CallerRecordsConfig
+	Actors           *Actors
 	DaemonURL        *string
 	TLSCertFile      *string
 	TLSKeyFile       *string
@@ -228,6 +234,7 @@ type fileConfig struct {
 	StateTokenFile              *string
 	EnvoyURL                    *string
 	NatsURLs                    []string
+	NativeNatsURLs              []string
 	EnvoyTokenFile              *string
 	NatsNkeySeedFile            *string
 	GitBaseURL                  *string
@@ -330,6 +337,9 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		}
 	} else {
 		cfg.SourceDigest = sha256.Sum256(data)
+	}
+	if purpose == loadRuntime && cfg.Runtime.Name == RuntimeActors {
+		return Config{}, errActorsNotRun
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
 		return cfg, nil
@@ -453,35 +463,43 @@ func memberField(key, name, place string) string {
 	return key + "." + name
 }
 
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, *Actors, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil, nil
+			return nil, nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+		case RuntimeActors:
+			return nil, nil, nil, nil, errors.New("runtime.actors is required when runtime is actors")
 		}
-		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, nil, errors.New("runtime must be 'tmux', 'kubernetes' or 'actors'")
 	}
-	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
+	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, nil, shape
+		return nil, nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
+		return k, nil, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, nil, err
+		return nil, t, nil, nil, err
+	case RuntimeActors:
+		a, err := readActors(value.Content[1])
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		return nil, nil, a, []string{actorsNotRunWarning}, nil
 	}
-	return nil, nil, nil, shape
+	return nil, nil, nil, nil, shape
 }
 
 func readString(value *yaml.Node, key string) (*string, error) {
@@ -615,7 +633,7 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s entry %d carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list", key, index+1)
 		}
 		if strings.Contains(raw, ",") {
-			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, natsurl.CommaReason)
+			return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, index+1, strings.Replace(natsurl.CommaReason, "nats_urls", key, 1))
 		}
 		parsed, err := endpointURL(raw, key)
 		if err != nil {
@@ -1005,7 +1023,10 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, errors.New("bind must not be empty")
 	}
 	if file.AdvertiseHost != nil {
-		if file.Kubernetes == nil {
+		switch {
+		case file.Actors != nil:
+			return Config{}, errors.New("advertise_host is not used when runtime is actors: an actor's launcher dials runtime.actors.worker_stream_host; remove advertise_host")
+		case file.Kubernetes == nil:
 			return Config{}, errors.New("advertise_host is not used when runtime is tmux: every pane dials the daemon's own unix socket; remove advertise_host")
 		}
 		cfg.AdvertiseHost = *file.AdvertiseHost
@@ -1018,6 +1039,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
 			return Config{}, err
 		}
+	}
+	if file.Actors != nil {
+		cfg.Runtime = Runtime{Name: RuntimeActors, Actors: file.Actors}
 	}
 	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
 		return Config{}, err
@@ -1134,11 +1158,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
 		}
-		if cfg.WorkerStopTimeout < shim.MinStopGrace {
-			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-				shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
-		}
+	}
+	if (cfg.Runtime.Name == "kubernetes" || cfg.Runtime.Name == RuntimeActors) && cfg.WorkerStopTimeout < shim.MinStopGrace {
+		return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is %s: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
+			int(shim.MinStopGrace/time.Second), cfg.Runtime.Name, shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
+			shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
 	}
 	return cfg, nil
 }
@@ -1296,6 +1320,7 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		cfg.EnvoyURL = *file.EnvoyURL
 	}
 	cfg.NatsURLs = file.NatsURLs
+	cfg.NativeNatsURLs = file.NativeNatsURLs
 	if file.EnvoyTokenFile != nil {
 		cfg.EnvoyTokenFile = underConfig(*file.EnvoyTokenFile, configDir)
 	}

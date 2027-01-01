@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/results/dry-run",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
-	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " The dry run does not test the record's write-time guards for a closed issue, a screenshot, or a check reworded during the write. " +
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
+	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + checkkit.ResultLineText + " The dry run does not test the record's write-time guards for a closed issue, a screenshot, or a check reworded during the write. " +
 		"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED." +
 		"\n\n" +
 		"dispatch result --dry-run sends the record body to this route. It uses the record's pre-write " +
@@ -27,7 +28,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt:    "a dry run writes nothing; dispatch_result's record row is the write",
 	Successor:      core.SuccessorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
-	WriteClass:     core.ScopeProjectForAPI,
+	WriteClass:     routing.ScopeProject,
 	DelegationRead: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: checkResultDryRun{}, Request: checkkit.CheckResultInput{},

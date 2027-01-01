@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -120,6 +121,18 @@ func miscTourSteps() []TourStep {
 					As:   TourCaller{Token: token, Broker: caller},
 				}
 			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				session := "ses-held-tour-" + uuid.NewString()[:8]
+				return TourRequest{
+					Path: map[string]string{"session_id": session},
+					Body: map[string]any{"held_messages": map[string]any{"count": 2, "reason": model.HeldRecordUnsaved}},
+					As:   PeopleSession(t, tour, tour.Issue(t), session),
+				}
+			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
@@ -335,6 +348,10 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/schema", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{
@@ -355,13 +372,6 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
-			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"file": apitest.TourSourceMap}, As: alice}
-			},
-			Missing: []TourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := apitest.ReceivingRequestKey(t, tour.Set, "tour-")
@@ -372,6 +382,12 @@ func miscTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/markdown-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"markdown": "1. one\n1. two\n"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/markdown-round-trips", Name: "a file", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
 			},
 		},
 		{
@@ -468,10 +484,10 @@ func (tour *RouteTour) goingRun(t *testing.T) string {
 	return apitest.DecodeBody[struct{ ID string }](t, created).ID
 }
 
-func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
-	return func(t *testing.T) (*RouteTour, TourRequest) {
+func CommandTourRun(ended bool) func(*testing.T, RegisterServer) (*RouteTour, TourRequest) {
+	return func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest) {
 		t.Helper()
-		w := NewCommandWitness(t)
+		w := NewCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t), TestHooks: true, Register: register})
 		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
 		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
 		plan := w.ReadPlan(t, path)

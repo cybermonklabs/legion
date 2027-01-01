@@ -7,7 +7,6 @@ import {
   jest,
   mock,
   setSystemTime,
-  spyOn,
 } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -35,7 +34,6 @@ import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import { RecordLoopSlice } from "../src/host-records";
-import { plainTimers } from "../src/session-timers";
 import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
@@ -47,12 +45,20 @@ import {
   rowCheck,
   stillOn,
 } from "./listener-stand-in";
+import { holdPlainTimers, letPlainTimersRun, plainIntervals } from "./plain-timers";
 import {
   createStandInHost,
   type EventHandler,
   type RegisteredTool,
   type SessionContext,
 } from "./stand-in-host";
+
+export {
+  holdPlainTimeouts,
+  letPlainTimersRun,
+  plainIntervals,
+  routePlainIntervals,
+} from "./plain-timers";
 
 const clipboardState = {
   copiedSessionIDs: [] as string[],
@@ -130,6 +136,7 @@ const configVariables = [
   "XDG_CONFIG_HOME",
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",
+  "ENVOY_NATIVE_NATS_URL",
   "NATS_NKEY_SEED",
   "NATS_NKEY_SEED_FILE",
   "NATS_AUTH",
@@ -202,6 +209,7 @@ function setUpRow(): void {
   delete process.env.ENVOY_MACHINE_ID;
   delete process.env.ENVOY_MACHINE_LABEL;
   delete process.env.LEGION_ROLE_PROFILE;
+  delete process.env.LEGION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE_SESSION;
   resetSessionRoleLoggedForTests();
@@ -333,6 +341,7 @@ async function tearDownRow(): Promise<void> {
 export function useExtensionHarness(): void {
   restoreEnvironment([
     "LEGION_ROLE_PROFILE",
+    "LEGION_ROLE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
     "ENVOY_MACHINE_LABEL",
@@ -361,7 +370,10 @@ export async function withPacedReads(
 ): Promise<void> {
   const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
   if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+    configurable: true,
+    get: () => true,
+  });
   if (next !== undefined) {
     Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
   }
@@ -381,15 +393,33 @@ export function createPi(
   clipboardState.error = options.clipboardError;
   const host = createStandInHost({ zod: options.zod });
   let manager: SessionContext["sessionManager"] | undefined;
+  let open: { context: SessionContext; ended: boolean } | undefined;
   const lines: object[] = [];
   const write = (entry: object): void => {
     lines.push(listEntry(manager?.getSessionId() ?? "", entry));
+  };
+  const endWithRow = (event: string, context: SessionContext | undefined): void => {
+    if (open !== undefined) {
+      if (event === "session_shutdown") open.ended = true;
+      else if (event === "session_start" || event === "session_switch") open.ended = false;
+      if (context?.sessionManager !== undefined) open.context = context;
+      return;
+    }
+    if (event === "session_shutdown" || context?.sessionManager === undefined) return;
+    if (fromEndedRow()) return;
+    const session = { context, ended: false };
+    open = session;
+    rowShutdown(async () => {
+      const shutdown = host.handlers.get("session_shutdown");
+      if (!session.ended && shutdown !== undefined) await shutdown({}, session.context);
+    });
   };
   const pi: typeof host.pi = {
     ...host.pi,
     on: (event, handler) =>
       host.pi.on(event, async (data, context) => {
         manager = context?.sessionManager ?? manager;
+        endWithRow(event as string, context);
         if ((event as string) === "message_end") write(writtenLine(data));
         return await handler(data, context);
       }),
@@ -532,85 +562,6 @@ export function rowProbe<T>(condition: () => T): () => T {
   return () => {
     stillOn(ownRow, "waiting");
     return condition();
-  };
-}
-
-interface HeldPlainTimer {
-  readonly run: () => void;
-  readonly delayMs: number;
-  stopped: boolean;
-  routed?: unknown;
-}
-
-/** A host's own interval controls, which a row's plain intervals can run on instead of waiting. */
-export interface PlainIntervalRoute {
-  readonly setInterval: (run: () => void, delayMs: number) => unknown;
-  readonly clearTimer: (handle: never) => void;
-}
-
-const heldPlainIntervals: HeldPlainTimer[] = [];
-let heldPlainTimeouts: HeldPlainTimer[] | undefined;
-let plainIntervalRoute: PlainIntervalRoute | undefined;
-const plainTimerSpies: { mockRestore(): void }[] = [];
-
-// The plugin's plain timers (src/session-timers.ts) run only when a row ticks them or routes them
-// to its own clock, as the stand-in context's own `setInterval` never runs its callback. Plain
-// timeouts run for real unless a row holds them with `holdPlainTimeouts`.
-function holdPlainTimers(): void {
-  letPlainTimersRun();
-  plainTimerSpies.push(
-    spyOn(plainTimers, "setInterval").mockImplementation((run, delayMs) => {
-      const held: HeldPlainTimer = { run, delayMs, stopped: false };
-      heldPlainIntervals.push(held);
-      held.routed = plainIntervalRoute?.setInterval(() => {
-        if (!held.stopped) run();
-      }, delayMs);
-      return held as unknown as Timer;
-    }),
-    spyOn(plainTimers, "clearInterval").mockImplementation((handle) => {
-      const held = handle as unknown as HeldPlainTimer;
-      held.stopped = true;
-      if (held.routed !== undefined) plainIntervalRoute?.clearTimer(held.routed as never);
-    }),
-    spyOn(plainTimers, "setTimeout").mockImplementation((run, delayMs) => {
-      if (heldPlainTimeouts === undefined) return setTimeout(run, delayMs);
-      const held: HeldPlainTimer = { run, delayMs, stopped: false };
-      heldPlainTimeouts.push(held);
-      return held as unknown as Timer;
-    })
-  );
-}
-
-/**
- * Stops holding the plugin's plain timers for the rest of the row, so they run on whatever clock the
- * row installed, such as a simulated process's.
- */
-export function letPlainTimersRun(): void {
-  for (const spy of plainTimerSpies.splice(0)) spy.mockRestore();
-  heldPlainIntervals.length = 0;
-  heldPlainTimeouts = undefined;
-  plainIntervalRoute = undefined;
-}
-
-/** Runs the plain intervals the plugin starts from now to the row's end on `route` as well. */
-export function routePlainIntervals(route: PlainIntervalRoute): void {
-  plainIntervalRoute = route;
-}
-
-/** The callbacks of the plugin's plain repeating timers that this row started and has not stopped. */
-export function plainIntervals(): (() => void)[] {
-  return heldPlainIntervals.filter((held) => !held.stopped).map((held) => held.run);
-}
-
-/** Holds the plugin's plain one-shot timers for the rest of the row; `elapse` runs the held ones. */
-export function holdPlainTimeouts() {
-  const timeouts: HeldPlainTimer[] = [];
-  heldPlainTimeouts = timeouts;
-  return {
-    timeouts,
-    elapse: async (): Promise<void> => {
-      for (const { run } of timeouts.splice(0)) await run();
-    },
   };
 }
 

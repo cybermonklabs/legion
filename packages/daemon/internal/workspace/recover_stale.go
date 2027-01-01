@@ -840,7 +840,7 @@ func recoveryNotices(dir, issue string, includeUnchangedArchives bool) ([]string
 			continue
 		}
 		journal := filepath.Join(jj.Name(), replay)
-		notices = append(notices, fmt.Sprintf("%s: Workspace recovery kept displaced files in %q. See replay.json in that journal for the original paths.", issue, filepath.Join(journal, "removed")))
+		notices = append(notices, fmt.Sprintf("%s: Workspace recovery retained an archive at %q. Its presence does not mean a new write was found. See replay.json in the journal for the original paths.", issue, filepath.Join(journal, "removed")))
 	}
 	return notices, err
 }

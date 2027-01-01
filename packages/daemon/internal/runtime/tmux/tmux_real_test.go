@@ -70,6 +70,7 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	fixturegit.RunRecoveryObserver()
 	if startedAsTheAgentProgram() {
 		agentruntest.Main()
 	}
@@ -1163,6 +1164,7 @@ func hasKillPane(argvs [][]string) bool {
 func TestRealTmuxWorkerFindsALateWriteInItsRecoveryArchive(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	r.stateDir = filepath.Join(r.stateDir, `archive "\ path`)
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
 	dir, err := WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
@@ -1174,8 +1176,12 @@ func TestRealTmuxWorkerFindsALateWriteInItsRecoveryArchive(t *testing.T) {
 		t.Fatalf("the fixture should start with a matching archived preimage, got %q (%v)", notices, err)
 	}
 	worker := filepath.Join(r.dir, "omp-recovery")
+	reader, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	script := "#!/bin/sh\nset -e\n" + fixturegit.ObserveRecoveryPrompt +
-		"observe_recovery_prompt " + shellprefix.Word(held.Exchange) + ` "$@"` + "\n" +
+		"observe_recovery_prompt " + shellprefix.Word(held.Exchange) + " " + shellprefix.Word(reader) + ` "$@"` + "\n" +
 		"exec " + shellprefix.Word(r.omp) + ` "$@"` + "\n"
 	if err := os.WriteFile(worker, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

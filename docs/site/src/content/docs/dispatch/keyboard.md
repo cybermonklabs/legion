@@ -188,18 +188,16 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
-| `t s` | Spec view |
-| `t k` | Verification view |
-| `t p` or `t e` | Plan view |
-| `t d` | Decisions view |
 | `t c` | Conversation tab |
+| `t s` | Spec tab |
+| `t k` | Verification tab |
+| `t d` | Decisions tab |
+| `t p` or `t e` | Plan tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
 | `t o` | Collaborators tab |
 | `Escape` | Back out of the focused status or priority |
-
-The four view keys open that view of the Conversation tab from any tab.
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.
@@ -255,6 +253,7 @@ marked, and `Enter` picks it.
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
+The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |
 | --- | --- |
@@ -270,7 +269,7 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |
-| `r` | Reject the proposal; a requirement's own checks go with it |
+| `r` | Reject the proposal; a requirement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
 | `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
 | `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
 

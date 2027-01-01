@@ -1,15 +1,11 @@
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { userPreferenceStorageKey } from "../web/src/hooks/userPreference";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
-import {
-  inboxApprovalCardDrawn,
-  type ReviewedRoute,
-  type ReviewSeed,
-  reviewRoutes,
-} from "./review-routes";
+import { inboxApprovalCardDrawn, type ReviewedRoute, type ReviewSeed } from "./review-kit";
+import { reviewRoutes } from "./review-routes";
 import { clickWithRendererDiagnosis } from "./settled";
 import type { WalkRoutePath } from "./two-builds-routes";
 

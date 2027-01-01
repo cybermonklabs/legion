@@ -117,6 +117,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.Instance = answer.Instance
 	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
@@ -220,12 +221,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
-	var cancel context.CancelFunc
-	if v.arm != nil {
-		ctx, cancel = v.arm(ctx, introspectTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
-	}
+	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {
@@ -240,6 +236,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {

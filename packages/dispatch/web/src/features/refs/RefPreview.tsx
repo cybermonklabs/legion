@@ -1,4 +1,5 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
+import { Count } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -12,12 +13,11 @@ import {
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
 import { floatLayer } from "../../components/float-layer";
 import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
+import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -28,7 +28,6 @@ import {
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
-import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { focusedCopyOf } from "./focus-copies";
@@ -442,7 +441,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
-            <AttentionBadge count={(issue.open_asks ?? []).length} />
+            <Count attention value={(issue.open_asks ?? []).length} />
             open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
           </span>
         )}

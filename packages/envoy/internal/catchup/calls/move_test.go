@@ -61,6 +61,11 @@ func givenUpOnItsWayBack(move native.Transfer) native.Transfer {
 	return move
 }
 
+func copiedStart(move native.Transfer, heldSince time.Time) native.Transfer {
+	move.Change.Start.At = heldSince
+	return move
+}
+
 func inLog(name string) lists.State {
 	id, value, _ := strings.Cut(name, ".")
 	return lists.State{Session: "ses_a", Log: stores.Identity{Name: name, Info: bus.StreamInfo{ID: id}, Loss: native.FanoutLoss{Value: value}}}
@@ -88,11 +93,11 @@ func TestEachRecordOfAMoveSaysWhereTheSessionIs(t *testing.T) {
 		move native.Transfer
 		want moveRecord
 	}{
-		{"on_its_way_here_with_its_new_path_recorded", openMove(7), moveRecord{state: moveOpen}},
+		{"on_its_way_here_with_its_new_path_recorded", openMove(7), moveRecord{state: moveOpen, change: 7, opened: moveBegan.UnixMilli()}},
 		{"on_its_way_back", with(arrived(), func(move *native.Transfer) {
 			backAgain(move)
 			move.State, move.Step, move.StepSince, move.PathLink = native.TransferOpen, native.TransferStepAsk, move.OpenedAt, moveLink
-		}), moveRecord{state: moveOpen}},
+		}), moveRecord{state: moveOpen, opened: moveChanged.Add(time.Hour).UnixMilli()}},
 		{"nobody_knows", native.Transfer{State: native.TransferUnknown, SessionID: "ses_a"}, unknown},
 		{"moved_here", arrived(), here},
 		{"moved_here_from_an_unknown_place", atUnknownPlace(arrived()), wanted(func(record *moveRecord) { record.startKnown = false })},
@@ -100,6 +105,12 @@ func TestEachRecordOfAMoveSaysWhereTheSessionIs(t *testing.T) {
 		{"led_back_on_its_way_here", movedAway(9), moveRecord{state: moveClosed, change: 9}},
 		{"given_up_on_its_way_here", closedMove(nil), moveRecord{state: moveMissing}},
 		{"given_up_on_its_way_back", givenUpOnItsWayBack(arrived()), wanted(func(record *moveRecord) { record.began = moveChanged })},
+		{"given_up_on_its_way_back_from_a_start_that_an_earlier_record_held", copiedStart(givenUpOnItsWayBack(arrived()), moveBegan), here},
+		{"moved_here_from_a_start_that_an_earlier_record_held", copiedStart(arrived(), moveBegan.Add(-time.Hour)), wanted(func(record *moveRecord) { record.began = moveBegan.Add(-time.Hour) })},
+		{"moved_away_from_here_with_a_start_on_the_old_side", with(movedAway(9), func(move *native.Transfer) {
+			move.To = native.SideLegacy
+			move.Change.Start = &native.TransferStart{Seq: 50, Source: native.StartSourceNewSide, Log: "log-a", Topics: here.topics}
+		}), moveRecord{state: moveClosed, change: 9, began: moveBegan, log: "log-a", start: 50, startKnown: true, topics: here.topics}},
 		{"change_recorded_anew", with(arrived(), func(move *native.Transfer) { move.Change.At = moveBegan.Add(30 * 24 * time.Hour) }), here},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -120,20 +131,22 @@ func TestEachRecordOfAMoveSaysWhereTheSessionIs(t *testing.T) {
 func TestALossSinceTheMoveBringsItsGap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		drawn time.Time
-		from  string
-		gap   bool
+		name      string
+		heldSince time.Time
+		drawn     time.Time
+		from      string
+		gap       bool
 	}{
-		{"before_the_move", moveBegan.Add(-time.Minute), "log-a.v2", false},
-		{"between_the_opening_and_the_change", moveBegan.Add(time.Second), "log-a.v1", true},
-		{"at_an_unknown_time", time.Time{}, "log-a.v1", true},
+		{"before_the_move", time.Time{}, moveBegan.Add(-time.Minute), "log-a.v2", false},
+		{"between_the_opening_and_the_change", time.Time{}, moveBegan.Add(time.Second), "log-a.v1", true},
+		{"at_an_unknown_time", time.Time{}, time.Time{}, "log-a.v1", true},
+		{"before_the_move_and_after_an_earlier_record_held_its_start", moveBegan.Add(-time.Hour), moveBegan.Add(-time.Minute), "log-a.v1", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			at := inLog("log-a.v2")
 			at.Log.Loss.Before, at.Log.Drawn = "v1", row.drawn
-			got := stayOf(moveOf(movedHere(7, 40)), native.SessionListRequest{Start: true}, at)
+			got := stayOf(moveOf(copiedStart(movedHere(7, 40), row.heldSince)), native.SessionListRequest{Start: true}, at)
 			require.True(t, got.First)
 			require.Equal(t, &mailrules.LogPosition{LogID: row.from, LogSeq: 40}, got.From)
 			require.Equal(t, row.gap, got.Gap)
@@ -190,6 +203,8 @@ func TestTheMoveSaysWhoIsServed(t *testing.T) {
 		return native.SessionListRequest{Start: true, PathChange: change}
 	}
 	change, end := native.SessionListRequest{}, native.SessionListRequest{End: "list-a"}
+	known := start(seventh)
+	known.PathChangeSaved = "7.log-a.v1"
 	none, came := listentry.List{}, listentry.List{CameBy: seventh}
 	for _, row := range []struct {
 		name    string
@@ -216,7 +231,7 @@ func TestTheMoveSaysWhoIsServed(t *testing.T) {
 		{"the record is gone, and the sign-in names a move", moveRecord{state: moveMissing}, start(seventh), none, false, true},
 		{"the record is gone, and the list names a move", moveRecord{state: moveMissing}, change, came, false, true},
 		{"unread, before the first list", moveRecord{state: moveUnread, err: unread}, start(seventh), none, false, false},
-		{"unread, at a later sign-in", moveRecord{state: moveUnread, err: unread}, start(seventh), came, true, false},
+		{"unread, at a later sign-in with the word of the move", moveRecord{state: moveUnread, err: unread}, known, came, true, false},
 		{"unread, at a change", moveRecord{state: moveUnread, err: unread}, change, came, true, false},
 		{"unread, after an end by a move", moveRecord{state: moveUnread, err: unread}, change, listentry.List{CameBy: seventh, LeftBy: eighth}, false, false},
 	} {

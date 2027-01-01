@@ -1,0 +1,18 @@
+# A repair of a refused history that no method can make. Turn 2's provider refused the window for
+# good, so turn 3 compacts before its model call; no method produces a checkpoint, the driver writes
+# a compaction_failed that names the refused reply, and the turn ends history_refused, not
+# context_overflow: the provider refused the window, which did not overflow.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 2 final none
+turn_ended 4 1 done
+input 5 wake
+turn_started 6 2
+reply 7 2 1 6 more history_refused
+turn_ended 8 2 history_refused
+input 9 wake
+turn_started 10 3
+context_full ""
+compact_failed history_refused
+cancel_applied 11 3 history_refused
+turn_ended 12 3 history_refused

@@ -1,3 +1,8 @@
+import {
+  EVERYONE_FILTER_VALUE,
+  listHoldsAsksOf,
+  UNASSIGNED_FILTER_VALUE,
+} from "../../api/inbox-one-read";
 import type { MenuField } from "../../components/field-menu";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
@@ -18,8 +23,7 @@ import {
   inFieldFilter,
 } from "./grouping";
 import type { InboxListRow } from "./list-row";
-import { listHoldsAsksOf } from "./one-read";
-import { EVERYONE_FILTER_VALUE, inAssigneeFilter, UNASSIGNED_FILTER_VALUE } from "./sections";
+import { inAssigneeFilter } from "./sections";
 import type { RowsRead } from "./useInboxThreadRows";
 
 type Narrowing = InboxFilterField | "assignee" | "answered-by";
@@ -143,6 +147,8 @@ export function inboxFilterFields({
   for (const field of INBOX_FILTER_FIELDS) {
     const chosen = filters[field] ?? [];
     const counts = filterCounts(candidates, field, (row) => matchesOtherFields(row, field), viewer);
+    const countsOption = (value: string): boolean =>
+      counted && (field !== "type" || value !== "check-in" || chosen.includes(value));
     const label = DIMENSION_LABELS[field];
     const noun = label.toLowerCase();
     const read = INBOX_FILTER_VOCABULARY[field] === undefined ? rowsRead : EVERY_ROW_READ;
@@ -159,8 +165,9 @@ export function inboxFilterFields({
           : undefined,
       name: `Filter by ${noun}`,
       onChange: (next) => chooseField(field, next),
-      optionDetail: (value) => (counted ? `${counts.get(value) ?? 0}` : undefined),
-      optionDetailLabel: (value) => (counted ? `${counts.get(value) ?? 0} rows` : undefined),
+      optionDetail: (value) => (countsOption(value) ? `${counts.get(value) ?? 0}` : undefined),
+      optionDetailLabel: (value) =>
+        countsOption(value) ? `${counts.get(value) ?? 0} rows` : undefined,
       optionLabel: (value) => dimensionValueLabel(field, value),
       options: fieldOptions(field, candidates, viewer, chosen),
       searchLabel: field === "project" ? `Search ${noun}` : undefined,
@@ -182,10 +189,14 @@ export function inboxFilterFields({
     kind: "many",
     label: "Assignee",
     name: "Filter by assignee",
-    onChange: (next) =>
-      chooseAssignees(
-        next.length === 0 ? undefined : next.filter((value) => value !== EVERYONE_FILTER_VALUE)
-      ),
+    onChange: (next) => {
+      if (!everyone && next.includes(EVERYONE_FILTER_VALUE)) chooseAssignees([]);
+      else {
+        chooseAssignees(
+          next.length === 0 ? undefined : next.filter((value) => value !== EVERYONE_FILTER_VALUE)
+        );
+      }
+    },
     onClear: () => chooseAssignees([]),
     optionDetail: (value) => {
       if (value === EVERYONE_FILTER_VALUE) return undefined;
@@ -209,8 +220,11 @@ export function inboxFilterFields({
         UNASSIGNED_FILTER_VALUE,
         ...logins.filter((login) => !RESERVED_LOGINS.includes(login)),
       ];
-      if (everyone) return [EVERYONE_FILTER_VALUE, ...listed];
-      return [...listed, ...selection.filter((value) => !listed.includes(value))];
+      return [
+        EVERYONE_FILTER_VALUE,
+        ...listed,
+        ...selection.filter((value) => !listed.includes(value)),
+      ];
     },
     searchLabel: "Search people",
     selected: everyone ? [EVERYONE_FILTER_VALUE] : selection,

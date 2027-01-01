@@ -1,3 +1,4 @@
+import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { HostRecord, OwedPayload, RecordView } from "./records";
@@ -17,6 +18,7 @@ export type NativeList = {
     readonly listSeq: string;
     readonly write: string;
     readonly cameBy?: string | undefined;
+    readonly untold?: readonly string[] | undefined;
   };
 };
 export type SessionPath = "native" | "relay";
@@ -82,6 +84,10 @@ export type NativeSession = MissingMailFacts & {
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
 
+export function wasNative({ native }: { readonly native: NativeSession }): boolean {
+  return native.connectedAt !== undefined || native.list !== undefined;
+}
+
 const text = /* @__PURE__ */ lazySchema("text", () => z.string().min(1));
 const time = /* @__PURE__ */ lazySchema("time", () => z.number().finite().nonnegative());
 const digits = /* @__PURE__ */ lazySchema("digits", () => z.string().regex(/^\d+$/));
@@ -108,7 +114,13 @@ const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
       topics: z.array(text),
       leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
       at: z
-        .object({ logId: text, listSeq: digits, write: text, cameBy: digits.optional() })
+        .object({
+          logId: text,
+          listSeq: digits,
+          write: text,
+          cameBy: digits.optional(),
+          untold: z.array(text).optional(),
+        })
         .passthrough(),
     })
     .passthrough()
@@ -254,6 +266,16 @@ export function createNativeProjection(): NativeProjection {
         case "owed":
           applyFacts(record.payload, true);
           break;
+        case "follow-change": {
+          const { payload } = record;
+          if (payload.operation === "replace") break;
+          const ended = new Set(payload.removed.unfollowed?.map(normalizeSubscriptionTopic));
+          for (const topic of payload.added.topics ?? [])
+            ended.delete(normalizeSubscriptionTopic(topic));
+          for (const { id, topic } of changes.values())
+            if (ended.has(normalizeSubscriptionTopic(topic))) changes.delete(id);
+          break;
+        }
         case "notice-shown":
           noticeIds.add(record.payload.noticeId);
           notices.delete(record.payload.noticeId);

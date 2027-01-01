@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A worker that reads its task brief with `dispatch start-task` receives one notice of a failed CI check at the same revision. If the saved brief names the failure, the daemon waits for the worker to read it before settling the notice.

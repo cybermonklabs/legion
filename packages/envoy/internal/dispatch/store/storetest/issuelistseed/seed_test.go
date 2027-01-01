@@ -530,26 +530,26 @@ func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
 // with no event, and its private project's access as the access package stores it. SmallAccessTree
-// holds the same over 403 issues.
+// holds the same over 403 issues, and TinyAccessTree over 93 issues 4 levels deep.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []struct {
-		profile         Profile
-		issues, private int
-	}{{AccessTree, accessTreeIssues, 100}, {SmallAccessTree, smallAccessTreeIssues, 40}} {
+		profile                Profile
+		issues, depth, private int
+	}{{AccessTree, accessTreeIssues, 6, 100}, {SmallAccessTree, smallAccessTreeIssues, 6, 40}, {TinyAccessTree, tinyAccessTreeIssues, 4, 20}} {
 		t.Run(tree.profile.String(), func(t *testing.T) {
 			t.Parallel()
-			holdsItsAccessTree(t, tree.profile, tree.issues, tree.private)
+			holdsItsAccessTree(t, tree.profile, tree.issues, tree.depth, tree.private)
 		})
 	}
 }
 
-func holdsItsAccessTree(t *testing.T, profile Profile, issues, private int) {
+func holdsItsAccessTree(t *testing.T, profile Profile, issues, levels, private int) {
 	t.Helper()
 	database, corpus := seeded(t, profile)
 	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, issues+3)
+	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != levels {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and %d", corpus.Root, got, depth, issues+3, levels)
 	}
 	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < private || inPrivate >= issues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
@@ -721,7 +721,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false, nil).Scan(&sees, &restricted, &private, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {
@@ -911,33 +911,7 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 	}
 }
 
-// The load harness seeds with the head's seed beside a server built at the base, whose schema can
-// predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
-// There the seed writes no stamp, and the issues land as on the schema that holds the table. Such a
-// schema has none of what reads the table either: task_progress_owe (20261222175306) and its
-// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), which the
-// test drops with it, as those migrations' down files do, since an insert of an issue runs the
-// trigger at commit.
-func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		drop trigger task_progress_owe_issues on issues;
-		drop trigger task_progress_owe_versions on artifact_versions;
-		drop function task_progress_owe();
-		drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop the stamp table and what reads it: %v", err)
-	}
-	corpus, err := Seed(context.Background(), database.Pool, AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree on a schema without issue_task_progress_rules: %v", err)
-	}
-	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
-		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
-	}
-}
-
-// The same harness seeds beside a server whose schema can predate the triggers of a controller's
+// The load harness seeds with the head's seed beside a server whose schema can predate the triggers of a controller's
 // feeds (20261231044551). A seed in batches turns off the triggers that such a schema has.
 func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	t.Parallel()
@@ -953,34 +927,5 @@ func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	}
 	if resolved := number(t, database, "the resolved issues", `select count(*) from issue_resolved`); resolved == 0 || resolved != corpus.Issues {
 		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
-	}
-}
-
-// A schema from before issue_resolved_recompute (20261205103100) has no function that fills
-// issue_resolved. A seed fills none of the three derived tables in batches there and leaves every
-// trigger on, so those that the schema has write priority_members and session_titles.
-func TestASeedInBatchesKeepsTheTriggersOnWithoutIssueResolvedRecompute(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(t.Context(), `
-		drop function issues_issue_resolved() cascade;
-		drop function issue_components_issue_resolved() cascade;
-		drop function issue_resolved_recompute(text[], boolean)`); err != nil {
-		t.Fatalf("drop issue_resolved_recompute and the triggers that call it: %v", err)
-	}
-	corpus, err := Seed(t.Context(), database.Pool, Scale(120))
-	if err != nil {
-		t.Fatalf("seed Scale(120) on a schema without issue_resolved_recompute: %v", err)
-	}
-	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
-		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
-	}
-	for _, table := range []string{"priority_members", "session_titles"} {
-		if number(t, database, table, `select count(*) from `+table) == 0 {
-			t.Errorf("no trigger wrote a row of %s", table)
-		}
-	}
-	if off := number(t, database, "the triggers off", `select count(*) from pg_trigger where not tgisinternal and tgenabled = 'D'`); off != 0 {
-		t.Errorf("the seed left %d triggers off", off)
 	}
 }

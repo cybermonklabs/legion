@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TopicFacts supplies rights and project-family facts known by the caller.
+// TopicFacts supplies the facts known by the caller on rights, on project families and on what the log stores.
 type TopicFacts struct {
 	Session                string
 	Allowed                []string
@@ -17,6 +17,7 @@ type TopicFacts struct {
 	SlackInSessionProject  bool
 	ReachesNoProject       bool
 	ReachesPrivateProjects bool
+	NotStored              bool
 }
 
 // TopicVerdict omits own names without treating their direct mail as a follow.
@@ -42,6 +43,15 @@ var closedLanes = []string{"notifications.role.", "notifications.legion.", "noti
 func ClosedLane(topic string) bool {
 	return !strings.HasPrefix(topic, rateLane) && slices.ContainsFunc(closedLanes, func(lane string) bool {
 		return strings.HasPrefix(topic, lane)
+	})
+}
+
+// CameByTopic reports whether a message came by an open topic, so that every session that follows the topic can have a
+// copy of it. subject is the public name under which the log holds the message, and first the one under which it first
+// came. Neither may be a direct name or lie in a closed lane.
+func CameByTopic(subject, first string) bool {
+	return !slices.ContainsFunc([]string{subject, first}, func(name string) bool {
+		return strings.HasPrefix(name, "notifications.agent.") || ClosedLane(name)
 	})
 }
 
@@ -98,6 +108,10 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	}
 	if f.ProjectAccess != "open" {
 		out.Later = true
+		return out
+	}
+	if f.NotStored {
+		out.LeavesOut = []string{"not_stored"}
 		return out
 	}
 	if f.ReachesPrivateProjects {

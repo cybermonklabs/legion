@@ -1,3 +1,5 @@
+import type * as appRoutePaths from "./lib/app-route-paths";
+
 export interface RouteEntry {
   readonly id: string;
   readonly paths: readonly string[];
@@ -13,7 +15,7 @@ export const ROUTES = [
   {
     id: "inbox",
     paths: ["/", "/credentials/*"],
-    module: "inbox-page.tsx",
+    module: "features/inbox/inbox-page.tsx",
     component: "InboxPage",
     load: "lazy",
     markdown: true,
@@ -41,7 +43,7 @@ export const ROUTES = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: "/?type=reply",
+    redirectTo: "/?type=check-in%2Creply",
     screen: "inbox",
   },
   {
@@ -79,8 +81,8 @@ export const ROUTES = [
   {
     id: "agent-artifact",
     paths: ["/agents/:sessionId/artifacts/:slug"],
-    module: "features/artifacts/AgentArtifactPage.tsx",
-    component: "AgentArtifactPage",
+    module: "features/document/AgentFilePage.tsx",
+    component: "AgentFilePage",
     load: "lazy",
   },
   {
@@ -187,3 +189,23 @@ export const ROUTES = [
 ] as const satisfies readonly RouteEntry[];
 
 export type RouteId = (typeof ROUTES)[number]["id"];
+
+/** Each path of ROUTES. */
+export type RoutePath = (typeof ROUTES)[number]["paths"][number];
+
+// Each path constant of lib/app-route-paths.ts is a path of ROUTES, so a renamed route path fails the
+// typecheck here, and the error names the constant. The check is here, not on each constant, because
+// no file below web/src imports this one (rule app-shell-on-top).
+type PathsOfRoutes<Constants extends Readonly<Record<string, RoutePath>>> = Constants;
+export type AppRoutePaths = PathsOfRoutes<typeof appRoutePaths>;
+
+/** The page a path of the route draws: its component, or for a redirect the component of the route it sends its reader to. */
+export function routePage(route: RouteEntry): string {
+  if (route.redirectTo === undefined) return route.component;
+  const target = route.redirectTo.split("?")[0];
+  const destination = (ROUTES as readonly RouteEntry[]).find((entry) =>
+    entry.paths.includes(target)
+  );
+  if (destination === undefined) throw new Error(`No destination page for ${route.id}`);
+  return destination.component;
+}

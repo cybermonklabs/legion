@@ -10,16 +10,19 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -325,7 +328,7 @@ func TestAKeptMessageUnderAKeyThatItsListenerForwardedReachesTheHolderUnlessItIs
 			delivery := rig.deps.delivery
 			for _, want := range wanted {
 				key := bus.MsgIDKey(want[0])
-				if !delivery.dedupeCache.Seen(key, passHolder) || first.kept && !delivery.attemptCache.Seen(key, passHolder) {
+				if !ledgerDelivered(t, *delivery, key.String(), passHolder) {
 					t.Fatalf("UNKNOWN: the listener does not remember its forward under %s, so its next drain meets no warm cache", key)
 				}
 			}
@@ -350,6 +353,443 @@ func TestAKeptMessageUnderAKeyThatItsListenerForwardedReachesTheHolderUnlessItIs
 					requireInOrder(t, "the holder, under the key,", got, want...)
 					requireWordsAndMetadata(t, got[len(got)-1], want[len(want)-1])
 				})
+			}
+		})
+	}
+}
+
+func TestAKeptRepeatOfAMessageAnotherPodOfTheMachineForwardedReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	machine := "machine-" + id.New()
+	podA := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config
+	podA.ledger = testDeliveryLedger(t, podA.client.Conn, machine, "boot-pod-a")
+	podA = wireTestRoleForwarder(t, podA)
+	podB := rig.harness.config
+	podB.ledger = testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-pod-b")
+	podB = wireTestRoleForwarder(t, podB)
+	rig.deps.delivery = &podB
+	first := messageUnderItsOwnKey()
+	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: first.Topic, Data: marshalListenerEnvelope(t, first)})
+	podA.roleForwards.settled(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !ledgerDelivered(t, podB, bus.MsgIDKey(first).String(), passHolder) {
+		t.Fatalf("UNKNOWN: pod A's forward left the holder %d copies under the key and pod B no delivered record, want one copy and the record: %+v", len(got), got)
+	}
+	rig.goesSilent()
+	again := first
+	again.EventID = id.New()
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), again)).require(t, "the repeat for a silent holder", http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
+		t.Fatalf("pod B's drain of the unchanged repeat left the holder %d copies under the key, want pod A's one: %+v", len(got), got)
+	}
+}
+
+type stopsAtDeliveredBucket struct {
+	natsgo.KeyValue
+	before  bool
+	stopped atomic.Bool
+}
+
+func (b *stopsAtDeliveredBucket) write(value []byte, write func() (uint64, error)) (uint64, error) {
+	var record struct{ State string }
+	delivered := json.Unmarshal(value, &record) == nil && record.State == "delivered"
+	if b.stopped.Load() || b.before && delivered {
+		b.stopped.Store(true)
+		return 0, errors.New("the pod stopped at its delivered record")
+	}
+	revision, err := write()
+	b.stopped.Store(err == nil && delivered)
+	return revision, err
+}
+
+func (b *stopsAtDeliveredBucket) Create(key string, value []byte) (uint64, error) {
+	return b.write(value, func() (uint64, error) { return b.KeyValue.Create(key, value) })
+}
+
+func (b *stopsAtDeliveredBucket) Put(key string, value []byte) (uint64, error) {
+	return b.write(value, func() (uint64, error) { return b.KeyValue.Put(key, value) })
+}
+
+func (b *stopsAtDeliveredBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	return b.write(value, func() (uint64, error) { return b.KeyValue.Update(key, value, last) })
+}
+
+func TestAKeptRepeatOfAMessageWhosePodStoppedAtItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	keptRepeatAfterAPodStopped(t, false)
+}
+
+func TestAKeptRepeatOfAMessageWhosePodStoppedBeforeItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	keptRepeatAfterAPodStopped(t, true)
+}
+
+func stopsAtItsDeliveredRecord(t *testing.T, pod listenerDeliveryHandlerConfig, machine string, before bool) (listenerDeliveryHandlerConfig, *stopsAtDeliveredBucket) {
+	t.Helper()
+	state, err := openListenerState(t.Context(), pod.client.Conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	stopping := &stopsAtDeliveredBucket{KeyValue: state.Legacy(), before: before}
+	bucket := bus.NewKeyValue(stopping, state.WatchHandle(), state.Streams())
+	pod.ledger = dedupe.NewKV(func() bus.KeyValue { return bucket }, dedupe.KVConfig{Durable: bus.ListenerDurable(machine), Boot: "boot-pod-a", TakeoverAfter: testLedgerTakeoverAfter})
+	return wireTestRoleForwarder(t, pod), stopping
+}
+
+func podBOf(t *testing.T, rig *passRig, machine string) listenerDeliveryHandlerConfig {
+	t.Helper()
+	pod := rig.harness.config
+	pod.ledger = testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-pod-b")
+	return wireTestRoleForwarder(t, pod)
+}
+
+func keptRepeatAfterAPodStopped(t *testing.T, before bool) {
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	machine := "machine-" + id.New()
+	podA, stopping := stopsAtItsDeliveredRecord(t, newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config, machine, before)
+	podB := podBOf(t, rig, machine)
+	rig.deps.delivery = &podB
+	first := messageUnderItsOwnKey()
+	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: first.Topic, Data: marshalListenerEnvelope(t, first)})
+	podA.roleForwards.settled(t)
+	read := ledgerDelivered
+	if before {
+		read = ledgerAttempted
+	}
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !stopping.stopped.Load() || !read(t, podB, bus.MsgIDKey(first).String(), passHolder) {
+		t.Fatalf("UNKNOWN: pod A's forward left the holder %d copies under the key (stopped: %t, before its delivered record: %t), want one copy and pod B to read pod A's record", len(got), stopping.stopped.Load(), before)
+	}
+	rig.goesSilent()
+	again := first
+	again.EventID = id.New()
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), again)).require(t, "the repeat for a silent holder", http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
+		t.Fatalf("DUPLICATE: pod B's drain of the unchanged repeat left the holder %d copies under the key after pod A stopped (before its delivered record: %t), want pod A's one: %+v", len(got), before, got)
+	}
+}
+
+func TestAKeptRepeatOfACopyWhoseDrainingPodStoppedAtItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	machine := "machine-" + id.New()
+	podA, stopping := stopsAtItsDeliveredRecord(t, rig.harness.config, machine, false)
+	podB := podBOf(t, rig, machine)
+	rig.deps.delivery = &podA
+	first := messageUnderItsOwnKey()
+	if _, err := keepRoleMessage(podA, passRole, first, bus.ForwardKeep(first.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("keep the message as an older listener does: %v", err)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.awaitLaneDrained(t)
+	awaitKeptHandoversIdle(t, &podA, passRole)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !stopping.stopped.Load() || !ledgerDelivered(t, podB, bus.MsgIDKey(first).String(), passHolder) {
+		t.Fatalf("UNKNOWN: pod A's drain left the holder %d copies under the key (stopped at its delivered record: %t), want one copy and pod B to read the record", len(got), stopping.stopped.Load())
+	}
+	rig.deps.delivery = &podB
+	rig.goesSilent()
+	again := first
+	again.EventID = id.New()
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), again)).require(t, "the repeat for a silent holder", http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
+		t.Fatalf("DUPLICATE: pod B's drain of the unchanged repeat left the holder %d copies under the key after pod A's drain stopped at its delivered record, want pod A's one: %+v", len(got), got)
+	}
+}
+
+func TestAKeptRepeatOfAPublishWhosePodStoppedAtItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	machine := "machine-" + id.New()
+	podA, stopping := stopsAtItsDeliveredRecord(t, rig.harness.config, machine, false)
+	podB := podBOf(t, rig, machine)
+	rig.deps.delivery = &podA
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	first := messageUnderItsOwnKey()
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), first)).require(t, "the first message", http.StatusOK)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !stopping.stopped.Load() || !ledgerDelivered(t, podB, bus.MsgIDKey(first).String(), passHolder) {
+		t.Fatalf("UNKNOWN: pod A's publish left the holder %d copies under the key (stopped at its delivered record: %t), want one copy and pod B to read the record", len(got), stopping.stopped.Load())
+	}
+	rig.deps.delivery = &podB
+	rig.goesSilent()
+	again := first
+	again.EventID = id.New()
+	if _, err := keepRoleMessage(podB, passRole, again, bus.ForwardKeep(again.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("keep the repeat as an older listener does: %v", err)
+	}
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
+		t.Fatalf("DUPLICATE: pod B's drain of the unchanged repeat left the holder %d copies under the key after pod A's publish stopped at its delivered record, want pod A's one: %+v", len(got), got)
+	}
+}
+
+func podAheadOf(t *testing.T, pod listenerDeliveryHandlerConfig, machine, boot string) listenerDeliveryHandlerConfig {
+	t.Helper()
+	pod.ledger = testDeliveryLedgerOn(t, pod.client.Conn, machine, boot, func() time.Time { return time.Now().Add(time.Minute) })
+	return wireTestRoleForwarder(t, pod)
+}
+
+func attemptRecorded(t *testing.T, rig *passRig, machine string, item contracts.Envelope) bool {
+	t.Helper()
+	reader := listenerDeliveryHandlerConfig{ledger: testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-reader")}
+	return ledgerAttempted(t, reader, bus.MsgIDKey(item).String(), passHolder)
+}
+
+func liveRepeat(t *testing.T, pod listenerDeliveryHandlerConfig, item contracts.Envelope) {
+	t.Helper()
+	item.EventID = id.New()
+	coreNATSDeliveryHandler(pod)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+	pod.roleForwards.settled(t)
+}
+
+func TestALiveRepeatOfAMessageWhosePodStoppedBeforeItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	machine := "machine-" + id.New()
+	podA, stopping := stopsAtItsDeliveredRecord(t, newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config, machine, true)
+	podB := podAheadOf(t, rig.harness.config, machine, "boot-pod-b")
+	first := messageUnderItsOwnKey()
+	coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: first.Topic, Data: marshalListenerEnvelope(t, first)})
+	podA.roleForwards.settled(t)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !stopping.stopped.Load() || !attemptRecorded(t, rig, machine, first) {
+		t.Fatalf("UNKNOWN: pod A's forward left the holder %d copies under the key (stopped before its delivered record: %t), want one copy and pod A's attempted record", len(got), stopping.stopped.Load())
+	}
+	liveRepeat(t, podB, first)
+	if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || got[0].EventID != first.EventID {
+		t.Fatalf("DUPLICATE: pod B's live lane left the holder %d copies under the key after pod A stopped before its delivered record, want pod A's one: %+v", len(got), got)
+	}
+}
+
+func TestARepeatOfACopyWhoseDrainingPodStoppedBeforeItsDeliveredRecordReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	for name, live := range map[string]bool{"live": true, "kept": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			machine := "machine-" + id.New()
+			podA, stopping := stopsAtItsDeliveredRecord(t, rig.harness.config, machine, true)
+			podB := podAheadOf(t, rig.harness.config, machine, "boot-pod-b")
+			rig.deps.delivery = &podA
+			first := messageUnderItsOwnKey()
+			if _, err := keepRoleMessage(podA, passRole, first, bus.ForwardKeep(first.Topic, bus.Keep{})); err != nil {
+				t.Fatalf("keep the message as an older listener does: %v", err)
+			}
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.awaitLaneDrained(t)
+			awaitKeptHandoversIdle(t, &podA, passRole)
+			if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || !stopping.stopped.Load() || !attemptRecorded(t, rig, machine, first) {
+				t.Fatalf("UNKNOWN: pod A's drain left the holder %d copies under the key (stopped before its delivered record: %t), want one copy and pod A's attempted record", len(got), stopping.stopped.Load())
+			}
+			rig.deps.delivery = &podB
+			if live {
+				liveRepeat(t, podB, first)
+			} else {
+				rig.goesSilent()
+				again := first
+				again.EventID = id.New()
+				rig.send(t, passOf(t, passSession(passSender, "INFRA"), again)).require(t, "the repeat for a silent holder", http.StatusAccepted)
+				awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+				rig.comesBack(t)
+				rig.awaitLaneDrained(t)
+			}
+			if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 || got[0].EventID != first.EventID {
+				t.Fatalf("DUPLICATE: pod B left the holder %d copies under the key after pod A's drain stopped before its delivered record, want pod A's one: %+v", len(got), got)
+			}
+		})
+	}
+}
+
+func TestARepeatAfterATakeOverWhoseForwardFailedReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	for name, stored := range map[string]bool{"pod A stored its forward": true, "pod A stored nothing": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			machine := "machine-" + id.New()
+			first := messageUnderItsOwnKey()
+			if stored {
+				podA, stopping := stopsAtItsDeliveredRecord(t, newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config, machine, true)
+				coreNATSDeliveryHandler(podA)(&natsgo.Msg{Subject: first.Topic, Data: marshalListenerEnvelope(t, first)})
+				podA.roleForwards.settled(t)
+				if !stopping.stopped.Load() {
+					t.Fatal("UNKNOWN: pod A did not stop before its delivered record")
+				}
+			} else {
+				podA := testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-pod-a")
+				if attempt, err := podA.Attempt(bus.MsgIDKey(first).String(), passHolder, roleForward{item: first, sessionID: passHolder}.intent()...); err != nil || attempt.Verdict != dedupe.Proceed {
+					t.Fatalf("UNKNOWN: pod A's attempt = %s (%v), want it to proceed", attempt.Verdict, err)
+				}
+			}
+			podB := rig.harness.config
+			forward := podB.forwardRole
+			var failed atomic.Bool
+			podB.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+				if failed.CompareAndSwap(false, true) {
+					return nil, errors.New("pod B's forward failed")
+				}
+				return forward(ctx, subject, item, msgID, timeout, keep)
+			}
+			podB = podAheadOf(t, podB, machine, "boot-pod-b")
+			liveRepeat(t, podB, first)
+			if !failed.Load() {
+				t.Fatal("UNKNOWN: pod B did not take pod A's attempt over and forward")
+			}
+			podC := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url)).config
+			podC.ledger = testDeliveryLedger(t, podC.client.Conn, machine, "boot-pod-c")
+			podC = wireTestRoleForwarder(t, podC)
+			liveRepeat(t, podC, first)
+			if got := underKey(rig.forwards(t, passHolder), first.DedupeKey); len(got) != 1 {
+				t.Fatalf("pod C's live lane left the holder %d copies under the key after pod B's take-over forward failed (pod A stored its forward: %t), want one: %+v", len(got), stored, got)
+			}
+		})
+	}
+}
+
+type skippingClock struct {
+	clock.Clock
+	ahead atomic.Int64
+}
+
+func (c *skippingClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+func (c *skippingClock) advance(d time.Duration) { c.ahead.Add(int64(max(d, 0))) }
+
+func (c *skippingClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.advance(d)
+	return ctx.Err()
+}
+
+func TestAKeptCopyThatAnotherPodOfTheMachineIsAttemptingIsTakenOverWithinOneDrain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		daemons, attempted bool
+	}{
+		{"a key that names the message, no other pod", true, false},
+		{"a key that names the message, another pod's attempt", true, true},
+		{"the caller's key, another pod's attempt", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			machine := "machine-" + id.New()
+			clk := &skippingClock{Clock: clock.Real()}
+			podB := rig.harness.config
+			podB.clock = clk
+			podB.ledger = testDeliveryLedgerOn(t, rig.harness.client.Conn, machine, "boot-pod-b", clk.Now)
+			podB = wireTestRoleForwarder(t, podB)
+			rig.deps.delivery = &podB
+			rig.goesSilent()
+			item, token := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the kept message"), rig.token
+			if row.daemons {
+				rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+				item.DedupeKey, item.SourceSession, token = "legion-outbox:"+id.New(), passDaemonSession, "daemon"
+			}
+			rig.route(t, token, item, nil).require(t, "the message for a silent holder", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept, ok := readKeptRoleMessage(t, rig.harness.client, passRole)
+			if sent := len(rig.forwards(t, passHolder)); !ok || sent != 0 {
+				t.Fatalf("UNKNOWN: the lane keeps %+v (%v) and the holder has %d copies, want the copy kept and none sent", kept, ok, sent)
+			}
+			key := bus.MsgIDKey(kept).String()
+			if row.attempted {
+				podA := testDeliveryLedger(t, rig.harness.client.Conn, machine, "boot-pod-a")
+				if attempt, err := podA.Attempt(key, passHolder); err != nil || attempt.Verdict != dedupe.Proceed {
+					t.Fatalf("UNKNOWN: pod A's attempt = %v, %v; want it to proceed", attempt.Verdict, err)
+				}
+			}
+			rig.isLiveAgain()
+			if err := drainKeptRole(testwait.Context(t), podB, passRole, time.Now); err != nil {
+				t.Fatalf("drain the lane: %v", err)
+			}
+			head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole})
+			copies, waited := len(rig.forwards(t, passHolder)), time.Duration(clk.ahead.Load())
+			if err != nil || copies != 1 || head.left {
+				t.Fatalf("after one drain that waited %s: holder copies=%d, lane left=%v (%v); want the kept copy sent once and the lane drained", waited, copies, head.left, err)
+			}
+			if !ledgerDelivered(t, podB, key, passHolder) {
+				t.Fatalf("pod B holds no delivered record of %s after the drain that waited %s, want its take-over recorded", key, waited)
+			}
+			if waited > testLedgerTakeoverAfter || row.attempted && waited < testLedgerTakeoverAfter-5*time.Second || !row.attempted && waited != 0 {
+				t.Fatalf("the drain waited %s, want about the time pod A's attempt had left before its take-over (at most %s), not the %s claim window, and nothing without that attempt", waited, testLedgerTakeoverAfter, bus.KeptRoleClaimWindow)
+			}
+		})
+	}
+}
+
+func TestALiveRepeatOfAChangedMessageForwardedLateInTheDeliveredWindowReachesTheHolderOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		after time.Duration
+	}{
+		{"inside the first window", dedupe.DeliveredAge - 5*time.Second},
+		{"40 s past the first window", dedupe.DeliveredAge + 40*time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			skew := &skippingClock{Clock: clock.Real()}
+			podB := rig.harness.config
+			podB.ledger = testDeliveryLedgerOn(t, rig.harness.client.Conn, "machine-"+id.New(), "boot-pod-b", skew.Now)
+			podB = wireTestRoleForwarder(t, podB)
+			rig.deps.delivery = &podB
+			keepAndDrain := func(item *contracts.Envelope) {
+				t.Helper()
+				rig.goesSilent()
+				rig.sendsItsOwn(t, item, http.StatusAccepted)
+				awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+				rig.isLiveAgain()
+				if err := drainKeptRole(testwait.Context(t), podB, passRole, time.Now); err != nil {
+					t.Fatalf("drain the lane: %v", err)
+				}
+			}
+			live := func(item contracts.Envelope) {
+				t.Helper()
+				coreNATSDeliveryHandler(podB)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+				podB.roleForwards.settled(t)
+			}
+			first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "the first words")
+			keepAndDrain(&first)
+			late := dedupe.DeliveredAge - 20*time.Second
+			skew.advance(late)
+			changed := first
+			changed.PayloadSummary = "the changed words"
+			keepAndDrain(&changed)
+			if got := len(rig.forwards(t, passHolder)); got != 2 {
+				t.Fatalf("UNKNOWN: the holder has %d messages after the drains of the message and its change, want both", got)
+			}
+			skew.advance(row.after - late)
+			fresh := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a fresh message")
+			live(fresh)
+			if got := len(rig.forwards(t, passHolder)); got != 3 {
+				t.Fatalf("UNKNOWN: the holder has %d messages after the live lane passed on a fresh one, want 3: the lane forwards nothing", got)
+			}
+			again := changed
+			again.EventID = id.New()
+			live(again)
+			copies := 0
+			for _, item := range rig.forwards(t, passHolder) {
+				if item.PayloadSummary == changed.PayloadSummary {
+					copies++
+				}
+			}
+			if copies != 1 {
+				t.Fatalf("DUPLICATE: the holder has %d copies of the changed message, want 1", copies)
 			}
 		})
 	}

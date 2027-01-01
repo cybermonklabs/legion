@@ -26,9 +26,12 @@ export interface ListAt {
   readonly listSeq: bigint;
   readonly write: string;
   readonly cameBy?: bigint;
+  /** Topics that came into the list before the service said whether the old path had them, so the agent has not heard of them yet. */
+  readonly untold?: readonly string[] | undefined;
 }
 
 export type SessionWord =
+  | { readonly kind: "project-lost"; readonly project: string; readonly since: number }
   | {
       readonly kind: "project-back";
       readonly project: string;
@@ -61,6 +64,8 @@ export interface SessionNews {
   readonly followsGone?: true;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
+  /** Whether Envoy knew a list of this session, or the end of one, from before this start. */
+  readonly knewList?: boolean;
   readonly listAskIsOver?: true;
   readonly projectRecord?: ProjectRecord;
   readonly notices?: readonly SessionWord[];

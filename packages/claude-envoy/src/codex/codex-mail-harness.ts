@@ -5,6 +5,7 @@ import {
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity"
+import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
 import type {
   PersonEnd,
@@ -14,7 +15,6 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { CODEX_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
-import { type PlacedWork, place } from "../placed"
 import {
   createMailHarness,
   isCommand,
@@ -26,6 +26,7 @@ import { type CodexDelivery, TakenBackError } from "./codex-delivery"
 
 export interface CodexMailParts {
   readonly delivery: Pick<CodexDelivery, "deliver" | "showLine" | "takeBack">
+  readonly takeFromQueue: (identity: HandledIdentity, cameLate: () => void) => Promise<boolean>
   readonly mayHaveSeen: (identity: HandledIdentity) => Promise<boolean>
   readonly isLost: (identity: HandledIdentity, signal: AbortSignal) => Promise<boolean>
 }
@@ -36,13 +37,16 @@ export function codexMailHarness(parts: CodexMailParts): MailHarness {
 
 function createCodexMailHarness(
   host: MailHarnessHost,
-  { delivery, isLost, mayHaveSeen }: CodexMailParts,
+  { delivery, isLost, mayHaveSeen, takeFromQueue }: CodexMailParts,
 ): SessionMailHarness {
   const { runtime } = host
   const waits = new Map<HandledIdentity, AbortController>()
 
   const takeOut = async (identity: HandledIdentity): Promise<TakenBack> => {
+    const cameLate = (): void =>
+      waits.get(identity)?.abort(new StartupDeferral("Codex gave this message back late"))
     if (await delivery.takeBack(identity)) return "taken"
+    if (await takeFromQueue(identity, cameLate).catch(() => false)) return "taken"
     const row = await runtime.find(identity).catch(() => undefined)
     if (row !== undefined) return "seen"
     await runtime.append([runtime.record("hand-over", { identity })])
