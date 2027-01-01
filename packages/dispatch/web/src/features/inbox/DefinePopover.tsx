@@ -1,4 +1,3 @@
-import { PaletteScope } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -324,7 +323,7 @@ export function DefinePopover({
         : "words"
   );
   const defining = `Defining “${words}”…`;
-  const popup = (
+  return (
     <PanelCard
       aria-label={`What “${words}” means`}
       anchor={anchor}
@@ -416,5 +415,4 @@ export function DefinePopover({
       )}
     </PanelCard>
   );
-  return <PaletteScope name={tooltips ? null : "page"}>{popup}</PaletteScope>;
 }

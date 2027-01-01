@@ -1,6 +1,6 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
-import { Button, Field, Input, PaletteScope } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -648,32 +648,24 @@ export function useArtifactUpload(
 
 export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload }): ReactNode {
   const ownRefusalId = useId();
-  const tooltips = useTooltips();
+  if (upload.pendingFile !== null) return <ArtifactUploadStaging upload={upload} />;
   return (
-    <PaletteScope name={tooltips ? null : "page"}>
-      {upload.pendingFile !== null ? (
-        <ArtifactUploadStaging upload={upload} />
-      ) : (
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
-          <Button
-            data-acts-at-once=""
-            onClick={heldPress(false, upload.openPicker).onClick}
-            refused={
-              upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }
-            }
-            variant="secondary-compact"
-          >
-            Upload
-          </Button>
-          {upload.refusal === null ? null : (
-            <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
-              {upload.refusal}
-            </span>
-          )}
-          <ArtifactUploadStatus upload={upload} />
-        </div>
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
+      <Button
+        data-acts-at-once=""
+        onClick={heldPress(false, upload.openPicker).onClick}
+        refused={upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }}
+        variant="secondary-compact"
+      >
+        Upload
+      </Button>
+      {upload.refusal === null ? null : (
+        <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
+          {upload.refusal}
+        </span>
       )}
-    </PaletteScope>
+      <ArtifactUploadStatus upload={upload} />
+    </div>
   );
 }
 

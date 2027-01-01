@@ -1,10 +1,9 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { useTooltips } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
@@ -24,7 +23,6 @@ export function KeptWriteNotice({
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
-  const tooltips = useTooltips();
   const discard = compact ? (
     <RefusableButton
       className="text-sm underline"
@@ -35,17 +33,15 @@ export function KeptWriteNotice({
       {DISCARD_LABEL}
     </RefusableButton>
   ) : (
-    <PaletteScope name={tooltips ? null : "page"}>
-      <Button
-        onClick={(event) => {
-          armHeldClick(event);
-          onDiscard();
-        }}
-        variant="secondary-compact"
-      >
-        {DISCARD_LABEL}
-      </Button>
-    </PaletteScope>
+    <Button
+      onClick={(event) => {
+        armHeldClick(event);
+        onDiscard();
+      }}
+      variant="secondary-compact"
+    >
+      {DISCARD_LABEL}
+    </Button>
   );
   return (
     <div

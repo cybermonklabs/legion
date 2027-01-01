@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, GrowingTextarea } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -107,22 +107,20 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <PaletteScope name={tooltips ? null : "page"}>
-        <GrowingTextarea
-          aria-describedby={notice === null ? undefined : `${id}-refusal`}
-          aria-invalid={(!running && refusal !== null) || undefined}
-          data-rewrite-instructions-field=""
-          id={`${id}-field`}
-          onChange={(event) => {
-            setRefusal(null);
-            onTextChange(event.target.value);
-          }}
-          onKeyDown={keyDown}
-          placeholder={REWRITE_INSTRUCTIONS_WORDS.placeholder}
-          ref={field}
-          value={text}
-        />
-      </PaletteScope>
+      <GrowingTextarea
+        aria-describedby={notice === null ? undefined : `${id}-refusal`}
+        aria-invalid={(!running && refusal !== null) || undefined}
+        data-rewrite-instructions-field=""
+        id={`${id}-field`}
+        onChange={(event) => {
+          setRefusal(null);
+          onTextChange(event.target.value);
+        }}
+        onKeyDown={keyDown}
+        placeholder={REWRITE_INSTRUCTIONS_WORDS.placeholder}
+        ref={field}
+        value={text}
+      />
       <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
