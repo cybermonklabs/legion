@@ -381,6 +381,13 @@ export const WRITE_ROWS = {
             reason: z.string().nullable(),
             updated_by: z.looseObject({ kind: z.string(), id: z.string() }).nullable(),
             updated_at: z.string().nullable(),
+            removed_sends: z
+              .looseObject({
+                unanswered: z.number().int(),
+                gone: z.number().int(),
+                last_removed_at: z.string(),
+              })
+              .nullable(),
           })
         )
         .optional(),

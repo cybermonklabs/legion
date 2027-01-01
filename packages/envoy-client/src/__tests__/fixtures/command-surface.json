@@ -2439,8 +2439,8 @@
       ],
       "outcome": "result",
       "text": [
-        "STOPPED               REPOSITORY    BY                STARTED AGAIN         BY                WHY STOPPED  WHY STARTED AGAIN",
-        "2026-01-02T03:04:05Z  acme/widgets  octo@example.com  2026-01-02T03:04:05Z  octo@example.com  main is red  main is green again",
+        "STOPPED               REPOSITORY    BY                STARTED AGAIN         BY                SENDS REMOVED  WHY STOPPED  WHY STARTED AGAIN",
+        "2026-01-02T03:04:05Z  acme/widgets  octo@example.com  2026-01-02T03:04:05Z  octo@example.com  -              main is red  main is green again",
         "1 of 2 stops in acme/widgets, newest first.",
         "Next page: dispatch merge-bot-stops --repo acme/widgets --limit 20 --page page-2"
       ]

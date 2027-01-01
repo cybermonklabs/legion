@@ -11,6 +11,7 @@ import { printsJson } from "./as-of";
 import type { DispatchToolResult, SessionContext } from "./context";
 import { stringArg } from "./context";
 import { refusalWithCode } from "./failures";
+import { removedSendsText } from "./merge-bot-stops";
 import { withWriteRecipients } from "./results";
 
 type StateWrite = (
@@ -30,6 +31,9 @@ function stateText(repo: string, state: MergeBotState): string {
     `Merge bot landings in ${printable(repo)} are ${state.stopped ? "stopped" : "running"}`,
     set.length === 0 ? "" : `, set ${set.join(" ")}`,
     state.reason === null ? "" : `: ${printable(state.reason)}`,
+    state.removed_sends === null
+      ? ""
+      : `\nA stop removed send records before the sends settled (${removedSendsText(state.removed_sends)}), so GitHub may have taken them: check the repository's pull requests on GitHub.`,
   ].join("");
 }
 

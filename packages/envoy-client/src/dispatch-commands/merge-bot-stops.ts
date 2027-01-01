@@ -1,5 +1,6 @@
 import type {
   MergeBotActor,
+  MergeBotRemovedSends,
   MergeBotStopPage,
   MergeBotStopRecord,
   MergeBotStopsQuery,
@@ -21,12 +22,22 @@ const HEADER = [
   "BY",
   "STARTED AGAIN",
   "BY",
+  "SENDS REMOVED",
   "WHY STOPPED",
   "WHY STARTED AGAIN",
 ] as const;
 
+const REMOVED_SENDS_CHECK =
+  "A stop removed the record of each send under SENDS REMOVED before that send settled, so GitHub may have taken it: check the repository's pull requests on GitHub.";
+
 function who(actor: MergeBotActor | null): string {
   return actor === null ? "-" : printable(actor.id);
+}
+
+export function removedSendsText(removed: MergeBotRemovedSends | null): string {
+  return removed === null
+    ? "-"
+    : `${removed.unanswered} unanswered, ${removed.gone} gone, last at ${printable(removed.last_removed_at)}`;
 }
 
 function cells(stop: MergeBotStopRecord): readonly string[] {
@@ -36,6 +47,7 @@ function cells(stop: MergeBotStopRecord): readonly string[] {
     who(stop.stopped_by),
     stop.cleared_at === null ? "stands" : printable(stop.cleared_at),
     who(stop.cleared_by),
+    removedSendsText(stop.removed_sends),
     printable(stop.reason),
     stop.cleared_reason === null ? "-" : printable(stop.cleared_reason),
   ];
@@ -69,6 +81,7 @@ function stopsText(query: MergeBotStopsQuery, answer: MergeBotStopPage): string 
         : [
             ...table([HEADER, ...answer.items.map(cells)]),
             `${answer.items.length} of ${answer.total} ${stops}${where}, newest first.`,
+            ...(answer.items.some((stop) => stop.removed_sends !== null) ? [REMOVED_SENDS_CHECK] : []),
           ];
   if (answer.next !== null) {
     lines.push(

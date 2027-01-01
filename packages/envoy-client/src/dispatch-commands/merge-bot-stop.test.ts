@@ -9,7 +9,14 @@ const directory = temporaryDirectories("dispatch-merge-bot-stop");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AT = "2027-01-01T15:00:00.123456Z";
 const octo = { kind: "user", id: "octo@example.com" };
-const gadgets = { stopped: false, reason: null, updated_by: null, updated_at: null };
+const gadgets = {
+  stopped: false,
+  reason: null,
+  updated_by: null,
+  updated_at: null,
+  removed_sends: null,
+};
+const REMOVED = { unanswered: 1, gone: 2, last_removed_at: "2027-01-01T15:30:00Z" };
 
 interface Sent {
   readonly request: string;
@@ -24,7 +31,7 @@ function settingsAnswer(state: Record<string, unknown>): Answer {
     Response.json({
       merge_bot: {
         "acme/gadgets": gadgets,
-        "acme/widgets": { updated_by: octo, updated_at: AT, ...state },
+        "acme/widgets": { updated_by: octo, updated_at: AT, removed_sends: null, ...state },
       },
     });
 }
@@ -104,7 +111,13 @@ test("dispatch merge-bot-stop sends a PATCH of the settings that stops the repos
   expect(JSON.parse(json.output)).toEqual({
     merge_bot: {
       "acme/gadgets": gadgets,
-      "acme/widgets": { stopped: true, reason: "main is red", updated_by: octo, updated_at: AT },
+      "acme/widgets": {
+        stopped: true,
+        reason: "main is red",
+        updated_by: octo,
+        updated_at: AT,
+        removed_sends: null,
+      },
     },
   });
 });
@@ -137,6 +150,18 @@ test("dispatch merge-bot-stop sends the repository as typed and reads its state 
     { merge_bot: { "Acme/Widgets.git": { stopped: true, reason: "main is red" } } },
   ]);
   expect(result.output).toContain("Merge bot landings in acme/widgets are stopped");
+});
+
+test("dispatch merge-bot-stop prints the send records that a stop removed, and tells the reader to check GitHub", async () => {
+  const result = await cli(
+    ["merge-bot-stop", "--repo", "acme/widgets", "--reason", "main is red"],
+    settingsAnswer({ stopped: true, reason: "main is red", removed_sends: REMOVED })
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.output.trim().split("\n")).toEqual([
+    `Merge bot landings in acme/widgets are stopped, set by octo@example.com at ${AT}: main is red`,
+    "A stop removed send records before the sends settled (1 unanswered, 2 gone, last at 2027-01-01T15:30:00Z), so GitHub may have taken them: check the repository's pull requests on GitHub.",
+  ]);
 });
 
 test("dispatch merge-bot-stop prints a reason's line breaks and controls as escapes, on one line", async () => {
@@ -235,6 +260,7 @@ const record = {
   cleared_by: { kind: "user", id: "ada@example.com" },
   cleared_at: "2027-01-01T16:00:00Z",
   cleared_reason: "main is green again",
+  removed_sends: REMOVED,
 };
 const standing = {
   id: "0193f0aa-0000-7000-8000-0000000000bb",
@@ -245,6 +271,7 @@ const standing = {
   cleared_by: null,
   cleared_at: null,
   cleared_reason: null,
+  removed_sends: null,
 };
 
 test("dispatch merge-bot-stops reads the record with only the flags given, prints it as a table, and names the next page", async () => {
@@ -259,10 +286,11 @@ test("dispatch merge-bot-stops reads the record with only the flags given, print
     { request: "GET /api/internal/merge-bot/stops", key: null, body: null },
   ]);
   expect(bare.output.trimEnd().split("\n")).toEqual([
-    "STOPPED                      REPOSITORY    BY                STARTED AGAIN         BY               WHY STOPPED     WHY STARTED AGAIN",
-    "2027-01-01T17:00:00Z         acme/gadgets  octo@example.com  stands                -                release freeze  -",
-    `${AT}  acme/widgets  octo@example.com  2027-01-01T16:00:00Z  ada@example.com  main is red     main is green again`,
+    "STOPPED                      REPOSITORY    BY                STARTED AGAIN         BY               SENDS REMOVED                                       WHY STOPPED     WHY STARTED AGAIN",
+    "2027-01-01T17:00:00Z         acme/gadgets  octo@example.com  stands                -                -                                                   release freeze  -",
+    `${AT}  acme/widgets  octo@example.com  2027-01-01T16:00:00Z  ada@example.com  1 unanswered, 2 gone, last at 2027-01-01T15:30:00Z  main is red     main is green again`,
     "2 of 3 stops, newest first.",
+    "A stop removed the record of each send under SENDS REMOVED before that send settled, so GitHub may have taken it: check the repository's pull requests on GitHub.",
     "Next page: dispatch merge-bot-stops --page 'page 2'",
   ]);
 
@@ -280,10 +308,11 @@ test("dispatch merge-bot-stops reads the record with only the flags given, print
   );
 
   const last = await cli(["merge-bot-stops"], () =>
-    Response.json({ items: [record], total: 1, next: null })
+    Response.json({ items: [standing], total: 1, next: null })
   );
   expect(last.output).toContain("1 of 1 stop, newest first.");
   expect(last.output).not.toContain("Next page");
+  expect(last.output).not.toContain("GitHub may have taken it");
 
   const none = await cli(["merge-bot-stops", "--repo", "acme/widgets"], () =>
     Response.json({ items: [], total: 0, next: null })

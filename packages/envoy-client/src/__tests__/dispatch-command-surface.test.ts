@@ -106,6 +106,7 @@ const mergeBotStopRecord = {
   cleared_by: mergeBotActor,
   cleared_at: AT,
   cleared_reason: "main is green again",
+  removed_sends: null,
 };
 
 function answerFor(
@@ -179,11 +180,17 @@ function answerFor(
       const sent = JSON.parse(String(body)) as { merge_bot: Record<string, object> };
       return response({
         merge_bot: {
-          "acme/gadgets": { stopped: false, reason: null, updated_by: null, updated_at: null },
+          "acme/gadgets": {
+            stopped: false,
+            reason: null,
+            updated_by: null,
+            updated_at: null,
+            removed_sends: null,
+          },
           ...Object.fromEntries(
             Object.entries(sent.merge_bot).map(([repo, state]) => [
               repo.toLowerCase(),
-              { ...state, updated_by: mergeBotActor, updated_at: AT },
+              { ...state, updated_by: mergeBotActor, updated_at: AT, removed_sends: null },
             ])
           ),
         },

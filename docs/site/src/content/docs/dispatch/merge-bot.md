@@ -158,7 +158,13 @@ wakes the bot. Before its last read, the bot records the send, and it sends on a
 away at most. The bot deletes the record when the call returns before that deadline, or when it
 sent nothing. When a deadline or a stop of the process cuts the call off, or when the secrets
 broker's proxy cannot say whether it forwarded the call, the bot marks the record instead, because
-the request may still reach GitHub.
+the request may still reach GitHub. When the save that deletes or marks a record fails, the bot
+tries that save again, with waits that grow from one second to one minute, until the save succeeds
+or the process stops.
+
+A process records a send only while the process registry holds it. When Dispatch removes a process
+because its heartbeat stopped, that process records no send, and so sends no merge call and posts no
+`merge-bot` success, until its next heartbeat registers it again under the same id.
 
 A stop commits first. Then it reads the records of its repository and waits until their senders
 delete them. A send that read the state before the stop was saved can still begin while the command
@@ -175,18 +181,27 @@ answer names each reason that applies, with its count:
   seconds) after the stop read it, on the server's own clock. The stop keeps the record, because its
   sender still runs and can still send.
 - An unanswered send: the sender marked its record, because its call was cut off. The request may
-  still reach GitHub.
+  still reach GitHub. This is also true where the journal shows the `merge-bot` failure that the bot
+  posted after the call was cut off: check that pull request on GitHub.
 - A gone sender: the process that recorded the send is no longer registered. It exited, or its
   heartbeat stopped for long enough that Dispatch removed it.
 - An earlier build: a registered Dispatch process runs a release that does not obey the stop.
-- Unread records: the stop could not read the records or the list of processes in time, or another
-  stop removed records that it reported while this stop was confirming.
+- Unread records: the stop could not read the records or the list of processes in time.
+- Records removed by another stop: another stop removed records of the repository while this stop
+  was confirming, so this stop cannot prove what their senders did.
 - An ended request: the request ended before the wait did.
 
 The stop deletes the records of the unanswered sends and the gone senders that it reported, so a
-later stop does not wait for those sends. Each process of this release registers that it obeys the
-stop. While a process of an earlier release is registered, as during a rolling release or after a
-rollback to a release before this one, a stop answers `503` and names the earlier build.
+later stop does not wait for those sends. It counts them on the repository's latest stop or resume:
+`removed_sends` in `GET /api/v2/settings?include=merge_bot`, and in each record of
+`GET /api/internal/merge-bot/stops`, gives the number of removed records of unanswered sends
+(`unanswered`) and of gone senders (`gone`), and the time of the last removal (`last_removed_at`).
+`dispatch merge-bot-stop` and `dispatch merge-bot-stops` print these counts. GitHub may have taken
+each removed send: check the repository's pull requests on GitHub.
+
+Each process of this release registers that it obeys the stop. While a process of an earlier release
+is registered, as during a rolling release or after a rollback to a release before this one, a stop
+answers `503` and names the earlier build.
 
 Dispatch keeps the `503` under the request's `Idempotency-Key`: a repeat under that key gets the same
 answer and does not wait again. After a `503`, or after a failed or timed-out command, read
@@ -201,7 +216,7 @@ keeps its stagings: a passed staging waits and lands after the resume. A stop th
 read holds the landing too. Drain sends no merge call either way.
 `GET /api/v2/settings?include=merge_bot` shows the stop of each repository that the bot serves, and
 `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who stopped and resumed each
-repository, when and why, newest first.
+repository, when and why, and the send records that the stops removed, newest first.
 
 The stop blocks the bot's new sends only. While the branch ruleset requires `merge-bot` from the
 bot's App, a pull request merges outside the bot (other than through the ruleset's bypass) only

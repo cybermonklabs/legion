@@ -256,11 +256,18 @@ export interface MergeBotActor {
   readonly id: string;
 }
 
+export interface MergeBotRemovedSends {
+  readonly unanswered: number;
+  readonly gone: number;
+  readonly last_removed_at: string;
+}
+
 export interface MergeBotState {
   readonly stopped: boolean;
   readonly reason: string | null;
   readonly updated_by: MergeBotActor | null;
   readonly updated_at: string | null;
+  readonly removed_sends: MergeBotRemovedSends | null;
 }
 
 export interface MergeBotSettings {
@@ -276,6 +283,7 @@ export interface MergeBotStopRecord {
   readonly cleared_by: MergeBotActor | null;
   readonly cleared_at: string | null;
   readonly cleared_reason: string | null;
+  readonly removed_sends: MergeBotRemovedSends | null;
 }
 
 export interface MergeBotStopPage {
