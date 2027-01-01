@@ -11,19 +11,6 @@ import (
 )
 
 func TestLoadgenAcceptsTheClustersCopyFillArguments(t *testing.T) {
-	source, err := os.ReadFile("cluster/cluster.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var composition []string
-	for _, line := range strings.Split(string(source), "\n") {
-		if strings.Contains(line, "script=$(copy_script copy-fills ") || strings.Contains(line, "script=${script/\\/work\\/loadgen copy /\\/work\\/loadgen copy-fills }") {
-			composition = append(composition, strings.TrimSpace(line))
-		}
-	}
-	if len(composition) != 2 {
-		t.Fatalf("found %d lines composing the fill command, want two", len(composition))
-	}
 	for _, target := range []string{"cloudsql", "incluster"} {
 		for _, migrated := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/image=%t", target, migrated), func(t *testing.T) {
@@ -41,14 +28,13 @@ func TestLoadgenAcceptsTheClustersCopyFillArguments(t *testing.T) {
 					t.Fatal(err)
 				}
 				cmd := exec.Command("bash", "-c", `source cluster/cluster.sh
-STATE=$1 RUN=contract COPY_DIR=$2 NS=loadtest DSN_INSTANCE=loadtest-contract
+STATE=$1 RUN=contract COPY_ID=contract COPY_DIR=$2 NS=loadtest DSN_INSTANCE=loadtest-contract
 kube() { printf '%s' contract; }
 kube_lock_get() { printf '%s' '{"data":{"run":"contract"}}'; }
 copy_load_state
 COPY_DSN_ENV_PREFIX='f=$3'
 /work/loadgen() { printf '%s\0' "$@"; }
-`+strings.Join(composition, "\n")+`
-eval "$script"`, "bash", stateFile, root, dsnFile)
+eval "$(copy_fills_script copy-fills "$COPY_DIR")"`, "bash", stateFile, root, dsnFile)
 				var stderr bytes.Buffer
 				cmd.Stderr = &stderr
 				output, err := cmd.Output()

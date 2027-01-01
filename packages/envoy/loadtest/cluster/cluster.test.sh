@@ -1590,8 +1590,9 @@ case $verb in
         echo 'restore: part masked-post-data.sql: sha256 1111 differs from the manifest'"'"'s 2222; nothing was loaded' >&2
         exit 1
       fi
-      jq -cn --arg s "${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" --arg p "${cmd[5]:-}" \
-        '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}' >"$FAKE_DIR/restore-source"
+      jq -cn --arg s "${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" --arg p "${cmd[5]:-}" --arg scrubbed "${FAKE_SCRUBBED_DUMP:-}" \
+        '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}
+          + if $scrubbed == "" then {} else {scrubbed_dump: {dump_prefix: $p}} end' >"$FAKE_DIR/restore-source"
       echo "restore: restored the dump; the copy's source: $(cat "$FAKE_DIR/restore-source")"
       exit 0
     fi
@@ -1745,7 +1746,7 @@ case $verb in
         jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" '{schema: 1, multiple: $m, source: {kind: $k}}' ;;
       "cat /work/copy/copy-fills.json")
         [ "${FAKE_COPY_FILLS:-}" != missing ] || exit 1
-        jq -cn --arg id "$(jq -r .data.run "$lockf")" --arg bad "${FAKE_COPY_FILLS:-}" '
+        jq -cn --arg id "$(grep -oE -- ' -copy-id [^ ]+' "$FAKE_DIR/runner-starts" | tail -n1 | cut -d' ' -f3)" --arg bad "${FAKE_COPY_FILLS:-}" '
           {copy_id: $id, fill: "search_items", expected: {issue: 12, document: 24, comment: 36, ask: 48, message: 60}}
           | .actual = .expected
           | if $bad == "mismatch" then .actual.issue = 11
@@ -1913,6 +1914,8 @@ case $verb in
         ;;
       "sed -n s/.*neighbour-drive: driving .*"*) printf '%s\n' "${FAKE_DRIVING_FROM-$(date -u -d "@$(fake_clock)" +%Y-%m-%dT%H:%M:%S.123456789Z)}" | tee "$FAKE_DIR/driving-from" ;;
       "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" '{schema: 1, copy_id: "copy-20261219T030000Z", multiple: $m}' ;;
+      # The record of the 1x clone's own copy, whose ranking of the source prepare takes over.
+      "cat /work/copy-m1/copy.json") echo '{"schema": 1, "multiple": 1, "largest": {"rule": "the rule", "candidates": 20, "clone": [{"key": "PUB-1", "answer_bytes": 900}], "copy": null}}' ;;
       "cat /work/copy/hnsw-m10.json") cat -- "$FAKE_DIR/runner/work/copy/hnsw-m10.json" ;;
       # shape's read of the measured replay's search p95 of its request lines, FAKE_SEARCH_P95 or 0.8 s.
       "cat /work/steps/shape/judge-input.json") jq -cn --argjson p "${FAKE_SEARCH_P95:-0.8}" '{request_line_p95: {search: $p}}' ;;
@@ -2112,7 +2115,7 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
-        if [[ $c == *"/work/loadgen copy -make-rank-copy "* || $c == *"# copy-multiply"* ]]; then
+        if [[ $c == *"/work/loadgen copy -make-rank-copy "* || $c == *"# copy-multiply"* || $c == *"# prepare-scrub"* ]]; then
           mkdir -p "$FAKE_DIR/graph-jobs"
           public_projects_fake "$c" >"$FAKE_DIR/graph-jobs/${cmd[4]}.log" 2>&1 && rm -f -- "$FAKE_DIR/graph-jobs/${cmd[4]}.rc" ||
             echo 1 >"$FAKE_DIR/graph-jobs/${cmd[4]}.rc"
@@ -3390,12 +3393,18 @@ case $1 in
       exit 0
     fi
     printf 'restore\n' >>"$FAKE_DIR/pod-calls"
+    snapshot=${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}
+    if [ "${FAKE_RESTORE:-}" = old ] && [[ " $* " != *" -accept-dump $snapshot -accept-dump-reason "* ]]; then
+      echo "restore: the source's snapshot ($snapshot) is more than 24h0m0s before the copy's build started; -accept-dump $snapshot with -accept-dump-reason takes it as a named exception" >&2
+      exit 1
+    fi
     if [ "${FAKE_RESTORE:-}" = refuse ]; then
       echo 'restore: part masked-post-data.sql: sha256 1111 differs from the manifest'"'"'s 2222; nothing was loaded' >&2
       exit 1
     fi
-    jq -cn --arg s "${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" --arg p "$prefix" \
-      '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}' >"$FAKE_DIR/restore-source"
+    jq -cn --arg s "$snapshot" --arg p "$prefix" --arg scrubbed "${FAKE_SCRUBBED_DUMP:-}" \
+      '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819"}
+        + if $scrubbed == "" then {} else {scrubbed_dump: {dump_prefix: $p}} end' >"$FAKE_DIR/restore-source"
     ;;
   series-sessions) echo 400 ;;
   replay-unpack)
@@ -3999,6 +4008,14 @@ case $sql in
     ;;
   # 114 is the test manifest's seed.migration.
   "select max(version) from schema_migrations") echo "${FAKE_SEED_MIGRATION:-114}" ;;
+  # The ledger around prepare's migrate Job: with FAKE_MIGRATE_APPLIES the Job applied one migration.
+  "select coalesce(json_agg(json_build_object('version', version, 'name', name) order by version), '[]'::json) from schema_migrations")
+    if [ -n "${FAKE_MIGRATE_APPLIES:-}" ] && grep -q '^create migrate-dispatch ' "$FAKE_DIR/job-events.log" 2>/dev/null; then
+      echo '[{"version" : 20261217112819, "name" : "old"}, {"version" : 20261230090000, "name" : "made_up"}]'
+    else
+      echo '[{"version" : 20261217112819, "name" : "old"}]'
+    fi
+    ;;
   "select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null")
     if [ -n "${FAKE_SEED_OLD_IDS:-}" ]; then echo t; else echo f; fi
     ;;
@@ -4184,7 +4201,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
-  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
+  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER FAKE_SCRUBBED_DUMP FAKE_MIGRATE_APPLIES
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -5340,7 +5357,7 @@ pass "prepare and the copy wait until each index a release declared is built, be
 
 (
   source "$cluster"
-  RUN=copy-count-control RUN_DIR=$tmp/fill-count-units COPY_DIR=/work/copy
+  RUN=another-run COPY_ID=copy-count-control RUN_DIR=$tmp/fill-count-units COPY_DIR=/work/copy
   mkdir -p "$RUN_DIR"
   runner_exec() {
     [ "$FILL_CONTROL" != missing ] || return 1
@@ -5436,7 +5453,7 @@ pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a p
   printf '%s\n' '{"name":"example-instance"}' >"$RUN_DIR/instance.json"
   printf '%s\n' 'select true' >"$RUN_DIR/guard.sql"
   OPT[guard-sql]=$RUN_DIR/guard.sql
-  SCRATCH_STEPS='[]' SCRATCH_SIZE=42 PREPARE_SEED_FIXTURE=null PREPARE_GRAPH_BUILD_TIMEOUT=2h PREPARE_DISK='{"bytes":42}'
+  SCRATCH_STEPS='[]' SCRATCH_SIZE=42 PREPARE_SEED_FIXTURE=null PREPARE_MIGRATED=null PREPARE_GRAPH_BUILD_TIMEOUT=2h PREPARE_DISK='{"bytes":42}'
   SCRATCH_SETTINGS='{"track_io_timing":"on"}' SCRATCH_TRACK_IO='{"after":"on"}' PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
   PREPARE_SEARCH_INDEX='CREATE INDEX example' SCRATCH_FROZEN_AT=frozen PREPARE_MARK='{"sha256":"mark"}'
   PREPARE_GUARD_BEFORE=refused PREPARE_GUARD_AFTER=passed PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f
@@ -15356,6 +15373,8 @@ source "$here/test-end-run.sh"
 source "$here/test-long-run.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-campaign-end.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-campaign-end.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-scrubbed-dump.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-scrubbed-dump.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

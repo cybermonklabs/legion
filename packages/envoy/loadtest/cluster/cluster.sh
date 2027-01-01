@@ -322,9 +322,10 @@
 #       files, below). With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order
 #       checker for SHA (Prebuilt binaries, below).
 #   cluster.sh restore --namespace NS (--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/
-#                      [--dump-key-secret projects/P/secrets/S/versions/N --dump-manifest-sha256 HEX]
+#                      [[--dump-key-secret projects/P/secrets/S/versions/N] --dump-manifest-sha256 HEX]
 #                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
 #                      [--accept-private-projects FILE --accept-private-reason TEXT]
+#                      [--accept-dump RFC3339 --accept-dump-reason TEXT]
 #       Loads a dump of production's dispatch database (agent-infra's dump Job writes one prefix of
 #       the bucket per snapshot) into the run's database, or one that loadgen dump wrote: of a
 #       seeded database, which the copy's source then records as a seed, or, with -of-copy, of a
@@ -357,6 +358,14 @@
 #       to Google's private API address, the one the namespace's egress reaches, and trusts the
 #       root certificates of the machine that runs cluster.sh ($SSL_CERT_FILE, else
 #       /etc/ssl/certs/ca-certificates.crt), since the Postgres image holds none.
+#       With --dump-claim, --dump-manifest-sha256 is the SHA-256 of the manifest.json that the claim holds,
+#       and loadgen restore refuses any other before it loads.
+#       --accept-dump names the snapshot time of the one dump that loadgen restore takes though it is more
+#       than 24 hours older than the restore's start, and --accept-dump-reason says why, in one line, which
+#       the copy's record and the run's report give. The two are given together or not at all.
+#       A dump that a scrubbed copy was dumped into (its record names scrubbed_dump) keeps the first dump's
+#       snapshot. Only prepare goes on with it, under the copy id that the database holds (state.json's
+#       restore.copy_id, for a database outside the pod).
 #       loadgen restore refuses, before it loads anything, a manifest that lacks a field, has another
 #       format or names other masked columns than the masking decision's, a part whose SHA-256 or
 #       size differs (naming it), a dump whose snapshot is more than 24 hours before the restore's
@@ -987,6 +996,7 @@
 #   cluster.sh prepare --namespace NS --instance-part PART --delete-after TIME [create's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
+#                       [--scrub-first] | --dump-claim CLAIM --dump-prefix NAME --dump-manifest-sha256 HEX
 #                     | --seed-manifest FILE --seed-issue KEY [--seed-wait D]) [restore's flags]
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects none --public-projects FILE (but with --seed-manifest) [copy's --multiple, --baseline-*,
@@ -1130,11 +1140,26 @@
 #       Deployment the run starts, dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
 #       instance's memory over each step is Cloud Monitoring's, which the issue pod reads over the
 #       step's times: the Job has no Google identity.
+#       --scrub-first scrubs production's dump before the clone at multiple 1 is made, and no server
+#       starts on the copy before its multiply has ended: after settings come the counts of search_items,
+#       the scrub (scrub; loadgen copy -scrub-only), the drop of the meaning graphs and the clone. On the
+#       clone, loadgen copy goes on at multiple 1 under the same copy id (multiply-1x), loadgen copy-fills
+#       writes its search_items (search-items-1x), and dispatch-m1 builds the graphs and then ranks the
+#       source (ranking-1x), before hnsw-m1; each of these ends with --m1-life, as the graph build does.
+#       On the instance the multiply goes on from the scrub, with no dispatch-fill and no ranking copy, and
+#       the copy's own ranking waits for the clone's and takes the source's into copy.json. A failure on
+#       either side stops prepare and deletes the clone.
+#       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
+#       the counts nor the scrub run, both second runs take the copy id that the database holds, and
+#       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied
+#       after the scrub stand in the log and in prepare.json's migrations_after_scrub; both second runs refuse
+#       a migration that none of loadgen's lists names, before their first write.
+#       Its --dump-manifest-sha256 is required. Such a dump from a bucket is refused.
 #       --seed-manifest FILE (a schema 1 replay manifest, the named day's, whose seed the dry run
 #       copies) restores the manifest's seed in place of a dump: --seed-issue KEY is the issue whose
 #       file artifacts its parts are, and --seed-wait D (default 60m, below the restore's own
-#       deadline) how long the restore waits for them; --dump-bucket, --dump-prefix and a sealed
-#       dump's two flags are refused beside it, and so are a manifest with no seed, a failed seed check, no seed.bytes, no
+#       deadline) how long the restore waits for them; --dump-bucket, --dump-claim, --dump-prefix, a sealed
+#       dump's two flags, --accept-dump and --scrub-first are refused beside it, and so are a manifest with no seed, a failed seed check, no seed.bytes, no
 #       seed.migration or a field that no replay manifest has, and a --multiple other than 1, which
 #       it copies at (1 without it), each before the create. So is a seed that loadgen does not
 #       know: loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture
@@ -2442,6 +2467,7 @@ PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
 PREPARE_M1="" PREPARE_M1_ADDRESS="" PREPARE_M1_SECRET="" PREPARE_M1_PID="" PREPARE_M1_DELETE_AFTER=""
+PREPARE_SCRUBBED_ORDER=""
 RENDER_WITHOUT_GITHUB_FAKE=""
 SCRATCH_SQL_IMAGE_DEFAULT=gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:98c1ee595323614b2047419ac313080c65c033d166eca1f8d642ea6925d47a25
 SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
@@ -5268,6 +5294,7 @@ RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest "$1" -seed-issue "$2" -s
 
 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi
 
+RESTORE_COPY_ID_SCRIPT=$RESTORE_PSQL$'\n'"pq -d dispatch -c \"select copy_id from public.loadtest_copy_progress where step = 'census'\""
 RESTORE_READ_SCRIPT=$RESTORE_PSQL$'\n'"pq -d dispatch -c 'select record::text from loadtest_restore.source' && pq -d dispatch -c \"select pg_database_size('dispatch')\""
 
 restore_run() {
@@ -5275,11 +5302,15 @@ restore_run() {
   local load=$RESTORE_DUMP_LOAD args=("$RESTORE_DUMP_MOUNT" "$prefix" "$jobs") source=("DUMP_BUCKET=$bucket" "DUMP_CLAIM=$dump_claim" "DUMP_PREFIX=${prefix%/}") reads="at $RESTORE_DUMP_MOUNT"
   from=gs://$bucket/$prefix
   [ -z "$dump_claim" ] || from="the claim $dump_claim ($prefix)"
-  log=$RUN_DIR/logs/restore.log accept=$(accept_private_flags)
+  log=$RUN_DIR/logs/restore.log accept=$(accept_private_flags) RESTORE_COPY_ID=""
   if [ -n "$DUMP_KEY_SECRET" ]; then
     load=$RESTORE_SEALED_LOAD args=("$bucket" "$prefix" "$jobs" "$DUMP_KEY_SECRET" "$DUMP_MANIFEST_SHA256")
     source=("GOOGLE_API_ADDRESS=$GOOGLE_API_ADDRESS") reads="read with the key $DUMP_KEY_SECRET, and no bucket mounted"
+  elif [ -n "$DUMP_MANIFEST_SHA256" ]; then
+    # shellcheck disable=SC2016 # expanded by the restore pod's sh
+    load+=' -manifest-sha256 "$4"' args+=("$DUMP_MANIFEST_SHA256")
   fi
+  load+=$(accept_dump_flags)
   [ "$(state '.database // "incluster"')" != cloudsql ] || cloudsql=true
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
@@ -5342,10 +5373,11 @@ cat >"$f" || exit 1
   fi
   [[ $size =~ ^[0-9]+$ ]] || die "restore: database dispatch's size reads '$size', not a number of bytes"
   gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
-  # shellcheck disable=SC2016 # $r, $b, $c, $p, $t and $z are jq variables
-  state_set '.restore = (if $c != "" then {claim: $c} else {bucket: $b} end) + {dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time),
-      build_started_at: ($r | fromjson | .build_started_at), restored_at: $t, size_bytes: ($z | tonumber)}' \
-    --arg r "$record" --arg b "$bucket" --arg c "$dump_claim" --arg p "$prefix" --arg t "$(utc_now)" --arg z "$size"
+  # shellcheck disable=SC2016 # $r, $b, $c, $i, $p, $t and $z are jq variables
+  state_set '($r | fromjson) as $r | .restore = (if $c == "" then {bucket: $b} else {claim: $c} end)
+      + {dump_prefix: $p, snapshot: $r.snapshot_time, build_started_at: $r.build_started_at, restored_at: $t, size_bytes: ($z | tonumber)}
+      + if $r.scrubbed_dump then {scrubbed_dump: $r.scrubbed_dump} else {} end + if $i == "" then {} else {copy_id: $i} end' \
+    --arg r "$record" --arg b "$bucket" --arg c "$dump_claim" --arg i "$RESTORE_COPY_ID" --arg p "$prefix" --arg t "$(utc_now)" --arg z "$size"
   note "restore done: the dump's snapshot $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $gib GiB"
 
   claim=$(state '.postgres.claim_multiple // empty')
@@ -5366,6 +5398,11 @@ restore_cloudsql_load() {
       die "restore: reading the source the restore recorded (loadtest_restore.source) and database dispatch's size in the restore's pod failed"
     }
     RESTORE_RECORD=$(sed -n 1p <<<"$out") RESTORE_SIZE=$(sed -n 2p <<<"$out")
+    if jq -e '.scrubbed_dump' <<<"$RESTORE_RECORD" >/dev/null && ! { RESTORE_COPY_ID=$(kube_read exec "$pod" -c restore -- sh -c "$RESTORE_COPY_ID_SCRIPT" </dev/null) &&
+      valid step "$RESTORE_COPY_ID"; }; then
+      restore_delete
+      die "restore: the restored database is a scrubbed copy's, and reading its copy id from public.loadtest_copy_progress in the restore's pod failed ('$RESTORE_COPY_ID')"
+    fi
   fi
   restore_delete
   if ((rc != 0)); then
@@ -5439,6 +5476,10 @@ COPY_SEED_FINISH_STARTED="" COPY_SEED_FINISH_ENDED="" COPY_STEPS='[]' COPY_DISPA
 COPY_MAX_MULTIPLE=""
 
 COPY_DEFER_READY=""
+
+# COPY_ID is the copy id of every loadgen copy of the run: the one that a scrubbed copy's dump holds, else the run's.
+# COPY_SOURCE_RANKING is the function that puts the source's ranking into copy.json where another database is ranked.
+COPY_ID="" COPY_SOURCE_RANKING=""
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
@@ -5519,11 +5560,25 @@ copy_script() {
   printf '%sDSN_DBNAME=%s\n%s\n/work/loadgen copy %s%s%s %s\n' "$mark" "$db" "$COPY_DSN_ENV_PREFIX" "$headp" "$COPY_TARGET" "$mode" "$tail"
 }
 
+# copy_multiply_script MARKER MULTIPLE PRIVATE OUT [FLAGS]: the run of loadgen copy that multiplies the copy COPY_ID,
+# from its source or from the scrub that ended it.
+copy_multiply_script() {
+  local tail="$2 -private-projects $3 -out $4 -copy-id $COPY_ID${5:-} ${PUBLIC_PROJECTS_FLAG% }"
+  [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail="${tail% } -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
+  copy_script "$1" dispatch "" "${tail% }"
+}
+
+copy_fills_script() {
+  local script
+  script=$(copy_script "$1" dispatch "" "-copy-id $COPY_ID -out $2")
+  printf '%s\n' "${script/\/work\/loadgen copy //work/loadgen copy-fills }"
+}
+
 copy_fill_counts_check() {
   local record differences
   record=$(runner_exec cat "$COPY_DIR/copy-fills.json") ||
     die "copy: the explicit search_items fill wrote no readable copy-fills.json; no server was started"
-  differences=$(jq -r --arg id "$RUN" '
+  differences=$(jq -r --arg id "$COPY_ID" '
     def count: type == "number" and . >= 0 and floor == .;
     ["ask","comment","document","issue","message"] as $kinds
     | [if .copy_id != $id then "copy_id does not match " + $id else empty end,
@@ -5536,7 +5591,7 @@ copy_fill_counts_check() {
     | join("; ")' <<<"$record") ||
     die "copy: copy-fills.json is not a valid five-kind fill record; no server was started"
   [ -z "$differences" ] ||
-    die "copy: copy-fills.json does not prove matching counts for copy $RUN: $differences; no server was started"
+    die "copy: copy-fills.json does not prove matching counts for copy $COPY_ID: $differences; no server was started"
   printf '%s\n' "$record" >"$RUN_DIR/copy-fills.json" ||
     die "copy: writing the explicit search_items fill counts failed"
   note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c .actual <<<"$record")"
@@ -5612,6 +5667,11 @@ copy_multiple_flags() {
   printf '%s\n' "$flags"
 }
 
+copy_id_set() {
+  COPY_ID=$(state '.restore.copy_id // empty') || die "$CMD: reading the restored copy's id from state.json failed"
+  COPY_ID=${COPY_ID:-$RUN}
+}
+
 copy_step() {
   # shellcheck disable=SC2016
   COPY_STEPS=$(jq -c --arg n "$1" --arg a "$2" --arg b "$(utc_ms)" '. + [{step: $n, started_at: $a, ended_at: $b}]' <<<"$COPY_STEPS") ||
@@ -5619,8 +5679,12 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" started delete_words
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script write_targets="" source_flags="" started delete_words
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
+  if state_is '.restore.scrubbed_dump != null' && [ -z "$COPY_SOURCE_RANKING" ]; then
+    die "$CMD: run $RUN's database holds the dump of a scrubbed copy, which cluster.sh prepare alone goes on with: no server may start on it before its multiply, and this copy ranks the source through one"
+  fi
+  copy_id_set
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
   [ -z "$build_start" ] || source_flags+=" -build-start $build_start"
@@ -5632,13 +5696,15 @@ copy_run() {
     --arg s "$snapshot" --arg b "$build_start" --arg m "$COPY_MULTIPLE"
 
   copy_guard copy ", so no Dispatch was scaled above 0; its message is above"
-  scrub_record "$RUN"
+  scrub_record "$COPY_ID"
   copy_image_migration_require dispatch
   dispatch_stop
   listener_start
   delete_words=$(copy_delete_words) || exit 1
 
-  if "$resume" && copy_rank_clone_done; then
+  if [ -n "$COPY_SOURCE_RANKING" ]; then
+    note "copy: the source is ranked on the clone at multiple 1, so this copy makes no ranking copy"
+  elif "$resume" && copy_rank_clone_done; then
     note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
   else
     started=$(utc_ms)
@@ -5663,16 +5729,13 @@ copy_run() {
 
   note "copy: multiplying the copy ($(copy_multiple_flags))"
   public_projects_put
-  tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets ${PUBLIC_PROJECTS_FLAG% }"
-  [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail="${tail% } -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
   started=$(utc_ms)
-  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
+  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" \
+    "$(copy_multiply_script copy-multiply "$(copy_multiple_flags)" "$private" "$COPY_DIR" "$source_flags$write_targets")" "$delete_words"
   copy_step multiply "$started"
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
-    script=$(copy_script copy-fills dispatch "" "-copy-id $RUN -out $COPY_DIR")
-    script=${script/\/work\/loadgen copy /\/work\/loadgen copy-fills }
-    copy_detached copy-fills 86400 "the explicit search_items copy fill (loadgen copy-fills)" "$script"
+    copy_detached copy-fills 86400 "the explicit search_items copy fill (loadgen copy-fills)" "$(copy_fills_script copy-fills "$COPY_DIR")"
     copy_fill_counts_check
     copy_step search-items-rebuild "$started"
   fi
@@ -5698,6 +5761,7 @@ copy_run() {
     restore_delete
   fi
 
+  [ -z "$COPY_SOURCE_RANKING" ] || "$COPY_SOURCE_RANKING"
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy${COPY_DEFER_READY:+ -defer-ready})"
   script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy${COPY_DEFER_READY:+ -defer-ready}" "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
@@ -8960,6 +9024,19 @@ dump_place_check() {
   valid bucket "$bucket" || die "$cmd: --dump-bucket '$bucket' is not a bucket name"
 }
 
+accept_dump_check() {
+  local cmd=$1 at=${OPT[accept-dump]:-} reason=${OPT[accept-dump-reason]:-}
+  [ -n "${OPT[accept-dump]+set}${OPT[accept-dump-reason]+set}" ] || return 0
+  { [ -n "$at" ] && [[ $reason == *[![:space:]]* ]]; } || die "$cmd: --accept-dump TIME and --accept-dump-reason TEXT are given together or not at all"
+  valid rfc3339 "$at" || die "$cmd: --accept-dump '$at' is not an RFC3339 timestamp (for example 2026-12-19T03:00:00.123456Z): the snapshot time of the one dump taken though it is old"
+  [[ $reason != *[$'\r\n']* ]] || die "$cmd: --accept-dump-reason is one line of text that says why"
+}
+
+accept_dump_flags() {
+  local quote="'\\''"
+  [ -z "${OPT[accept-dump]:-}" ] || printf " -accept-dump %s -accept-dump-reason '%s'" "${OPT[accept-dump]}" "${OPT[accept-dump-reason]//\'/$quote}"
+}
+
 dump_check_opts() {
   local cmd=$1
   DUMP_BUCKET=${OPT[dump-bucket]:-} DUMP_CLAIM=${OPT[dump-claim]:-} DUMP_PREFIX=${OPT[dump-prefix]:-}
@@ -8969,7 +9046,15 @@ dump_check_opts() {
   valid dump_prefix "$DUMP_PREFIX" || die "$cmd: --dump-prefix '$DUMP_PREFIX' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
   valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
   [[ $DUMP_JOBS =~ ^[1-9][0-9]?$ ]] || die "$cmd: --jobs '$DUMP_JOBS' is not a whole number from 1 to 99: pg_restore's parallel jobs"
+  accept_dump_check "$cmd"
   DUMP_KEY_SECRET=${OPT[dump-key-secret]:-} DUMP_MANIFEST_SHA256=${OPT[dump-manifest-sha256]:-}
+  if [ -n "$DUMP_CLAIM" ]; then
+    [ -z "$DUMP_KEY_SECRET" ] || die "$cmd: --dump-key-secret is a sealed dump's, which lies in a bucket, so --dump-claim takes none"
+    [ -n "$DUMP_MANIFEST_SHA256" ] || [ "$cmd" != prepare ] ||
+      die "prepare: --dump-manifest-sha256 HEX is required with --dump-claim: the SHA-256 of the dump's manifest.json, which every copy made from it is held to"
+    [ -z "$DUMP_MANIFEST_SHA256" ] || valid sha256 "$DUMP_MANIFEST_SHA256" || die "$cmd: --dump-manifest-sha256 '$DUMP_MANIFEST_SHA256' is not 64 lower-case hex digits"
+    return 0
+  fi
   [ -n "$DUMP_KEY_SECRET$DUMP_MANIFEST_SHA256" ] || return 0
   [ -n "$DUMP_KEY_SECRET" ] && [ -n "$DUMP_MANIFEST_SHA256" ] ||
     die "$cmd: --dump-key-secret and --dump-manifest-sha256 go together: a sealed dump's key, and the SHA-256 of its manifest.json"
@@ -8996,7 +9081,7 @@ copy_build_start() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
+  parse "namespace run dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason restore-service-account jobs accept-private-projects accept-private-reason" "" "$@"
   positional 0 "no positional arguments"
   dump_check_opts restore
   use_run
@@ -10701,7 +10786,7 @@ production_copy_check() {
 cmd_tenfold() {
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start title-check-accept reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start title-check-accept reuse-copy seed-multiple seed-image name $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
@@ -10720,8 +10805,8 @@ cmd_tenfold() {
   if [ -n "$seed" ]; then
     [ "$database" = incluster ] ||
       die "tenfold: --seed writes the seed into the copy's Postgres pod (--database incluster, the default), not into --database $database"
-    [ -z "$dump${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
-      die "tenfold: --seed and --dump-bucket, --dump-claim, --dump-prefix, --dump-key-secret, --dump-manifest-sha256, --restore-service-account and --jobs are two sources of the copy's data; give one"
+    [ -z "$dump${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[accept-dump]:-}${OPT[accept-dump-reason]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ] ||
+      die "tenfold: --seed and --dump-bucket, --dump-claim, --dump-prefix, --dump-key-secret, --dump-manifest-sha256, --accept-dump, --restore-service-account and --jobs are two sources of the copy's data; give one"
     [ -z "$reuse" ] || die "tenfold: --seed makes a new copy, and --reuse-copy reuses a finished one; give one"
     [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[accept-private-projects]:-}" ] ||
       die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point, --build-start, --title-check-accept or --accept-private-projects"
@@ -10752,7 +10837,7 @@ cmd_tenfold() {
         fi
         ;;
       cloudsql)
-        if [ -n "$dump${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ]; then
+        if [ -n "$dump${OPT[dump-prefix]:-}${OPT[dump-key-secret]:-}${OPT[dump-manifest-sha256]:-}${OPT[accept-dump]:-}${OPT[accept-dump-reason]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}" ]; then
           [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy, and the dump's flags restore a new one; give one"
           [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; the copy reads the restored dump's snapshot"
           [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; the restore's start is the start of the copy's build"
