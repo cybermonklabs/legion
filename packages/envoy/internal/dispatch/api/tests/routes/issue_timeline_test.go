@@ -78,12 +78,23 @@ Build the widget
 
 func timelineRequest(t *testing.T, issue, reader string) *http.Request {
 	t.Helper()
-	return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+issue+"/timeline", nil, reader)
+	return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+issue+"?exclude=artifacts&include=timeline", nil, reader)
+}
+
+func timelineOf[T any](t testing.TB, response *httptest.ResponseRecorder) T {
+	t.Helper()
+	read := apitest.DecodeBody[struct {
+		Timeline *T `json:"timeline"`
+	}](t, response)
+	if read.Timeline == nil {
+		t.Fatalf("the issue read answered no timeline: %s", response.Body)
+	}
+	return *read.Timeline
 }
 
 func timelineAnswer(t *testing.T, tour *testserver.RouteTour, issue, reader string) timelineTestAnswer {
 	t.Helper()
-	return apitest.DecodeBody[timelineTestAnswer](t, apitest.WantStatus(t, "read the issue timeline", tour.Serve(timelineRequest(t, issue, reader)), http.StatusOK))
+	return timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read the issue timeline", tour.Serve(timelineRequest(t, issue, reader)), http.StatusOK))
 }
 
 func timelineRun(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, task, session string, at time.Time, fields map[string]any) string {
@@ -177,10 +188,13 @@ func TestIssueTimelineAttemptsAndOpenRun(t *testing.T) {
 		t.Fatalf("GET over HTTP = %d %s, %v; want 200", response.StatusCode, body, err)
 	}
 	t.Logf("GET %s = %s", request.URL.Path, body)
-	var answer timelineTestAnswer
-	if err := json.Unmarshal(body, &answer); err != nil {
+	var read struct {
+		Timeline timelineTestAnswer `json:"timeline"`
+	}
+	if err := json.Unmarshal(body, &read); err != nil {
 		t.Fatal(err)
 	}
+	answer := read.Timeline
 	if len(answer.Tasks) != 2 || answer.Tasks[0].Key != "ready" || answer.Tasks[0].Estimate != nil {
 		t.Fatalf("want ready then work in plan order, ready without an estimate; got %+v", answer.Tasks)
 	}
@@ -301,13 +315,7 @@ func TestIssueTimelineConcealsHiddenPullRequest(t *testing.T) {
 			t.Errorf("hidden pull request left %q in %s", secret, refused.Body)
 		}
 	}
-	var visibleFields, refusedFields map[string]any
-	if err := json.Unmarshal(visible.Body.Bytes(), &visibleFields); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(refused.Body.Bytes(), &refusedFields); err != nil {
-		t.Fatal(err)
-	}
+	visibleFields, refusedFields := timelineOf[map[string]any](t, visible), timelineOf[map[string]any](t, refused)
 	delete(visibleFields, "as_of")
 	delete(refusedFields, "as_of")
 	visibleFields["tasks"].([]any)[1].(map[string]any)["outputs"] = []any{}
@@ -445,7 +453,7 @@ func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, tour.ProjectOf(t, issue))
 		request := timelineRequest(t, issue.Key, "alice")
 		before := trace.Count()
-		answer := apitest.DecodeBody[timelineTestAnswer](t, apitest.WantStatus(t, "read the measured timeline", tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))), http.StatusOK))
+		answer := timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read the measured timeline", tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))), http.StatusOK))
 		statements := slices.DeleteFunc(trace.Since(before), func(stmt apitest.DrivenStatement) bool { return !stmt.Marked })
 		if !slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
 			return strings.Contains(stmt.Sql, "from wanted join pull_request_heads")

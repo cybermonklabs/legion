@@ -181,7 +181,7 @@ func timelineReviewTour(t *testing.T) (*testserver.RouteTour, string, []string) 
 func timelineReviewOutputs(t *testing.T, tour *testserver.RouteTour, issue string) map[int]timelineReviewOutput {
 	t.Helper()
 	response := apitest.WantStatus(t, "read pull requests in the issue timeline", tour.Serve(timelineRequest(t, issue, "alice")), http.StatusOK)
-	answer := apitest.DecodeBody[struct {
+	answer := timelineOf[struct {
 		Outputs []timelineReviewOutput `json:"outputs"`
 	}](t, response)
 	pulls := make(map[int]timelineReviewOutput)

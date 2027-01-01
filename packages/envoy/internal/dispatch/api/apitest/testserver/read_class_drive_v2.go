@@ -48,7 +48,11 @@ func init() {
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
-	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
+	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion,timeline")
+	issue := ReadRowDrives["GET /api/v2/issues/{key}"]
+	issue.AlsoStatement = apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`)
+	issue.Volatile = []apitest.VolatileMember{{Path: "timeline.as_of", Reason: "the timeline dates each read at its database snapshot"}}
+	ReadRowDrives["GET /api/v2/issues/{key}"] = issue
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
 	copyRead("/issues/{key}/nodes", "/issues/{key}/proposed", "/issues/$issue/nodes?state=proposed")
@@ -63,11 +67,6 @@ func init() {
 	ReadRowDrives["GET /api/v2/issues/{key}/checks"] = checks
 	copyRead("/issues/{key}/role-holder-set", "/issues/{key}/role-holders", "/issues/$issue/role-holder-set")
 	copyRead("/issues/{key}/step-tasks", "/issues/{key}/steps", "/issues/$issue/step-tasks")
-	timeline := ReadRowDrives["GET /api/v2/issues/{key}/step-tasks"]
-	timeline.Target = "/api/v2/issues/$issue/timeline"
-	timeline.Statement = apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`)
-	timeline.Volatile = []apitest.VolatileMember{{Path: "as_of", Reason: "the timeline dates each read at its database snapshot"}}
-	ReadRowDrives["GET /api/v2/issues/{key}/timeline"] = timeline
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")
 	copyRead("/limit-set", "/limits", "/limit-set")
 	copyRead("/me", "/whoami", "/me")

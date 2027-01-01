@@ -202,6 +202,15 @@ async function overtake(key: string, slug: string, task: string): Promise<void> 
     throw new Error(`overtake ${task} of ${key}: ${response.status} ${await response.text()}`);
 }
 
+function isTimelineRead(url: URL, key?: string): boolean {
+  const include = url.searchParams.getAll("include").flatMap((value) => value.split(","));
+  const issue =
+    key === undefined
+      ? /^\/api\/v2\/issues\/[^/]+$/.test(url.pathname)
+      : url.pathname === `/api/v2/issues/${key}`;
+  return issue && include.includes("timeline");
+}
+
 async function readerOn(
   browser: Browser,
   login: string,
@@ -211,11 +220,14 @@ async function readerOn(
   const context = await asUser(browser, login, { timezoneId: "UTC" });
   await withIssuePage(context, login);
   await context.route(
-    (url) => /^\/api\/v2\/issues\/[^/]+\/timeline$/.test(url.pathname),
+    (url) => isTimelineRead(url),
     async (route) => {
       const response = await route.fetch();
-      const read = (await response.json()) as IssueTimeline;
-      await route.fulfill({ json: { ...read, as_of: at(0) }, response });
+      const read = (await response.json()) as { timeline: IssueTimeline };
+      await route.fulfill({
+        json: { ...read, timeline: { ...read.timeline, as_of: at(0) } },
+        response,
+      });
     }
   );
   const page = await context.newPage();
@@ -225,11 +237,9 @@ async function readerOn(
 }
 
 async function openTimeline(page: Page, key: string, rest = ""): Promise<IssueTimeline> {
-  const answer = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/timeline`
-  );
+  const answer = page.waitForResponse((response) => isTimelineRead(new URL(response.url()), key));
   await gotoIssue(page, `${presetPath(key, "plan")}${rest}`);
-  const read = (await (await answer).json()) as IssueTimeline;
+  const { timeline: read } = (await (await answer).json()) as { timeline: IssueTimeline };
   await expect(timeline(page)).toBeVisible();
   return read;
 }
@@ -355,12 +365,10 @@ test("the timeline draws each task's runs, sent-back sign, done ring, pull reque
   const bob = await readerOn(browser, "bob");
   try {
     const { page } = bob;
-    const answer = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/timeline`
-    );
+    const answer = page.waitForResponse((response) => isTimelineRead(new URL(response.url()), key));
     await gotoIssue(page, presetPath(key, "plan"));
     const body = await (await answer).text();
-    const read = JSON.parse(body) as IssueTimeline;
+    const { timeline: read } = JSON.parse(body) as { timeline: IssueTimeline };
     expect(outputsOf(read, "t2")).toEqual([41]);
     expect(body).not.toContain("Wire the hidden rows");
     expect(body).not.toContain("/pull/42");

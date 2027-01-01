@@ -81,7 +81,7 @@ func TestIssueTimelineChildSpansPlan(t *testing.T) {
 		t.Fatalf("issue timeline sent %d child status history statements containing %q, want exactly one", len(sent), marker)
 	}
 	history := explaintest.Statement(sent[0])
-	answer := apitest.DecodeBody[struct {
+	answer := timelineOf[struct {
 		Children []struct {
 			Spans []struct {
 				Status  string     `json:"status"`

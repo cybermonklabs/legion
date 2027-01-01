@@ -19,7 +19,7 @@ const IssueReadAtACutText = "At a cut the route reads the issue from its newest 
 	"comment_count, open_asks, children, progress and approval_gate from the same time: progress.tasks counts the " +
 	"task items of the primary document's newest version at the cut, and plan_needed_by and a child's plan_needs are " +
 	"absent. include= with design_gates, reach, referenced_by_count, legion, blocker_evidence, plan_needs, " +
-	"pull_request or conversation_nodes is 400 AS_OF_NOT_SERVED at a cut, and the refusal names the member: no " +
+	"pull_request, conversation_nodes or timeline is 400 AS_OF_NOT_SERVED at a cut, and the refusal names the member: no " +
 	"record gives it at a past time."
 
 var issueMembersNotReadAtACut = []struct{ name, reason string }{
@@ -31,6 +31,7 @@ var issueMembersNotReadAtACut = []struct{ name, reason string }{
 	{"plan_needs", selectedPlanNeedsAtTheCut},
 	{"pull_request", asof.ReasonPullRequest},
 	{"conversation_nodes", asof.ReasonGraph},
+	{"timeline", "The timeline reads the present plans, runs, pull requests and descendants of the issue."},
 }
 
 // RefuseIssueReadAtCut refuses the members of the /api/v2 read of one issue that no record gives at a

@@ -190,7 +190,7 @@ type projectIssuesV2Query struct {
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,timeline"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -215,6 +215,7 @@ type IssueReadV2 struct {
 	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
+	Timeline             *issueTimeline                   `json:"timeline,omitempty"`
 }
 
 type IssueReachV2 struct {

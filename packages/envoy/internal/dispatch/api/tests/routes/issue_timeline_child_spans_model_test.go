@@ -88,8 +88,8 @@ func TestIssueTimelineChildSpansMatchStatusHistory(t *testing.T) {
 		Status string `json:"status"`
 		Spans  []span `json:"spans"`
 	}
-	reply := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+root+"/timeline", nil, "alice")
-	answer := apitest.DecodeBody[struct {
+	reply := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+root+"?exclude=artifacts&include=timeline", nil, "alice")
+	answer := timelineOf[struct {
 		AsOf     time.Time `json:"as_of"`
 		Children []issue   `json:"child_issues"`
 	}](t, apitest.WantStatus(t, "read descendant status spans", reply, http.StatusOK))

@@ -78,6 +78,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" A plan task's needs leaves out each need of an issue the caller cannot see, and is null if the plan did not " +
 			"record its dependencies." +
 			apiissues.ChildStartWaitText +
+			apiissues.IssueTimelineText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +

@@ -91,9 +91,14 @@ function rowKeys(chart: Locator): Promise<(string | null)[]> {
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-timeline-task")));
 }
 
+function isTimelineRead(url: URL, key: string): boolean {
+  const include = url.searchParams.getAll("include").flatMap((value) => value.split(","));
+  return url.pathname === `/api/v2/issues/${key}` && include.includes("timeline");
+}
+
 async function holdTheTimeline(page: Page, key: string): Promise<() => Promise<void>> {
   const gate = Promise.withResolvers<void>();
-  const read = new RegExp(`/api/v2/issues/${key}/timeline`);
+  const read = (url: URL) => isTimelineRead(url, key);
   const held = async (route: Route) => {
     await gate.promise;
     await route.fallback();
@@ -193,7 +198,7 @@ test("an issue whose own read and plan show no work never opens a place for the 
   await page.goto(`/issues/${key}/plan`);
   await expectView(page, "Plan");
   await expect(textOf(page)).toBeVisible();
-  const answered = page.waitForResponse(new RegExp(`/api/v2/issues/${key}/timeline`));
+  const answered = page.waitForResponse((response) => isTimelineRead(new URL(response.url()), key));
   await release();
   expect((await answered).ok()).toBe(true);
   expect(await settledValue("charts after the answer", () => timelineOf(page).count())).toBe(0);

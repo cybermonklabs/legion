@@ -2172,8 +2172,14 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/steps", { key });
   }
 
-  getIssueTimeline(key: string) {
-    return this.read("/api/v2/issues/{key}/timeline", { key });
+  async getIssueTimeline(key: string) {
+    const { timeline } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["timeline"] }
+    );
+    if (timeline === undefined) throw notOfferedYetError();
+    return timeline;
   }
 
   getHandoff(id: string) {

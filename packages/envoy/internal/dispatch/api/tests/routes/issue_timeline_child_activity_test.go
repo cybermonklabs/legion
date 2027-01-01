@@ -73,7 +73,7 @@ func TestIssueTimelineChildSpansStartAtCreation(t *testing.T) {
 		t.Fatalf("the child's activity did not show the stale pull status used by the control: %+v", page.Items)
 	}
 	response := tour.Serve(timelineRequest(t, parent.Key, "bob"))
-	timeline := apitest.DecodeBody[struct {
+	timeline := timelineOf[struct {
 		ChildIssues []struct {
 			Key   string `json:"key"`
 			Spans []struct {

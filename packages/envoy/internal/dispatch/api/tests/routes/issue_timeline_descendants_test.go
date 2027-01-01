@@ -242,7 +242,7 @@ func TestIssueTimelineDescendantQueryBudgetAndCap(t *testing.T) {
 			start := time.Now()
 			response := tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
 			elapsed := time.Since(start)
-			answer := apitest.DecodeBody[timelineTestAnswer](t, apitest.WantStatus(t, "read timeline descendant budget", response, 200))
+			answer := timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read timeline descendant budget", response, 200))
 			if len(answer.Tasks) != want || answer.OmittedTasks != omitted || answer.Tasks[0].Key != "own" {
 				t.Fatalf("tasks = %d, omitted = %d, want %d and %d with parent first", len(answer.Tasks), answer.OmittedTasks, want, omitted)
 			}

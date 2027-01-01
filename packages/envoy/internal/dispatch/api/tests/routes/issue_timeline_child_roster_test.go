@@ -40,7 +40,7 @@ type timelineChildRosterAnswer struct {
 func readTimelineChildRoster(t *testing.T, tour *testserver.RouteTour, issue, reader string) timelineChildRosterAnswer {
 	t.Helper()
 	reply := tour.Serve(timelineRequest(t, issue, reader))
-	return apitest.DecodeBody[timelineChildRosterAnswer](t,
+	return timelineOf[timelineChildRosterAnswer](t,
 		apitest.WantStatus(t, fmt.Sprintf("read timeline of %s as %s", issue, reader), reply, http.StatusOK))
 }
 

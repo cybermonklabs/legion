@@ -36,11 +36,11 @@ type timelineEstimateTestRatio struct {
 func readTimelineEstimate(t testing.TB, handler http.Handler, issue, reader string) *timelineEstimateTestRatio {
 	t.Helper()
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+issue+"/timeline", nil, reader))
+	handler.ServeHTTP(response, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+issue+"?exclude=artifacts&include=timeline", nil, reader))
 	if response.Code != http.StatusOK {
 		t.Fatalf("timeline of %s as %s = %d %s, want 200", issue, reader, response.Code, response.Body.Bytes())
 	}
-	answer := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+	answer := timelineOf[map[string]json.RawMessage](t, response)
 	if string(answer["signs_incomplete"]) == "true" {
 		t.Fatalf("timeline of %s marked estimate history incomplete: %s", issue, response.Body.Bytes())
 	}
@@ -277,7 +277,7 @@ func TestIssueTimelineEstimateRatioKeepsFactsAfterHistoryTimeout(t *testing.T) {
 		began := time.Now()
 		response := tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
 		elapsed := time.Since(began)
-		return apitest.DecodeBody[map[string]json.RawMessage](t,
+		return timelineOf[map[string]json.RawMessage](t,
 			apitest.WantStatus(t, "read the estimate history and timeline facts", response, http.StatusOK)), elapsed
 	}
 	before, _ := read()

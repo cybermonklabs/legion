@@ -224,7 +224,7 @@ func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 		request := timelineRequest(t, issue.Key, "alice")
 		request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
 		before := trace.Count()
-		answer := apitest.DecodeBody[timelineTestAnswer](t, apitest.WantStatus(t, "read the selected task",
+		answer := timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read the selected task",
 			tour.Serve(request), http.StatusOK))
 		if task := timelineTaskByKey(t, answer, "default"); !task.InPlan {
 			t.Fatalf("the generated task should be in the plan: %+v", task)

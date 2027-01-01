@@ -45,6 +45,29 @@ type issueTimeline struct {
 
 const issueTimelineOptionalBudget = time.Second
 
+// IssueTimelineText says what include=timeline adds to the /api/v2 read of one issue, with every
+// bound of the timeline and the member that counts or marks what a bound left out.
+var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue's due date and current close time, its tasks and runs, "+
+	"and the pull requests and documents the reader can see, read in one database snapshot whose time is its as_of, so an answer "+
+	"that holds it carries an ETag of its own at each read. The current plan's tasks come first in plan order, followed by "+
+	"historical work. The visible descendant issues contribute their plan tasks and issue statuses. Descendant tasks have "+
+	"task_state_known=false. A need names a visible task in this response, with the issue key and a slash for a need across "+
+	"issues. The list holds at most %d tasks, with omitted_tasks counting additional visible tasks. Open descendants precede "+
+	"closed ones. The child_issues list holds at most %d visible descendants reached through visible parents, including issues "+
+	"without plans. It lists open issues first and closed issues by newest close time, with key order within ties. "+
+	"omitted_child_issues counts the remaining visible descendants. Each child's spans describe its own recorded in_progress, "+
+	"testing and needs_review statuses. The estimate history and the children's spans share one read budget of %s: "+
+	"signs_incomplete is true where the estimate history failed or ran out of it, and a null span list means the child "+
+	"history could not be read in it. Completion comes from Legion's recorded pass or completed planned steps with every "+
+	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
+	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
+	"Estimate history uses visible tasks of the project's newest finished issues. An open pull request awaits its first "+
+	"review when Dispatch reads the repository's reviews and holds no review row or first review time for it. No other "+
+	"member is read for timeline: with exclude=artifacts and include=timeline alone, the read adds the timeline's own "+
+	"statements to the issue row and its links. The timeline is read after every other member, under a bound of its own "+
+	"of %s counted from its start: past it the read answers 503 REQUEST_TIMEOUT, whose error names that bound.",
+	timelineTaskLimit, timelineChildIssueLimit, issueTimelineOptionalBudget, IssueTimelineReadBound)
+
 type timelineTask struct {
 	Key             string           `json:"key"`
 	IssueKey        string           `json:"issue_key,omitempty"`
@@ -75,15 +98,13 @@ type timelineRun struct {
 	Retrospective bool       `json:"retrospective,omitempty"`
 }
 
-func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
+// ReadIssueTimeline sets into's timeline, the member that include=timeline asks for
+// (IssueTimelineText). It answers an error only where it read none of the timeline's facts.
+func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
+	key := into.Key
 	tie, err := s.CallerProject(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return err
 	}
 	answer := issueTimeline{IssueKey: key, Tasks: []timelineTask{}, ChildIssues: []timelineChildIssue{}, Outputs: []timelineOutput{}}
 	factsRead := false
@@ -141,12 +162,12 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if !factsRead {
-			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-			return
+			return core.IssueNotFoundOf(err, key)
 		}
 		slog.WarnContext(r.Context(), "dispatch: issue timeline optional snapshot failed", "issue", key, "error", err)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	into.Timeline = &answer
+	return nil
 }
 
 func (answer *issueTimeline) readOptionalTimeline(ctx context.Context, q pgx.Tx, deadline time.Time, read func(store.Queryer) error) (bool, error) {
