@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -99,6 +100,7 @@ func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
 		}
 		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {
 			probes = append(probes, probed)
+			t.Logf("STEP %s health probe %d, begun %s", lockProbeNow(), len(probes), probed.UTC().Format("15:04:05.000"))
 		}
 		return probes, len(probes) >= 3
 	})
@@ -1316,6 +1318,34 @@ func lockProbeWatch(t *testing.T, run *acknowledgedEditsRun) (report func() stri
 	}
 }
 
+func lockProbeStuck(t *testing.T, run *acknowledgedEditsRun, what string) (ended func()) {
+	t.Helper()
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for _, after := range []time.Duration{5 * time.Second, 15 * time.Second, 60 * time.Second} {
+			select {
+			case <-done:
+				return
+			case <-time.After(after):
+			}
+			for _, process := range []*dispatchProcess{run.pair.a, run.pair.b} {
+				_ = process.Cmd.Process.Signal(syscall.SIGUSR1)
+			}
+			var locks string
+			if err := run.pair.database.Pool.QueryRow(context.Background(), `
+				select coalesce(string_agg(format('  %s %s granted=%s %s %s, its transaction open for %s, its statement for %s, blocked by %s: %s',
+					l.pid, l.mode, l.granted, split_part(a.application_name, ' ', 1), a.state, clock_timestamp() - a.xact_start,
+					clock_timestamp() - a.query_start, pg_blocking_pids(l.pid), left(regexp_replace(a.query, '\s+', ' ', 'g'), 160)), E'\n' order by l.granted desc, l.pid), 'none')
+				from pg_locks l left join pg_stat_activity a using (pid) where l.relation = 'public.doc_updates'::regclass`).Scan(&locks); err != nil {
+				locks = err.Error()
+			}
+			t.Logf("STUCK %s %s has not come; the locks on doc_updates:\n%s", lockProbeNow(), what, locks)
+		}
+	}()
+	return func() { close(done); <-stopped }
+}
+
 func lockProbe(t *testing.T) {
 	t.Helper()
 	step := func(what string) { t.Logf("STEP %s %s", lockProbeNow(), what) }
@@ -1336,11 +1366,15 @@ func lockProbe(t *testing.T) {
 	step("both writers' edits are answered")
 	waitForSettlementOwed(t, run.pair.database, run.artifactID, false)
 	step("no settlement owed; the test asks for its lock")
+	asked := lockProbeStuck(t, run, "the test's lock table")
 	gate := holdDocUpdates(t, run.pair)
+	asked()
 	step("the test holds its lock")
+	begins := lockProbeStuck(t, run, "the burst's first append at the lock")
 	burst := run.sendUnansweredBurst(t)
 	step("the burst is sent and the barrier answered")
 	step(fmt.Sprint("appends at the lock: ", roomAppendsWaitingOnTheLock(t, run.pair)))
+	begins()
 	run.pair.a.Terminate(t)
 	step("A has its SIGTERM")
 	run.browser.awaitEnd(t)
