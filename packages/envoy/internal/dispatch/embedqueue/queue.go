@@ -134,19 +134,29 @@ var errQueueGateOff = errors.New("the embedding queue gate is off")
 
 var errIdentityInactive = errors.New("this process's embedder identity is no longer the active one")
 
-func (d Deps) askMayRun(ctx context.Context, db upkeep.Leases) error {
-	gate, err := upkeep.ReadGate(ctx, db)
+const mayRunTimeout = 5 * time.Second
+
+func (d Deps) askMayRun(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, mayRunTimeout)
+	defer cancel()
+	if err := duty.CheckHolder(ctx, d.Leases, HoldName, d.Holder, false); err != nil {
+		return err
+	}
+	return d.askMayTake(ctx)
+}
+
+func (d Deps) askMayTake(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, mayRunTimeout)
+	defer cancel()
+	gate, err := upkeep.ReadGate(ctx, d.Leases)
 	if err != nil {
 		return err
 	}
 	if !gate.On {
 		return errQueueGateOff
 	}
-	if err := duty.CheckHolder(ctx, db, HoldName, d.Holder, false); err != nil {
-		return err
-	}
 	own := d.Embedder.Identity()
-	active, err := activeIdentity(ctx, db, own)
+	active, err := activeIdentity(ctx, d.Leases, own)
 	if err != nil {
 		return err
 	}

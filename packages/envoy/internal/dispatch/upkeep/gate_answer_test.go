@@ -135,12 +135,28 @@ func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
 		t.Fatalf("with no older process, an empty look left %d old enqueue records, want none", left)
 	}
 
-	w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
-	registerOlder(t, w.fixture)
-	expired(w)
-	w.look(t)
-	w.look(t)
-	if number(t, w.fixture, old) == 0 {
-		t.Error("an empty look deleted an old enqueue record after an older process registered")
+	deletes := func(w *wokenWorker) int {
+		sent := 0
+		for _, sql := range w.statements.Statements() {
+			if strings.HasPrefix(sql, "delete from search_upkeep_enqueues where written_at") {
+				sent++
+			}
+		}
+		return sent
 	}
+	for range 5 {
+		w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
+		registerOlder(t, w.fixture)
+		expired(w)
+		before := deletes(w)
+		w.look(t)
+		w.look(t)
+		if number(t, w.fixture, old) == 0 {
+			t.Fatal("an empty look deleted an old enqueue record after an older process registered")
+		}
+		if deletes(w) > before {
+			return
+		}
+	}
+	t.Error("no look came as far as its delete before it asked anew whether it may run")
 }

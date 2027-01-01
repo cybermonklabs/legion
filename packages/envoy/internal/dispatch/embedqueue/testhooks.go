@@ -83,7 +83,8 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 }
 
 func (d Deps) mayRun(ctx context.Context) (bool, error) {
-	err := d.askMayRun(ctx, d.Store.Pool)
+	d.Leases = d.Store.Pool
+	err := d.askMayRun(ctx)
 	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
 		return false, nil
 	}
@@ -91,9 +92,6 @@ func (d Deps) mayRun(ctx context.Context) (bool, error) {
 }
 
 func Cover(ctx context.Context, deps Deps) error {
-	if may, err := deps.mayRun(ctx); err != nil || !may {
-		return err
-	}
 	_, err := coverPass(ctx, deps)
 	return err
 }

@@ -4,14 +4,17 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,8 +47,45 @@ func TestTheQueueAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	if byWatch == 0 || byWatch > seconds+1 {
 		t.Errorf("the watch asked %d times in %d s whether the queue may run, want about once a second", byWatch, seconds)
 	}
-	if byWork >= batches/2 {
-		t.Errorf("%d batches asked %d times whether the queue may run, want the watch alone to ask", batches, byWork)
+	const byCoverage = 2
+	if byWork > byCoverage {
+		t.Errorf("%d batches and the coverage pass asked %d times whether the queue may run, want %d of the coverage pass alone", batches, byWork, byCoverage)
+	}
+}
+
+type hangingLeases struct {
+	upkeep.Leases
+	hang  atomic.Bool
+	asked atomic.Int32
+}
+
+func (l *hangingLeases) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	if l.hang.Load() {
+		l.asked.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return l.Leases.BeginTx(ctx, opts)
+}
+
+func TestTheQueueStopsWhileItsQuestionHangs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	activateTestQueue(t, database)
+	queueTestWindow(t, database, "before#1", "a text before")
+	leases := &hangingLeases{Leases: storetest.RawLeases(t, database.Pool)}
+	runQueue(t, Deps{Store: database, Leases: leases, Embedder: &oneTextEmbedder{call: func(string) ([][]float32, error) {
+		return fakeVectors(1), nil
+	}}})
+	testwait.Eventually(t, "the text to be stored", func() bool { return pendingCount(t, database) == 0 })
+
+	leases.hang.Store(true)
+	testwait.Eventually(t, "the watch's question to hang", func() bool { return leases.asked.Load() == 1 })
+	testwait.Eventually(t, "the queue to end and ask anew", func() bool { return leases.asked.Load() > 1 })
+	queueTestWindow(t, database, "after#1", "a text after")
+	testwait.Eventually(t, "two more questions", func() bool { return leases.asked.Load() > 3 })
+	if left := pendingCount(t, database); left != 1 {
+		t.Errorf("while no question was answered, %d texts waited, want the one that came then", left)
 	}
 }
 
@@ -84,12 +124,21 @@ func TestTheQueueStoresNothingOnceItMayNoLonger(t *testing.T) {
 			}
 			statements := &storetest.StatementRecorder{}
 			var embedded atomic.Int32
+			held, release := make(chan struct{}), make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
 			embedder := &oneTextEmbedder{call: func(string) ([][]float32, error) {
-				embedded.Add(1)
+				switch n := embedded.Add(1); {
+				case n == 6:
+					close(held)
+					fallthrough
+				case n > 6:
+					<-release
+				}
 				return fakeVectors(1), nil
 			}}
 			runQueue(t, Deps{Store: storetest.TracedStore(t, database, statements), Embedder: embedder})
-			testwait.Eventually(t, "six texts to be embedded", func() bool { return embedded.Load() >= 6 })
+			t.Cleanup(free)
+			testwait.Receive(t, "the sixth text to be embedded", held)
 
 			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -106,6 +155,7 @@ func TestTheQueueStoresNothingOnceItMayNoLonger(t *testing.T) {
 			if err := tx.Commit(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			free()
 			asked := gateReads(statements)
 			testwait.Eventually(t, "the queue to stop and ask anew", func() bool { return gateReads(statements) >= asked+3 })
 

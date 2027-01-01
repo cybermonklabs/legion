@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -36,27 +35,22 @@ func Run(ctx context.Context, deps Deps) {
 		return
 	}
 	for ctx.Err() == nil {
-		gate, err := upkeep.ReadGate(ctx, deps.Leases)
-		if err == nil && gate.On {
-			var identity string
-			own := deps.Embedder.Identity()
-			identity, err = activeIdentity(ctx, deps.Leases, own)
-			if err == nil && identity == own {
-				deps.Holder = uuid.New()
-				var hold *duty.Hold
-				hold, err = duty.TryHold(ctx, deps.Leases, HoldName, deps.Holder, duty.HoldOptions{
-					TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second,
-				})
-				if hold != nil {
-					slog.Info("dispatch embedqueue: took the hold", "holder", deps.Holder)
-					err = runHeld(ctx, deps, hold)
-					slog.Info("dispatch embedqueue: stopped holding the queue", "holder", deps.Holder, "reason", err)
-					releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), deps.releaseBound())
-					if releaseErr := hold.Release(releasing); releaseErr != nil {
-						slog.Warn("dispatch embedqueue: release the hold", "error", releaseErr)
-					}
-					cancel()
+		err := deps.askMayTake(ctx)
+		if err == nil {
+			deps.Holder = uuid.New()
+			var hold *duty.Hold
+			hold, err = duty.TryHold(ctx, deps.Leases, HoldName, deps.Holder, duty.HoldOptions{
+				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second,
+			})
+			if hold != nil {
+				slog.Info("dispatch embedqueue: took the hold", "holder", deps.Holder)
+				err = runHeld(ctx, deps, hold)
+				slog.Info("dispatch embedqueue: stopped holding the queue", "holder", deps.Holder, "reason", err)
+				releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), deps.releaseBound())
+				if releaseErr := hold.Release(releasing); releaseErr != nil {
+					slog.Warn("dispatch embedqueue: release the hold", "error", releaseErr)
 				}
+				cancel()
 			}
 		}
 		if err != nil && ctx.Err() == nil && !errors.Is(err, duty.ErrHoldLost) && !errors.Is(err, errQueueGateOff) &&
@@ -99,7 +93,7 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 				cancel(duty.ErrHoldLost)
 				return
 			case <-ticker.C:
-				if err := deps.askMayRun(ctx, deps.Leases); err != nil {
+				if err := deps.askMayRun(ctx); err != nil {
 					cancel(err)
 					return
 				}
