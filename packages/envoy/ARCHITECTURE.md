@@ -3096,6 +3096,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The stream counts the messages of a lane but not where they lie, so a lane also gets a gap and a line for a message in the part that was handed over before, and for one damaged message elsewhere, unless its newest message can be read and lies before the part.
   A later walk that reads the part, under another leader or once this one reads it again, lists what lies there, and the lane's next drain hands it over ahead of newer messages.
   Where this one reads it again, the listener drops each walk that went past the part and the one that still runs, since that one can have gone over the part already while its end still lies before it.
+  The listener keeps the note of a part for one term of the leader alone.
+  Where an answer names another term, it drops the notes and every walk of the former term together, since a walk whose part nobody names any more would take a drain past the messages there with no gap and no line.
+  That answer can also be a late one of a former leader.
+  So the sweep's next walk then begins at the stream's start and notes the part again, also for a role whose only message lies there.
+  The sweep asks for this where its walk begins, under the lock under which the notes go.
+  For a drain reads from such a walk that every message before it which is still owed is named by a note of the same term, and a note goes only together with every walk that went past it.
+  A pass that is given up leaves the walk from the start to the next one, and a change of the leader brings one such walk and not two.
+  Each answer of a former leader costs one more walk, and the walks end with the answers.
   The sweep's next walk begins at the start of a gap while a message of it waits for a holder, since a walk that began inside a gap does not say what lies before it.
   `KeptRoleCursor.Standing` is the only answer to what a lane still owes, for the listener and for each program that takes over a lane or copies it.
 
@@ -3124,7 +3132,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A kept message that NATS cannot load alone, and passes over, can stay undelivered: once it can be read again it is handed over only where no later message of its lane was.
   The listener's sweep compares the stream's count of each lane with what its walks have read since the stream's start, and writes an ERROR line and counts the message once two passes in a row miss it.
   A pass comes every five minutes, and after a first miss the next one comes at once, at most once between two regular ones.
-  Each listener does so for itself, and again after its restart, a change of the leader or the opening of a part that it had noted, since it keeps in memory what it told.
+  Each listener does so for itself, and again after its restart, a change of the leader, a late answer of a former leader or the opening of a part that it had noted, since it keeps in memory what it told.
+  Such a line alone does not show a second loss.
   It remembers over a change of the leader which messages it has read, since a sequence is the same on every server, and forgets then how far the former leader was read and what it lacked.
   It reads a message that a later walk no longer lists once more by its sequence, so one that has left the stream hides no loss, and one that the lane's cursor is done with is none, also where the damage shows only under the next leader.
   A message that waited when the listener last read it is missing though the cursor has passed it since, unless this listener handed it over, because a drain passes a damaged message with no word.
