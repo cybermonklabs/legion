@@ -12,7 +12,7 @@ func addInboxView(program *clikit.Program, parent *cobra.Command) {
 	cmd.Args = inboxArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "Read messages from this session’s local program, newest first, since that program started. This does not acknowledge messages or read another session’s inbox. Use topic list to inspect subscriptions.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "One object with messages, each with its sender, time, topic, text and state.",

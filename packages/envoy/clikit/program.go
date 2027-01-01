@@ -25,6 +25,7 @@ type Program struct {
 	GroupError  func(*cobra.Command, []string) error
 	VersionJSON func() any
 	Migration   []MigrationRow
+	HeldRights  func() (held []Right, known bool)
 	decls       map[*cobra.Command]Declaration
 	prepared    bool
 }

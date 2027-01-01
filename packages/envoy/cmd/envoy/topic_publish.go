@@ -16,7 +16,7 @@ func addTopicPublish(program *clikit.Program, parent *cobra.Command) {
 	cmd.Args = messageArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Resource, Source: "local",
+		Kind: clikit.Resource, Source: "local", Right: clikit.NoRight,
 		Description: "Publish to TOPIC as source agent, using the credential’s owner session when one exists. Delivery is asynchronous. This does not address one session directly. Use session send for a specific recipient.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them. Supply --payload-json for structured JSON payload data.",
 		Output:      "The listener’s publish response. --keep and --keep=true request retention, --keep=false disables it, and omitting --keep leaves the listener default.",

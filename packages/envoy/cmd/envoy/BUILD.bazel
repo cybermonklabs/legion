@@ -121,6 +121,20 @@ go_binary(
 
 # keep
 go_binary(
+    name = "envoy_test_rightsprog_static",
+    testonly = True,
+    srcs = ["testdata/rightsprog/main.go"],
+    gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
+    deps = [
+        "//packages/envoy/clikit",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+# keep
+go_binary(
     name = "envoy_test_netnsrun",
     testonly = True,
     srcs = ["testdata/netnsrun/main.go"],
@@ -200,6 +214,16 @@ _ENVOY_TEST_BINARIES = json.encode([
         ],
     },
     {
+        "command": "rightsprog",
+        "binaries": [{
+            "flags": [
+                "-tags",
+                "testhooks,netgo,osusergo",
+            ],
+            "path": "$(rlocationpath :envoy_test_rightsprog_static)",
+        }],
+    },
+    {
         "command": "netnsrun",
         "binaries": [{
             "flags": [],
@@ -221,6 +245,7 @@ _ENVOY_TEST_DATA = glob(["testdata/**"]) + glob(["docs/*.md"]) + [
     ":envoy_testhooks_dynamic",
     ":envoy_test_emptymain_dynamic",
     ":envoy_test_emptymain_static",
+    ":envoy_test_rightsprog_static",
     ":envoy_test_netnsrun",
     ":envoy_test_natsprobe",
     ":envoy_test_serverprobe",

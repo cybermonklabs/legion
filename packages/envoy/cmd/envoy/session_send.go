@@ -15,7 +15,7 @@ func addSessionSend(program *clikit.Program, parent *cobra.Command) {
 	cmd.ValidArgsFunction = sessionCompletion()
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Resource, Source: "local",
+		Kind: clikit.Resource, Source: "local", Right: clikit.NoRight,
 		Description: "Send one message to SESSION as source agent and use the reply address when it exists. Delivery is asynchronous. This does not publish to a topic. Use topic publish for subscribers.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them.",
 		Output:      "The listener’s direct-send response. JSON preserves successful response bytes.",

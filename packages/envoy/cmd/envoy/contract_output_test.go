@@ -20,15 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
+var straceScripts = []string{"help_reads.txtar", "help_rights_trace.txtar"}
+
 // TestContractOutputScripts runs the c-contract-output scenarios of testdata/script: help_* for
-// parts (1) and (2), completion_* for part (3) and output_* for parts (4) and (5).
-// help_reads.txtar there is c-contract-reads, which TestContractReads runs.
+// parts (1) and (2), completion_* for part (3) and output_* for parts (4) and (5), and the
+// help_rights_* scenarios of c-help-rights, each file but straceScripts.
 func TestContractOutputScripts(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join("testdata", "script", "*.txtar"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	files = slices.DeleteFunc(files, func(file string) bool { return filepath.Base(file) == "help_reads.txtar" })
+	files := outputScripts(t)
 	if len(files) == 0 {
 		t.Fatal("testdata/script holds no c-contract-output scenario: UNKNOWN")
 	}
@@ -40,6 +38,32 @@ func TestContractOutputScripts(t *testing.T) {
 			"problem-only": problemOnly,
 		},
 	})
+}
+
+func outputScripts(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("testdata", "script", "*.txtar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(files, func(file string) bool { return slices.Contains(straceScripts, filepath.Base(file)) })
+}
+
+// TestEachScriptHasOneRunner: each file of straceScripts exists in testdata/script, so a renamed one
+// cannot drop out of both runners, and every other file there is an output scenario.
+func TestEachScriptHasOneRunner(t *testing.T) {
+	all, err := filepath.Glob(filepath.Join("testdata", "script", "*.txtar"))
+	if err != nil || len(all) == 0 {
+		t.Fatalf("testdata/script lists %d scenarios (%v): UNKNOWN", len(all), err)
+	}
+	for _, name := range straceScripts {
+		if !slices.Contains(all, filepath.Join("testdata", "script", name)) {
+			t.Errorf("straceScripts names %s, which testdata/script does not hold", name)
+		}
+	}
+	if output := outputScripts(t); len(output)+len(straceScripts) != len(all) {
+		t.Errorf("%d output scenarios and %d strace scenarios of %d files", len(output), len(straceScripts), len(all))
+	}
 }
 
 // TestCatalogueSchemaDigestAndBuild is the catalogue half of c-contract-output part (2). The

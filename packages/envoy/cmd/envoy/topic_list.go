@@ -11,7 +11,7 @@ func addTopicList(program *clikit.Program, parent *cobra.Command) {
 
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "Read the session’s subscriptions and their registration state. This does not change subscriptions. Use topic follow to add one.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Topics and their sources, partial refusals, and any registration error.",

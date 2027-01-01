@@ -11,7 +11,7 @@ func addRoleClaim(program *clikit.Program, parent *cobra.Command) {
 
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "Take ROLE, even if another session holds it. A successful change releases this session’s previous role. A failed change keeps it. Use role view to check a holder without changing the role.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "The role taken, the previous role when released, and any warnings.",

@@ -11,7 +11,7 @@ func addTopicFollow(program *clikit.Program, parent *cobra.Command) {
 
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "Save one topic subscription for this session. Registration can take effect later on reconnect. This sends no message. Use topic publish to send to subscribers.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Added and already-followed topics, partial refusals, warnings and any registration error.",

@@ -1,15 +1,19 @@
 package main
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/rogpeppe/go-internal/testscript"
+	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-var rightsLine = regexp.MustCompile(`(?i)\d+ more commands? needs? a person.s rights|person.s rights:`)
+var rightsLine = regexp.MustCompile(`(?i)\d+ more commands? needs? |person.s rights:`)
 
 func helpText(t *testing.T, bin string, args ...string) string {
 	t.Helper()
@@ -20,7 +24,7 @@ func helpText(t *testing.T, bin string, args ...string) string {
 	return c.stdout
 }
 
-// TestRootHelpListsEveryCommand is c-help-rights part (a): the root text help, as envoy, envoy
+// TestRootHelpListsEveryCommand is c-help-rights part (7): the root text help, as envoy, envoy
 // --help and envoy help print it, lists each command of the expected set, read from the inventory
 // of testdata/tree apart from the command tree, on a line of its own.
 func TestRootHelpListsEveryCommand(t *testing.T) {
@@ -50,9 +54,9 @@ func TestRootHelpListsEveryCommand(t *testing.T) {
 	}
 }
 
-// TestNoHelpEndsWithTheRightsLine is c-help-rights part (b): no envoy help, at the root or for any
-// command of the expected set, as --help, -h or help PATH, ends with the line of parent R22 that
-// counts the commands needing a person's rights, or holds it anywhere.
+// TestNoHelpEndsWithTheRightsLine is c-help-rights part (7): no envoy help, at the root or for any
+// command of the expected set, as --help, -h or help PATH, ends with the line that counts the
+// commands left out for their rights, or holds it anywhere.
 func TestNoHelpEndsWithTheRightsLine(t *testing.T) {
 	t.Parallel()
 	bin := cmdtest.Build(t, "envoy")
@@ -71,4 +75,88 @@ func TestNoHelpEndsWithTheRightsLine(t *testing.T) {
 		}
 	}
 	t.Logf("%d help calls end with no rights line", len(calls))
+}
+
+// TestEachEnvoyCommandDeclaresNoRight is c-help-rights part (7): help --json names the right of
+// each envoy command, and each one is none, the reason envoy's help leaves nothing out.
+func TestEachEnvoyCommandDeclaresNoRight(t *testing.T) {
+	t.Parallel()
+	var doc struct {
+		Commands []struct {
+			Path  []string `json:"path"`
+			Right *string  `json:"right"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal([]byte(helpText(t, cmdtest.Build(t, "envoy"), "help", "--json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Commands) == 0 {
+		t.Fatal("the catalogue lists no command: UNKNOWN")
+	}
+	for _, command := range doc.Commands {
+		if command.Right == nil || *command.Right != "none" {
+			t.Errorf("envoy %s declares the right %v, want none", strings.Join(command.Path, " "), command.Right)
+		}
+	}
+	t.Logf("%d commands each declare the right none", len(doc.Commands))
+}
+
+// TestCompletionOffersWhatTheTextHelpLists is c-help-rights part (8) for envoy: at the root and
+// under each group, __complete with an empty word offers exactly the next words of the commands
+// that the root text help lists.
+func TestCompletionOffersWhatTheTextHelpLists(t *testing.T) {
+	t.Parallel()
+	bin := cmdtest.Build(t, "envoy")
+	listed := regexp.MustCompile(`(?m)^  envoy (\S+(?: \S+)*?)  `)
+	var paths [][]string
+	for _, match := range listed.FindAllStringSubmatch(helpText(t, bin, "help"), -1) {
+		paths = append(paths, strings.Fields(match[1]))
+	}
+	if len(paths) == 0 {
+		t.Fatal("the root help lists no command: UNKNOWN")
+	}
+	prefixes := [][]string{{}}
+	for _, path := range paths {
+		if slices.ContainsFunc(paths, func(other []string) bool { return len(other) > len(path) && slices.Equal(other[:len(path)], path) }) {
+			prefixes = append(prefixes, path)
+		}
+	}
+	for _, prefix := range prefixes {
+		var want []string
+		for _, path := range paths {
+			if len(path) == len(prefix)+1 && slices.Equal(path[:len(prefix)], prefix) {
+				want = append(want, path[len(prefix)])
+			}
+		}
+		c := runEnvoy(t, bin, map[string]string{"HOME": t.TempDir()}, "", append(append([]string{"__complete"}, prefix...), "")...)
+		var got []string
+		for line := range strings.Lines(c.stdout) {
+			if name, _, _ := strings.Cut(strings.TrimRight(line, "\n"), "\t"); name != "" && !strings.HasPrefix(name, ":") {
+				got = append(got, name)
+			}
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if c.exit != 0 || !slices.Equal(got, want) {
+			t.Errorf("envoy __complete %s '': exit %d, offers %q; the text help lists %q", strings.Join(prefix, " "), c.exit, got, want)
+		}
+	}
+	t.Logf("%d completion calls offer what the text help lists", len(prefixes))
+}
+
+// TestRightsProgramScripts runs c-help-rights parts (2) to (6) and (8) on rightsprog, the test
+// program of testdata/rightsprog, from testdata/rights/help_rights_*.txtar.
+func TestRightsProgramScripts(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("testdata", "rights", "help_rights_*.txtar"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("testdata/rights holds %d scenarios (%v): UNKNOWN", len(files), err)
+	}
+	clitest.Scripts(t, rightsProgram(t), testscript.Params{
+		Files: files,
+		Cmds:  map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
+	})
+}
+
+func rightsProgram(t *testing.T) string {
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "rightsprog", Target: "./testdata/rightsprog", Flags: []string{"-tags", "testhooks,netgo,osusergo"}})
 }

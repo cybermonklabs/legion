@@ -12,7 +12,7 @@ func addSessionView(program *clikit.Program, parent *cobra.Command) {
 	cmd.ValidArgsFunction = sessionCompletion()
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "A session ID reads that session from the listener. With --self, discover the calling session and its reply address. It does not list other sessions. Use session list to search for sessions.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Details for SESSION. With --self, credential_session names the owner session and reply_address is where direct replies go, or null when no reply address is set.",

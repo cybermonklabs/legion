@@ -86,6 +86,7 @@ type Declaration struct {
 	Errors       string
 	ExitCodes    []Exit
 	Authority    string
+	Right        Right
 	Examples     []Example
 	Marks        Marks
 	OutputSchema map[string]any

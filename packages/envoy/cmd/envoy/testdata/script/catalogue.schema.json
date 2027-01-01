@@ -161,6 +161,7 @@
         "output",
         "exit_codes",
         "authority",
+        "right",
         "examples",
         "writes",
         "idempotent",
@@ -241,6 +242,10 @@
         },
         "authority": {
           "type": "string"
+        },
+        "right": {
+          "type": "string",
+          "minLength": 1
         },
         "examples": {
           "type": "array",

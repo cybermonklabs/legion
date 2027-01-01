@@ -14,7 +14,7 @@ func addSessionList(program *clikit.Program, parent *cobra.Command) {
 	cmd.Args = listArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.List, Source: "local",
+		Kind: clikit.List, Source: "local", Right: clikit.NoRight,
 		Description:  "List sessions on the listener, on every machine unless --machine or --local selects one. The listener applies the filters before it cuts the answer at --limit. This does not contact or message any session. Use session view for one session, and session broadcast to send to the sessions of a filter.",
 		Input:        "None. The command does not read stdin.",
 		Output:       "One bounded answer of at most --limit sessions by default; JSON for it is the listener's bare array. --all sends no limit and returns {items, total} for every matching session from one answer, each item the listener's bytes and total the number of items.",

@@ -15,7 +15,7 @@ func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
 	cmd.Args = broadcastArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description:  "Read the whole matching session list in one answer with no limit, on this machine unless --machine or --all-machines selects others, then send to each recipient other than the caller. Subagent sessions are always left out. A dry run reads the listener and prints that snapshot without sending. A later send reads a new snapshot and can reach a different set. Use session send for one recipient.",
 		Input:        "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them. A preview can run without a body.",
 		Output:       "The preview returns query, the listener filters that the send uses, with items and total from its read of the listener. A send reports every recipient it reached. Each recipient has a key derived from the invocation ID and that session ID.",

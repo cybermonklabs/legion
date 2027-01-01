@@ -11,7 +11,7 @@ func addTopicUnfollow(program *clikit.Program, parent *cobra.Command) {
 	cmd.Flags().Bool("all", false, "Remove every subscription the session may remove")
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "Remove one subscription, or all removable subscriptions with --all. The inbox and role topics stay. Registration can take effect on reconnect. Use topic list to inspect subscriptions without changing them.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Removed topics, topics that stay and any registration error.",

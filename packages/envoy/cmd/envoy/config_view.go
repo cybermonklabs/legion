@@ -11,7 +11,7 @@ func addConfigView(program *clikit.Program, parent *cobra.Command) {
 	configFlag(cmd)
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Composite, Source: "local",
+		Kind: clikit.Composite, Source: "local", Right: clikit.NoRight,
 		Description: "Read settings and report their source and meaning. This does not reveal a bearer or seed value, trade a credential, or contact the listener. Use config check to validate one file.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "Selected path, listener settings, credential kinds and session detection. Use --fields path, bearer or seed for one value: bearer prints bearer or none, and reason.bearer names the bearer's source and kind.",
