@@ -160,11 +160,6 @@ func gkeCACertificateRefusal(ca string) string {
 
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
 	kubeconfig := clusteredHubKubeconfig(name, args)
-	if s.dropSharedAuthConf {
-		kubeconfig = kubeconfig.ApplyTWithContext(ctx.Context(), func(ctx context.Context, text string) (string, error) {
-			return text, refuseEarlyDrop(ctx, text, s)
-		}).(pulumi.StringOutput)
-	}
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             kubeconfig,
 		EnableServerSideApply:  pulumi.Bool(true),
@@ -406,7 +401,7 @@ func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform
 			}
 			return values[1], refuseConfigMapSize(configMapName, held)
 		})
-		return &pulumi.ResourceTransformResult{Props: props, Opts: sharedConfigMapOptions(s, args.Opts)}
+		return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
 	}
 }
 

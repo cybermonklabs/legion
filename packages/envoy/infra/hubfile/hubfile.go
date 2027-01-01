@@ -29,9 +29,8 @@ import (
 )
 
 // OwnVolume is the volume that gives a server both files where auth.conf has a ConfigMap of its own. The
-// volume of the NATS chart, which mounts <StatefulSet>-config whole, is "config". One name for both would
-// stop a deploy: in the preview of the first change after the StatefulSet's creation, the API server keeps
-// the old source of a volume of the same name, and refuses a volume with two sources.
+// volume of the NATS chart, which mounts <StatefulSet>-config whole, is "config". So a StatefulSet says by
+// the name of its volume whether its hub has accounts.
 const OwnVolume = "hub-file"
 
 const (
@@ -76,14 +75,9 @@ func Now(ctx context.Context, client kubernetes.Interface, namespace, statefulSe
 	return Of(ctx, client, hub)
 }
 
-// Of is Now for a caller that has read the StatefulSet. It does not get a ConfigMap that is among known: a
-// caller that rendered a file knows the ConfigMap that holds it by its hash, so it needs no right to get an
-// object whose name changes with each file.
-func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSet, known ...*corev1.ConfigMap) (File, error) {
+// Of is Now for a caller that has read the StatefulSet.
+func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSet) (File, error) {
 	r := reader{client: client, namespace: hub.Namespace, statefulSet: hub.Name, read: map[string]*corev1.ConfigMap{}}
-	for _, held := range known {
-		r.read[held.Name] = held
-	}
 	file, err := r.file(ctx, hub.Spec.Template.Spec, hub.Spec.Template.Annotations)
 	if err != nil {
 		return File{}, fmt.Errorf("the file of the StatefulSet %s/%s: %w", hub.Namespace, hub.Name, err)

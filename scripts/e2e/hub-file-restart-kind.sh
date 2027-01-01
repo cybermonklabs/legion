@@ -55,11 +55,11 @@ cleanup() {
   local status=$?
   trap '' INT TERM
   if [ -n "$kind_cluster" ] && [ "$(run_status "$status")" -ne 0 ]; then
-    {
-      kind_k_within 120 -n envoy get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
-      kind_k_within 120 -n envoy describe pods
-      kind_k_within 120 -n envoy logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
-    } >"$evidence/hub-at-failure.txt" 2>&1 || true
+    for namespace in envoy envoy-flat; do
+      kind_k_within 120 -n "$namespace" get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
+      kind_k_within 120 -n "$namespace" describe pods
+      kind_k_within 120 -n "$namespace" logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
+    done >"$evidence/hub-at-failure.txt" 2>&1 || true
   fi
   if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
