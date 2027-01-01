@@ -117,14 +117,13 @@ func (marks pagedMarks) pageOf(list, id string) string {
 	return `
 	select counted.total, page.id::text, ` + marks.columns + `
 	from (select count(*)::int as total ` + list + `) counted
-	left join (select ` + id + ` as id ` + list + ` order by ` + id + ` limit $2 offset $3) page on true
-	left join lateral (select ` + marks.columns + ` ` + marks.from + ` and ` + marks.id + ` = page.id offset 0) mark on true
+	left join (select ` + id + ` as id, ` + marks.columns + ` ` + list + ` order by ` + id + ` limit $2 offset $3) page on true
 	order by page.id`
 }
 
 func (marks pagedMarks) pageOfSeen(list string) string {
 	return `
-	with seen as materialized (select ` + marks.id + ` as id ` + list + `)` + marks.pageOf(`from seen`, `id`)
+	with seen as materialized (select ` + marks.id + ` as id, ` + marks.columns + ` ` + list + `)` + marks.pageOf(`from seen`, `id`)
 }
 
 type totalledRow struct {
@@ -138,8 +137,8 @@ func (row totalledRow) Scan(columns ...any) error {
 
 // MarksPage answers the marks of kind that actor holds, in the order of their ids: at most limit of them from
 // offset on, and how many the list holds in all. It holds every mark where ids is nil, else the marks on ids.
-// The total and the offset pass over ids alone, and the row of a mark is read for the page alone. The access rule is
-// asked once for each mark: asked in the count and again for the page, it would double the cost of a deep page.
+// The access rule is asked once for each mark: asked in the count and again for the page, it would double the cost of
+// a deep page.
 func (s *Server) MarksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
