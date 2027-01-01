@@ -6,7 +6,6 @@ import {
   ExternalLinkSchema,
   InboundActorSchema,
   issueFields,
-  messageFields,
   versionFields,
 } from "@legion/contracts";
 import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
@@ -413,25 +412,6 @@ export const WRITE_ROWS = {
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,
-  message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
-    writeObject({ id: messageFields.id, advice })
-  ),
-  editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
-    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
-  ),
-  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
-    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
-  ),
-  agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
-    writeObject({
-      id: messageFields.id,
-      deliveries: z
-        .array(
-          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
-        )
-        .nullish(),
-    })
-  ),
   agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
     writeObject({
       id: commentFields.id,
@@ -451,22 +431,7 @@ export const WRITE_ROWS = {
       duplicate: z.boolean().optional(),
     })
   ),
-  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
-    writeObject({
-      id: messageFields.id,
-      body: messageFields.body,
-      in_reply_to: messageFields.in_reply_to.optional(),
-      duplicate: z.boolean().optional(),
-    })
-  ),
   deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
-  acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
-    writeObject({
-      message_id: z.string(),
-      body: z.string(),
-      delivery: z.string(),
-    })
-  ),
   acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
     writeObject({
       comment_id: z.string(),

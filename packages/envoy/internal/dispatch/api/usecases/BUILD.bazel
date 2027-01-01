@@ -23,7 +23,6 @@ go_library(
         "capability_judge.go",
         "capability_judges_comments.go",
         "capability_judges_documents.go",
-        "capability_judges_messages.go",
         "capability_judges_records.go",
         "capability_steps.go",
         "controller_rule.go",

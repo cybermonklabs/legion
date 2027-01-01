@@ -128,13 +128,6 @@ const validCalls = {
     body: "Corrected: the retry window is 72 hours.",
   },
   dispatch_delete_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
-  dispatch_message: { issue: "DSP-1", body: "Implementation started." },
-  dispatch_edit_message: {
-    message: "dispatch://DSP-1/message/message-1",
-    body: "Corrected: the export runs at 02:00 UTC.",
-  },
-  dispatch_delete_message: { message: "dispatch://DSP-1/message/message-1" },
-  dispatch_send_to_agent: specFor("dispatch_send_to_agent").example,
   dispatch_doc_edit: {
     issue: "DSP-1",
     artifact: "spec",
@@ -229,7 +222,7 @@ const COMMENT_OWNER_RULE =
 const COMMENT_SESSION_RULE =
   "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const READ_COMMENT_RULE =
-  "Use comment without issue, project, artifact, ref or message to read a conversation.";
+  "Use comment without issue, project, artifact or ref to read a conversation.";
 
 const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
 
@@ -569,18 +562,6 @@ describe("dispatchToolSpecs", () => {
     expect(Object.keys(createFields)).not.toContain("advances_revision");
   });
 
-  test("dispatch_message needs an issue unless in_reply_to answers a direct message", () => {
-    const schema = schemaFor("dispatch_message");
-
-    expect(
-      schema.safeParse({ in_reply_to: "message-1", body: "Answering your message." }).success
-    ).toBe(true);
-    expect(schema.safeParse({ body: "Implementation started." }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", body: "Implementation started." }).success).toBe(
-      true
-    );
-  });
-
   test("dispatch_result records a result or retracts one, and never both at once", () => {
     const schema = schemaFor("dispatch_result");
     const record = validCalls.dispatch_result;
@@ -845,30 +826,16 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([READ_COMMENT_RULE]);
     }
     expect(schema.safeParse({ comment, history: true }).success).toBe(false);
-    expect(schema.safeParse({ comment, message: comment }).success).toBe(false);
-  });
-
-  test("dispatch_read reads a direct-message conversation by message id alone", () => {
-    const schema = schemaFor("dispatch_read");
-    const message = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-
-    expect(schema.safeParse({ message }).success).toBe(true);
-    for (const owner of [{ issue: "DSP-1" }, { project: "CORE", artifact: "runbook" }]) {
-      expect(schema.safeParse({ message, ...owner }).success, JSON.stringify(owner)).toBe(false);
-    }
-    expect(schema.safeParse({}).success).toBe(false);
   });
 
   test("dispatch_read takes history with a ref alone", () => {
     const schema = schemaFor("dispatch_read");
-    const message = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
 
     expect(
       schema.safeParse({ ref: "dispatch://DSP-1/comment/comment-1", history: true }).success
     ).toBe(true);
     expect(schema.safeParse({ ref: "dispatch://DSP-1/comment/comment-1" }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", history: true }).success).toBe(false);
-    expect(schema.safeParse({ message, history: true }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
@@ -1150,9 +1117,6 @@ describe("dispatchToolSpecs", () => {
       expect(refusal("dispatch_artifact", args)).toBe(`${owner} ${other}`);
     }
 
-    expect(refusal("dispatch_read", { issue: "DSP-1", message: "m" })).toBe(
-      "Use message without issue, project, artifact, ref or comment to read a conversation."
-    );
     expect(refusal("dispatch_read", { issue: "DSP-1", comment: "c" })).toBe(READ_COMMENT_RULE);
     expect(refusal("dispatch_read", {})).toBe(
       "Use issue, project or ref. A project alone lists its documents. To select one, add artifact."
@@ -1472,7 +1436,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_comment takes turn with an under that names an ask, and no mentions or delivery under a message", () => {
+  test("dispatch_comment takes turn with an under that names an ask, and mentions or delivery under any post", () => {
     const comment = schemaFor("dispatch_comment");
     const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const body = { body: "Placed.", issue: "DSP-1" };
@@ -1489,15 +1453,12 @@ describe("dispatchToolSpecs", () => {
       );
     }
     for (const sent of [{ mentions: ["session:abc"] }, { delivery: "btw" }]) {
-      expect(
-        comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, ...sent }).error
-          ?.message,
-        JSON.stringify(sent)
-      ).toContain("a reply to a message takes no mentions");
-      expect(
-        comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, ...sent }).success,
-        JSON.stringify(sent)
-      ).toBe(true);
+      for (const kind of ["comment", "message"]) {
+        expect(
+          comment.safeParse({ ...body, under: `dispatch://DSP-1/${kind}/${id}`, ...sent }).success,
+          `${kind} ${JSON.stringify(sent)}`
+        ).toBe(true);
+      }
     }
   });
 

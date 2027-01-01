@@ -116,8 +116,7 @@ export function renderAdvice(
     hasIssueAdvice &&
     openAsks !== undefined &&
     openAsks.length > 0 &&
-    (tool === "dispatch_message" ||
-      tool === "dispatch_doc_edit" ||
+    (tool === "dispatch_doc_edit" ||
       tool === "dispatch_issue_update" ||
       tool === "dispatch_issue_blocker_add" ||
       tool === "dispatch_issue_blocker_remove" ||
@@ -217,10 +216,7 @@ function cadenceCount(
   isAskReply: boolean | undefined
 ): number | undefined {
   const count = issueAdvice?.session_writes_since_human;
-  const posts =
-    tool === "dispatch_message" ||
-    tool === "dispatch_ask" ||
-    (tool === "dispatch_comment" && isAskReply !== true);
+  const posts = tool === "dispatch_ask" || (tool === "dispatch_comment" && isAskReply !== true);
   return posts && count !== undefined && count >= 3 ? count : undefined;
 }
 

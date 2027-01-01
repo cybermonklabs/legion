@@ -235,7 +235,7 @@ func matrixBodyBeforeTheTarget(code string) *apitest.MatrixWant {
 
 var matrixRowsHiddenAtTheGate = map[string]bool{
 	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
-	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
+	"dispatch_edit_ask": true, "dispatch_resolve_ask": true,
 }
 
 func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
@@ -251,6 +251,8 @@ func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
 }
 
 var matrixUnseenTarget = wantTargetNotReadable()
+
+var matrixUnreadableTarget = map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")}
 
 const matrixRestrictedPerson = "matrix-restricted@example.com"
 

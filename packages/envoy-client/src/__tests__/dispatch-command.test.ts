@@ -318,7 +318,7 @@ describe("the dispatch command surface", () => {
       args: { options: [{ label: "Ship", description: "costs a day" }, { label: "Wait" }] },
     });
     expect(
-      parseCommand(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
+      parseCommand(["comment", "--issue", "LEGION-2", "--body-file", "-"], stdin)
     ).toMatchObject({ args: { body: "line one\nline two\n" } });
   });
 
@@ -390,7 +390,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("an unknown flag and a missing value are refused together, naming the flags", () => {
-    const parsed = parseCommand(["message", "--isue", "LEGION-2", "--body"], noFiles);
+    const parsed = parseCommand(["comment", "--isue", "LEGION-2", "--body"], noFiles);
     expect(parsed.kind).toBe("refused");
     if (parsed.kind !== "refused") return;
     expect(parsed.problems.join("\n")).toContain("--isue");
@@ -487,7 +487,7 @@ describe("the dispatch command surface", () => {
       expect.arrayContaining([
         "dispatch_issue_blocker_add --clear-blocked-by",
         "dispatch_issue_blocker_remove --clear-blocked-by",
-        "dispatch_message --clear-images",
+        "dispatch_comment --clear-images",
         "dispatch_issues --clear-priority",
         "dispatch_search --clear-kind",
         "dispatch_lens --clear-findings",
@@ -562,7 +562,7 @@ describe("the dispatch command surface", () => {
       args: { issue: "ACME-12" },
       dryRun: false,
     });
-    expect(parseCommand(["message", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
+    expect(parseCommand(["comment", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
       kind: "call",
       args: { issue: "ACME-12", body: "hi" },
     });
@@ -585,9 +585,9 @@ describe("the dispatch command surface", () => {
   });
 
   test("a key-shaped word after the first argument is refused, not taken as --issue", () => {
-    expect(parseCommand(["message", "--body", "hi", "SHA-256"], noFiles)).toEqual({
+    expect(parseCommand(["comment", "--body", "hi", "SHA-256"], noFiles)).toEqual({
       kind: "refused",
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       problems: [
         "unexpected argument SHA-256: a bare issue key is the --issue only as the first argument; otherwise write --issue SHA-256",
       ],
@@ -793,12 +793,9 @@ describe("the dispatch command surface", () => {
         dots("--retract", "..", "result"),
       ],
       [["resolve-comment", "--comment", "."], dots("--comment", ".", "comment")],
+      [["comment", "--session", "..", "--body", "Hello."], dots("--session", "..", "session")],
       [
-        ["send-to-agent", "--session", "..", "--body", "Hello."],
-        dots("--session", "..", "session"),
-      ],
-      [
-        ["send-to-agent", "--session", "", "--body", "Hello."],
+        ["comment", "--session", "", "--body", "Hello."],
         "--session is empty, so the call names no session: a variable that gives it may be empty or unset",
       ],
       [
@@ -840,10 +837,7 @@ describe("the dispatch command surface", () => {
       [["read", "--issue", "../"], dots("--issue", "../", "issue")],
       [["read", "--issue", ".//"], dots("--issue", ".//", "issue")],
       [["resolve-comment", "--comment", "/"], dots("--comment", "/", "comment")],
-      [
-        ["send-to-agent", "--session", "...", "--body", "Hello."],
-        dots("--session", "...", "session"),
-      ],
+      [["comment", "--session", "...", "--body", "Hello."], dots("--session", "...", "session")],
       [["doc-read", "--project", "ACME", "--artifact", "./"], dots("--artifact", "./", "document")],
       [["issue", "--project", "./", "--title", "A title"], dots("--project", "./", "project")],
       [["search", "--project", "./", "--query", "ship it"], dots("--project", "./", "project")],
@@ -1484,7 +1478,6 @@ describe("stdin read by two flags", () => {
     const textFileFlags = [
       { command: "ask", flag: "--question-file" },
       { command: "comment", flag: "--body-file" },
-      { command: "message", flag: "--body-file" },
     ];
     for (const { command, flag } of textFileFlags) {
       expect(

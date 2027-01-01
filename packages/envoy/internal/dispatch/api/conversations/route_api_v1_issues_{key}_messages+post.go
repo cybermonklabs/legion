@@ -7,7 +7,7 @@ import (
 	"net/http"
 )
 
-var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/messages",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
@@ -28,9 +28,10 @@ var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
 		return issueMessageReplay((&Server{Server: apiMoveServer}).Server)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/messages"),
-	WriteClass: core.ScopeProjectForAPI,
-	Delegation: core.DelegationIssueMessageForAPI,
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPost, "/issues/{key}/messages"),
+	WriteClass:  core.ScopeProjectForAPI,
+	Delegation:  core.DelegationIssueMessageForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.IssueMessageResponse{}, Request: core.CreateMessageInput{}, Advice: displaymodel.WriteAdvice{},
 	},

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var RoutePostV1MessagesIdReply = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/messages/{id}/reply",
 	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
@@ -21,10 +21,11 @@ var RoutePostV1MessagesIdReply = core.DeclareRoute(core.RouteDecl{
 	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 		(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/messages/{id}/replies"),
-	WriteClass: core.ScopeSessionForAPI,
-	Delegation: core.DelegationMessageReplyForAPI,
-	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPost, "/messages/{id}/replies"),
+	WriteClass:  core.ScopeSessionForAPI,
+	Delegation:  core.DelegationMessageReplyForAPI,
+	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ReplyRead{}, Request: MessageReplyInput{}, Params: messageReplyQuery{},
 		Also: []core.RouteAnswer{

@@ -654,12 +654,6 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfCommen
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
-func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "messages")
-	t.Parallel()
-	requireUnreadableStatesAnswerAsMissing(t, "messages")
-}
-
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "records")
 	t.Parallel()

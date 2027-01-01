@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var RoutePostV1AgentsSessionIdMessages = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
@@ -18,8 +18,9 @@ var RoutePostV1AgentsSessionIdMessages = core.DeclareRoute(core.RouteDecl{
 	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
 		return agentMessageReplay((&Server{Server: apiMoveServer}).Server)
 	},
-	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/messages"),
-	WriteClass: core.ScopeSessionForAPI,
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPost, "/agents/{session_id}/messages"),
+	WriteClass:  core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ShapedMessage{}, Request: CreateAgentMessageInput{},
 	},

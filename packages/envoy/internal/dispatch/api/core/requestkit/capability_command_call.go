@@ -41,7 +41,6 @@ type CommandCall struct {
 	StandIns  []core.StandIn             `json:"-" dispatch:"private"`
 	Linked    refs.Scope                 `json:"-" dispatch:"private"`
 	Closing   *core.CapabilityStepAnswer `json:"-" dispatch:"private"`
-	Elsewhere string                     `json:"-" dispatch:"private"`
 	File      bool                       `json:"-" dispatch:"private"`
 }
 
@@ -95,7 +94,7 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 	call.addLines(command)
 	call.takeOwner(command)
 	call.nameTargets(command)
-	for _, kind := range []string{"ask", "comment", "message"} {
+	for _, kind := range []string{"ask", "comment"} {
 		if link, held := dispatchLink(call.text(kind)); held && link.Kind == kind {
 			call.send(kind, link.ID)
 			call.Linked = refs.Scope{IssueKey: link.IssueKey}
@@ -132,21 +131,10 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 		if id, whole := core.CommandUUID(call.text("reply_to_ask")); whole {
 			call.send("reply_to_ask", id)
 		}
-		if message, named := messageAddress(call.text("under")); named {
-			call.Elsewhere = "the command sends a comment under a message as a reply to that message, on POST /api/v2/issues/{key}/messages: ask about dispatch_message with in_reply_to " + message
-		}
 		call.holdShortID("reply_to",
 			"the command looks for a short id among the comments of the issue or document: give the comment's whole id")
 		call.holdShortID("reply_to_ask",
 			"the command looks for a short id among the open asks of the issue or document: give the ask's whole id")
-	case "dispatch_message":
-		call.splitReply("in_reply_to", "message", "in_reply_to_block")
-		if link, held := dispatchLink(call.text("in_reply_to")); held && link.Kind == "message" {
-			call.send("in_reply_to", link.ID)
-		}
-		if id, whole := core.CommandUUID(call.text("in_reply_to")); whole {
-			call.send("in_reply_to", id)
-		}
 	case "dispatch_result":
 		if _, named := call.Arguments["role"]; named {
 			call.Ignored = append(call.Ignored, "role")
@@ -208,15 +196,14 @@ func (call *CommandCall) document(argument, name, role string, acts bool) string
 
 // takeOwner stands in for the owner of a call that names neither its issue nor its project, and
 // for the document of an edit that names it in ref: the command reads both from ref, and takes an
-// owner that ref does not name from the session it runs in. A reply to a bare message id has no
-// owner, and one to a link has.
+// owner that ref does not name from the session it runs in.
 func (call *CommandCall) takeOwner(command string) {
 	ref := call.text("ref")
 	owned := call.text("issue") != "" || call.text("project") != ""
 	if owned && (command != "dispatch_doc_edit" || ref == "") {
 		return
 	}
-	if command == "dispatch_artifact" || command == "dispatch_message" && strings.HasPrefix(call.text("in_reply_to"), "dispatch://") {
+	if command == "dispatch_artifact" {
 		call.send("issue", call.standIn(core.StandIn{Pending: ownerNotNamedStep()}))
 		return
 	}
@@ -260,7 +247,7 @@ func ownerNotNamedStep() core.CapabilityStepAnswer {
 
 // addedTo names the text that a command adds lines to: one for each picture, and one for an ask's
 // reference.
-var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body", "dispatch_ask": "question"}
+var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_ask": "question"}
 
 // addLines gives a text the lines that the command adds to it, which a rule on its length counts
 // and a rule on a blank text does not meet. A picture's line names the upload the command makes.
@@ -354,12 +341,6 @@ func dispatchLink(value string) (text.Ref, bool) {
 	link, held := text.LocateSpan(value, text.Origins{}, false)
 	path, _, _ := strings.Cut(value, "#")
 	return link, held && strings.Contains(path, "/"+link.ID)
-}
-
-func messageAddress(under string) (string, bool) {
-	link, held := dispatchLink(under)
-	id, whole := core.CommandUUID(link.ID)
-	return id, held && whole && under == "dispatch://"+link.IssueKey+"/message/"+id
 }
 
 var commentOfDocument = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}/artifact/([^/]+)/comment/`)

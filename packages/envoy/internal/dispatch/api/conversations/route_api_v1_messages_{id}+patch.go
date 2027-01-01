@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var RoutePatchV1MessagesId = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/messages/{id}",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
@@ -23,9 +23,10 @@ var RoutePatchV1MessagesId = core.DeclareRoute(core.RouteDecl{
 	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 		(&Server{Server: apiMoveServer}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
 	},
-	Successor:  core.SuccessorIs(http.MethodPatch, "/messages/{id}"),
-	WriteClass: core.ScopeProjectForAPI,
-	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
-	HidesRow:   core.MissingRowV1,
-	Shape:      core.RouteShape{Status: http.StatusOK, Response: model.Message{}, Request: EditMessageInput{}},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodPatch, "/messages/{id}"),
+	WriteClass:  core.ScopeProjectForAPI,
+	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:    core.MissingRowV1,
+	Shape:       core.RouteShape{Status: http.StatusOK, Response: model.Message{}, Request: EditMessageInput{}},
 })

@@ -517,30 +517,6 @@ var goingToolRoutes = map[string][]goingToolRoute{
 		Route: conversations.RouteDeleteV1CommentsId,
 		Path:  map[string]string{"id": "comment"},
 	}},
-	"dispatch_message": {
-		{
-			Route:     conversations.RoutePostV1IssuesKeyMessages,
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"replies_to", "mentions"},
-		},
-		{
-			Route:     conversations.RoutePostV1MessagesIdReply,
-			Path:      map[string]string{"id": "in_reply_to"},
-			Relations: []string{"replies_to", "mentions"},
-		},
-	},
-	"dispatch_edit_message": {{
-		Route: conversations.RoutePatchV1MessagesId,
-		Path:  map[string]string{"id": "message"}, Relations: []string{"mentions"},
-	}},
-	"dispatch_delete_message": {{
-		Route: conversations.RouteDeleteV1MessagesId,
-		Path:  map[string]string{"id": "message"},
-	}},
-	"dispatch_send_to_agent": {{
-		Route: conversations.RoutePostV1AgentsSessionIdMessages,
-		Path:  map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
-	}},
 	"dispatch_doc_edit": {
 		{
 			Route:     documents.RoutePostV1IssuesKeyArtifactsSlugEdits,

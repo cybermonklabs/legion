@@ -67,7 +67,6 @@ go_library(
         "capability_command_call.go",
         "capability_judge.go",
         "capability_judges_issues.go",
-        "capability_judges_messages.go",
         "check_states.go",
         "ci_verification.go",
         "cli_metadata.go",

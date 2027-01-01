@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var RouteDeleteV1MessagesId = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/messages/{id}",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
@@ -20,10 +20,11 @@ var RouteDeleteV1MessagesId = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).deleteMessage(arg0, arg1)
 	},
-	Successor:  core.SuccessorIs(http.MethodDelete, "/messages/{id}"),
-	WriteClass: core.ScopeProjectForAPI,
-	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
-	HidesRow:   core.MissingRowV1,
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodDelete, "/messages/{id}"),
+	WriteClass:  core.ScopeProjectForAPI,
+	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:    core.MissingRowV1,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Message{}, Request: core.ActorInput{}, OptionalRequest: true,
 	},

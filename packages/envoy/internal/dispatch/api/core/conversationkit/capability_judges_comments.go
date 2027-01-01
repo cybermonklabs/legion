@@ -55,7 +55,7 @@ func (s *Server) JudgeCommentWrite(
 	if input, err = commentRespondsTo(ctx, q, reader, owner, input); err != nil {
 		return nil, err
 	}
-	if direct == nil && actor.Kind == "user" && !OnMessageRoute(ctx) {
+	if direct == nil && actor.Kind == "user" {
 		if err := addressReply(ctx, q, owner, &input); err != nil {
 			return nil, err
 		}
