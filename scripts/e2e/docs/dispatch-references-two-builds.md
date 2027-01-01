@@ -62,12 +62,16 @@ It only prints the time of a search, since two equal builds can differ by more t
 
 After a first read that does not count, the builds take turns at each list, three times or more.
 Each statement counts with its least pages, and only where it ran in every turn.
-A server's background loops reach the relay too: the run first watches both builds at idle for twice 15 seconds, and leaves out and prints the statements that ran both times.
+The servers run the role `api` alone, so that no background pass over a large table is counted.
+That role still runs some statements without a request: the run first watches both builds at idle for twice 15 seconds, and leaves out and prints the statements that ran both times.
 While the sums differ the turns go on, up to 15, so that a difference stands only where it stays.
 A list that both builds answer with 404 is left out, and one that a single build answers with 404 fails the run.
 
 A page counts whether it was in memory or on disk.
+The run first does a `vacuum (analyze)`, without the limit of 30 seconds that Dispatch gives its role for each statement: a large database takes longer.
 The pages that planning touches do not count, and each statement is planned for its own values (`plan_cache_mode=force_custom_plan`), so that both builds plan alike.
+It runs without parallel workers and without shared sequential scans, which return rows in another order on each run: the next statement looks its ids up in that order, and touches a page more or less.
+So the count does not show what a change costs a background pass, or a statement that production would run in parallel.
 
 ## Data of production's size
 

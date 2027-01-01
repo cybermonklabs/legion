@@ -81,7 +81,7 @@ references_prerequisites() {
 }
 
 sql_exec() {
-  psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null ||
+  psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "set statement_timeout = 0" -c "$1" >/dev/null ||
     fail "SQL failed: $1"
 }
 
@@ -454,6 +454,7 @@ relayed_url() {
       "session_preload_libraries=auto_explain", "auto_explain.log_min_duration=0", "auto_explain.log_analyze=on",
       "auto_explain.log_buffers=on", "auto_explain.log_timing=off", "auto_explain.log_format=json",
       "auto_explain.log_level=notice", "auto_explain.log_parameter_max_length=0", "plan_cache_mode=force_custom_plan",
+      "max_parallel_workers_per_gather=0", "synchronize_seqscans=off",
     ].map((setting) => `-c ${setting}`).join(" "));
     console.log(url.href.replaceAll("+", "%20"));'
 }
@@ -465,7 +466,7 @@ serve_counted() {
   await_start "${build}_relay" "${!relay_pid_name}" 30 "the relay that counts the $build build's pages" \
     reported_port "$work/logs/${build}_relay.log" 'statement pages relay on 127\.0\.0\.1:' address
   start_server "$build" "$work/bin/dispatch-$build" "$port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h \
-    DATABASE_URL="$(relayed_url "$address")"
+    DISPATCH_ROLES=api DATABASE_URL="$(relayed_url "$address")"
   await_start "$build" "${!pid_name}" "$limit" "the $build build to answer /healthz through the relay" \
     curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz"
 }
