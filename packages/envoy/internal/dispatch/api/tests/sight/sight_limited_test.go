@@ -3,7 +3,6 @@
 package sight_test
 
 import (
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
