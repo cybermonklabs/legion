@@ -994,14 +994,19 @@ func (row totalledRow) Scan(columns ...any) error {
 
 // MarksPage answers the marks of kind that actor holds, in the order of their ids: at most limit of them from
 // offset on, and how many the list holds in all. It holds every mark where ids is nil, else the marks on ids.
-// The total and the offset pass over ids alone, and the row of a mark is read for the page alone. The access rule is
-// asked once for each mark: asked in the count and again for the page, it would double the cost of a deep page.
+// For a kind of pagedMarksOf the total and the offset pass over ids alone, and the row of a mark is read for the page
+// alone. The access rule is asked once for each mark: asked in the count and again for the page, it would double the
+// cost of a deep page.
 func (s *Server) MarksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
 		marks, err := s.marksOf(ctx, actor, kind, nil)
 		if ids != nil {
-			marks = slices.DeleteFunc(marks, func(mark MarkV2) bool { return !slices.Contains(ids, mark.ID) })
+			wanted := map[string]bool{}
+			for _, id := range ids {
+				wanted[id] = true
+			}
+			marks = slices.DeleteFunc(marks, func(mark MarkV2) bool { return !wanted[mark.ID] })
 		}
 		start := min(offset, len(marks))
 		return marks[start:min(start+limit, len(marks))], len(marks), err

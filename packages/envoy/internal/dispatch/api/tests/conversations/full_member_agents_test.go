@@ -188,6 +188,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		for name := range callers {
 			want := wantOf(name, "the member", ofPublic, ofPrivate)
 			lists(t, name, "/api/v1/agents", want)
+			lists(t, name, "/api/v2/agents/states?id="+agent, slices.DeleteFunc(slices.Clone(want), func(other string) bool { return other != agent }))
 			converses(t, name, agent, want)
 		}
 	}

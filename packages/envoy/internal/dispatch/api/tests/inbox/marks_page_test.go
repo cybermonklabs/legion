@@ -113,8 +113,8 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 					}
 				}
 			}
-			if reads == 0 {
-				t.Errorf("%s, no statement of the list of %s marks names %s, so nothing was measured", when, kind, table)
+			if reads != 1 {
+				t.Errorf("%s, a page of %s marks sends %d statements that name %s, want 1", when, kind, reads, table)
 			}
 		}
 	}

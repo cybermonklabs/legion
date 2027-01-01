@@ -878,6 +878,7 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 	if narrowed.Code != http.StatusOK {
 		t.Fatalf("the person's mark by a filter: %d %s, want 200", narrowed.Code, narrowed.Body.String())
 	}
+	marks.requireAllKept(t, "a member", marks.writes)
 	marks.revoke(t)
 	before := marks.storedMarks(t)
 	for _, asked := range marks.writes {
