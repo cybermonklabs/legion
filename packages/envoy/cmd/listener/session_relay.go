@@ -3970,7 +3970,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
-	m.gaps.topicGapLeaves(sessionID, frame, !edge && reply != bus.RelayReplyNak)
 	var (
 		takenLine    bool
 		takenKey     relayRefusal

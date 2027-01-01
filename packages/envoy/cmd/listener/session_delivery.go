@@ -381,6 +381,9 @@ func (m *sessionDelivery) followedBefore(ctx context.Context, d *listenerDeps, s
 	}) {
 		return planned
 	}
+	if len(steps) > 0 {
+		return planned
+	}
 	row, err := d.registry.ReadInterestFromLeader(ctx, sessionID)
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return follows
