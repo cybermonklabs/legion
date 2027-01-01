@@ -25,3 +25,7 @@ var goingAgentReads = sync.OnceValue(func() map[[2]string]bool {
 func goingAgentReadRoute(pattern string) bool {
 	return goingAgentReads()[[2]string{http.MethodGet, pattern}]
 }
+
+func goingMounted(method, pattern string) bool {
+	return goingAgentReads()[[2]string{method, pattern}]
+}

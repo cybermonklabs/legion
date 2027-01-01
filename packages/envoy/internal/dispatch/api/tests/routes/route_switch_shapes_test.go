@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -55,7 +54,7 @@ func (shape switchedShape) oldMethod() string {
 
 func (shape switchedShape) inTheLists() bool {
 	pattern := "/api/v2" + shape.address
-	return shape.method == http.MethodGet && going.GoingAgentReadRoute(pattern) || going.GoingWriteRoute(shape.method, pattern)
+	return api.GoingMountedForTest(shape.method, pattern)
 }
 
 func (shape switchedShape) row(s *core.Server) core.RouteRow {
