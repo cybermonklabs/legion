@@ -405,7 +405,11 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 			r := goalWeekRecord(t)
 			goalWaiting(r)
 			r.Groups[1].LeftOut[0].Reason = tc.reason
-			g := replayGoal(t, r, nil)
+			g := replayGoal(t, r, func(m map[string]any) {
+				if tc.reason == "stack_not_proven" {
+					goalJSONRow(goalJSONRow(m, "groups", 1), "left_out", 0)["own_readiness"] = "ready"
+				}
+			})
 			failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")
 			switch tc.state {
 			case "ready":
