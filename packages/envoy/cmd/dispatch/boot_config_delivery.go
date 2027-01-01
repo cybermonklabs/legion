@@ -34,7 +34,6 @@ type deliveryBootConfig struct {
 	MergeWindowApprovalCheck       mergewindow.ApprovalCheck
 	IntakeTakeDeadline             clock.Deadline
 	DeliveryReconcileInterval      time.Duration
-	DeliveryReconcilePassDeadline  clock.Deadline
 	ParentPullRequestReadEvery     time.Duration
 }
 

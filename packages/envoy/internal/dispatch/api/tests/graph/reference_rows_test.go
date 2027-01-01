@@ -675,13 +675,13 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 			t.Parallel()
 			var armed, ran atomic.Bool
 			var act func()
-			hooks := &core.ReferenceReadHooks{AfterViewer: func() {
+			afterViewer := func() {
 				if armed.CompareAndSwap(true, false) {
 					act()
 					ran.Store(true)
 				}
-			}}
-			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferenceReadHooks: hooks}})
+			}
+			handler, database, deps, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{AfterReferencesViewer: afterViewer}})
 			testserver.SeedMember(t, database, deps, erin, "full", "PRIV")
 			target := route + "?" + apitest.ReferenceRowsQuery(reference, "header").Encode()
 			read := func(login string) string {

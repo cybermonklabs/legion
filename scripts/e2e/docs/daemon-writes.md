@@ -77,10 +77,11 @@ The first line is `daemon writes: <VERDICT> <count>`, and the report lists each 
 `single-node-acceptance.sh --scenario counter-control` first checks that an issue the daemon never saw reads `UNKNOWN`.
 Parking an idle issue in Dispatch shows activity in the daemon's audit but makes no repository write; that window must read `ZERO 0`.
 
-On a source with `submit_review`, the implementer opens a scratch pull request.
+On a source whose daemon has the `submitted_reviews` table and whose `legion` tool has `submit_review` (`packages/pi-legion/src/tools.ts` names it), the implementer opens a scratch pull request on the positional plan `counter` (`implementer reviewer`), the form such a source reads.
 Its reviewer posts one comment review directly and another through the daemon, both as the same GitHub App.
 GitHub must show both; the daemon's recorded review must be the sole write in `COUNT 1`, and the direct review must be listed separately as unattributed.
-A source without `submit_review` uses the original, real branch creation at admission as its positive control.
+A source without the `submitted_reviews` table uses the original, real branch creation at admission as its positive control.
+A source of the task model keeps the table for older plugins but its tool has no `submit_review`, so its run has neither positive control: after the `UNKNOWN` and `ZERO` controls it fails `control-positive` as `UNKNOWN` and exits 1, since it counted no daemon write.
 The driver never inserts an outbox row or deletes a branch to force that write.
 
 The same positive window read against a different repository must be `UNKNOWN` because the recorded write is absent from that repository's GitHub records.
