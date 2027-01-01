@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "named": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "works": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingPushCancelWorkV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "reason",
+    "named",
+    "works"
+  ],
+  "type": "object"
+}
