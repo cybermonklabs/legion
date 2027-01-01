@@ -302,6 +302,10 @@ func (c *retireCountingClient) RetireReportLaunch(_ context.Context, _, _ string
 	return report.Retirement{}, &dispatch.Error{Status: 409, Message: fmt.Sprintf("the rig refuses to retire launch %d", number)}
 }
 
+func (c *retireCountingClient) SealReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	return report.Retirement{}, c.refuse("SealReportLaunch")
+}
+
 func (c *retireCountingClient) BindReportLaunch(context.Context, string, string, uint64, report.Binding) error {
 	return c.refuse("BindReportLaunch")
 }
