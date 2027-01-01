@@ -58,7 +58,7 @@ historical_prerequisites() {
     fail "the base build at $base_sha has no dev embedder (DISPATCH_DEV_EMBEDDER), so it cannot search by meaning here"
   head_source=$head_sha
   [ "$control" != head-without-reader-change ] || head_source=$base_sha
-  [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
+  [ -z "$control" ] || note "negative control $control: this run must fail"
   local retired
   retired=$(git -C "$root" show "$head_source:packages/envoy/internal/dispatch/store/retired_indexes.go" 2>/dev/null) || retired=''
   if grep -q 'name: *"embeddings_cosine"' <<<"$retired"; then

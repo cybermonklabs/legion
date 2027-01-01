@@ -646,6 +646,8 @@ type catchUpFaultTx struct {
 	fault error
 }
 
+func (tx catchUpFaultTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx catchUpFaultTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
 	if statement == catchUpStatement {
 		return nil, tx.fault
@@ -1370,6 +1372,8 @@ type crashingCatchUpTx struct {
 	pgx.Tx
 	crash func()
 }
+
+func (tx *crashingCatchUpTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx *crashingCatchUpTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
 	if statement == catchUpStatement {

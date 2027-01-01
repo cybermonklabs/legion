@@ -56,8 +56,15 @@ type liveWrite struct {
 	loss               *lossCheck
 	lost               []int
 	lostVerdict        bool
+	published          chan struct{}
 	done               chan struct{}
 	finished           bool
+}
+
+type publishedWrite struct {
+	*liveWrite
+	written  *crdt.Doc
+	replaced bool
 }
 
 type forkReadMark struct {
@@ -190,7 +197,8 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 }
 
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+	store.WatchDocument(ledger.tx, artifactID)
+	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), published: make(chan struct{}), done: make(chan struct{})}
 	for {
 		state := s.lockState(artifactID)
 		if state.reloading {
@@ -233,10 +241,10 @@ func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error 
 		}
 		writer := state.liveWriter
 		s.unlockState(artifactID, state)
-		if writer == nil {
+		if writer == nil || writer.isPublished() {
 			return nil
 		}
-		if err := s.awaitEarlierWork(ctx, previousWriter, writer.done); err != nil {
+		if err := s.awaitEarlierWork(ctx, previousWriter, writer.published); err != nil {
 			return err
 		}
 	}
@@ -774,33 +782,31 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	}
 }
 
-func (s *Service) publishLiveWrite(write *liveWrite) {
-	retire := false
+func (s *Service) publishLiveWrite(write *liveWrite) (published publishedWrite, shown bool) {
+	published.liveWrite = write
 	defer func() {
-		s.finishLiveWrite(write)
-		if retire {
-			s.catchUps.request(write.artifactID, catchUpAsked)
+		if shown {
+			close(write.published)
+			return
 		}
+		s.finishPublished(published)
 	}()
 	s.hooks.parkAfterCommit(s.logger, write.artifactID)
-	defer s.closeShadow(write)
 	s.serviceSeams.runBeforePublish(write)
-	var written *crdt.Doc
 	if write.cold && write.unsharedFork() {
-		written = write.fork
+		published.written = write.fork
 	}
 	write.releaseFork()
 	held := s.roomHeld(write.artifactID)
 	if live := s.srv.GetDoc(write.artifactID); live != nil && !s.roomAtGeneration(write.artifactID, live, write.generation) {
 		held = false
-		retire = true
+		published.replaced = true
 	}
 	if !held {
 		if len(write.updates) > 0 {
 			s.scheduleSettle(write.artifactID)
 		}
-		s.recordPublishedLoss(write, written)
-		return
+		return published, true
 	}
 	for index, update := range write.updates {
 		var shadow *roomShadow
@@ -816,9 +822,22 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if !errors.Is(err, ErrServiceUnavailable) {
 			s.failRoom(write.artifactID, err)
 		}
-		return
+		return published, false
 	}
-	s.recordPublishedLoss(write, written)
+	return published, true
+}
+
+func (s *Service) checkPublished(published publishedWrite) {
+	defer s.finishPublished(published)
+	s.recordPublishedLoss(published.liveWrite, published.written)
+}
+
+func (s *Service) finishPublished(published publishedWrite) {
+	s.closeShadow(published.liveWrite)
+	s.finishLiveWrite(published.liveWrite)
+	if published.replaced {
+		s.catchUps.request(published.artifactID, catchUpAsked)
+	}
 }
 
 func (s *Service) publishLiveUpdate(room string, generation int64, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow) error {
@@ -881,6 +900,18 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 		s.scheduleSettleLocked(write.artifactID, state)
 	}
 	s.unlockState(write.artifactID, state)
+	if !write.isPublished() {
+		close(write.published)
+	}
 	close(write.done)
 	s.closeOverLimit()
+}
+
+func (w *liveWrite) isPublished() bool {
+	select {
+	case <-w.published:
+		return true
+	default:
+		return false
+	}
 }
