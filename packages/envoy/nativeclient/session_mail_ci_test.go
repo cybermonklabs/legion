@@ -279,6 +279,24 @@ func TestSessionMail_CI_AnEventThatIsGivenAgainComesWithItsText(t *testing.T) {
 	})
 }
 
+func TestSessionMail_CI_AnEventThatTheHostHasOverABreakKeepsItsText(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "it was given again", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		after(time.Second)
+		r.host.answersWith(func(*mailItem) *nativeclient.Answer { return nil })
+		r.operatorGives(1_000, 1, 1)
+		after(3 * time.Minute)
+		r.breaks()
+		after(10 * time.Second)
+		r.host.answersWith(handlesMail)
+		r.host.nth(2).answer(nativeclient.NotNow)
+		after(time.Minute)
+		r.host.got("event 1", "event 1 at 1000", "event 1 at 1000")
+	})
+}
+
 func TestSessionMail_CI_ALookupThatLeavesTheMemoryHoldsNoOther(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the service gives the first event again no more", func(t *testing.T, r *mailRig) {

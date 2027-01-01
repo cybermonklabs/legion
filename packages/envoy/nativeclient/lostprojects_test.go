@@ -72,7 +72,7 @@ func (w *lostCase) changesRights(isAsked bool, projects ...string) {
 	w.projects = projects
 	w.c.disconnect()
 	w.list, w.read = nil, nil
-	w.c.connect(fmt.Sprint(projects), projects, isAsked, w.now)
+	w.c.connect(fmt.Sprint(projects), holding(projects), isAsked, w.now)
 	w.pump()
 }
 
@@ -210,6 +210,68 @@ func TestLostProjects_RI3_ASignInWithoutTheProjectTakesItToo(t *testing.T) {
 	w.standsAt(8)
 	w.hasTold(lost("11:00:00"))
 	w.isGoneOf(0, "Q")
+}
+
+func TestLostProjects_RI3_TheOnlyProjectGoesLikeAnyOther(t *testing.T) {
+	t.Parallel()
+	none := []string{}
+	for name, run := range map[string]struct {
+		loses  func(*lostCase)
+		tokens int
+		since  string
+	}{
+		"the sign-in alone says so": {func(w *lostCase) { w.changesRights(false, none...) }, 0, "11:00:00"},
+		"the word comes first": {func(w *lostCase) {
+			w.comes(3, removalOf(4, "09:00:00"))
+			w.saves()
+			w.changesRights(true, none...)
+		}, 1, "09:00:00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := lostRights(t, 90, "10:00:00", "Q")
+			w.c.box.limits.open = 2
+			w.brings(of("Q", 1, 2, 3)...)
+			w.now = at("11:00:00")
+			run.loses(w)
+			w.isGoneOf(run.tokens, "Q")
+			w.putsOff(2)
+			w.handles("copy 1")
+			w.stores()
+			w.brings()
+			w.passes(time.Hour)
+			w.changesRights(false, none...)
+			w.brings(of("Q", 2, 3)...)
+			w.hasGiven("copy 1", "copy 2")
+			w.hasTold(lost(run.since))
+			w.begins("13:00:00", none...)
+			w.brings()
+			w.isGoneOf(0)
+			w.hasTold(lost(run.since))
+			w.begins("14:00:00", "Q")
+			w.brings(of("Q", 5)...)
+			w.hasGiven("copy 5")
+			w.hasTold(lost(run.since), back(run.since, "14:00:00"))
+		})
+	}
+}
+
+func TestLostProjects_RightsThatNameNoProjectTakeNoneAlong(t *testing.T) {
+	t.Parallel()
+	w := lostRights(t, 90, "10:00:00", "P", "Q")
+	w.c.box.limits.open = 1
+	w.brings(inOrder(of("P", 1), of("Q", 2))...)
+	w.changesRights(false)
+	w.stores()
+	w.brings(inOrder(of("P", 1), of("Q", 2))...)
+	w.handles("copy 1")
+	w.hasGiven("copy 1", "copy 2")
+	w.isGoneOf(0)
+	w.comes(2, removalOf(3, "10:30:00"))
+	w.saves()
+	w.isGoneOf(1, "Q")
+	w.signsIn()
+	w.hasTold(lost("10:30:00"), back("10:30:00", "10:00:00"))
 }
 
 func TestLostProjects_RI4_AClosedWordDoesNothingMore(t *testing.T) {

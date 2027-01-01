@@ -57,9 +57,10 @@ type SessionMailHost interface {
 // Config.PreviousSession that is missing here counts as the first of them, without an answer. LeftOut is the newest
 // SessionNews.LeftOut.
 //
-// HandledBefore gives once what Session.HandOver of the session before this one has returned, and is nil where there
-// was none in this program. Its first list waits for that value, or for the channel's close, however long it takes. The
-// channel has room for one value: a session that closes before it has read the value leaves it there.
+// HandledBefore gives once what Session.HandOver of the session before this one has returned, unchanged, since not each
+// value is the id of a message alone. It is nil where there was none in this program. The first list waits for that
+// value, or for the channel's close, however long it takes. The channel has room for one value: a session that closes
+// before it has read the value leaves it there.
 type SessionMail struct {
 	Changes           []TopicChange
 	List              *SavedList

@@ -72,9 +72,6 @@ func (b *inbox) asksForText(key string, c native.SessionMailCopy, now time.Time)
 }
 
 func (b *inbox) isAsked(key string) bool {
-	if g := b.regiven.item(key); key == "" || g != nil && g.isGone {
-		return false
-	}
 	i := b.itemAt(key)
 	return i != nil && i.event.lacksText()
 }
