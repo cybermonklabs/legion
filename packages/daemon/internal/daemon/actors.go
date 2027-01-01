@@ -26,9 +26,10 @@ import (
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
 // each launcher's actor token and what every role's start is told.
 type actorReads struct {
-	block    *config.Actors
-	verifier *actortoken.Verifier
-	start    actorstart.Input
+	block     *config.Actors
+	verifier  *actortoken.Verifier
+	start     actorstart.Input
+	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -45,7 +46,11 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, fmt.Errorf("runtime.actors.actor_token_issuers: %w", err)
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block)}, nil
+	operators, err := readActorOperators(block.Operators)
+	if err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -92,6 +97,7 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		p.newRuntime, p.probe = o.runtime, o.probe
 		return nil
 	}
+	p.actorOperators = reads.operators
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
@@ -138,6 +144,11 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 
 // runtime is the actor runtime over the Agent Substrate client and the daemon's store.
 func (f *actorFactory) runtime(client substrate.Client, st *store.Store, alerts actors.AlertSender) (*actors.Runtime, error) {
+	return actors.New(f.options(client, st, alerts))
+}
+
+// options are the actor runtime's options over the Agent Substrate client and the daemon's store.
+func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts actors.AlertSender) actors.Options {
 	opts := actors.Options{
 		Project:   f.cfg.Project,
 		Substrate: client,
@@ -157,7 +168,10 @@ func (f *actorFactory) runtime(client substrate.Client, st *store.Store, alerts 
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
 	}
-	return actors.New(opts)
+	if f.reads.operators != nil {
+		opts.Rescue = f.reads.operators.rescue
+	}
+	return opts
 }
 
 // actorOwners is the actor runtime's owner store over the daemon's store: the records of the

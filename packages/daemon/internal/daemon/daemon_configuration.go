@@ -182,6 +182,7 @@ type plan struct {
 	volumeReports           *volumeTrimReports
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
+	actorOperators          *actorOperators // the operator route's admission under runtime actors; nil serves no route
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
 	taskStartDue            func(supervise.Claim)

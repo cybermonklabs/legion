@@ -11,7 +11,10 @@
     "TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway",
     "TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone",
     "TestAnIssueActorIsHeldFromASuspendWhileAnAgentWaitsForItsOwnJob",
-    "TestTheOperatorsVariablesReachEachRolesStartInItsActor"
+    "TestTheOperatorsVariablesReachEachRolesStartInItsActor",
+    "TestTheOperatorRouteFindsOnlyTheDaemonsOwnLiveActors",
+    "TestAnAdmittedSuspendAndResumeActOnTheActor",
+    "TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

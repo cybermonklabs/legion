@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,7 +43,10 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
-	WorkerStream         http.Handler
+	WorkerStream http.Handler
+	// OperatorRequests serves the operators' requests for the daemon's actors at
+	// actorrequests.Path, beside the worker stream; nil serves no route.
+	OperatorRequests     http.Handler
 	State                StateSource
 	StateTransactions    store.TxPool
 	StateReadBound       time.Duration
@@ -226,6 +230,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	if opts.WorkerStream != nil {
 		mux.Handle("GET "+transport.Path, opts.WorkerStream)
+	}
+	if opts.OperatorRequests != nil {
+		mux.Handle("POST "+actorrequests.Path, opts.OperatorRequests)
 	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{

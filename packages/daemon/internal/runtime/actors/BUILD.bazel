@@ -11,6 +11,7 @@ go_library(
         "optional.go",
         "owners.go",
         "policy.go",
+        "requests.go",
         "resolver.go",
         "runtime.go",
         "spawn.go",
@@ -19,6 +20,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/actorrequests",
         "//packages/daemon/internal/actortoken",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
@@ -47,6 +49,7 @@ go_test(
         "owners_fake_test.go",
         "policy_test.go",
         "registration_test.go",
+        "requests_test.go",
         "rig_test.go",
         "suite_test.go",
         "suspend_test.go",
@@ -55,6 +58,7 @@ go_test(
     embed = [":actors"],
     deps = [
         "//packages/atefake",
+        "//packages/daemon/internal/actorrequests",
         "//packages/daemon/internal/actortoken",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",

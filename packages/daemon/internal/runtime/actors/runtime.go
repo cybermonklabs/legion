@@ -77,6 +77,9 @@ type Options struct {
 	Alerts AlertSender
 	// ProbeInterval is Observe's interval; defaultProbeInterval when zero.
 	ProbeInterval time.Duration
+	// Rescue is what an operator's admitted rescue uses: the claim writer's client and the copy.
+	// Nil refuses each rescue.
+	Rescue *Rescue
 	// ProvisionBound overrides provisionBound, for tests.
 	ProvisionBound time.Duration
 	Log            *slog.Logger
@@ -101,6 +104,7 @@ type Runtime struct {
 	ownJobWaits    func(issue string) bool
 	alerts         AlertSender
 	probeInterval  time.Duration
+	rescue         *Rescue
 	provisionBound time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -157,7 +161,7 @@ func New(opts Options) (*Runtime, error) {
 		substrate: opts.Substrate, owners: opts.Owners, verifier: opts.Verifier, actors: opts.Actors, rules: rules,
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
-		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, log: opts.Log, now: opts.Now,
+		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
 		links: launcherconn.NewLinks(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
