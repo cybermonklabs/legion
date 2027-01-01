@@ -105,7 +105,6 @@ type overrides struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
-	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -246,7 +245,6 @@ type plan struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
-	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -344,7 +342,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
 		taskEnds:   &taskEnds{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,
 		beforeProcessStart:      o.beforeProcessStart,

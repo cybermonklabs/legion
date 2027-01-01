@@ -24,11 +24,15 @@ type RefsFormsTick struct {
 	OwedTexts int
 	Cursor    refs.Owed
 	Full      bool
+	// Unfinished says that the pass of a document ended with batches left, so that the next tick
+	// comes soon. The cursor moves on past the document all the same: a queue whose ticks have a
+	// budget would else stand still until its pass is complete.
+	Unfinished bool
 }
 
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	duties := newFormsDuty()
-	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, func(ctx context.Context) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, duty.BetweenTicks{}, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, duties)
 	})
 }
@@ -193,7 +197,7 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget 
 		s.log().Info("dispatch: refs forms index found its bootstrap queue empty, which only its seed writes, and reads it no more",
 			"queue", drain.queue.Table())
 	}
-	return tick.Full, spent
+	return tick.Full || tick.Unfinished, spent
 }
 
 // reconcileRefsForms takes queue from after, bounded by budget as well as by its batches: once the
@@ -257,6 +261,8 @@ rows:
 				switch {
 				case ctx.Err() != nil:
 					return tick, elapsed(), ctx.Err()
+				case errors.Is(err, errPassUnfinished):
+					tick.Unfinished = true
 				case errors.Is(err, ErrDocNewerContent):
 					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
 						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
