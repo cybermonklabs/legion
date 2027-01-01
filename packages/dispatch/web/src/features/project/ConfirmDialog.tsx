@@ -18,7 +18,7 @@ export function ConfirmDialog({
   problem,
 }: {
   title: string;
-  children: ReactNode;
+  children: string;
   busyLabel?: string;
   changes?: readonly string[];
   confirmLabel: string;
@@ -41,7 +41,7 @@ export function ConfirmDialog({
       <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
         {title}
       </h2>
-      <p className={`text-sm ${textSecondaryOnSurface}`}>{children}</p>
+      <p className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}>{children}</p>
       {changes === undefined ? null : (
         <ul
           aria-label="Changes"

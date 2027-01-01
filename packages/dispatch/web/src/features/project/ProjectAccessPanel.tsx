@@ -472,9 +472,7 @@ export function ProjectAccessPanel({
           }}
           title="Transfer ownership?"
         >
-          <span className={wrap}>
-            Give ownership of {project} to {newOwner}?
-          </span>
+          {`Give ownership of ${project} to ${newOwner}?`}
         </ConfirmDialog>
       )}
     </div>

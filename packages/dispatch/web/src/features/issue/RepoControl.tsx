@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { refusedFor } from "../../components/held-press";
 import { CONTROL_NAME_ATTRIBUTE, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -328,7 +329,7 @@ function RepositoryBox({
     },
   };
   const layout = REPO_LAYOUTS[inRow ? "page-details" : "page-inline"];
-  const closed = disabled ? { refused: page.STATE_LINES.closed, tabIndex: -1 } : {};
+  const closed = refusedFor(disabled ? page.STATE_LINES.closed : undefined);
   return (
     <div
       className={`flex ${layout.line} items-center gap-2 text-sm ${inRow ? pageInkText : pageMutedText}`}

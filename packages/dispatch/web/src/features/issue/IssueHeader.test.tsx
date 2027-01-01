@@ -2000,6 +2000,7 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
         );
       } else {
         expect(box).toBeEnabled();
+        expect(clear).toBeEnabled();
         expect(clear).not.toHaveAttribute("aria-disabled");
       }
     } finally {

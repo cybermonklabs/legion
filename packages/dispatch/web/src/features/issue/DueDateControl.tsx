@@ -1,6 +1,7 @@
 import { CONTROL_GAP, Field, IconButton, Input, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { refusedFor } from "../../components/held-press";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
@@ -222,10 +223,9 @@ export function DueDateControl({
                       }
                 }
                 onMouseDown={(event) => event.preventDefault()}
-                refused={
+                {...refusedFor(
                   disabled ? (page?.STATE_LINES.closed ?? CLOSED_ISSUE_DUE_DATE_REFUSAL) : undefined
-                }
-                tabIndex={disabled ? -1 : undefined}
+                )}
               />
             )}
           </PaletteScope>
