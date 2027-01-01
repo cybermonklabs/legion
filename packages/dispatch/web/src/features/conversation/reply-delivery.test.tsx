@@ -95,7 +95,12 @@ test.each([
   "the message route's answer, which names the agent on the post alone, reads as %s",
   (_, fields, words) => {
     const { comment_id: messageId, target, ...sent } = attempt(fields);
-    const delivery: MessageDelivery = { ...sent, message_id: messageId };
+    const delivery: MessageDelivery = {
+      ...sent,
+      accepted_as: sent.accepted_as ?? null,
+      accepted_at: sent.accepted_at ?? null,
+      message_id: messageId,
+    };
     expect(wordsOf({ deliveries: [delivery], id: messageId, in_reply_to: "old-1", target })).toBe(
       words
     );

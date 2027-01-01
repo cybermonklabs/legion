@@ -380,7 +380,7 @@ func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return requestkit.LayerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
 	}
-	writer, err := conversationkit.IssueWriterOf(ctx, q, caller, answer.Actor)
+	writer, err := core.WriterOf(ctx, q, caller, answer.Actor, core.SessionActorOf)
 	if err != nil {
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
