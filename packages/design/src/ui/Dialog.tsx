@@ -8,6 +8,7 @@ import {
   type DialogWidth,
   dialogBackdropLook,
   dialogLook,
+  dialogTitleLook,
 } from "./dialog-look";
 import {
   isInputMethodKey,
@@ -199,7 +200,7 @@ export function AlertDialogPopup({ cancelRef, ...props }: AlertDialogPopupProps)
 
 export type DialogTitleProps = Omit<BaseDialog.Title.Props, "className"> & { className?: string };
 export function DialogTitle({ className, ...props }: DialogTitleProps) {
-  return <BaseDialog.Title {...props} className={`text-xl font-semibold ${className ?? ""}`} />;
+  return <BaseDialog.Title {...props} className={`${dialogTitleLook} ${className ?? ""}`} />;
 }
 
 export type DialogDescriptionProps = Omit<BaseDialog.Description.Props, "className"> & {

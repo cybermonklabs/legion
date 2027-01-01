@@ -6,6 +6,7 @@ import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { controlBehind } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { KeptPanel } from "../../components/KeptPanel";
 import { PanelTrigger } from "../../components/PanelTrigger";
@@ -2038,6 +2039,41 @@ test("a vetoed hidden parent gives its surviving nested dialog no return target"
     );
   } finally {
     frames.restore();
+    view.unmount();
+  }
+});
+
+function PanelThatIsADialogForAWhile({ open }: { open: boolean }): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open });
+  return (
+    <>
+      <main>
+        <button type="button">Open panel</button>
+      </main>
+      <div ref={dialog.containerRef}>
+        <button type="button">In the panel</button>
+      </div>
+    </>
+  );
+}
+
+test("a panel that stays on the page once it is no dialog no longer stands for its opener", () => {
+  const draw = (open: boolean) => (
+    <KeymapProvider>
+      <PanelThatIsADialogForAWhile open={open} />
+    </KeymapProvider>
+  );
+  const view = render(draw(false));
+  try {
+    const opener = view.getByRole("button", { name: "Open panel" });
+    const inPanel = view.getByRole("button", { name: "In the panel" });
+    const main = view.getByRole("main");
+    act(() => opener.focus());
+    view.rerender(draw(true));
+    expect(controlBehind(main, inPanel)).toBe(opener);
+    view.rerender(draw(false));
+    expect(controlBehind(main, inPanel)).toBe(inPanel);
+  } finally {
     view.unmount();
   }
 });
