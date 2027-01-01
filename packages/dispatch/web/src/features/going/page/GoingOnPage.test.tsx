@@ -374,6 +374,30 @@ test("the page bar counts only the changes the person kept ticked", async () => 
   );
 });
 
+test("the page bar says how much an Undo made elsewhere took back, as the card does", async () => {
+  const rows = [planRow(0), planRow(1)];
+  const plan = changePlan(rows);
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  await open.end(
+    changeRun({
+      plan: changePlan(
+        rows.map((row) => ({ ...row, state: "done" as const })),
+        { state: "done" }
+      ),
+      reversals: [
+        { fields: [{ field: "priority", message: "", ok: true }], plan: plan.plan, row: 0 },
+      ],
+      state: "done",
+      undoable: true,
+    })
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Undone 1 of 2 changes")
+  );
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
 test("a run whose plan the server has not made yet still shows its chip", async () => {
   open = showPage({ run: { ...changeRun({}), plan: null } as unknown as ChangeRun });
   expect(await chip()).toHaveAttribute("data-state", "working");

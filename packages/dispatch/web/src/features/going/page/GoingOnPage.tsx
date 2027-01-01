@@ -235,7 +235,7 @@ function RunOnPage({
           reject: live.reject,
           ticks,
           undo: run.undoable ? live.undoRun : undefined,
-          undone: live.local.undo,
+          undone: live.undo,
         }}
       />
     );
