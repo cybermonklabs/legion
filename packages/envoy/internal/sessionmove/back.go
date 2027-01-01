@@ -172,7 +172,7 @@ func joined(lost ...native.TransferLoss) []native.TransferLoss {
 	return []native.TransferLoss{one}
 }
 
-func milliseconds(since int64) time.Time { return time.UnixMilli(since).UTC() }
+func milliseconds[T int64 | uint64](since T) time.Time { return time.UnixMilli(int64(since)).UTC() }
 
 func (r reading) owed(stay uint64) *native.TransferEndOwed {
 	owed := &native.TransferEndOwed{Stay: stay}
@@ -302,10 +302,10 @@ func corrected(record native.Transfer, found reading, lostSince, unreadSince tim
 	})
 }
 
-func answered(record native.Transfer, result MoveEndResult, left *native.TransferLeft, log LogState) native.Transfer {
+func answered(record native.Transfer, result native.MoveEndResult, left *native.TransferLeft, log LogState) native.Transfer {
 	return withStart(record, func(start *native.TransferStart, back *native.TransferBack) {
 		if record.State == native.TransferOpen {
-			switch atEnd := start.Source == native.StartSourceEnd && result.Status == MoveEndEnded; {
+			switch atEnd := start.Source == native.StartSourceEnd && result.Status == native.MoveEndStatusEnded; {
 			case !atEnd:
 				*start = atPresent(record, *start, log)
 			case result.End == nil:
@@ -324,7 +324,7 @@ func answered(record native.Transfer, result MoveEndResult, left *native.Transfe
 	})
 }
 
-func leftOf(counted *MoveEndLeft, subagents []string, moreSubagents uint64) *native.TransferLeft {
+func leftOf(counted *native.MoveEndLeft, subagents []string, moreSubagents uint64) *native.TransferLeft {
 	left := &native.TransferLeft{Subagents: subagents, MoreSubagents: moreSubagents}
 	if counted == nil || !counted.Known {
 		return left

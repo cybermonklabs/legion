@@ -106,7 +106,7 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 		n := onNative(t)
 		n.handsOver(620)
 		n.copies, n.finished, n.mine = []uint64{520, 610}, 2, []uint64{520, 610, 700, 880}
-		n.wentTo = &sessionmove.MoveEndWentTo{Session: "ses_other", Since: n.stored[620].UnixMilli()}
+		n.wentTo = &native.MoveEndWentTo{Session: "ses_other", Since: uint64(n.stored[620].UnixMilli())}
 		return n
 	}
 	for _, tc := range []struct {
@@ -361,8 +361,8 @@ func TestARequestThatTheReadServiceDoesNotTakeIsNotRepeated(t *testing.T) {
 	t.Parallel()
 	refuses := func(n *nativeSide) {
 		n.on(n.step(native.TransferStepEnd), func() {
-			n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
-				return sessionmove.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: sessionmove.CodeBadRequest}
+			n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+				return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: native.SessionCallRefusalBadRequest}
 			}
 		})
 	}
@@ -388,13 +388,13 @@ func TestARequestThatTheReadServiceDoesNotTakeIsNotRepeated(t *testing.T) {
 	n.handsOver(620)
 	n.countsAfter = time.Hour
 	n.on(n.ended, func() {
-		n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
+		n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
 			if n.record().State == native.TransferOpen && n.logErr == nil && n.clock.Now().Sub(n.endedAt) < 10*time.Second {
 				n.logErr = errDown
 				until := n.clock.Now().Add(3 * time.Second)
 				n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.logErr = nil })
 			}
-			return sessionmove.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: sessionmove.CodeBadRequest}
+			return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: native.SessionCallRefusalBadRequest}
 		}
 	})
 	n.goBack()
@@ -416,11 +416,11 @@ func TestTheRecordHoldsWhatStaysBehind(t *testing.T) {
 		says string
 	}{
 		{name: "mail of replaced sessions", set: func(n *nativeSide) {
-			n.left = sessionmove.MoveEndLeft{Known: true, Messages: 12, OldestAt: oldest.UnixMilli(), Sessions: []string{"ses_a"}, MoreSessions: 3, Senders: []string{"ses_c"}, MoreSenders: true}
+			n.left = native.MoveEndLeft{Known: true, Messages: 12, OldestAt: uint64(oldest.UnixMilli()), Sessions: []string{"ses_a"}, MoreSessions: 3, Senders: []string{"ses_c"}, MoreSenders: true}
 		}, left: &native.TransferLeft{Known: true, Messages: 12, OldestAt: oldest, Sessions: []string{"ses_a"}, MoreSessions: 3, Senders: []string{"ses_c"}, MoreSenders: true}, at: "10:14:11",
 			says: "  stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a and 3 more from ses_c and others\n"},
 		{name: "more names than the record takes, and names that it does not take", set: func(n *nativeSide) {
-			n.left = sessionmove.MoveEndLeft{Known: true, Messages: 1, OldestAt: oldest.UnixMilli(), Sessions: append(several(native.LeftNamesMax, full), "ses_z"), Senders: []string{long, "a\nb", "ses_c", ""}}
+			n.left = native.MoveEndLeft{Known: true, Messages: 1, OldestAt: uint64(oldest.UnixMilli()), Sessions: append(several(native.LeftNamesMax, full), "ses_z"), Senders: []string{long, "a\nb", "ses_c", ""}}
 		}, left: &native.TransferLeft{Known: true, Messages: 1, OldestAt: oldest, Sessions: several(native.LeftNamesMax, full), MoreSessions: 1, Senders: []string{"ses_c"}, MoreSenders: true}, at: "10:14:11"},
 		{name: "mail of its subagents after the start", set: func(n *nativeSide) {
 			n.subagents = map[string]uint64{"ses_moved.older": 800, "ses_moved.newer": 895, long: 896}
@@ -428,14 +428,14 @@ func TestTheRecordHoldsWhatStaysBehind(t *testing.T) {
 			says: "  stays behind: mail for its subagents ses_moved.newer and 1 more\n"},
 		{name: "a count that takes half a minute", set: func(n *nativeSide) {
 			n.countsAfter = 30 * time.Second
-			n.left.Messages, n.left.OldestAt = 2, oldest.UnixMilli()
+			n.left.Messages, n.left.OldestAt = 2, uint64(oldest.UnixMilli())
 		}, left: &native.TransferLeft{Known: true, Messages: 2, OldestAt: oldest}, at: "10:14:41"},
 		{name: "a count that takes five minutes", set: func(n *nativeSide) {
 			n.countsAfter = 5 * time.Minute
-			n.left.Messages, n.left.OldestAt = 2, oldest.UnixMilli()
+			n.left.Messages, n.left.OldestAt = 2, uint64(oldest.UnixMilli())
 		}, left: &native.TransferLeft{}, at: "10:15:11", says: "  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n"},
 		{name: "subagents that nobody can look up", set: func(n *nativeSide) {
-			n.left.Messages, n.left.OldestAt = 2, oldest.UnixMilli()
+			n.left.Messages, n.left.OldestAt = 2, uint64(oldest.UnixMilli())
 			n.on(n.step(native.TransferStepEnd), func() { n.subagentsErr = errDown })
 		}, left: &native.TransferLeft{}, at: "10:15:11"},
 	} {
@@ -453,7 +453,7 @@ func TestTheRecordHoldsWhatStaysBehind(t *testing.T) {
 	}
 
 	n := onNative(t)
-	n.finished, n.lost = 4, &sessionmove.MoveEndLost{Since: oldest.UnixMilli(), OpenStart: true}
+	n.finished, n.lost = 4, &native.MoveEndLost{Since: uint64(oldest.UnixMilli()), OpenStart: true}
 	n.goBack()
 	n.requireStart(t, begins{seq: 890, lost: "01 04:02:11 or earlier"})
 }

@@ -21,20 +21,16 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ReadService is the call of the read service that ends a session's list on the native path.
-type ReadService interface {
-	MoveEnd(ctx context.Context, sessionID string, request sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error)
-}
-
-// NewSide is what the hub holds of a session's native path, each read at the leader, and the read service's call.
-func (h *Hub) NewSide(service ReadService) sessionmove.NewSide {
-	return newSide{ReadService: service, hub: h, places: stores.NewPlaces()}
+// NewSide is what the servers hold of a session's native path, each read at the leader, and the read service's call.
+// The log is h's. The stores of the native path and the read service are newServers', which is h where the native
+// path has no servers of its own.
+func (h *Hub) NewSide(newServers *Hub) sessionmove.NewSide {
+	return newSide{hub: h, newServers: newServers, places: stores.NewPlaces()}
 }
 
 type newSide struct {
-	ReadService
-	hub    *Hub
-	places *stores.Places
+	hub, newServers *Hub
+	places          *stores.Places
 }
 
 type lookSum struct{ sum signkey.Sum }
@@ -49,15 +45,17 @@ func (n newSide) NewLookSum() sessionmove.LookSum { return new(lookSum) }
 
 func readStores[T any](ctx context.Context, n newSide, read func(ctx context.Context, s *stores.Store) (T, error)) (T, error) {
 	return asked(ctx, n.hub, "", func(ctx context.Context) (T, error) {
-		var value T
-		s, err := stores.New(stores.Conns{Log: n.hub.conn, Native: n.hub.conn}, n.places, stores.Tool, &bus.LeaderAsks{})
-		if err == nil {
-			value, err = read(ctx, s)
-		}
-		if errors.Is(err, bus.ErrPublishDenied) {
-			err = fmt.Errorf("%w: %v", sessionmove.ErrDenied, err)
-		}
-		return value, err
+		return asked(ctx, n.newServers, "", func(ctx context.Context) (T, error) {
+			var value T
+			s, err := stores.New(stores.Conns{Log: n.hub.conn, Native: n.newServers.conn}, n.places, stores.Tool, &bus.LeaderAsks{})
+			if err == nil {
+				value, err = read(ctx, s)
+			}
+			if errors.Is(err, bus.ErrPublishDenied) {
+				err = fmt.Errorf("%w: %v", sessionmove.ErrDenied, err)
+			}
+			return value, err
+		})
 	})
 }
 
@@ -66,7 +64,7 @@ func (n newSide) Log(ctx context.Context) (sessionmove.LogState, error) {
 		return s.ReadLogIdentity(ctx)
 	})
 	switch {
-	case errors.Is(err, stores.ErrLossUnread), errors.Is(err, stores.ErrRecoveryNotSettled):
+	case errors.As(err, new(unreachedError)), errors.Is(err, stores.ErrLossUnread), errors.Is(err, stores.ErrRecoveryNotSettled):
 		log, unread := bus.ReadStreamInfo(ctx, n.hub.api(), bus.Stream)
 		if unread != nil {
 			return sessionmove.LogState{}, unread

@@ -2,7 +2,6 @@ package live_test
 
 import (
 	"cmp"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,10 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/signkey"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/sessionmove"
+	"github.com/sjawhar/envoy/internal/sessionmove/live"
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -32,10 +35,13 @@ var (
 	nowLog = "log-one." + drawn
 )
 
-type noReadService struct{}
-
-func (noReadService) MoveEnd(context.Context, string, sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
-	return sessionmove.MoveEndResult{}, errors.ErrUnsupported
+func newSideAt(t *testing.T, log, newServers string) sessionmove.NewSide {
+	t.Helper()
+	hub := open(t, log)
+	if newServers == log {
+		return hub.NewSide(hub)
+	}
+	return hub.NewSide(open(t, newServers))
 }
 
 type newStores struct {
@@ -109,7 +115,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
 		s.Mail(t, topic)
-		side := open(t, s.URL).NewSide(noReadService{})
+		side := newSideAt(t, s.URL, s.URL)
 		log, err := side.Log(testwait.Context(t))
 		if err != nil || log.ID != "log-one" || log.First != 1 || log.Unread == nil {
 			t.Errorf("before fan-out drew a value the log is %+v, %v", log, err)
@@ -122,7 +128,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
 		s.draws(before, 7)
-		side := open(t, s.URL).NewSide(noReadService{})
+		side := newSideAt(t, s.URL, s.URL)
 		entries, err := side.Entries(testwait.Context(t), moved)
 		equal(t, "no list", entries, sessionmove.ListEntries{LogID: nowLog}, err)
 		first := s.states(1, 0, listentry.List{Topics: []string{topic}})
@@ -139,7 +145,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	t.Run("how far fan-out has read", func(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
-		side := open(t, s.URL).NewSide(noReadService{})
+		side := newSideAt(t, s.URL, s.URL)
 		at, sum := time.Date(2027, 1, 1, 10, 0, 0, 17, time.UTC), strings.Repeat("a", 16)
 		want := sessionmove.Places{Own: topology.FanoutSliceOf(moved)}
 		for slice := range native.FanoutSlices {
@@ -165,7 +171,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.StartThree(t))
 		s.SessionRecords(t)
-		side, slice := open(t, s.URL).NewSide(noReadService{}), topology.FanoutSliceOf(moved)
+		side, slice := newSideAt(t, s.URL, s.URL), topology.FanoutSliceOf(moved)
 		mark, err := side.Mark(testwait.Context(t), moved)
 		equal(t, "no mark", mark, (*sessionmove.Mark)(nil), err)
 		newest, err := side.Newest(testwait.Context(t), moved)
@@ -204,7 +210,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	t.Run("the next message, and the subagents that got one", func(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
-		side := open(t, s.URL).NewSide(noReadService{})
+		side := newSideAt(t, s.URL, s.URL)
 		of := func(session, child string) string {
 			return contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(session)) + "~" + child
 		}
@@ -223,11 +229,105 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	})
 }
 
+func TestTheNewSideReadsTheLogAndTheStoresEachOnItsOwnServers(t *testing.T) {
+	t.Parallel()
+	today, newServers := livetest.Start(t, ""), livetest.StartThree(t)
+	stores := withFanout(t, newServers)
+	stores.SessionRecords(t)
+	stores.draws(before, 7)
+	today.Mail(t, topic, topic)
+	entry := newStores{today, t, "log-one"}.states(1, 0, listentry.List{Topics: []string{topic}})
+	slice := topology.FanoutSliceOf(moved)
+	key, err := native.FanoutRowKey(slice, moved)
+	stores.fanout(key, err, native.FanoutRow{Copy: 3, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: nowLog, LogSeq: 2, LogTime: 1, Change: 1})
+	answers(t, newServers.Admin, func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
+		return native.MoveEndResult{Status: native.MoveEndStatusLaterStay}, nil
+	})
+
+	side := newSideAt(t, today.URL, newServers.URL)
+	entries, err := side.Entries(testwait.Context(t), moved)
+	if err != nil || entries.LogID != nowLog || len(entries.Each) != 1 || entries.Each[0].Seq != entry {
+		t.Errorf("the session's list is %+v, %v; want entry %d of today's servers under %s, which fan-out's store names", entries, err, entry, nowLog)
+	}
+	newest, err := side.Newest(testwait.Context(t), moved)
+	equal(t, "the newest copy", newest, &sessionmove.NewestCopy{MailboxID: "box-one.a1", Copy: 3, LogID: nowLog, Stay: 1}, err)
+	result, err := side.MoveEnd(testwait.Context(t), moved, native.MoveEndRequest{RequestID: id.New(), Move: 2})
+	equal(t, "the read service's answer", result, native.MoveEndResult{Status: native.MoveEndStatusLaterStay}, err)
+}
+
+func TestTheNewSideIsReadOnceItsServersCome(t *testing.T) {
+	t.Parallel()
+	s := livetest.StartThree(t)
+	withFanout(t, s).SessionRecords(t)
+	first, _, _ := strings.Cut(s.URL, ",")
+	way := testnats.StartProxy(t, first)
+	way.Cut()
+	side := open(t, s.URL).NewSide(opened(t, way.URL(), live.OpenNewServers))
+	if _, err := side.Session(testwait.Context(t), moved); err == nil || !strings.Contains(err.Error(), "connect to the hub: ") {
+		t.Errorf("while its servers are away, the session's record is read with %v; want why nobody reached them", err)
+	}
+	way.Restore()
+	testwait.Until(t, "the session's record is read once the servers are there", func() (error, bool) {
+		_, err := side.Session(testwait.Context(t), moved)
+		return err, err == nil
+	})
+}
+
+func answers(t testing.TB, conn *nats.Conn, answer func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal)) {
+	t.Helper()
+	if _, err := conn.Subscribe(native.CatchupMoveEndPrefix+"*", func(msg *nats.Msg) {
+		request, err := native.DecodeMoveEndRequest(msg.Data)
+		if err != nil || !strings.HasPrefix(msg.Reply, natsgrant.CatchupSessionMoveInbox+".") {
+			t.Errorf("the request %s asks for its answer on %s: %v", msg.Data, msg.Reply, err)
+			return
+		}
+		said := native.SessionCallAnswer[native.MoveEndResult]{RequestID: request.RequestID}
+		if result, refusal := answer(request); refusal != nil {
+			said.Refusal = refusal
+		} else {
+			said.Result = &result
+		}
+		body, err := native.EncodeMoveEndAnswer(said)
+		if err == nil {
+			err = msg.Respond(body)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheNewSideSaysWhyTheReadServiceEndedNoList(t *testing.T) {
+	t.Parallel()
+	s := livetest.Start(t, "")
+	side, request := newSideAt(t, s.URL, s.URL), native.MoveEndRequest{RequestID: id.New(), CountOnly: true}
+	if result, err := side.MoveEnd(testwait.Context(t), moved, request); !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("with no read service the answer was %+v, %v; want %v", result, err, nats.ErrNoResponders)
+	}
+	answers(t, s.Admin, func(native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
+		return native.MoveEndResult{}, &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1500}
+	})
+	result, err := side.MoveEnd(testwait.Context(t), moved, request)
+	if want := (&sessionmove.MoveEndRefused{Code: native.SessionCallRefusalUnavailable, Again: 1500 * time.Millisecond}); !reflect.DeepEqual(err, error(want)) {
+		t.Errorf("the answer was %+v, %v; want %+v", result, err, want)
+	}
+
+	denied := livetest.Start(t, native.CatchupMoveEndPrefix+"*")
+	if result, err := newSideAt(t, denied.URL, denied.URL).MoveEnd(testwait.Context(t), moved, request); !errors.Is(err, sessionmove.ErrDenied) {
+		t.Errorf("without the right to ask the answer was %+v, %v; want %v", result, err, sessionmove.ErrDenied)
+	}
+}
+
 func TestTheNewSideSaysWhatTheToolMayNotRead(t *testing.T) {
 	t.Parallel()
 	s := withFanout(t, livetest.Start(t, "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket))
 	s.draws(before, 7)
-	if log, err := open(t, s.URL).NewSide(noReadService{}).Log(testwait.Context(t)); !errors.Is(err, sessionmove.ErrDenied) {
+	if log, err := newSideAt(t, s.URL, s.URL).Log(testwait.Context(t)); !errors.Is(err, sessionmove.ErrDenied) {
 		t.Errorf("the read gave %+v, %v, want %v", log, err, sessionmove.ErrDenied)
 	}
 }

@@ -40,13 +40,15 @@ const (
 	lane  = contracts.LegionNoticeTopicPrefix + "example" + contracts.ControllerNoticeSuffix
 )
 
-func open(t *testing.T, url string) *live.Hub {
+func open(t *testing.T, url string) *live.Hub { return opened(t, url, live.Open) }
+
+func opened(t *testing.T, url string, open func([]string, natscred.TokenReader, clock.Clock) (*live.Hub, error)) *live.Hub {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(file, []byte(livetest.Token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hub, err := live.Open([]string{url}, natscred.ServiceFile(file, "--token-file"), clock.Real())
+	hub, err := open([]string{url}, natscred.ServiceFile(file, "--token-file"), clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}

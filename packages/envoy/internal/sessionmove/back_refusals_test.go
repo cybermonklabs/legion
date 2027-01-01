@@ -15,15 +15,15 @@ import (
 var errStores = errors.New("fan-out's store does not answer")
 
 func (n *nativeSide) countIsDown() {
-	n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
-		return sessionmove.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: "unavailable", Again: 3 * time.Second}
+	n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+		return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: "unavailable", Again: 3 * time.Second}
 	}
 }
 
 func (n *nativeSide) namesAnother() {
-	n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
+	n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
 		n.written = n.written.Add(time.Second)
-		return sessionmove.MoveEndResult{Status: sessionmove.MoveEndChanged, Newer: &sessionmove.LogPosition{LogID: logID, LogSeq: 899}}, nil
+		return native.MoveEndResult{Status: native.MoveEndStatusChanged, Newer: &native.LogPlace{LogID: logID, LogSeq: 899}}, nil
 	}
 }
 
@@ -106,8 +106,8 @@ func (r longRecords) Read(context.Context, string) (sessionmove.Entry, error) {
 func TestADryRunOfAWayBackSaysWhatStaysBehind(t *testing.T) {
 	t.Parallel()
 	n := onNative(t)
-	n.left = sessionmove.MoveEndLeft{
-		Known: true, Messages: 12, OldestAt: morning.Add(-30 * time.Hour).UnixMilli(), Sessions: []string{"ses_a", "ses_b"}, MoreSessions: 3, Senders: []string{"ses_c"}, MoreSenders: true,
+	n.left = native.MoveEndLeft{
+		Known: true, Messages: 12, OldestAt: uint64(morning.Add(-30 * time.Hour).UnixMilli()), Sessions: []string{"ses_a", "ses_b"}, MoreSessions: 3, Senders: []string{"ses_c"}, MoreSenders: true,
 	}
 	n.subagents = map[string]uint64{"ses_moved.a": 600, "ses_moved.b": 700}
 	revision := n.revision
@@ -262,10 +262,10 @@ func TestAnotherRequestForLegacyIsTakenOver(t *testing.T) {
 func TestNoTextOfTheNativeSideFormsALineOfTheOutput(t *testing.T) {
 	t.Parallel()
 	const harmless = "harmless"
-	leaves := func(change func(left *sessionmove.MoveEndLeft, text string)) func(*nativeSide, string) {
+	leaves := func(change func(left *native.MoveEndLeft, text string)) func(*nativeSide, string) {
 		return func(n *nativeSide, text string) {
 			n.finished = 4
-			n.left = sessionmove.MoveEndLeft{Known: true, Messages: 1, OldestAt: morning.UnixMilli()}
+			n.left = native.MoveEndLeft{Known: true, Messages: 1, OldestAt: uint64(morning.UnixMilli())}
 			change(&n.left, text)
 		}
 	}
@@ -273,8 +273,8 @@ func TestNoTextOfTheNativeSideFormsALineOfTheOutput(t *testing.T) {
 		name string
 		set  func(n *nativeSide, text string)
 	}{
-		{"a replaced session", leaves(func(left *sessionmove.MoveEndLeft, text string) { left.Sessions = []string{"ses_a", text} })},
-		{"a sender", leaves(func(left *sessionmove.MoveEndLeft, text string) { left.Senders = []string{"ses_a", text} })},
+		{"a replaced session", leaves(func(left *native.MoveEndLeft, text string) { left.Sessions = []string{"ses_a", text} })},
+		{"a sender", leaves(func(left *native.MoveEndLeft, text string) { left.Senders = []string{"ses_a", text} })},
 		{"a subagent", func(n *nativeSide, text string) { n.subagents = map[string]uint64{"ses_moved.a": 895, text: 896} }},
 		{"the fault of the log", func(n *nativeSide, text string) { n.logErr = errors.New("no answer for " + text) }},
 		{"the fault of the stores", func(n *nativeSide, text string) { n.storesErr = errors.New("no answer for " + text) }},
@@ -283,8 +283,8 @@ func TestNoTextOfTheNativeSideFormsALineOfTheOutput(t *testing.T) {
 		}},
 		{"the code of a refusal", func(n *nativeSide, text string) {
 			n.during(native.TransferStepEnd, 5*time.Minute, func() {
-				n.answers = func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
-					return sessionmove.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: text}
+				n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+					return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: text}
 				}
 			}, func() { n.answers = nil })
 		}},

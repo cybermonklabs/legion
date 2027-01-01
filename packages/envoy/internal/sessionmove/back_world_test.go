@@ -50,13 +50,13 @@ type nativeSide struct {
 
 	logErr, storesErr, subagentsErr error
 
-	answers     func(sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error)
-	left        sessionmove.MoveEndLeft
+	answers     func(native.MoveEndRequest) (native.MoveEndResult, error)
+	left        native.MoveEndLeft
 	countsAfter time.Duration
 	endedAt     time.Time
-	wentTo      *sessionmove.MoveEndWentTo
-	lost        *sessionmove.MoveEndLost
-	asked       []sessionmove.MoveEndRequest
+	wentTo      *native.MoveEndWentTo
+	lost        *native.MoveEndLost
+	asked       []native.MoveEndRequest
 	ends        int
 
 	comesAfter time.Duration
@@ -69,7 +69,7 @@ func onNative(t testing.TB) *nativeSide {
 	n := &nativeSide{
 		world: w, id: logID, stored: map[uint64]time.Time{}, gone: map[uint64]bool{}, mine: []uint64{470, 520, 610, 700, 880},
 		slice: 900, look: 890, written: morning.Add(-time.Minute), copies: []uint64{520, 610, 700, 880}, copyStay: 1, finished: 2, mailbox: "box.b1",
-		left: sessionmove.MoveEndLeft{Known: true, Sessions: []string{}, Senders: []string{}}, comesAfter: 20 * time.Second,
+		left: native.MoveEndLeft{Known: true, Sessions: []string{}, Senders: []string{}}, comesAfter: 20 * time.Second,
 	}
 	for seq := w.first; seq <= w.last; seq++ {
 		n.stored[seq] = morning.Add(time.Duration(seq) * time.Second).Add(-time.Hour)
@@ -285,13 +285,13 @@ func (s lookSum) String() string { return fmt.Sprintf("%016x", s.Sum64()) }
 
 func (n *nativeSide) NewLookSum() sessionmove.LookSum { return lookSum{fnv.New64a()} }
 
-func (n *nativeSide) wellFormed(request sessionmove.MoveEndRequest) bool {
+func (n *nativeSide) wellFormed(request native.MoveEndRequest) bool {
 	text, err := json.Marshal(request)
 	if err != nil {
 		n.t.Fatal(err)
 	}
 	right := native.ValidTransferID(request.RequestID) && (request.Move > 0 || request.CountOnly)
-	for _, at := range []*sessionmove.LogPosition{request.Entry, request.OldSideFrom} {
+	for _, at := range []*native.LogPlace{request.Entry, request.OldSideFrom} {
 		right = right && (at == nil || at.LogID != "" && at.LogSeq > 0)
 	}
 	if !right {
@@ -300,7 +300,7 @@ func (n *nativeSide) wellFormed(request sessionmove.MoveEndRequest) bool {
 	return right
 }
 
-func (n *nativeSide) MoveEnd(_ context.Context, _ string, request sessionmove.MoveEndRequest) (result sessionmove.MoveEndResult, err error) {
+func (n *nativeSide) MoveEnd(_ context.Context, _ string, request native.MoveEndRequest) (result native.MoveEndResult, err error) {
 	name := "ask for the end"
 	if request.CountOnly {
 		name = "ask for the count"
@@ -308,7 +308,7 @@ func (n *nativeSide) MoveEnd(_ context.Context, _ string, request sessionmove.Mo
 	n.asked = append(n.asked, request)
 	lost := n.call(name, func() {
 		if !n.wellFormed(request) {
-			err = &sessionmove.MoveEndRefused{Code: sessionmove.CodeBadRequest}
+			err = &sessionmove.MoveEndRefused{Code: native.SessionCallRefusalBadRequest}
 			return
 		}
 		if n.answers != nil {
@@ -319,17 +319,17 @@ func (n *nativeSide) MoveEnd(_ context.Context, _ string, request sessionmove.Mo
 		result = n.judge(request)
 	})
 	if lost != nil {
-		return sessionmove.MoveEndResult{}, lost
+		return native.MoveEndResult{}, lost
 	}
 	return result, err
 }
 
-func (n *nativeSide) judge(request sessionmove.MoveEndRequest) sessionmove.MoveEndResult {
+func (n *nativeSide) judge(request native.MoveEndRequest) native.MoveEndResult {
 	last := n.last()
 	if last == nil {
 		return n.counted(request, nil)
 	}
-	at := sessionmove.LogPosition{LogID: n.id, LogSeq: last.Seq}
+	at := native.LogPlace{LogID: n.id, LogSeq: last.Seq}
 	stay := uint64(0)
 	if last.List.CameBy != nil {
 		stay = *last.List.CameBy
@@ -338,9 +338,9 @@ func (n *nativeSide) judge(request sessionmove.MoveEndRequest) sessionmove.MoveE
 	case request.Move > 0 && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == request.Move:
 		return n.counted(request, &at)
 	case request.Move > 0 && stay > request.Move:
-		return sessionmove.MoveEndResult{Status: sessionmove.MoveEndLaterStay}
+		return native.MoveEndResult{Status: native.MoveEndStatusLaterStay}
 	case request.Entry == nil || *request.Entry != at:
-		return sessionmove.MoveEndResult{Status: sessionmove.MoveEndChanged, Newer: &at}
+		return native.MoveEndResult{Status: native.MoveEndStatusChanged, Newer: &at}
 	case request.CountOnly:
 		return n.counted(request, nil)
 	}
@@ -356,7 +356,7 @@ func (n *nativeSide) judge(request sessionmove.MoveEndRequest) sessionmove.MoveE
 	return n.counted(request, &at)
 }
 
-func (n *nativeSide) counted(request sessionmove.MoveEndRequest, end *sessionmove.LogPosition) sessionmove.MoveEndResult {
+func (n *nativeSide) counted(request native.MoveEndRequest, end *native.LogPlace) native.MoveEndResult {
 	from := n.world.last
 	if request.OldSideFrom != nil {
 		from = request.OldSideFrom.LogSeq
@@ -364,15 +364,15 @@ func (n *nativeSide) counted(request sessionmove.MoveEndRequest, end *sessionmov
 	left := n.left
 	for _, seq := range n.unfinished(from) {
 		if left.Messages++; left.OldestAt == 0 {
-			left.OldestAt = n.stored[seq].UnixMilli()
+			left.OldestAt = uint64(n.stored[seq].UnixMilli())
 		}
 	}
-	result := sessionmove.MoveEndResult{Status: sessionmove.MoveEndEnded, End: end, Left: &left, WentTo: n.wentTo, Lost: n.lost}
+	result := native.MoveEndResult{Status: native.MoveEndStatusEnded, End: end, Left: &left, WentTo: n.wentTo, Lost: n.lost}
 	if request.CountOnly {
-		result.Status, result.End, result.Lost = sessionmove.MoveEndCounted, nil, nil
+		result.Status, result.End, result.Lost = native.MoveEndStatusCounted, nil, nil
 	}
 	if !request.CountOnly && n.clock.Now().Sub(n.endedAt) < n.countsAfter {
-		result.Left = &sessionmove.MoveEndLeft{}
+		result.Left = &native.MoveEndLeft{}
 	}
 	return result
 }

@@ -35,15 +35,15 @@ type readService struct {
 	atEnd func()
 }
 
-func (r *readService) MoveEnd(_ context.Context, _ string, request sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
-	left := &sessionmove.MoveEndLeft{Known: true, Messages: 1, OldestAt: time.Now().UnixMilli(), Sessions: []string{}, Senders: []string{}}
+func (r *readService) ends(request native.MoveEndRequest) (native.MoveEndResult, *native.SessionCallRefusal) {
+	left := &native.MoveEndLeft{Known: true, Messages: 1, OldestAt: uint64(time.Now().UnixMilli()), Sessions: []string{}, Senders: []string{}}
 	if request.CountOnly {
-		return sessionmove.MoveEndResult{Status: sessionmove.MoveEndCounted, Left: left}, nil
+		return native.MoveEndResult{Status: native.MoveEndStatusCounted, Left: left}, nil
 	}
 	r.atEnd()
 	cameBy := uint64(1)
 	end := r.states(2, r.list, listentry.List{Topics: []string{r.Follows}, Ended: "move", CameBy: &cameBy, LeftBy: &request.Move})
-	return sessionmove.MoveEndResult{Status: sessionmove.MoveEndEnded, End: &sessionmove.LogPosition{LogID: r.log + "." + drawn, LogSeq: end}, Left: left}, nil
+	return native.MoveEndResult{Status: native.MoveEndStatusEnded, End: &native.LogPlace{LogID: r.log + "." + drawn, LogSeq: end}, Left: left}, nil
 }
 
 func (s newStores) servesSince(list, finished, unread uint64) {
@@ -74,7 +74,7 @@ func (s newStores) servesSince(list, finished, unread uint64) {
 	s.put(topology.SessionRecordsBucket, "session."+s.ID, body, err)
 }
 
-func (m *mover) hurries(t *testing.T, to native.Side, service *readService) <-chan sessionmove.Result {
+func (m *mover) hurries(t *testing.T, to native.Side) <-chan sessionmove.Result {
 	t.Helper()
 	token := natscred.ServiceFile(m.token, "--token-file")
 	signIn, err := live.NewSignIn(m.signIn, token)
@@ -84,7 +84,7 @@ func (m *mover) hurries(t *testing.T, to native.Side, service *readService) <-ch
 	hub, ended := open(t, m.servers), make(chan sessionmove.Result, 1)
 	go func() {
 		ended <- sessionmove.Mover{
-			Records: hub.Records(), OldSide: hub.OldSide(), NewSide: hub.NewSide(service), SignIn: signIn, Clock: hurried{clock.Real()}, NewID: id.New, Progress: io.Discard,
+			Records: hub.Records(), OldSide: hub.OldSide(), NewSide: hub.NewSide(hub), SignIn: signIn, Clock: hurried{clock.Real()}, NewID: id.New, Progress: io.Discard,
 		}.Run(testwait.Context(t), sessionmove.Command{Session: m.ID, To: to})
 	}()
 	return ended
@@ -92,7 +92,7 @@ func (m *mover) hurries(t *testing.T, to native.Side, service *readService) <-ch
 
 func (m *mover) goesOver(t *testing.T) {
 	t.Helper()
-	ended := m.hurries(t, native.SideNative, nil)
+	ended := m.hurries(t, native.SideNative)
 	m.awaitPermission(t)
 	m.hasTheListenerAsk(t)
 	if result := testwait.Receive(t, "the end of the move to native", ended); result.Code != sessionmove.ExitDone {
@@ -139,13 +139,14 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 	onNative.servesSince(list, finished, unread)
 
 	heard := m.client.Frames()
-	ended := m.hurries(t, native.SideLegacy, &readService{newStores: onNative, list: list, atEnd: func() {
+	answers(t, m.Admin, (&readService{newStores: onNative, list: list, atEnd: func() {
 		m.mail(t, m.Follows, "while the move is open")
 		m.hasTheListenerAsk(t)
 		if now := m.client.Frames(); now != heard {
 			t.Errorf("the old side delivered %d messages before the record closed", now-heard)
 		}
-	}})
+	}}).ends)
+	ended := m.hurries(t, native.SideLegacy)
 	testwait.Until(t, "the move back to close", func() (native.Transfer, bool) {
 		record, _ := m.record(t)
 		return record, record.State == native.TransferClosed && record.Change.Side == native.SideLegacy

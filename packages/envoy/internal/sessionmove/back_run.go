@@ -139,9 +139,9 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 	if found.log.Unread != nil {
 		return found.log, leftOf(nil, subagents, more), unread, nil
 	}
-	request := MoveEndRequest{RequestID: b.NewID(), Entry: entryOf(found.owed(stay)), OldSideFrom: fromOf(start, found.log), CountOnly: true}
+	request := native.MoveEndRequest{RequestID: b.NewID(), Entry: entryOf(found.owed(stay)), OldSideFrom: fromOf(start, found.log), CountOnly: true}
 	result, err := b.NewSide.MoveEnd(ctx, b.Session, request)
-	if err == nil && result.Status == MoveEndChanged {
+	if err == nil && result.Status == native.MoveEndStatusChanged {
 		err = errStillAnother
 	}
 	if err != nil {
@@ -351,31 +351,31 @@ func (b *back) firstUnread(ctx context.Context, start native.TransferStart, wait
 	return next.StoredAt, nil
 }
 
-func entryOf(owed *native.TransferEndOwed) *LogPosition {
+func entryOf(owed *native.TransferEndOwed) *native.LogPlace {
 	if owed.LogID == "" {
 		return nil
 	}
-	return &LogPosition{LogID: owed.LogID, LogSeq: owed.LogSeq}
+	return &native.LogPlace{LogID: owed.LogID, LogSeq: owed.LogSeq}
 }
 
-func fromOf(start native.TransferStart, log LogState) *LogPosition {
+func fromOf(start native.TransferStart, log LogState) *native.LogPlace {
 	switch {
 	case start.Source == native.StartSourceEnd:
 		return nil
 	case start.Log != log.stream():
 		start.Seq = log.beforeOldest()
 	}
-	return &LogPosition{LogID: log.ID, LogSeq: max(start.Seq, 1)}
+	return &native.LogPlace{LogID: log.ID, LogSeq: max(start.Seq, 1)}
 }
 
-func (b *back) askEnd(ctx context.Context) (MoveEndResult, LogState, error) {
+func (b *back) askEnd(ctx context.Context) (native.MoveEndResult, LogState, error) {
 	log, err := b.NewSide.Log(ctx)
 	if err = cmp.Or(err, log.Unread); err != nil {
-		return MoveEndResult{}, log, err
+		return native.MoveEndResult{}, log, err
 	}
 	start := *b.record.Change.Start
 	b.stay, b.stayKnown = start.Back.EndOwed.Stay, true
-	result, err := b.NewSide.MoveEnd(ctx, b.Session, MoveEndRequest{
+	result, err := b.NewSide.MoveEnd(ctx, b.Session, native.MoveEndRequest{
 		RequestID: b.NewID(), Entry: entryOf(start.Back.EndOwed), Move: b.record.Change.Place, OldSideFrom: fromOf(start, log),
 	})
 	return result, log, err
@@ -398,7 +398,7 @@ func againAfter(err error) time.Duration {
 
 func isForGood(err error) bool {
 	var refused *MoveEndRefused
-	return errors.As(err, &refused) && refused.Code == CodeBadRequest
+	return errors.As(err, &refused) && refused.Code != native.SessionCallRefusalUnavailable
 }
 
 var errBadRequest = Reason{"bad_request", "the read service does not take the request of this command for the end of the session's list. Use the version of the command that belongs to the service"}
@@ -410,7 +410,7 @@ func (b *back) endList(ctx context.Context) *Result {
 	held := b.record.Change.Start.Source == native.StartSourceEnd
 	result, log, err := b.askEnd(ctx)
 	var unread error
-	if held && log.ID != "" && (err != nil || result.Status == MoveEndChanged) {
+	if held && log.ID != "" && (err != nil || result.Status == native.MoveEndStatusChanged) {
 		var entries ListEntries
 		entries, unread = b.NewSide.Entries(ctx, b.Session)
 		held = unread != nil || entries.endOf(b.record.Change.Place) == nil
@@ -425,7 +425,7 @@ func (b *back) endList(ctx context.Context) *Result {
 		return nil
 	case err != nil:
 		return b.closeOwing(ctx, log, err)
-	case result.Status == MoveEndChanged:
+	case result.Status == native.MoveEndStatusChanged:
 		whom, end, err := b.correct(ctx)
 		switch {
 		case err == nil:
@@ -435,7 +435,7 @@ func (b *back) endList(ctx context.Context) *Result {
 			return nil
 		}
 		return b.closeOwing(ctx, log, err)
-	case result.Status == MoveEndLaterStay:
+	case result.Status == native.MoveEndStatusLaterStay:
 		return b.close(ctx, answered(b.record, result, nil, log))
 	}
 	b.waiting = time.Time{}
@@ -467,7 +467,7 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 	names, unread := b.NewSide.Subagents(ctx, b.Session, b.record.Change.Start.Seq)
 	subagents, more := named(names)
 	session, err := b.NewSide.Session(ctx, b.Session)
-	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.ReplacedNone && entries.signedInOver() == 0 && b.record.Change.Start.Back.EndOwed.Stay > 0}
+	counted := &native.MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.ReplacedNone && entries.signedInOver() == 0 && b.record.Change.Start.Back.EndOwed.Stay > 0}
 	readable := log.Unread == nil || held || b.startStands(ctx, log)
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
 		back.Left = leftOf(counted, subagents, more)
@@ -626,7 +626,7 @@ func (b *back) settleEnd(ctx context.Context) *Result {
 	case err != nil:
 		b.waits(ctx, theReadService, err, max(againAfter(err), pollSettle))
 		return nil
-	case result.Status == MoveEndChanged:
+	case result.Status == native.MoveEndStatusChanged:
 		whom, end, err := b.correct(ctx)
 		if err != nil {
 			b.waits(ctx, whom, err, retry)
@@ -634,7 +634,7 @@ func (b *back) settleEnd(ctx context.Context) *Result {
 		return end
 	}
 	left := b.record.Change.Start.Back.Left
-	if result.Status == MoveEndEnded {
+	if result.Status == native.MoveEndStatusEnded {
 		if (result.Left == nil || !result.Left.Known) && !b.passed(&b.counting) {
 			b.pause(ctx, retry)
 			return nil
