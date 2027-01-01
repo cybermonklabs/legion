@@ -100,7 +100,7 @@ for (const scenario of [
   "deployment-link",
   "pre-send",
   "missing-route",
-  "retired-instructions",
+  "changed-instructions",
   "lost",
 ] as const) {
   const runScenario = async () => {
@@ -130,6 +130,7 @@ for (const scenario of [
     ].includes(scenario);
     const linked = scenario === "deployment-link";
     const missingRoute = scenario === "missing-route";
+    const changedInstructions = scenario === "changed-instructions";
     const refusal =
       scenario === "moved"
         ? "ASK_EDITED"
@@ -137,6 +138,7 @@ for (const scenario of [
           ? "ASK_WAITING_PERSON_CHANGED"
           : undefined;
     const dir = await mkdtemp(join(root, "owner-proxy-test-secrets-"));
+    const principlesPath = join(dir, "principles.md");
     const calls: string[] = [];
     let completed = false;
     onTestFinished(async () => {
@@ -156,7 +158,7 @@ for (const scenario of [
     const keyedRequests: { key: string; body: string }[] = [];
     let answer: Record<string, unknown> | null = null;
     let readBackUnavailable = committedReadFault;
-    let retireBeforeSending: (() => Promise<unknown>) | undefined;
+    let instructionsChanged = false;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -320,10 +322,9 @@ for (const scenario of [
         if (path === askPath) {
           if (readBackUnavailable && keyedRequests.length > 0)
             return new Response("Fixture upstream unavailable", { status: 503 });
-          if (retireBeforeSending) {
-            const retire = retireBeforeSending;
-            retireBeforeSending = undefined;
-            await retire();
+          if (changedInstructions && !instructionsChanged) {
+            await Bun.write(principlesPath, "Ask the owner before recording a fixture answer.\n");
+            instructionsChanged = true;
           }
           return Response.json({
             ask: {
@@ -423,9 +424,14 @@ printf '%s' "$body"
         scenario === "accepted-project"
           ? "projects: { DEMO: { kinds: { questions: decide } } }\n"
           : "";
+      if (changedInstructions)
+        await Bun.write(
+          principlesPath,
+          "Retain a staged backup before recording a fixture answer.\n"
+        );
       await Bun.write(
         config,
-        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: file:${noticePath}\nmodel: example\nkinds:\n  approvals: ${approval ? "decide" : "off"}\n  questions: ${approval ? "off" : "decide"}\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}`
+        `owner:\n  email: ${owner}\n  github: owner\nledger: ${ledgerPath}\nreport_to: file:${noticePath}\nmodel: example\nkinds:\n  approvals: ${approval ? "decide" : "off"}\n  questions: ${approval ? "off" : "decide"}\n  code_owner_reviews: off\n  deployments: off\ncredentials:\n  dispatch: { read: FIXTURE_READ, write: FIXTURE_WRITE }\nsample: 0\n${projectKinds}${changedInstructions ? "principles: { path: principles.md }\n" : ""}`
       );
       const row = (entry: Record<string, unknown>) =>
         newEntry({ session: judge, actor: judge, ...entry });
@@ -437,14 +443,6 @@ printf '%s' "$body"
           return entry;
         },
       };
-      const principle = row({
-        type: "principle_line",
-        kind: "proxy",
-        project: "DEMO",
-        line: "Retain a staged backup before recording a fixture answer.",
-        answer_links: ["dispatch://DEMO-1/ask/fixture"],
-      });
-      rowsToSeed.push(principle);
       const loaded = loadConfig(config);
       const scopes = scenario === "accepted-project" ? [undefined, "DEMO"] : [undefined];
       await appendDecideMeasurements(seed, loaded, kind, judge, scopes);
@@ -471,18 +469,6 @@ printf '%s' "$body"
         "DEMO",
         rowsToSeed
       );
-      if (scenario === "retired-instructions") {
-        retireBeforeSending = () =>
-          ledger.append(
-            row({
-              type: "principle_retired",
-              kind: "proxy",
-              project: "DEMO",
-              principle_id: principle.id,
-              reason: "owner_rejected",
-            })
-          );
-      }
       const source = {
         kind,
         item: `dispatch://DEMO-1/ask/${ask}`,
@@ -777,16 +763,15 @@ printf '%s' "$body"
         expect(await legacy.json()).toEqual([
           { id: 910, project: "DEMO", kind: "question", type: "ask.opened" },
         ]);
-      } else if (scenario === "retired-instructions") {
+      } else if (changedInstructions) {
         expect(calls).toEqual([...routeCatalogue, ...releasedReads]);
         expect(answer).toBeNull();
-        expect(
-          rows.some(
-            ({ type, principle_id }) =>
-              type === "principle_retired" && principle_id === principle.id
-          )
-        ).toBe(true);
-        expect(act.at(-1)).toMatchObject({ state: "retry" });
+        expect(instructionsChanged).toBe(true);
+        expect(act.at(-1)).toMatchObject({
+          type: "cancelled",
+          state: "retry",
+          authority_cause: "instructions_changed",
+        });
         const inheritance = (await Bun.file(inheritanceLog).text()).trim().split("\n");
         expect([...new Set(inheritance)].sort()).toEqual(["dispatch no", "read no", "write no"]);
       } else if (linked) {
@@ -850,7 +835,7 @@ printf '%s' "$body"
         committedUnattributed ||
         expiredReadBack ||
         missingRoute ||
-        scenario === "retired-instructions";
+        changedInstructions;
       const journal = Bun.file(privateReportPath);
       expect(await journal.exists()).toBe(reported);
       if (reported) {

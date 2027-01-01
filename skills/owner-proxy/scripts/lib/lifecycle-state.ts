@@ -1,4 +1,5 @@
 import type { JsonValue } from "../kinds/registry.ts";
+import { isReversingAct, pendingActCheckpoints, recordActCheckpoint } from "./act-lifecycle.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { stableRevision } from "./wake-state.ts";
 
@@ -38,14 +39,13 @@ export function stopAction(entry?: {
   type: string;
   state?: string;
 }): "stop" | "cancel" | "read_back" {
+  if (isReversingAct(entry)) return "read_back";
   switch (entry?.type) {
     case "intent":
       return "cancel";
     case "sending":
     case "sent":
       return "read_back";
-    case "stale_caught":
-      return entry.state === "undo_pending" ? "read_back" : "stop";
     case "follow_claim":
       return isSendingFollowClaim(entry) ? "read_back" : "stop";
     default:
@@ -91,12 +91,7 @@ export function itemPhases(records: readonly ProxyEntry[]) {
     const key = revisionKey(entry);
     const prior = revisions.get(key);
     const judge = typeof entry.judge_session === "string" ? entry.judge_session : prior?.judge;
-    if (
-      typeof entry.intent_id === "string" &&
-      ["sending", "sent", "stale_caught", "confirmed", "unknown", "cancelled"].includes(entry.type)
-    ) {
-      acts.set(entry.intent_id, { entry, judge });
-    }
+    recordActCheckpoint(acts, entry, judge);
     if (isSendingFollowClaim(entry)) sending.set(entry.id, { entry, judge });
     if (entry.type === "followed" && typeof entry.claim_id === "string") {
       const claim = sending.get(entry.claim_id);
@@ -108,13 +103,7 @@ export function itemPhases(records: readonly ProxyEntry[]) {
   for (const claim of sending.values()) {
     if (revisions.get(revisionKey(claim.entry))?.entry.id !== claim.entry.id) latest.push(claim);
   }
-  for (const act of acts.values()) {
-    if (
-      stopAction(act.entry) === "read_back" &&
-      revisions.get(revisionKey(act.entry))?.entry.id !== act.entry.id
-    )
-      latest.push(act);
-  }
+  latest.push(...pendingActCheckpoints(acts, (entry) => revisions.get(revisionKey(entry))?.entry));
   return latest;
 }
 

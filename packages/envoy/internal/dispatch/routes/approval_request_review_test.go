@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -8,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -182,7 +186,8 @@ func TestConditionalApprovalRequestReview(t *testing.T) {
 			t.Fatalf("load the Verification room: %v", err)
 		}
 		defer loaded.Doc.Destroy()
-		update := typedUpdate(t, loaded.Doc, "The sibling changed after judgement.")
+		peer := &documentPeer{Peer: &docstest.Peer{Peer: &docspeer.Peer{Doc: loaded.Doc}}}
+		update := typedUpdate(t, peer, "The sibling changed after judgement.")
 		tx, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)

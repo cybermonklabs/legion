@@ -1,6 +1,6 @@
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { actForEntry } from "./act.ts";
+import { actForEntry } from "./act-after-judge.ts";
 import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { dispatchGet } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
@@ -537,10 +537,7 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
       await cancel(error.message);
       return;
     }
-    if (stopIsCurrent(await readRecords())) {
-      await cancel();
-      return;
-    }
+    if (stopIsCurrent(await readRecords())) await cancel();
   } catch (error) {
     if (model) finished = await model.close();
     if (error instanceof LedgerConflictError) return;
@@ -565,14 +562,7 @@ export async function runJudge(job: JudgeJob, qualify?: JudgeQualifier) {
     await recordJudgeRetry(ledger, job, latest, records, error, finished);
     throw error;
   }
-  if (
-    !job.standalone &&
-    latest.type === "verdict" &&
-    latest.verdict === "act" &&
-    latest.mode === "decide"
-  ) {
-    await actForEntry(latest.id, job.configPath, session);
-  }
+  await actForEntry(job, latest);
 }
 
 if (import.meta.main) {

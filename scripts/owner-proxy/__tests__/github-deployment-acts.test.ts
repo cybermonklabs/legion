@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,7 @@ import type {
 } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { sealInstructions } from "../../../skills/owner-proxy/scripts/lib/instruction-seal.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { appendDecideMeasurements } from "./fixtures/decide-measurements.ts";
@@ -449,144 +450,142 @@ test.each(["forward", "compensating"] as const)(
   }
 );
 
-test.each(["send", "reverse"] as const)(
-  "released deployment %s refuses a stop recorded during the final gate read",
-  async (operation) => {
-    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-stop-"));
+async function releasedDeploymentFixture(
+  directory: string,
+  operation: "send" | "reverse",
+  principlesPath?: string
+) {
+  const f = fixture();
+  f.plantApprovedReplacement();
+  const project = "DEMO";
+  const grant = { name: "FIXTURE_GITHUB_WRITE", id: "fixture-grant" };
+  const credential = "fixture-github-credential";
+  const configPath = join(directory, "proxy.json");
+  const ledgerPath = join(directory, "ledger.md");
+  await Bun.write(
+    configPath,
+    JSON.stringify({
+      owner: config.owner,
+      ledger: ledgerPath,
+      report_to: `file:${join(directory, "reports.jsonl")}`,
+      model: "fixture",
+      kinds: {
+        approvals: "off",
+        questions: "off",
+        code_owner_reviews: "off",
+        deployments: "decide",
+      },
+      github,
+      credentials: { github: { example: { write: grant.name } } },
+      ...(principlesPath && { principles: { path: principlesPath } }),
+    })
+  );
+  await writeFile(
+    join(directory, "dispatch"),
+    `#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = /api/v1/projects ] || exit 4
+printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
+    { mode: 0o700 }
+  );
+  const loaded = loadConfig(configPath);
+  const ledger = openLedger(ledgerPath);
+  const { session } = entry;
+  const kind = "deployments";
+  const append = (fields: Record<string, unknown>) =>
+    ledger.append(newEntry({ session, actor: session, ...fields }));
+  await appendDecideMeasurements(ledger, loaded, kind, session);
+  const start = await append({ type: "start", kind: "proxy", state: "active" });
+  await append({
+    type: "grant_status",
+    kind: "proxy",
+    start_id: start.id,
+    config_at: loaded.changed_at,
+    read_grants: { [grant.name]: "fixture-read-grant" },
+    read_grant_expiries: { [grant.name]: null },
+    write_grants: { [grant.name]: grant.id },
+    write_grant_expiries: { [grant.name]: null },
+  });
+  const depends_on = { item: newItem, revision: newRevision };
+  if (operation === "send") {
+    await append({
+      ...depends_on,
+      type: "confirmed",
+      kind,
+      project,
+      mode: "decide",
+      action: "approve",
+      judge_session: session,
+      token_id: "fixture-replacement-token",
+      source_id: "fixture-replacement-approval",
+      read_back: { review: f.history.get(42)?.[0] },
+    });
+  }
+  let instructionsRevision: string | undefined;
+  if (operation === "send" || principlesPath !== undefined) {
+    await append({
+      type: "sample_draw",
+      kind,
+      project,
+      item: oldItem,
+      revision: oldRevision,
+      mode: "decide",
+      rate: 0,
+      sampled: false,
+    });
+    const { revision } = await readJudgeInstructions(loaded, project, await ledger.readDays());
+    instructionsRevision = revision;
+  }
+  const intent = newEntry({
+    ...entry,
+    id: undefined,
+    at: undefined,
+    project,
+    state: "intent",
+    mode: "decide",
+    ...sealInstructions(instructionsRevision, []),
+  });
+  const boundIntent = { ...intent, intent_id: intent.id };
+  let source: ProxyEntry;
+  let undo: ActWrite | undefined;
+  if (operation === "send") {
+    source = await ledger.append({ ...boundIntent, action: "reject", depends_on });
+  } else {
+    const original = {
+      config: loaded,
+      entry: boundIntent,
+      records: [],
+      text: releasedActText(boundIntent),
+    };
+    f.history.set(41, [{ ...approval, comment: original.text }]);
+    f.old.status = "in_progress";
+    const sent = {
+      ...accepted(original).entry,
+      write_source_id: deploymentWriteSourceId(original),
+    };
+    const observed = await verifyGitHubAct({ ...original, entry: sent }, f.read);
+    if (observed.status !== "stale" || !observed.undo)
+      throw new Error("Expected the still-pending original gate to qualify for reversal");
+    undo = observed.undo;
+    source = await append({
+      ...sent,
+      id: undefined,
+      at: undefined,
+      type: "stale_caught",
+      state: "undo_pending",
+      undo_state: "pending",
+      undo_write: undo,
+      read_back: observed.receipt.read_back,
+    });
+  }
+
+  const posts: string[] = [];
+  async function run(afterRead?: (route: string, response: Response) => Promise<void>) {
     const fetch = globalThis.fetch;
     const originalPath = process.env.PATH;
     const originalState = process.env.XDG_STATE_HOME;
     try {
-      const f = fixture();
-      f.plantApprovedReplacement();
-      const project = "DEMO";
-      const grant = { name: "FIXTURE_GITHUB_WRITE", id: "fixture-grant" };
-      const credential = "fixture-github-credential";
-      const configPath = join(directory, "proxy.json");
-      const ledgerPath = join(directory, "ledger.md");
-      await Bun.write(
-        configPath,
-        JSON.stringify({
-          owner: config.owner,
-          ledger: ledgerPath,
-          report_to: `file:${join(directory, "reports.jsonl")}`,
-          model: "fixture",
-          kinds: {
-            approvals: "off",
-            questions: "off",
-            code_owner_reviews: "off",
-            deployments: "decide",
-          },
-          github,
-          credentials: { github: { example: { write: grant.name } } },
-        })
-      );
-      await writeFile(
-        join(directory, "dispatch"),
-        `#!/bin/sh
-[ "$#" = 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = /api/v1/projects ] || exit 4
-printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
-        { mode: 0o700 }
-      );
       process.env.PATH = directory;
       process.env.XDG_STATE_HOME = directory;
-      const loaded = loadConfig(configPath);
-      const ledger = openLedger(ledgerPath);
-      const { session } = entry;
-      const kind = "deployments";
-      const append = (fields: Record<string, unknown>) =>
-        ledger.append(newEntry({ session, actor: session, ...fields }));
-      await appendDecideMeasurements(ledger, loaded, kind, session);
-      const start = await append({ type: "start", kind: "proxy", state: "active" });
-      await append({
-        type: "grant_status",
-        kind: "proxy",
-        start_id: start.id,
-        config_at: loaded.changed_at,
-        read_grants: { [grant.name]: "fixture-read-grant" },
-        read_grant_expiries: { [grant.name]: null },
-        write_grants: { [grant.name]: grant.id },
-        write_grant_expiries: { [grant.name]: null },
-      });
-      const intent = newEntry({
-        ...entry,
-        id: undefined,
-        at: undefined,
-        project,
-        state: "intent",
-        mode: "decide",
-      });
-      const boundIntent = { ...intent, intent_id: intent.id };
-      let source: ProxyEntry;
-      let undo: ActWrite | undefined;
-      if (operation === "send") {
-        const depends_on = { item: newItem, revision: newRevision };
-        await append({
-          ...depends_on,
-          type: "confirmed",
-          kind,
-          project,
-          mode: "decide",
-          action: "approve",
-          judge_session: session,
-          token_id: "fixture-replacement-token",
-          source_id: "fixture-replacement-approval",
-          read_back: { review: f.history.get(42)?.[0] },
-        });
-        await append({
-          type: "sample_draw",
-          kind,
-          project,
-          item: oldItem,
-          revision: oldRevision,
-          mode: "decide",
-          rate: 0,
-          sampled: false,
-        });
-        const { revision } = await readJudgeInstructions(loaded, project, await ledger.readDays());
-        source = await ledger.append({
-          ...boundIntent,
-          action: "reject",
-          depends_on,
-          instructions_revision: revision,
-        });
-      } else {
-        const original = {
-          config: loaded,
-          entry: boundIntent,
-          records: [],
-          text: releasedActText(boundIntent),
-        };
-        f.history.set(41, [{ ...approval, comment: original.text }]);
-        f.old.status = "in_progress";
-        const sent = {
-          ...accepted(original).entry,
-          write_source_id: deploymentWriteSourceId(original),
-        };
-        const observed = await verifyGitHubAct({ ...original, entry: sent }, f.read);
-        if (observed.status !== "stale" || !observed.undo)
-          throw new Error("Expected the still-pending original gate to qualify for reversal");
-        undo = observed.undo;
-        source = await append({
-          ...sent,
-          id: undefined,
-          at: undefined,
-          type: "stale_caught",
-          state: "undo_pending",
-          undo_state: "pending",
-          undo_write: undo,
-          read_back: observed.receipt.read_back,
-        });
-      }
-
-      const sendingPhase =
-        operation === "send"
-          ? { type: "sending" }
-          : { type: "stale_caught", state: "undo_pending", undo_state: "sending" };
-      const finalGateRead = operation === "send" ? 3 : 4;
-      const posts: string[] = [];
-      let gateReadsWhileSending = 0;
-      let stopBoundary: unknown;
       globalThis.fetch = Object.assign(
         async (input: string | URL | Request, init?: RequestInit) => {
           const url = new URL(input instanceof Request ? input.url : input);
@@ -599,26 +598,12 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
           }
           if (route === "/user") return Response.json(owner);
           const response = await f.read(loaded, repo, route);
-          if (route === actionPath) {
-            const phase = (await ledger.readDays()).findLast(
-              (row) => row.intent_id === source.intent_id
-            );
-            const sending =
-              operation === "send" ? phase?.type === "sending" : phase?.undo_state === "sending";
-            if (sending && ++gateReadsWhileSending === finalGateRead) {
-              stopBoundary = {
-                phase,
-                reads: f.calls.slice(-2),
-                gate: await response.clone().json(),
-              };
-              await append({ type: "stop", kind: "proxy" });
-            }
-          }
+          await afterRead?.(route, response);
           return response;
         },
         { preconnect: fetch.preconnect }
       );
-      const result = await runReleasedAct(
+      return await runReleasedAct(
         operation,
         configPath,
         grant,
@@ -627,6 +612,51 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
         credential,
         undo && JSON.stringify(undo)
       );
+    } finally {
+      globalThis.fetch = fetch;
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      if (originalState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = originalState;
+    }
+  }
+  return { f, ledger, append, source, run, posts };
+}
+
+test.each(["send", "reverse"] as const)(
+  "released deployment %s refuses a stop recorded during the final gate read",
+  async (operation) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-stop-"));
+    try {
+      const { f, ledger, append, source, run, posts } = await releasedDeploymentFixture(
+        directory,
+        operation
+      );
+
+      const sendingPhase =
+        operation === "send"
+          ? { type: "sending" }
+          : { type: "stale_caught", state: "undo_pending", undo_state: "sending" };
+      const finalGateRead = operation === "send" ? 3 : 4;
+      let gateReadsWhileSending = 0;
+      let stopBoundary: unknown;
+      const result = await run(async (route, response) => {
+        if (route === actionPath) {
+          const phase = (await ledger.readDays()).findLast(
+            (row) => row.intent_id === source.intent_id
+          );
+          const sending =
+            operation === "send" ? phase?.type === "sending" : phase?.undo_state === "sending";
+          if (sending && ++gateReadsWhileSending === finalGateRead) {
+            stopBoundary = {
+              phase,
+              reads: f.calls.slice(-2),
+              gate: await response.clone().json(),
+            };
+            await append({ type: "stop", kind: "proxy" });
+          }
+        }
+      });
       expect(stopBoundary).toMatchObject({
         phase: sendingPhase,
         reads: [`${path}/actions/runs/41`, actionPath],
@@ -654,15 +684,65 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
         });
       }
     } finally {
-      globalThis.fetch = fetch;
-      if (originalPath === undefined) delete process.env.PATH;
-      else process.env.PATH = originalPath;
-      if (originalState === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = originalState;
       await rm(directory, { recursive: true, force: true });
     }
   }
 );
+
+test("changed deployment instructions apply only to forward sends", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-instructions-"));
+  try {
+    const principlesPath = join(directory, "principles.md");
+    const forwardDir = join(directory, "forward");
+    const reversalDir = join(directory, "reversal");
+    await mkdir(forwardDir);
+    await mkdir(reversalDir);
+    await Bun.write(principlesPath, "Use the verified deployment gate.\n");
+    const forward = await releasedDeploymentFixture(forwardDir, "send", principlesPath);
+    const reversal = await releasedDeploymentFixture(reversalDir, "reverse", principlesPath);
+    expect(forward.source.instructions_revision).toEqual(expect.any(String));
+    expect(reversal.source.instructions_revision).toBe(forward.source.instructions_revision);
+    await Bun.write(principlesPath, "Wait for the owner to review the rollback plan.\n");
+
+    const refused = await forward.run();
+    expect(forward.posts).toEqual([]);
+    const cancelled = (await forward.ledger.readDays()).findLast(
+      (row) => row.intent_id === forward.source.intent_id
+    );
+    expect(refused).toEqual({ status: "cancelled", entry: cancelled?.id });
+    expect(cancelled).toMatchObject({
+      type: "cancelled",
+      state: "retry",
+      act_failure: "pre_send_failure",
+      authority_cause: "instructions_changed",
+    });
+
+    expect(await reversal.run()).toEqual({ status: "sending" });
+    expect(reversal.posts).toEqual([actionPath]);
+    expect(reversal.f.writes).toMatchObject([
+      {
+        path: actionPath,
+        method: "POST",
+        body: {
+          state: "rejected",
+          environment_ids: [8],
+          comment: expect.stringContaining("rejects this superseded deployment."),
+        },
+      },
+    ]);
+    const recorded = (await reversal.ledger.readDays()).findLast(
+      (row) => row.intent_id === reversal.source.intent_id
+    );
+    expect(recorded).toMatchObject({
+      type: "stale_caught",
+      undo_state: "sending",
+      undo_http_status: 200,
+      undo_write: reversal.f.writes[0],
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("rejects pending approved attempt two when a different newer run approves", async () => {
   const f = fixture();

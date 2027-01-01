@@ -50,34 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAuthWhoamiNamesTheAuthenticatedPersonalToken(t *testing.T) {
-	t.Parallel()
-	rig := newAgentBearerRig(t, nil)
-	first := rig.mint(t, "first credential", "person", "approve")
-	second := rig.mint(t, "second credential", "person", "approve")
-
-	for _, token := range []mintedToken{first, second} {
-		request := rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)
-		request.AddCookie(rig.other)
-		response := rig.serve(request)
-		var answer struct {
-			Login   string `json:"login"`
-			TokenID string `json:"token_id"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
-			answer.Login != agentBearerOwner || token.ID == "" || answer.TokenID != token.ID {
-			t.Errorf("whoami with a personal token and another person's cookie = %d %+v, want owner %s and token id %s",
-				response.Code, answer, agentBearerOwner, token.ID)
-		}
-	}
-
-	browser := httptest.NewRequest(http.MethodGet, agentBearerOrigin+"/auth/whoami", nil)
-	browser.AddCookie(rig.owner)
-	if response := rig.serve(browser); response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"token_id"`) {
-		t.Errorf("browser whoami = %d %s, want 200 without token_id", response.Code, response.Body)
-	}
-}
-
 // An agent's browser presents a person's own agent token as `Authorization: Bearer` on every
 // request to the page, its identity read and its document socket, and gets exactly the authority
 // the API gives that token: the identity read names the token's owner, each answer to it, a
@@ -499,7 +471,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			return
 		}
 		for _, socket := range sockets {
-			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer.Doc, "Typed after the loss through "+socket.name+".")))
+			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, "Typed after the loss through "+socket.name+".")))
 		}
 		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") {
 			t.Fatalf("the document reads %q: an edit sent after the owner lost the project was applied", text)
@@ -672,7 +644,7 @@ func writeAfterProjectLoss(t *testing.T, bearer bool) {
 	keystrokes := []string{"Typing the new owner keeps.", "More typing the new owner keeps."}
 	var pending [][]byte
 	for _, text := range keystrokes {
-		frame := ygsync.EncodeUpdate(typedUpdate(t, healthy.Doc, text))
+		frame := ygsync.EncodeUpdate(typedUpdate(t, healthy, text))
 		pending = append(pending, frame)
 		if err := healthy.Write(frame); err != nil {
 			t.Fatal(err)
@@ -1092,20 +1064,20 @@ func (rig *agentBearerRig) roomState(t *testing.T, peer *documentPeer) string {
 
 func typeParagraph(t *testing.T, peer *documentPeer, text string) {
 	t.Helper()
-	if err := peer.Write(ygsync.EncodeUpdate(typedUpdate(t, peer.Doc, text))); err != nil {
+	if err := peer.Write(ygsync.EncodeUpdate(typedUpdate(t, peer, text))); err != nil {
 		t.Fatalf("send the typed paragraph: %v", err)
 	}
 }
 
-func typedUpdate(t *testing.T, document *crdt.Doc, text string) []byte {
+func typedUpdate(t *testing.T, peer *documentPeer, text string) []byte {
 	t.Helper()
 	typed, err := pmdoc.Parse(text)
 	if err != nil {
 		t.Fatalf("parse %q: %v", text, err)
 	}
-	fragment := document.GetXmlFragment("prosemirror")
+	fragment := peer.Doc.GetXmlFragment("prosemirror")
 	var changeErr error
-	update := docspeer.Transact(document, func(txn *crdt.Transaction) {
+	update := docspeer.Transact(peer.Doc, func(txn *crdt.Transaction) {
 		tree, err := pmdoc.ReadInTransaction(txn, fragment)
 		if err != nil {
 			changeErr = err

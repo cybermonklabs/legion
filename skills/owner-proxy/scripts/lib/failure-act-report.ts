@@ -1,8 +1,11 @@
+import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { actNotice, recordedActNoticeKeys } from "./failure-notice.ts";
 import type { ProxyFailure, ReportConfig } from "./failure-report.ts";
-import type { Ledger } from "./ledger.ts";
+import { type Ledger, openLedger } from "./ledger.ts";
+import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
 import { queueFailureForWake } from "./report-wake-queue.ts";
+import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 import type { WakeEntry } from "./wake-state.ts";
 
 export async function recordActNotice(
@@ -31,5 +34,16 @@ export async function queueUnrecordedActNotices(
   for (const row of records) {
     const failure = actNotice(row);
     if (failure?.key && !recorded.has(failure.key)) await queueFailureForWake(config, failure);
+  }
+}
+
+export async function requireActReportDestination(config: ProxyConfig): Promise<void> {
+  try {
+    await requireReportDestination(config);
+  } catch (error) {
+    if (error instanceof WakeDeadlineExceeded) throw error;
+    const ledger = openLedger(requireCurrentLedger(config));
+    await queueUnrecordedActNotices(config, await ledger.readDays());
+    throw error;
   }
 }
