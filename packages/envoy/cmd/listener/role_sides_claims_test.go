@@ -432,6 +432,40 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 	}
 }
 
+func TestAClaimThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
+	controller, _ := bus.ControllerNoticeRole(lane)
+	rig := newSidesRig(t, onListener(sidesSmall, controller), onService())
+	both := rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV")
+	rig.takes(t, both, sidesHolder, controller)
+	rig.registersFor(t, both, sidesHolder, lane)
+	if !rig.follows(t, sidesHolder, lane) {
+		t.Fatal("UNKNOWN: the holder of the controller's role does not follow its notice lane, whose holder a claim reads")
+	}
+	rig.makePrivate(t, "PRIV")
+	var asked atomic.Int32
+	rig.deps.registry.GuardRoles(func(role string) error {
+		if role == controller && asked.Add(1) > 1 {
+			return rig.deps.sides.away(role, roleMoves)
+		}
+		return rig.deps.sides.serves(role)
+	}, rig.deps.sides.namesHolder)
+	claims := func(who, token string, named bool) {
+		t.Helper()
+		for _, role := range []string{sidesSmall, sidesRole} {
+			asked.Store(0)
+			answer := rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": role})
+			requireStatus(t, answer, http.StatusServiceUnavailable, "the claim of "+role+" by "+who)
+			if got := strings.Contains(answer.Body.String(), controller); got != named {
+				t.Errorf("the claim of %s by %s answered %s, want the role %s named: %t", role, who, answer.Body, controller, named)
+			}
+		}
+	}
+	claims("a caller who may know of PRIV", both, true)
+	claims("a caller who may not", rig.signedIn(t, sidesHolder, "INFRA"), false)
+}
+
 func TestTheFormerHolderOfARoleOfTheServiceNamesItNoMore(t *testing.T) {
 	t.Parallel()
 	lane := contracts.LegionNoticeTopicPrefix + "infra" + contracts.ControllerNoticeSuffix

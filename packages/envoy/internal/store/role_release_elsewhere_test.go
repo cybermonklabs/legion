@@ -130,7 +130,7 @@ func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *test
 				if named := strings.Contains(err.Error(), role); named != row.named {
 					t.Errorf("answered %q, want the role named: %t", err, row.named)
 				}
-				if !row.named && err.Error() != "one of the session's roles cannot be released now" {
+				if !row.named && err.Error() != "one of the session's roles cannot be checked or released now" {
 					t.Errorf("answered %q, want nothing but that a role cannot be released now", err)
 				}
 			})

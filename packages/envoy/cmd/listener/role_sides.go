@@ -142,8 +142,8 @@ type roleSides struct {
 	logger *logging.Logger
 	ends   func(error)
 
-	tryAgain  *metrics.Counter
-	connected map[string]chan struct{}
+	tryAgain *metrics.Counter
+	atOnce   map[string]chan struct{}
 
 	mu   sync.Mutex
 	keys map[string]roleKey
@@ -213,7 +213,11 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 		next.stores, next.why, next.remembered = stores, why, remembered
 	}
 	s.keys[key] = next
+	other := s.withoutService()
 	s.mu.Unlock()
+	if err == nil && !stays && !next.none && other != "" {
+		s.lookAtOnce(other)
+	}
 	switch {
 	case why != "" && before.why != why:
 		attrs := []slog.Attr{slog.String("group", key), slog.String("cause", string(why)), slog.Uint64("highest_number_read", next.remembered)}
@@ -229,6 +233,26 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 		s.logger.Info("listener read who serves a group of roles",
 			slog.String("group", key), slog.String("side", string(next.group.Side)), slog.Uint64("number", next.group.Number),
 			slog.Bool("role_service", !next.none))
+	}
+}
+
+// withoutService is the group whose last answer says that the hub has no role service while the other group's says that
+// it has one, and is empty where the two agree. Its caller holds mu.
+func (s *roleSides) withoutService() string {
+	small, rest := s.keys[bus.RoleGroupSmall], s.keys[bus.RoleGroupRest]
+	switch {
+	case small.none && rest.answer && !rest.none:
+		return bus.RoleGroupSmall
+	case rest.none && small.answer && !small.none:
+		return bus.RoleGroupRest
+	}
+	return ""
+}
+
+func (s *roleSides) lookAtOnce(key string) {
+	select {
+	case s.atOnce[key] <- struct{}{}:
+	default:
 	}
 }
 
@@ -286,7 +310,7 @@ func (s *roleSides) follow(ctx context.Context) <-chan struct{} {
 				case <-ctx.Done():
 					next.Stop()
 					return
-				case <-s.connected[key]:
+				case <-s.atOnce[key]:
 					next.Stop()
 				case <-next.C():
 				}
@@ -315,7 +339,7 @@ func (s *roleSides) now() roleKeysNow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := roleKeysNow{small: s.keys[bus.RoleGroupSmall], rest: s.keys[bus.RoleGroupRest], at: s.clk.Now()}
-	if now.small.none && now.rest.answer && !now.rest.none {
+	if s.withoutService() == bus.RoleGroupSmall {
 		now.small.none, now.small.stop = false, roles.StopMissing
 	}
 	return now
@@ -409,18 +433,14 @@ func newRoleSides(client *bus.Client, machineID string, projects []string, met *
 	s := &roleSides{
 		service: service, read: rolestore.NewGroupReader(client.Connection).ReadGroup, clk: clock.Real(), logger: logger, ends: ends,
 		others: func(ctx context.Context) (bool, error) { return rolestore.HasOtherStores(ctx, client.Connection()) },
-		keys:   map[string]roleKey{},
+		keys:   map[string]roleKey{}, atOnce: map[string]chan struct{}{},
 	}
-	s.connected = map[string]chan struct{}{}
 	for _, key := range roleKeys {
-		s.connected[key] = make(chan struct{}, 1)
+		s.atOnce[key] = make(chan struct{}, 1)
 	}
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
-		for _, connected := range s.connected {
-			select {
-			case connected <- struct{}{}:
-			default:
-			}
+		for _, key := range roleKeys {
+			s.lookAtOnce(key)
 		}
 		return nil
 	})

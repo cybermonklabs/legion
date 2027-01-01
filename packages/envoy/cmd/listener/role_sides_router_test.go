@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,6 +73,7 @@ func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 		logger:   logging.NewWithWriter("test", rig.logs),
 		tryAgain: metrics.New().NewCounter("test_try_again_total", "for the test"),
 		keys:     map[string]roleKey{},
+		atOnce:   map[string]chan struct{}{bus.RoleGroupSmall: make(chan struct{}, 1), bus.RoleGroupRest: make(chan struct{}, 1)},
 	}
 	return rig
 }
@@ -208,6 +210,36 @@ func TestNoRoleServiceCountsForASmallGroupOnlyWhileItIsFreshAndTheOtherGroupHasN
 	rig.lookAll(t)
 	rig.require(t, "once both records are back", sidesSmall, roles.GroupListener, "")
 	rig.require(t, "once both records are back", sidesRole, roles.GroupService, roleAtService)
+}
+
+func TestARecordOfTheOtherGroupHasTheSmallGroupLookedAtOnceMoreWithoutThePause(t *testing.T) {
+	t.Parallel()
+	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
+	rig := newRouterRig(t, gone, gone)
+	rig.lookAll(t)
+	var looks atomic.Int32
+	rig.read = func(_ context.Context, key string) (rolestore.GroupRead, error) {
+		switch {
+		case key == bus.RoleGroupRest:
+			return onSide(roles.GroupService, 2).read, nil
+		case looks.Add(1) == 1:
+			return gone.read, gone.err
+		}
+		return onSide(roles.GroupListener, 1, sidesSmall).read, nil
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	done := rig.follow(ctx)
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the end of the looks", done)
+	}()
+	testwait.Eventually(t, "the listener to read the small group's record while the clock stands still", func() bool {
+		return rig.of(sidesSmall).listener() && rig.of(sidesRole).service()
+	})
+	rig.clock.AwaitArmed(t, "the listener to wait for its next look at each group", len(roleKeys))
+	if got := looks.Load(); got != 2 {
+		t.Errorf("the listener looked at the small group %d times, want its own look and one more", got)
+	}
 }
 
 func TestStoresThatCannotBeAskedForAreNotAbsent(t *testing.T) {
