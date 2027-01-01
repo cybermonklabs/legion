@@ -4,6 +4,8 @@ package legion_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -67,6 +70,166 @@ func TestWorkerReportRefusesRepositoryIDThatDiffersFromItsLaunch(t *testing.T) {
 	t.Logf("matching worker report under a fresh key accepted receipt %s", accepted.ID)
 	f.CheckEffects(t, "after matching report", 1)
 	checkStanding("after matching report", accepted.ID)
+}
+
+func TestFinalWorkerReportRefusalOwesOneNoticeToTheArchitect(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewBoundReportObservationReplayFixture(t)
+	architect := f.Worker(t, "session-refused-report-architect")
+	apitest.WantStatus(t, "record the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+	repositoryID, _ := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	key := uuid.NewString()
+	request := func() *http.Request {
+		return f.RequestWithRepositoryID(t, key, repositoryID+1)
+	}
+	first := f.Serve(request())
+	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	f.CheckKeptRefusals(t, key, 1)
+	retry := f.Serve(request())
+	if retry.Code != first.Code || !apitest.Replayed(retry) || !bytes.Equal(retry.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("worker replay = %d %s, want the original refusal %d %s", retry.Code, retry.Body, first.Code, first.Body)
+	}
+	if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reason := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error
+	if reason == "" {
+		t.Fatal("the final refusal gave no reason")
+	}
+	got := apitest.CountRows(t, f.Database, `select count(*) from messages
+		where issue_key = $1 and strpos(body, $2) > 0 and strpos(body, 'RUN_REPORT_CONFLICT') > 0`, f.Issue.Key, reason)
+	if got != 1 {
+		t.Fatalf("a final refusal owed one notice with the original reason, got %d", got)
+	}
+}
+
+func TestFinalWorkerReportWithAnIncompletePullIdentityKeepsItsReason(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewBoundReportObservationReplayFixture(t)
+	architect := f.Worker(t, "session-refused-report-input-architect")
+	apitest.WantStatus(t, "record the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+	key := uuid.NewString()
+	request := func() *http.Request { return f.RequestWithRepositoryID(t, key, 0) }
+	first := f.Serve(request())
+	apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
+	if got := first.Header().Get(contracts.IdempotencyKeyHeader); got != key {
+		t.Fatalf("the refused report named key %q, want its original key %q", got, key)
+	}
+	f.CheckKeptRefusals(t, key, 1)
+	retry := f.Serve(request())
+	if retry.Code != first.Code || !apitest.Replayed(retry) || !bytes.Equal(retry.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("worker replay = %d %s, want the original refusal %d %s", retry.Code, retry.Body, first.Code, first.Body)
+	}
+	if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "the result pull request's repository_id and pull_id must be positive and supplied together"
+	if got := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error; got != reason {
+		t.Fatalf("refusal reason = %q, want %q", got, reason)
+	}
+	got := apitest.CountRows(t, f.Database, `select count(*) from messages
+		where issue_key = $1 and strpos(body, $2) > 0 and strpos(body, 'RUN_REPORT_INPUT') > 0`, f.Issue.Key, reason)
+	if got != 1 {
+		t.Fatalf("a final input refusal owed one notice with the original reason, got %d", got)
+	}
+}
+
+func TestPendingWorkerReportKeepsItsKeyAndNeverOwesANotice(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull + 3
+	f := testserver.NewReportObservationReplayFixture(t, number, false)
+	architect := f.Worker(t, "session-pending-report-architect")
+	apitest.WantStatus(t, "record the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+	key := uuid.NewString()
+	request := func(savedAt json.RawMessage, changed bool) *http.Request {
+		t.Helper()
+		r := f.Request(t, key)
+		var members map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&members); err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		members["saved_at"] = savedAt
+		if changed {
+			members["summary"] = json.RawMessage(`"A different report"`)
+		}
+		body, err := json.Marshal(members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		return r
+	}
+	savedAt := json.RawMessage(`"2026-12-28T06:52:42.318Z"`)
+	pending := f.Serve(request(savedAt, false))
+	apitest.RequireRefused(t, pending, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	apitest.RequireRefused(t, f.Serve(request(savedAt, true)), http.StatusUnprocessableEntity, "KEY_REUSED")
+	if count := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_notices
+		where issue_key = $1 and request_key = $2 and pending and due_at is null`, f.Issue.Key, key); count != 1 {
+		t.Fatalf("a temporary refusal kept %d matching identity rows without a timer", count)
+	}
+	apitest.SeedExec(t, f.Database, "plant the old pending timer", `update workflow_run_report_notices
+		set due_at = now() - interval '1 hour' where issue_key = $1 and request_key = $2 and pending`, f.Issue.Key, key)
+	checkNoNotice := func() {
+		t.Helper()
+		if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := apitest.CountRows(t, f.Database, `select count(*) from messages where issue_key = $1 and strpos(body, 'saved report') > 0`, f.Issue.Key); got != 0 {
+			t.Fatalf("the pending report produced %d Dispatch notices", got)
+		}
+		f.CheckKeptRefusals(t, key, 0)
+	}
+	checkNoNotice()
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	f.ObservePull(t, repositoryID, pullID)
+	accepted := f.Serve(request(savedAt, false))
+	f.RequireAcceptance(t, accepted, key)
+	replay := f.Serve(request(json.RawMessage(`"an invalid save time"`), false))
+	if replay.Code != http.StatusOK || !apitest.Replayed(replay) || !bytes.Equal(replay.Body.Bytes(), accepted.Body.Bytes()) {
+		t.Fatalf("the accepted report replay = %d %s, want the original acceptance %s", replay.Code, replay.Body, accepted.Body)
+	}
+	checkNoNotice()
+	f.CheckEffects(t, "after accepting the original key once", 1)
+}
+
+func TestDaemonForwardedFinalReportRefusalKeepsItsOwnNoticePath(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewBoundReportObservationReplayFixture(t)
+	architect := f.Worker(t, "session-daemon-report-architect")
+	apitest.WantStatus(t, "record the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+	repositoryID, _ := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	key := uuid.NewString()
+	workerRequest := f.RequestWithRepositoryID(t, key, repositoryID+1)
+	var input report.Submission
+	if err := json.NewDecoder(workerRequest.Body).Decode(&input); err != nil {
+		t.Fatal(err)
+	}
+	workerRequest.Body.Close()
+	workflow := (testserver.TaskSettlementFixture{TaskWorkflowRig: f.TaskWorkflowRig}).Workflow(t)
+	attemptID := apitest.TaskSlotIn(t, workflow, "work").Attempt
+	attempt := apitest.TaskAttemptIn(t, workflow, attemptID)
+	input.Session = attempt.LatestLaunch().Session
+	request := func() *http.Request {
+		return f.ReportRequest(t, attemptID, f.Daemon, input, key)
+	}
+	first := f.Serve(request())
+	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	replay := f.Serve(request())
+	if replay.Code != first.Code || !apitest.Replayed(replay) || !bytes.Equal(replay.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("daemon replay = %d %s, want the original refusal %s", replay.Code, replay.Body, first.Body)
+	}
+	f.CheckKeptRefusals(t, key, 1)
+	if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_notices where issue_key = $1 and request_key = $2`, f.Issue.Key, key); got != 0 {
+		t.Fatalf("Dispatch created %d notice obligations for the daemon's own write", got)
+	}
 }
 
 func TestRunReportReplaysFinalPullConflictAfterLostReply(t *testing.T) {

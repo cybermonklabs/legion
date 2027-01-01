@@ -459,6 +459,7 @@ workflow_review_checks_owed open repositories
 workflow_run_launch_seals project repositories
 workflow_run_launches project repositories
 workflow_run_report_acceptances open repositories
+workflow_run_report_notices server repositories
 workflow_run_report_refusals open repositories
 workflow_run_reports project repositories
 workflow_step_counts asker repositories

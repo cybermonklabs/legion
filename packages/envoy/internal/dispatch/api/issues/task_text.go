@@ -64,6 +64,13 @@ func (s *Server) readTaskText(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.Issue, write.Run, number)
+		if err != nil {
+			return nil, err
+		}
+		if err := core.AuthorizeTaskWorkerKey(write.writer, launch.WorkerKey); err != nil {
+			return nil, err
+		}
 		if !ready {
 			return nil, core.ErrReportStale
 		}

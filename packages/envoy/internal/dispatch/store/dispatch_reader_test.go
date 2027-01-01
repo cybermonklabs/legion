@@ -64,7 +64,27 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants, readerFormerInvocationGrants)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld)
+
+var readerWorkerReportWithheld = []string{
+	"workflow_run_launches.worker_key_thumbprint",
+	"workflow_run_report_acceptances.submission_digest",
+	"workflow_run_report_notices.after_receipt",
+	"workflow_run_report_notices.code",
+	"workflow_run_report_notices.due_at",
+	"workflow_run_report_notices.issue_key",
+	"workflow_run_report_notices.key_owner",
+	"workflow_run_report_notices.launch",
+	"workflow_run_report_notices.pending",
+	"workflow_run_report_notices.reason",
+	"workflow_run_report_notices.recipient_issue_key",
+	"workflow_run_report_notices.request_key",
+	"workflow_run_report_notices.run_id",
+	"workflow_run_report_notices.settled_at",
+	"workflow_run_report_notices.submission_digest",
+	"workflow_run_report_notices.submitter_session",
+	"workflow_run_report_refusals.submission_digest",
+}
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
@@ -90,7 +110,10 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = slices.Concat(
+	[]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"},
+	readerTaskWorkflowWithheld, readerFormerInvocationGrants, readerWorkerReportWithheld,
+)
 
 // readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
 // only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
@@ -478,7 +501,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session"})
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld, []string{"search_records.acting_session"})
 	expectFormerReplayGrants := func(t *testing.T, tx pgx.Tx, role string, columns map[string]bool) {
 		t.Helper()
 		if got := readableCredentials(columns); !slices.Equal(got, readerFormerReplayGrants) {
