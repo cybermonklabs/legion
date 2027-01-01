@@ -38,8 +38,8 @@ func TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfTheDeliveredMer
 			attributedFixture, _ := deliverMergeUnderCheck(t, tc.verification)
 			attributed := agentOrdinaryClose(t, attributedFixture)
 			t.Logf("with the merged head attributed, the agent's write to done with no pass of %s answered %d %s", tc.check, attributed.Code, attributed.Body)
-			if attributed.Code != http.StatusConflict || !strings.Contains(attributed.Body.String(), tc.check) {
-				t.Fatalf("control: with the merged head attributed, the agent's close answered %d %s; want a 409 that names %s",
+			if attributed.Code != http.StatusConflict || refusalCodeOf(t, attributed) != "ISSUE_CHECKS_NOT_PASSING" || !strings.Contains(attributed.Body.String(), tc.check) {
+				t.Fatalf("control: with the merged head attributed, the agent's close answered %d %s; want 409 ISSUE_CHECKS_NOT_PASSING that names %s",
 					attributed.Code, attributed.Body, tc.check)
 			}
 
@@ -56,8 +56,54 @@ func TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfTheDeliveredMer
 	}
 }
 
+// TestAnOrdinaryCloseWithNoMergedHeadAttributedIsRefusedWithoutAPassProvedToContainTheDeliveredMerge holds
+// the rule itself. With no merged head attributed, a pass on a build that does not contain the delivered
+// merge is no pass of that merge: the close is refused with 409 ISSUE_CHECKS_NOT_PASSING. A pass on a
+// build that GitHub cannot compare with the merge leaves the check unread: 503 ISSUE_CHECKS_UNREADABLE,
+// which asks the caller to retry. Both leave the issue open.
+func TestAnOrdinaryCloseWithNoMergedHeadAttributedIsRefusedWithoutAPassProvedToContainTheDeliveredMerge(t *testing.T) {
+	t.Parallel()
+	builds := []struct {
+		name, commit string
+		status       int
+		code         string
+		place        func(t *testing.T, f testserver.TaskSettlementFixture, commit, merge string)
+	}{
+		{"not_containing", strings.Repeat("e", 40), http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING",
+			func(t *testing.T, f testserver.TaskSettlementFixture, commit, merge string) {
+				apitest.SeedExec(t, f.Database, "record that the build does not contain the delivered merge", `insert into commit_holds
+					(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, false, now())`, apitest.SettlementRepo, commit, merge)
+			}},
+		{"unread", strings.Repeat("f", 40), http.StatusServiceUnavailable, "ISSUE_CHECKS_UNREADABLE",
+			func(t *testing.T, f testserver.TaskSettlementFixture, commit, merge string) {
+				f.Github.Answer(http.MethodGet, "/repos/"+apitest.SettlementRepo+"/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+			}},
+	}
+	for _, tc := range deliveredMergeChecks {
+		for _, build := range builds {
+			t.Run(tc.phase+"/"+build.name, func(t *testing.T) {
+				t.Parallel()
+				f, merge := deliverMergeUnderCheck(t, tc.verification)
+				build.place(t, f, build.commit, merge)
+				recordPassAt(t, f, tc.check, build.commit, func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+				})
+				detachMergedHeadOf(t, f, merge)
+				closed := agentOrdinaryClose(t, f)
+				t.Logf("with no merged head attributed and a pass of %s at %s (%s), the agent's write to done answered %d %s",
+					tc.check, build.commit, build.name, closed.Code, closed.Body)
+				apitest.RequireRefused(t, closed, build.status, build.code, tc.check)
+				requireIssueStillOpen(t, f)
+			})
+		}
+	}
+}
+
 // TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTheDeliveredMerge is the
-// control of the test above: with no merged head attributed, a pass of the check on a build proved to
+// control of TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfTheDeliveredMerge: with no merged head
+// attributed, a pass of the check on a build proved to
 // contain the delivered merge lets the agent's status write to done close the issue.
 func TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTheDeliveredMerge(t *testing.T) {
 	t.Parallel()
@@ -129,7 +175,9 @@ func refusalCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
 	var body struct {
 		Code string `json:"code"`
 	}
-	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("read the code of the answer %d %s: %v", response.Code, response.Body, err)
+	}
 	return body.Code
 }
 
