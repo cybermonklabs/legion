@@ -1259,5 +1259,4 @@ func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
 		}
 		return pending, pending == 0
 	})
-	testserver.RefreshTermStats(t, f.database, v1MemberProject)
 }

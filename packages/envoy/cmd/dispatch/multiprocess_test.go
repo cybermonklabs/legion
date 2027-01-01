@@ -614,13 +614,9 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
-		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
+		"this row holds three leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
-	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
-		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
-	}
-	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
@@ -630,11 +626,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	pair.awaitLinesQueuedSoFar(t)
 	if ran := countLease(pair.a, leaseRan, "reference-excerpts") + countLease(pair.b, leaseRan, "reference-excerpts"); ran != 0 {
 		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the reference_excerpt_freshness lock", ran)
-	}
-	waitForLease(t, pair, leaseSkipped, "search-term-stats")
-	pair.awaitLinesQueuedSoFar(t)
-	if ran := countLease(pair.a, leaseRan, "search-term-stats") + countLease(pair.b, leaseRan, "search-term-stats"); ran != 0 {
-		t.Errorf("a term-statistics pass reported running %d times while the one holding the lease is still inside the search_term_totals lock", ran)
 	}
 
 	waitForPassBehind(t, pair, blockGate, "a process to take the lease and its block-index pass to reach the document_block_versions lock", blockIndexPassStatement)
@@ -659,14 +650,9 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if err := excerptGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
 	}
-	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
-	}
 	waitForLeaseInEach(t, pair, leaseRan, "reference-excerpts")
-	waitForLease(t, pair, leaseRan, "search-term-stats")
 	waitForLease(t, pair, leaseRan, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
-	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	waitForLease(t, pair, leaseRan, "search-coverage-report")
 	requireLeasedOncePerPeriod(t, pair, "search-coverage-report")
 	for _, unobserved := range []struct{ lease, why string }{

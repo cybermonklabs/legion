@@ -118,9 +118,6 @@ func (startup *startupState) startStoreLoops() {
 		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
 	}
 	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
-	runner.startJob(jobTermStatisticsRefresh, func() {
-		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, search.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
-	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
 	})

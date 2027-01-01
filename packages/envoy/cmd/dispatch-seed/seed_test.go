@@ -417,49 +417,6 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	}
 }
 
-// TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"
-// side seeds: a database migrated from a checkout of the release before this change, filled by
-// this tool with --no-migrate. Its search_term_totals carries no snapshot column (migration
-// 20261101182515) and the build of this release reads one, so without the step choosing its
-// build by the schema every project fails and the seed reports a data set whose term statistics
-// were never built.
-//
-// The two columns are dropped from a database migrated to the head rather than the schema being
-// migrated from that release, because a test process has no checkout of it to migrate from.
-// Dropping them leaves search_term_totals the shape migration 0139 gave it, which is the shape
-// the step reads the catalogue for; the rest of that release's schema is older still, and the
-// step's build reads nothing of it that this head does not also have.
-func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx,
-		`alter table search_term_totals drop column snapshot, drop column snapshot_at`); err != nil {
-		t.Fatalf("drop the snapshot columns 20261101182515 added: %v", err)
-	}
-	run := seedAtOnce(t, oldSchemaScale, database)[0]
-
-	var built int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_totals`).Scan(&built); err != nil {
-		t.Fatalf("count the totals rows: %v", err)
-	}
-	if built != len(run.plan.projects) {
-		t.Fatalf("the term statistics were built for %d projects, not %d", built, len(run.plan.projects))
-	}
-	var unbuilt int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from projects p
-		where not exists (select 1 from search_term_totals t
-		                   where t.project_key = p.key and t.items > 0 and t.refreshed_at is not null)
-		   or not exists (select 1 from search_term_stats s where s.project_key = p.key)
-	`).Scan(&unbuilt); err != nil {
-		t.Fatalf("count the projects whose statistics were not built: %v", err)
-	}
-	if unbuilt != 0 {
-		t.Fatalf("%d of %d projects hold no counted items or no lexemes", unbuilt, len(run.plan.projects))
-	}
-}
-
 // TestSeedCommentsOnTheSchemaBeforeAnswers seeds a database whose comments carry no answers
 // column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
 // seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
@@ -577,9 +534,9 @@ func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store
 // schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
 // seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
 // it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
-// nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
-// the test drops what those migrations made from a database migrated to the head
-// (dropBeforeSearchTable).
+// nothing owed, and the seed runs to its end. The test drops what those migrations made from a
+// database migrated to the head (dropBeforeSearchTable), because a test process has no checkout of
+// that release to migrate from.
 //
 // Negative control: with settleOwedWork draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
@@ -1220,8 +1177,8 @@ var checksums = []struct {
 	{"events", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
-	{"search_term_stats", `project_key, lexeme, ndoc`},
-	{"search_term_totals", `project_key, items`},
+	{"search_word_counts", `project_key, word, items`},
+	{"search_word_projects", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
 	{"legion_settings", `project, state_url, created_by::text, updated_at`},

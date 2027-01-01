@@ -1058,7 +1058,6 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists cor
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
-	apiMoveSearch.RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	statementsOf := func(set searchkit.SearchKindsForTest) *searchkit.SearchStatementsForTest {
 		return searchkit.SearchKindsStatementsOfForTest(set, lists)
