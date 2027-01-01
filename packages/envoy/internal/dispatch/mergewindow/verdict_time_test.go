@@ -285,11 +285,16 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		default:
 			t.Fatalf("%s: the deciding pass sent a statement that is no known read or write: %s", what, sql)
 		}
+		replayStarted := time.Now()
 		plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), r.h.Store.Pool, statement, "force_custom_plan", "json"))
+		replayElapsed := time.Since(replayStarted)
 		nodes := explaintest.Nodes(t, plan)
 		handled := explaintest.RowsHandled(nodes)
 		touched := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		reads, work.blocks, work.rows = reads+1, work.blocks+touched, work.rows+handled
+		if strings.HasSuffix(t.Name(), "/cold_700_without_statistics") || strings.HasSuffix(t.Name(), "/warm_700") {
+			t.Logf("verdict SQL replay: case=%s event=%q read=%d wall_ns=%d blocks=%.0f rows=%.0f SQL=%s", t.Name(), what, reads, replayElapsed.Nanoseconds(), touched, handled, sql)
+		}
 		plans = append(plans, fmt.Sprintf("%.0f blocks, %.0f rows: %s\n%s", touched, handled, sql, explaintest.Outline(t, plan)))
 	}
 	t.Logf("%s: the deciding pass, judged pass %.0f since it, sent %d statements up to its decision; their %d reads touch %.0f blocks and handle %.0f rows",
