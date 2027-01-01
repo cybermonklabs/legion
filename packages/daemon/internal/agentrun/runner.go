@@ -171,6 +171,9 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.completeProofs(); err != nil {
 		return err
 	}
+	if err := r.newWorkspace(); err != nil {
+		return err
+	}
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.items = r.heldItems()
 	}
