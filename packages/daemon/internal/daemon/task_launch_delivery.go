@@ -30,9 +30,6 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	return nil
 }
 
-// markSettledTask stores whether the agent of a launch is done with its task, for the readers of the record that must not
-// disturb one that is (record.LiveTaskWorkers). A report that Dispatch accepted settles its task: Dispatch returns no
-// report of a task.
 func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
 	a, found := taskAttemptOf(snapshot, launch.Attempt)
 	if !found {
@@ -59,6 +56,17 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	}))
 	if !over {
 		return nil
+	}
+	if !a.Current && slices.ContainsFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool {
+		return held.Number == launch.Launch && held.EndResult == report.RepositoryCorrected
+	}) {
+		busy, shared, err := w.formerTaskAgentUse(ctx, snapshot, launch)
+		if err != nil {
+			return err
+		}
+		if !busy && !shared {
+			return w.endReleasedTaskLaunch(ctx, launch)
+		}
 	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
 	if err != nil || !exists {

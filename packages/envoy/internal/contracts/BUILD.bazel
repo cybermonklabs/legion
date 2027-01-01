@@ -19,6 +19,7 @@ go_library(
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "dispatch_issue_event.go",
+        "dispatch_issue_status.go",
         "dispatch_reference.go",
         "dispatch_status_comment.go",
         "dispatch_stop_event.go",
@@ -137,6 +138,7 @@ filegroup(
     name = "reads_contracts",
     srcs = [
         "dispatch_frame_generated.go",
+        "dispatch_issue_status.go",
         "generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],

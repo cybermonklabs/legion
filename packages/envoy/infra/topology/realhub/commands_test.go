@@ -17,11 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
 func madeLines() []string {
-	return []string{
+	made := []string{
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
@@ -37,12 +38,21 @@ func madeLines() []string {
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
 		"made stream KV_envoy_session_records",
-		"made stream KV_envoy_waiting_items",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
 		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 	}
+	made = append(made, "made stream KV_envoy_fanout")
+	for slice := range 8 {
+		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
+	}
+	made = append(made, "made stream KV_envoy_fanout_liveness")
+	for slice := range 8 {
+		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
+			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
+	}
+	return made
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -101,9 +111,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
-			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
-			}, &stream)
+			admin.api(t, jsAPI+"STREAM.INFO."+bus.Stream, nil, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
 		})
@@ -175,10 +183,13 @@ func stepApplyCheck(t *testing.T, h *hub) {
 
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var ciEventsBytes int64
+	var fanoutMsgSize int32
 	for _, row := range topology.Declared() {
-		if row.Name() == "ENVOY_CI_EVENTS" {
+		switch row.Name() {
+		case "ENVOY_CI_EVENTS":
 			ciEventsBytes = row.Config().MaxBytes
-			break
+		case "KV_envoy_fanout":
+			fanoutMsgSize = row.Config().MaxMsgSize
 		}
 	}
 	require.Positive(t, ciEventsBytes, "the existing CI events stream declares a byte limit")
@@ -253,18 +264,6 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowDirect, "direct reads")
 			require.False(t, got.AllowMsgTTL, "message ages")
 		}},
-		{"KV_envoy_waiting_items", func(t *testing.T, got nats.StreamConfig) {
-			require.Equal(t, []string{"$KV.envoy_waiting_items.>"}, got.Subjects, "subjects")
-			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
-			require.Zero(t, got.MaxAge, "age")
-			require.Equal(t, int64(4<<30), got.MaxBytes, "byte limit")
-			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
-			require.True(t, got.DiscardNewPerSubject, "refusal of a second message under a key")
-			require.False(t, got.DenyDelete, "refusal of a delete")
-			require.True(t, got.DenyPurge, "refusal of a purge")
-			require.False(t, got.AllowRollup, "rollup headers")
-			require.False(t, got.AllowDirect, "direct gets")
-		}},
 		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)
 			require.Equal(t, nats.InterestPolicy, got.Retention)
@@ -306,6 +305,25 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
 		}},
+		{"KV_envoy_fanout", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_fanout.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Zero(t, got.MaxAge, "age")
+			require.EqualValues(t, 16558<<20, got.MaxBytes, "byte limit")
+			require.Equal(t, fanoutMsgSize, got.MaxMsgSize, "largest message declared at the head")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.True(t, got.AllowMsgTTL, "per-message ages")
+			require.True(t, got.DenyDelete, "deny delete")
+			require.False(t, got.DenyPurge, "deny purge")
+			require.True(t, got.AllowDirect, "direct reads")
+		}},
+		{"KV_envoy_fanout_liveness", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_fanout_liveness.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 7*time.Second, got.MaxAge, "age")
+			require.EqualValues(t, 1<<20, got.MaxBytes, "byte limit")
+		}},
 	}
 	reader := h.open(t, service("jsread"))
 	admin := h.open(t, user("admin"))
@@ -313,7 +331,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, names, admin.streamNames(t), "the streams the hub holds after default apply")
+	require.ElementsMatch(t, append(names, bus.Stream), admin.streamNames(t), "the streams the hub holds after default apply")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
@@ -525,7 +543,7 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 }
 
 func controlNoTopology(t *testing.T, bin binaries) {
-	h := newHub(t, bin, false)
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), false)
 	h.startCallout(t, true)
 	admin := h.open(t, user("admin"))
 	testwait.Until(t, "no streams before apply", func() ([]string, bool) {

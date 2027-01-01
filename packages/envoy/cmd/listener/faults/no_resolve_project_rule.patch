@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
 +++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
-@@ -136,7 +136,7 @@
- 		return answered(listenerwire.DispatchOutcomeUnknown, listenerwire.SendsResolveAnswer{Error: contracts.NoLiveSession + " " + request.SessionID})
+@@ -133,7 +133,7 @@
+ 		})
  	}
  	if request.Project != nil {
 -		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {

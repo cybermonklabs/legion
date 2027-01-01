@@ -16,6 +16,12 @@ test("a chip says whether it is selected, and a chip that is no choice says noth
   expect(chip.getAttribute("aria-pressed")).toBeNull();
 });
 
+test("a chip that a press removes is a plain button, also where it is drawn as selected", () => {
+  render(<Chip label="Type: Question" removable selected />);
+  const chip = screen.getByRole("button", { name: "Type: Question" });
+  expect(chip.getAttribute("aria-pressed")).toBeNull();
+});
+
 test("a removable chip keeps its mark out of its name and its whole text on its label", () => {
   render(<Chip label="Type: Question" removable title="Type: Question, Approval" />);
   const chip = screen.getByRole("button", { name: "Type: Question" });

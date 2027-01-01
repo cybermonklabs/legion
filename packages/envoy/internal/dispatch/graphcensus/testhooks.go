@@ -6,8 +6,8 @@ import "context"
 
 type afterKindKey struct{}
 
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
-	return StoreCensus(context.WithValue(ctx, afterKindKey{}, afterKind), databaseURL, sizing, declined)
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+	return StoreCensus(context.WithValue(ctx, afterKindKey{}, afterKind), databaseURL, sizing)
 }
 
 func runAfterKind(ctx context.Context, kind string) error {

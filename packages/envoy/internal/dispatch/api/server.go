@@ -367,9 +367,9 @@ type RouteMux interface {
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. Both run under DecideBrokerToken. The document socket separately restricts the
 // credentials it admits (DocumentSocketHandler). The server also holds the event stream relay,
-// which every events subscription reads and which starts its own listening connection on the
-// first of them, also on lifetime. lifetime is the process's own context, cancelled when the
-// server is shutting down (server.lifetime says what else it ends).
+// which every events subscription reads and which starts on the first of them, also on lifetime.
+// Deps.Notices wakes it. lifetime is the process's own context, cancelled when the server is
+// shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
@@ -404,7 +404,7 @@ func (s *server) background() Background {
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.openAPI.load,
+		PrepareOpenAPI:            s.prepareOpenAPI,
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
@@ -495,7 +495,7 @@ type Background struct {
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
 	// github.AuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
-	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
+	// PrepareOpenAPI renders and caches the documents of /api/v2 and /api/internal before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
 	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
@@ -678,7 +678,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		s.DeliveryHub.Listen(deps.Notices)
 	}
 	s.startTestHooks(lifetime)
-	s.OpenAPIV2Handler = s.getOpenAPIV2
+	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
@@ -712,13 +712,19 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
 	composed := composedRoutes(s.Deps.Routes, routes)
-	apigoing2.RegisterGoingState(s.Server, composed)
-	s.RouteIndex = routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))
-	v2Routes := requestkit.ServedAt(core.ApiV2, routes)
-	composedV2 := requestkit.ServedAt(core.ApiV2, composed)
+	composedV1, composedV2 := requestkit.ServedAt(core.ApiV1, composed), requestkit.ServedAt(core.ApiV2, composed)
+	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
+	s.RouteIndex = routeIndexEntries(composedV1)
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(composedV2)
-	s.openAPI.routes, s.CapabilityRoutes = s.servedOpenAPIRoutes(v2Routes), composedV2
-	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
+	s.CapabilityRoutes = composedV2
+	s.openAPI = ServedOpenAPI{
+		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument,
+		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, routes)), invocationsDeclared: s.Deps.InvocationsDeclared,
+	}
+	s.openAPIInternal = ServedOpenAPI{
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		routes: requestkit.ServedInternally(routes), invocationsDeclared: s.Deps.InvocationsDeclared,
+	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
@@ -822,6 +828,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
+	if route.Deadline != 0 {
+		handler = withReadBound(route.Deadline, handler)
+	}
 	if route.RefusalFormForAPI() == apirefusal.V2Problem {
 		handler = withinHandlerScope(handler)
 	}

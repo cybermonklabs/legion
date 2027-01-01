@@ -44,6 +44,14 @@ func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
 	}
 }
 
+func TestTheProductionBuildRefusesTheTestReranker(t *testing.T) {
+	t.Parallel()
+	code, out, errOut := runProductionBuild(t, map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "1s"}, "config", "check")
+	if code != 1 || !strings.Contains("\n"+out+errOut, "\nDISPATCH_RERANKER: invalid\n") || strings.Contains(out+errOut, "DISPATCH_RERANK_TIMEOUT") {
+		t.Errorf("the production build's config check with DISPATCH_RERANKER=reverse ended with %d, want 1, naming DISPATCH_RERANKER invalid and DISPATCH_RERANK_TIMEOUT not at all:\n%s%s", code, out, errOut)
+	}
+}
+
 func TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy(t *testing.T) {
 	t.Parallel()
 	const manifest = "../../loadtest/cluster/manifests/dispatch.yaml"

@@ -32,6 +32,11 @@ import {
 } from "./parse-worker-fixture";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { blockQuery } from "./reference-target";
+import { parseIssueListReference } from "./routes";
+import {
+  type ClassifyStandaloneParagraph,
+  StandaloneParagraphClassifier,
+} from "./standalone-paragraphs";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   COMMENT,
@@ -50,6 +55,50 @@ function withQueries(children: ReactNode): ReactNode {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
+
+test("the preserving document paint keeps a standalone paragraph outlet through a prose edit", async () => {
+  const literal = "dispatch://issues?project=CORE";
+  const classify: ClassifyStandaloneParagraph = (source) => {
+    if (parseIssueListReference(source) === undefined) return undefined;
+    return {
+      kind: "issue-query",
+      placement: "replace",
+      children: (ordinal) => <span data-testid={`query-${ordinal}`}>Query {ordinal}</span>,
+    };
+  };
+  const paint = (intro: string, enabled = true) => (
+    <StandaloneParagraphClassifier.Provider value={classify}>
+      <MarkdownBody
+        markdown={`${intro}\n\n${literal}\n\n<${literal}>\n\nSee ${literal} here.\n\n[Named query](${literal})\n\n> ${literal}\n\n\`${literal}\``}
+        resolveReferences={false}
+        standaloneParagraphs={enabled}
+        taskComments={WHOLE_TEXT}
+      />
+    </StandaloneParagraphClassifier.Provider>
+  );
+  const view = render(paint("Before"));
+  try {
+    const body = within(view.container);
+    const first = await body.findByTestId("query-1");
+    const second = await body.findByTestId("query-2");
+    const host = first.parentElement;
+    expect(host?.dataset.standaloneParagraph).toBe("issue-query-1");
+    expect(body.queryByTestId("query-3")).toBeNull();
+    expect(body.getByText(`See ${literal} here.`)).toBeInTheDocument();
+    expect(body.getByText("Named query")).toBeInTheDocument();
+    view.rerender(paint("After"));
+    await body.findByText("After");
+    expect(body.getByTestId("query-1")).toBe(first);
+    expect(body.getByTestId("query-2")).toBe(second);
+    expect(first.parentElement).toBe(host);
+    view.rerender(paint("Control", false));
+    await body.findByText("Control");
+    expect(body.queryByTestId("query-1")).toBeNull();
+    expect(body.queryByTestId("query-2")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 const picture: IssueReferenceSummaryDocument = {
   id: "artifact-shot",
@@ -157,22 +206,23 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  for (const [name, markdown] of [
+  const SHOT = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+  for (const [name, markdown, quoted = markdown] of [
     ["a web picture", "[![chart](https://images.example/chart.png)](https://docs.example/chart)"],
     [
       "a web picture linked to an issue",
       "[![chart](https://images.example/chart.png)](dispatch://CORE-2)",
     ],
+    ["an artifact picture", `[${SHOT}](https://docs.example/chart)`],
+    ["an artifact picture linked to an issue", `[${SHOT}](dispatch://CORE-2)`],
+    ["an artifact picture with no link", SHOT],
     [
-      "an artifact picture",
-      "[![shot.png](dispatch://CORE-1/artifact/shot-png@v1)](https://docs.example/chart)",
-    ],
-    [
-      "an artifact picture linked to an issue",
-      "[![shot.png](dispatch://CORE-1/artifact/shot-png@v1)](dispatch://CORE-2)",
+      "a picture at an old address by slug",
+      "![shot.png](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)",
+      SHOT,
     ],
   ] as const) {
-    test(`a quote of ${name} keeps the picture and its link`, async () => {
+    test(`a quote of ${name} keeps the picture and the link it has`, async () => {
       const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
         ...issueSummary([]),
         key,
@@ -190,7 +240,7 @@ describe("Dispatch pictures", () => {
         const image = await within(view.container).findByRole("img");
         const range = document.createRange();
         range.selectNode(image);
-        expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
+        expect(selectionMarkdown(range, view.container)).toEqual([quoted]);
       } finally {
         view.unmount();
         getIssueSummary.mockRestore();
@@ -1619,6 +1669,79 @@ for (const [name, markdown, language] of [
     }
   });
 }
+
+test("a link at an old file address keeps its words, adds no read, and is quoted as it was written", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const address = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+  const bare = `${window.location.origin}${address}`;
+  const markdown = `see [the shot](${address}), ${bare} and \`${address}\``;
+  const view = render(withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />));
+  try {
+    const page = "/issues/CORE-1/artifacts/shot-png?v=1";
+    for (const name of ["the shot", bare]) {
+      expect(await within(view.container).findByRole("link", { name })).toHaveAttribute(
+        "href",
+        page
+      );
+    }
+    expect(view.container.querySelector("code")?.textContent).toBe(address);
+    const range = document.createRange();
+    range.selectNodeContents(view.container);
+    expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
+    expect(getIssueSummary).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a reader who is refused the file of a picture at an old address sees the caption alone", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-1" })
+  );
+  const view = render(
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="![the shot](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)"
+      />
+    )
+  );
+  try {
+    const picture = await within(view.container).findByRole("img", { name: "the shot" });
+    expect(picture.closest("[data-dispatch-picture]")).not.toBeNull();
+    fireEvent.error(picture);
+    await waitFor(() => expect(within(view.container).queryByRole("img")).not.toBeInTheDocument());
+    await waitFor(() => expect(view.container.textContent).toBe("the shot"));
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+test("a picture at another website's address of the same form is drawn from that website", async () => {
+  const address = "https://elsewhere.test/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+  const view = render(
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`![shot](${address}) [the shot](${address})`}
+      />
+    )
+  );
+  try {
+    expect(await within(view.container).findByRole("img", { name: "shot" })).toHaveAttribute(
+      "src",
+      address
+    );
+    expect(within(view.container).getByRole("link", { name: "the shot" })).toHaveAttribute(
+      "href",
+      address
+    );
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();
