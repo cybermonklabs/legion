@@ -548,7 +548,7 @@ func TestReadinessKeepsNoRulesReadAfterThePullRequestFacts(t *testing.T) {
 			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
 			cause := cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_rules"]
 			if got == nil || (got.Rules != nil) != row.rules || row.rules == strings.Contains(cause.message, "read after the pull request's facts") {
-				t.Fatalf("facts %+v, unread cause %q; want rules kept %t", got, cause, row.rules)
+				t.Fatalf("facts %+v, unread cause %q; want rules kept %t", got, cause.message, row.rules)
 			}
 		})
 	}
