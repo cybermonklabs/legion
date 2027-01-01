@@ -34,6 +34,7 @@ go_library(
         "results_rows.go",
         "results_settled_check.go",
         "results_supersession.go",
+        "results_test_reports.go",
         "results_visibility.go",
         "server_embedding.go",
         "server_results_state.go",
