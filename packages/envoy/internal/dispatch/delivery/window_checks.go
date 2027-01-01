@@ -590,9 +590,7 @@ func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) e
 		}
 		return errors.Join(thenErr, tx.Commit(ctx))
 	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return err
-	}
+	// Committing the observation also closes the cleanup savepoint.
 	return tx.Commit(ctx)
 }
 
