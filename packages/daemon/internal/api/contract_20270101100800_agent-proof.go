@@ -11,8 +11,9 @@ package api
 // dated more than a minute from the daemon's clock; `403 AGENT_KEY_UNKNOWN` a key that no running agent
 // holds; `409 AGENT_KEY_AMBIGUOUS` a key that two hold; `403 AGENT_NOT_REGISTERED` an agent whose session
 // is not registered; and on the three writes `403 ARCHITECT_REQUIRED` another role. Without the header
-// each route answers as before, and a daemon below this entry answers `MISSING_FIELD`. Why: an agent that
-// runs commands in place of a plugin holds no secret of its claim.
+// each route answers as before. A daemon below this entry reads no proof: it answers `400 MISSING_FIELD` on
+// the three writes and `403` without a code on the two reads. Why: an agent that runs commands in place of
+// a plugin holds no secret of its claim.
 const agentProofContract = 20270101100800
 
 func init() {
