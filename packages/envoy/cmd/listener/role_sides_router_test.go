@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -220,12 +221,15 @@ func TestOneFailedReadStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 	gone, silent := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}, keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
 	rig := newRouterRig(t, gone, gone)
 	rig.lookAll(t)
+	began := rig.clock.Now()
 	next := func(when string, answer keyAnswer, takes time.Duration) {
 		t.Helper()
-		for range rig.pause(bus.RoleGroupRest) / time.Second {
-			rig.clock.Advance(time.Second)
+		const step = 100 * time.Millisecond
+		for range rig.untilTheNextLook(bus.RoleGroupRest, began) / step {
+			rig.clock.Advance(step)
 			rig.require(t, when, sidesRole, roles.GroupListener, "")
 		}
+		began = rig.clock.Now()
 		rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: answer, bus.RoleGroupRest: answer}
 		inner := rig.read
 		rig.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
@@ -239,8 +243,71 @@ func TestOneFailedReadStopsNoRoleOnAHubWithoutARoleService(t *testing.T) {
 		rig.require(t, when, sidesRole, roles.GroupListener, "")
 	}
 	next("while the first answer counts", silent, roleKeyReadWait)
-	next("after a read that nobody answered", gone, 0)
+	next("after a read that nobody answered", gone, roleKeyReadWait-100*time.Millisecond)
+	for range 3 {
+		next("while nobody answers for seven seconds", silent, roleKeyReadWait)
+	}
+	next("after them", gone, 0)
 	next("after the next one", gone, 0)
+}
+
+func TestAFailedFirstLookLeavesNoGroupStoppedOnAHubWithoutARoleService(t *testing.T) {
+	t.Parallel()
+	gone, silent := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}, keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: errors.New("no answer")}
+	rig, served := newRouterRig(t, silent, silent), metrics.New()
+	rig.registerSeries(served)
+	stopped := func(when string, want int) {
+		t.Helper()
+		text := string(served.Text("envoy_listener_role_group_stopped"))
+		for _, group := range roleKeys {
+			if line := fmt.Sprintf("envoy_listener_role_group_stopped{group=%q} %d\n", group, want); !strings.Contains(text, line) {
+				t.Errorf("%s the metrics say %q, want %q", when, text, line)
+			}
+		}
+	}
+	rig.lookAll(t)
+	stopped("after a first look that failed", 1)
+	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: gone, bus.RoleGroupRest: gone}
+	rig.lookAll(t)
+	stopped("once the hub has answered that it has no role service", 0)
+}
+
+func TestAListenerLooksAgainAsSoonAsItIsConnectedAgain(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	client, err := bus.Connect([]string{url}, listenerRedialOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	sides, err := newRoleSides(client, "machine-1", nil, metrics.New(), logging.New("test"), func(err error) { t.Errorf("the listener ends: %v", err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	looks := make(chan string, 16)
+	sides.clk = clocktest.New(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+	sides.read = func(_ context.Context, key string) (rolestore.GroupRead, error) {
+		looks <- key
+		return onSide(roles.GroupListener, 1).read, nil
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	done := sides.follow(ctx)
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the end of the looks", done)
+	}()
+	bothLook := func(when string) {
+		t.Helper()
+		both := []string{testwait.Receive(t, "a look "+when, looks), testwait.Receive(t, "the other look "+when, looks)}
+		if slices.Sort(both); !slices.Equal(both, slices.Sorted(slices.Values(roleKeys))) {
+			t.Errorf("%s the listener looks at %v, want one look at each group", when, both)
+		}
+	}
+	bothLook("at the start")
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatal(err)
+	}
+	bothLook("after the reconnect")
 }
 
 func TestTheAnswerToALaterReadCountsWhicheverComesFirst(t *testing.T) {

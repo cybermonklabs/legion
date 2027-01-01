@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -25,7 +26,7 @@ const (
 	roleKeyServes      = 10 * time.Second
 	roleKeyPause       = 2 * time.Second
 	roleKeyPauseMoving = 200 * time.Millisecond
-	roleKeyPauseNone   = 5 * time.Second
+	roleKeyPauseNone   = 3 * time.Second
 	roleKeyReadWait    = 2 * time.Second
 	roleAwayRetry      = 5 * time.Second
 	roleHolderAskWait  = time.Second
@@ -141,7 +142,8 @@ type roleSides struct {
 	logger *logging.Logger
 	ends   func(error)
 
-	tryAgain *metrics.Counter
+	tryAgain  *metrics.Counter
+	connected map[string]chan struct{}
 
 	mu   sync.Mutex
 	keys map[string]roleKey
@@ -249,6 +251,10 @@ func (s *roleSides) pause(key string) time.Duration {
 	return roleKeyPause
 }
 
+func (s *roleSides) untilTheNextLook(key string, began time.Time) time.Duration {
+	return max(s.pause(key)-s.clk.Now().Sub(began), roleKeyPauseMoving)
+}
+
 func (s *roleSides) start(ctx context.Context) error {
 	since := s.clk.Now()
 	for _, key := range roleKeys {
@@ -271,11 +277,18 @@ func (s *roleSides) follow(ctx context.Context) <-chan struct{} {
 	for _, key := range roleKeys {
 		loops.Go(func() {
 			for {
+				began := s.clk.Now()
 				if err := s.look(ctx, key); errors.Is(err, rolestore.ErrGroupsDenied) && !s.answered() {
 					s.ends(err)
 				}
-				if s.clk.Sleep(ctx, s.pause(key)) != nil {
+				next := s.clk.NewTimer(s.untilTheNextLook(key, began))
+				select {
+				case <-ctx.Done():
+					next.Stop()
 					return
+				case <-s.connected[key]:
+					next.Stop()
+				case <-next.C():
 				}
 			}
 		})
@@ -394,6 +407,19 @@ func newRoleSides(client *bus.Client, machineID string, projects []string, met *
 		others: func(ctx context.Context) (bool, error) { return rolestore.HasOtherStores(ctx, client.Connection()) },
 		keys:   map[string]roleKey{},
 	}
+	s.connected = map[string]chan struct{}{}
+	for _, key := range roleKeys {
+		s.connected[key] = make(chan struct{}, 1)
+	}
+	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		for _, connected := range s.connected {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	})
 	s.tryAgain = s.registerSeries(met)
 	return s, nil
 }
@@ -420,7 +446,7 @@ func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Cou
 		groups(func(key roleKey, _ time.Time) int64 { return int64(cmp.Or(key.group.Number, key.remembered)) }))
 	met.NewGaugeSetFunc("envoy_listener_role_group_read_age_seconds", "How long ago the read was sent whose answer says who serves a group of roles, by group and side; from 10 seconds on, a call for such a role hears \"try again\"",
 		groups(func(key roleKey, now time.Time) int64 { return int64(now.Sub(key.asked) / time.Second) }))
-	met.NewGaugeSetFunc("envoy_listener_role_group_stopped", "1 while no record says to this listener who serves a group of roles, so that a call for such a role hears \"try again\", 0 while one does, also where it says that the group moves, by group; none where the hub has no role service", func() []metrics.GaugeSample {
+	met.NewGaugeSetFunc("envoy_listener_role_group_stopped", "1 while no record says to this listener who serves a group of roles, so that a call for such a role hears \"try again\", 0 while one does, also where it says that the group moves, and where the hub has no role service, by group", func() []metrics.GaugeSample {
 		if s == nil {
 			return nil
 		}
@@ -430,12 +456,11 @@ func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Cou
 		var samples []metrics.GaugeSample
 		for _, group := range roleKeys {
 			key, looked := s.keys[group]
-			stopped := key.unfit(at) != ""
-			if !looked || key.none && !stopped {
+			if !looked {
 				continue
 			}
 			sample := metrics.GaugeSample{Labels: [][2]string{{"group", group}}}
-			if stopped {
+			if key.unfit(at) != "" {
 				sample.Value = 1
 			}
 			samples = append(samples, sample)

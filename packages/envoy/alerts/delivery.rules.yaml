@@ -78,7 +78,7 @@ rules:
     params:
       stopped:
         value: 0
-        reason: The gauge is 1 while no record of the group counts for the listener, and 0 while one does, also in a move. A listener that serves every role itself, because the hub has no role service or because it signs in with a fixed key, serves no sample, so it does not fire. One scrape can meet a listener before its first read, and the minute passes over it.
+        reason: The gauge is 1 while no record of the group counts for the listener, and 0 while one does, also in a move, and where the hub has no role service. A listener that signs in with a fixed key serves no sample, so it does not fire. One scrape can meet a listener before its first read, and the minute passes over it.
 
   - name: envoy_catchup_away
     owner: catchup

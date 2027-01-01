@@ -163,7 +163,7 @@ The series of a listener that has ended also counts for 5 minutes, so a move rig
 `envoy_role_group_stopped` fires when a listener has had no record that counts for one group of roles for a minute.
 Meanwhile it answers each claim, release, send and lookup for a role of the group with "try again".
 `envoy_role_group_listeners_differ` can stay silent then, since it compares numbers and not whether a record counts.
-A listener that serves every role itself does not fire it: on a hub without the role service's stores, before their installation is finished, and with a fixed key of the hub it serves no sample.
+A listener that serves every role itself does not fire it: on a hub without the role service's stores, and before their installation is finished, the gauge is 0, and with a fixed key of the hub it has no sample.
 The alert names no cause, because the series of a cause that has ended would hold it for 5 minutes more.
 Three places name the cause:
 

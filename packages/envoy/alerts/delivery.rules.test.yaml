@@ -1090,8 +1090,21 @@ tests:
       - {eval_time: 5m, alertname: envoy_role_group_stopped, exp_alerts: []}
       - {eval_time: 8m, alertname: envoy_role_group_stopped, exp_alerts: []}
 
-  # On a hub without the stores, or before their installation is finished, and with a fixed key of the hub, the listener
-  # serves every role and has no sample of the gauge.
+  # The first look at a start failed, and then the hub said that it has no role service.
+  - name: 'envoy_role_group_stopped: a first look that fails on a hub without a role service'
+    interval: 30s
+    input_series:
+      - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '1 0x14'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_group_stopped, exp_alerts: []}
+
+  # With a fixed key of the hub the listener serves every role and has no sample of the gauge.
   - name: 'envoy_role_group_stopped: a listener that serves every role'
     interval: 1m
     input_series:
