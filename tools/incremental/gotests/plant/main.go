@@ -257,7 +257,6 @@ type result struct {
 	passed bool
 	failed []string
 	how    string
-	pid    int
 }
 
 // execute runs the tests in one process of the program, in the directory of the package in a checkout.
@@ -278,9 +277,6 @@ func (b *bench) execute(ctx context.Context, tree, program string, tests []strin
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
 	r := result{}
-	if cmd.Process != nil {
-		r.pid = cmd.Process.Pid
-	}
 	good := map[string]bool{}
 	for _, m := range ended.FindAllStringSubmatch(out.String(), -1) {
 		if m[1] != "FAIL" && !strings.Contains(m[2], "/") {
@@ -341,16 +337,7 @@ func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many,
 			if err != nil {
 				return nil, nil, err
 			}
-			if len(ran[r.pid]) == 0 {
-				return nil, nil, fmt.Errorf("the process %d left no record of %v, only %d others did", r.pid, tests, len(ran))
-			}
-			var all []string
-			for _, ids := range ran {
-				all = append(all, ids...)
-			}
-			slices.Sort(all)
-			all = slices.Compact(all)
-			record, err := b.program.Record(tests, all, rests...)
+			record, err := b.program.Record(tests, ran, rests...)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -373,7 +360,7 @@ func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many,
 		rests = []*groups.Record{p.record}
 		fmt.Printf("%s ran %d declarations, which count for every process\n", maker, len(p.record.Ran))
 	}
-	all := groups.Groups(b.was, b.was.Tests, size)
+	all := groups.Cut(groups.InOrder(b.was, b.was.Tests), size)
 	picked := all
 	if many > 0 && many < len(all) {
 		picked = nil

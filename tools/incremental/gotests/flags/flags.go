@@ -9,6 +9,7 @@ package flags
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -27,17 +28,11 @@ import (
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
 
-// The package that the program calls. It is added to the module of the package under test, so that every own package can import it.
-// Its steps that two goroutines can race for are in assembly: the race detector does not see them there, and one that it saw would
-// order two goroutines that nothing else orders, and so hide a race of the program.
-var (
-	//go:embed legionran/ran.go.txt
-	ranGo []byte
-	//go:embed legionran/atomic_amd64.s.txt
-	atomicAMD64 []byte
-	//go:embed legionran/atomic_arm64.s.txt
-	atomicARM64 []byte
-)
+// The package that the program calls. It is added to the module of the package under test, so that every own package can import it. It
+// holds Go alone: the go command takes no assembly for a directory that is only in the overlay.
+//
+//go:embed legionran/ran.go
+var ranGo []byte
 
 const (
 	packageName = "legionran"
@@ -49,7 +44,8 @@ const (
 // DirVariable names the directory into which a process of the program writes what it ran.
 const DirVariable = "LEGION_RAN_DIR"
 
-// Tables says which declaration is behind each byte. Unmarked are those that have code and no flag: whether they ran is unknown.
+// Tables says which declaration is behind each byte, by the name of the package's file in the record. Unmarked are those that have code
+// and no flag: whether they ran is unknown.
 type Tables struct {
 	IDs      map[string][]string `json:"ids"`
 	Unmarked []string            `json:"unmarked"`
@@ -93,18 +89,15 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 	if _, err := os.Lstat(at); !errors.Is(err, os.ErrNotExist) {
 		return "", nil, fmt.Errorf("%s is there already, or cannot be looked at: %w", at, cmp.Or(err, os.ErrExist))
 	}
-	replace := map[string]string{}
 	tables = &Tables{IDs: map[string][]string{}}
 	if err := os.MkdirAll(filepath.Join(out, packageName), 0o755); err != nil {
 		return "", nil, err
 	}
-	for name, data := range map[string][]byte{"ran.go": ranGo, "atomic_amd64.s": atomicAMD64, "atomic_arm64.s": atomicARM64} {
-		to := filepath.Join(out, packageName, name)
-		if err := os.WriteFile(to, data, 0o644); err != nil {
-			return "", nil, err
-		}
-		replace[filepath.Join(at, name)] = to
+	to := filepath.Join(out, packageName, "ran.go")
+	if err := os.WriteFile(to, ranGo, 0o644); err != nil {
+		return "", nil, err
 	}
+	replace := map[string]string{filepath.Join(at, "ran.go"): to}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var failed error
@@ -124,7 +117,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 				return
 			}
 			maps.Copy(replace, made)
-			tables.IDs[g.path+" "+g.variable] = ids
+			tables.IDs[fileOf(g, ids)] = ids
 			tables.Unmarked = append(tables.Unmarked, unmarked...)
 		})
 	}
@@ -202,8 +195,8 @@ func rewrite(out, ran string, g group, paths []string, cgo map[string]bool) (mad
 		return made, nil, unmarked, nil
 	}
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "%spackage %s\n\nimport __legionran %q\n\nvar %[4]s [%[5]d]byte\n\nvar %[4]sTable = __legionran.Table{Flags: &%[4]s[0], Len: %[5]d, Path: %[6]q}\n",
-		generated, g.pkg, ran, g.variable, len(ids), g.path+" "+g.variable)
+	fmt.Fprintf(&b, "%spackage %s\n\nimport __legionran %q\n\nvar %[4]s [%[5]d]byte\n\nvar %[4]sTable = __legionran.Table{Flags: &%[4]s[0], Len: %[5]d, File: %[6]q}\n",
+		generated, g.pkg, ran, g.variable, len(ids), fileOf(g, ids))
 	to := filepath.Join(out, "zz_legion_ran.txt")
 	made[filepath.Join(g.dir, g.file)] = to
 	return made, ids, unmarked, os.WriteFile(to, b.Bytes(), 0o644)
@@ -213,6 +206,11 @@ func rewrite(out, ran string, g group, paths []string, cgo map[string]bool) (mad
 type mark struct {
 	at   int
 	text string
+}
+
+// fileOf names the file in a record that holds the bytes of a group. Two programs with other declarations never share one.
+func fileOf(g group, ids []string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(g.path+" "+g.variable+"\n"+strings.Join(ids, "\n"))))[:32]
 }
 
 func insert(src []byte, marks []mark) []byte {

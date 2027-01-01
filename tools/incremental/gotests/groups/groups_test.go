@@ -118,14 +118,11 @@ func record(t *testing.T, dir string, b *analysis.Binary, p *groups.Program, rac
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	processes, err := tables.Read(ran)
+	all, err := tables.Read(ran)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(processes) != 1 || len(processes[cmd.Process.Pid]) == 0 {
-		t.Fatalf("the process %d left %v", cmd.Process.Pid, processes)
-	}
-	r, err := p.Record(tests, processes[cmd.Process.Pid])
+	r, err := p.Record(tests, all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,11 +274,72 @@ func TestAKilledProcessHasSaidWhatItRan(t *testing.T) {
 	stop.Stop()
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
-	processes, err := tables.Read(ran)
+	all, err := tables.Read(ran)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(processes[cmd.Process.Pid], "example.com/m.Gone") {
-		t.Errorf("the process says that it ran %v", processes[cmd.Process.Pid])
+	if !slices.Contains(all, "example.com/m.Gone") {
+		t.Errorf("the process says that it ran %v", all)
+	}
+}
+
+// TestARecordSaysWhatItLacks runs tests that leave a record with a hole, and one whose child fills it.
+func TestARecordSaysWhatItLacks(t *testing.T) {
+	dir := module(t)
+	write(t, dir, "m_test.go", `package m
+
+import (
+	"os"
+	"os/exec"
+	"syscall"
+	"testing"
+
+	"example.com/m/low"
+)
+
+func TestUsesAllFiles(t *testing.T) {
+	limit := syscall.Rlimit{Cur: 3, Max: 3}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(low.Small(2))
+}
+
+func TestStartsItself(t *testing.T) {
+	if os.Getenv("CHILD") != "" {
+		t.Log(low.Small(2))
+		return
+	}
+	os.Setenv("CHILD", "1")
+	if err := exec.Command(os.Args[0], "-test.run=^TestStartsItself$").Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestForgetsItsVariables(t *testing.T) {
+	os.Clearenv()
+	t.Log(low.Small(2))
+}
+`)
+	write(t, dir, "low/low.go", strings.Replace(files["low/low.go"], `register("low")`, `errors.New("low")`, 1))
+	b, _ := load(t, dir, analysis.Options{})
+	program, tables := build(t, dir, b, false)
+	for test, whole := range map[string]bool{"TestUsesAllFiles": false, "TestStartsItself": true, "TestForgetsItsVariables": true} {
+		ran := t.TempDir()
+		cmd := exec.Command(program, "-test.run=^"+test+"$")
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", test, err, out)
+		}
+		all, err := tables.Read(ran)
+		if (err == nil) != whole {
+			t.Errorf("%s: %v", test, err)
+		}
+		if whole && !slices.Contains(all, "example.com/m/low.Small") {
+			t.Errorf("%s ran %v", test, all)
+		}
+	}
+	if all, err := tables.Read(t.TempDir()); err == nil {
+		t.Errorf("no process ran, and the record holds %v", all)
 	}
 }

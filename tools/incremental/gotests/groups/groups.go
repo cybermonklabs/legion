@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"slices"
 	"strings"
@@ -235,8 +236,27 @@ func (h *byName) Pop() any {
 	return x
 }
 
-// Groups puts neighbouring tests, in the order of the source, into groups of size. It is where a program without any record begins.
-func Groups(b *analysis.Binary, tests []string, size int) [][]string {
+// Cut puts neighbouring tests into groups of about size. tests are in the order of the source.
+//
+// Where a group begins depends on the name of its first test alone. So a test that comes, goes or gets another name changes the group
+// that it is in, or parts it in two, and no other one: nobody has to remember the groups of before.
+func Cut(tests []string, size int) (out [][]string) {
+	from := 0
+	for i, test := range tests {
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(test))
+		if i > from && (h.Sum32()%uint32(size) == 0 || i-from == 2*size) {
+			out, from = append(out, tests[from:i]), i
+		}
+	}
+	if from < len(tests) {
+		out = append(out, tests[from:])
+	}
+	return out
+}
+
+// InOrder puts tests into the order of the source.
+func InOrder(b *analysis.Binary, tests []string) []string {
 	type place struct {
 		file string
 		line int
@@ -253,7 +273,7 @@ func Groups(b *analysis.Binary, tests []string, size int) [][]string {
 		}
 		return at[b.Path+"_test."+test]
 	}
-	sorted := slices.SortedFunc(slices.Values(tests), func(x, y string) int {
+	return slices.SortedFunc(slices.Values(tests), func(x, y string) int {
 		a, b := of(x), of(y)
 		if c := strings.Compare(a.file, b.file); c != 0 {
 			return c
@@ -263,5 +283,4 @@ func Groups(b *analysis.Binary, tests []string, size int) [][]string {
 		}
 		return strings.Compare(x, y)
 	})
-	return slices.Collect(slices.Chunk(sorted, size))
 }
