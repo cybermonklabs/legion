@@ -331,21 +331,22 @@ func (w *workflowRuntime) rememberCompletedOutsideReleases(ctx context.Context, 
 	return nil
 }
 
-func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch.WorkflowSnapshot, snapshots dispatch.TaskPlanClient) error {
+func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch.WorkflowSnapshot, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	var failures []error
 	for _, slot := range taskSlots(source) {
 		attempt, held := currentOutsideTask(source, slot)
 		if !held || !outsideAttemptMatches(w.dispatchProject, source.Issue, slot, attempt) {
 			continue
 		}
-		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots); err != nil {
+		if err := w.applyOutsideTask(ctx, source, slot, attempt, snapshots, starts); err != nil {
+			starts.fail(slot.Key)
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient) error {
+func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
 		return errors.New("the daemon cannot confirm outside task custody in Dispatch")
@@ -396,8 +397,12 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
 		case taskgraph.Return:
+			starts.observeReturn(slot)
 			return w.returnSelectedTask(ctx, source, slot, action)
 		case taskgraph.Launch:
+			if err := starts.observe(ctx, w, source, slot, attempt); err != nil {
+				return err
+			}
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {
 				return err
