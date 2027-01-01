@@ -199,9 +199,14 @@ The word must stand in the index: where `index_mean` is empty, put another commo
 For one kind, name its index, such as `search_items_bm25_document`, in both scores, and add `where kind = 'document'` to the last line's `select`.
 The table has counts only while a `worker` runs with `live`, so set that role alone to watch the ratio before any search uses it.
 
-- **Near 1:** the index counts little that is gone. So it is after a rebuild of the indexes.
-- **About 2:** on made-up rows about one in seven of the best 20 rows stood below place 20 by the index's mean. `live` puts them in their place, and the list lacked next to none of them.
-- **About 7:** `live` still sets the order right, but the list itself lacked 3% of the best 20 rows, and 7% to 10% in a search for documents alone, whose list is shorter. Only a rebuild of the indexes brings those back.
+- **Near 1:** the index counts little that is gone.
+  So it is after a rebuild of the indexes.
+
+- **About 2:** on made-up rows about one in seven of the best 20 rows stood below place 20 by the index's mean.
+  `live` puts them in their place, and the list lacked next to none of them.
+
+- **About 7:** `live` still sets the order right, but the list itself lacked 3% of the best 20 rows, and 7% to 10% in a search for documents alone, whose list is shorter.
+  Only a rebuild of the indexes brings those back.
 
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold enough rows (`SearchKeywordListWideRows`, or with `kinds` the share `searchBM25WideShare`).
