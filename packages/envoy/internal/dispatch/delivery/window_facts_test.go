@@ -104,7 +104,7 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": "fork", "base_ref": "release", "draft": "true", "stack_read": "true"})
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "4", "head_sha": "alone", "base_ref": "main", "draft": "true"})
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
 		t.Fatal(err)
 	}
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ type windowRecordRun struct {
 
 func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatalf("ReadWindow: %v", err)
 	}
@@ -492,7 +492,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			record := windowRecord(1, windowRecordRun{"ci-ok", 100, ok})
 			record.Missing = []cievents.Gap{{SuiteID: 1, Name: "ci-ok", Reason: cievents.GapUnresolved}}
 			recordWindowView(t, ctx, pool, 7, "h1", record)
-			read, err := ReadWindow(ctx, pool, "acme/widgets")
+			read, err := readWindowOf(ctx, pool, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -551,7 +551,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowSettlement(t, ctx, pool, cirecord.Summary{SHA: "h1", Generation: 1,
 				CheckRuns: []cirecord.CheckRunRef{{Name: contracts.CIOKJob, ID: 100, Conclusion: "action_required"}}})
-			read, err := ReadWindow(ctx, pool, "acme/widgets")
+			read, err := readWindowOf(ctx, pool, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -701,7 +701,7 @@ func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
 		seedWindowObservation(t, ctx, pool, pr.number, sha)
 	}
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatal(err)
 	}

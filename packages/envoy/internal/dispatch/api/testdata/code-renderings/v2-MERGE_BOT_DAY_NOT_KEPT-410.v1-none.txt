@@ -1,0 +1,2 @@
+v2 problem v2 MERGE_BOT_DAY_NOT_KEPT 410, v1 none	410	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#merge_bot_day_not_kept","title":"Gone","status":410,"detail":"m","code":"MERGE_BOT_DAY_NOT_KEPT","error":"m"}
+v2 v2 MERGE_BOT_DAY_NOT_KEPT 410, v1 none	410	application/json	{}	{"code":"MERGE_BOT_DAY_NOT_KEPT","error":"m"}

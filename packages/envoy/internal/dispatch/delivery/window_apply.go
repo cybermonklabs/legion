@@ -434,18 +434,6 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	return applyWindowSource(withWindowReadAt(ctx, in.readTime()), in.pool, in.windowCI, in.windowLog(), source, queueAt)
 }
 
-// ApplyWindowEnvelope applies envelope to the merge window's record of repos as the intake applies a
-// delivery it took from the bus (Intake.applyWindow), with no CI record and no GitHub reads: a
-// test's delivery of an event whose record needs neither, such as a ruleset's wake-up.
-func ApplyWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, envelope contracts.Envelope) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
-		return fmt.Errorf("%w: %w", errWindowMalformed, err)
-	}
-	in := &Intake{pool: pool, windowRepos: repos}
-	return in.applyWindow(ctx, &envelope, flatPayload(fields), fields)
-}
-
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
 	if source.p["kind"] != "pr" || github == nil {
 		return nil
@@ -625,10 +613,6 @@ func (in *Intake) windowLog() *slog.Logger {
 		return slog.Default()
 	}
 	return in.tuning.log
-}
-
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, move *windowBaseMoveOwed) (alreadyRecorded bool, err error) {
-	return parkWindowEvents(ctx, pool, []string{repo}, number, reason, cause, move)
 }
 
 // parkWindowEvents records, in one transaction that claims the delivery, what a parked delivery
