@@ -1133,8 +1133,12 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		if replyRefused != nil && lastRead {
 			return nil, refusals.answerOnceHeard(ctx, nc, reply, msg.Subject, replyRefused)
 		}
+		repliesOnceFlushed := replies
+		if flushed != nil {
+			repliesOnceFlushed = nil
+		}
 		select {
-		case answer := <-replies:
+		case answer := <-repliesOnceFlushed:
 			if answer.Subject == reply {
 				return replyAnswer(answer)
 			}
