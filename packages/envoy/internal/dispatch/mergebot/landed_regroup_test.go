@@ -14,19 +14,19 @@ import (
 
 // TestMergeBotTakesNoPullRequestItLandedAgain: after the bot lands #1 alone, the window can judge
 // again before it reads that merge. Its read still holds #1 open and ready at the landed head,
-// beside #2, #3 and #4, on main as it stood before the merge. No group that the bot records from
-// that judgment holds #1, and no staging starts on that base or with #1, also where the bot
-// recorded the group of all four before the landing ended. A read of the new main that still holds
-// #1 open gives a group of the other three there. Once the window reads the merge, the other three
-// stage on the new main.
+// beside #2, #3 and #4, on main as it stood before the merge. The bot records no group from that
+// judgment, and no staging starts on that base or with #1, also where the bot recorded the group
+// of all four before the landing ended. A read of the new main that still holds #1 open gives a
+// group of the other three there. Once the window reads the merge, the other three stage on the
+// new main.
 //
-// It fails where the bot takes a pull request it landed into a group again, or stages a group on a
-// base older than its last landed commit.
+// It fails where the bot takes a pull request it landed into a group again, or records or stages a
+// group on a base older than its last landed commit.
 func TestMergeBotTakesNoPullRequestItLandedAgain(t *testing.T) {
 	t.Run("a judgment after the landing that has not read it", func(t *testing.T) {
 		r, g, first := landedAlone(t, nil)
-		if group, recorded := judgeLanded(t, r); recorded && slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 1 }) {
-			t.Fatalf("the group of a judgment that has not read #1's merge holds #1 again: %v on %s", botMembers(group), group.BaseSHA)
+		if group, recorded := judgeLanded(t, r); recorded {
+			t.Fatalf("a judgment that has not read #1's merge recorded the group %v on %s; want none", botMembers(group), group.BaseSHA)
 		}
 		r.step(t)
 		requireNotRegrouped(t, r, first)

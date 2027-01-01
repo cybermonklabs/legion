@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The merge bot no longer takes a pull request that it landed into its next group, and no longer starts a group on `main` as it stood before one of its own merges. After a landing, the window can judge again before it reads the merge: its read still holds the landed pull request open and ready, on the old `main`. The bot now records no group from a judgment on a commit that `main` held before a merge it landed, and leaves out each head that its merge journal holds as merged. It starts no staging on such a commit or with such a head, also from a group that it recorded before the landing ended.
+  The merge bot no longer takes a pull request that it landed into its next group, and no longer starts a group on `main` as it stood before one of its own merges. After a landing, the window can judge again before it reads the merge: its read still holds the landed pull request open and ready, on the old `main`. The bot now records no group from a judgment on a commit that `main` held before a merge of the bot into `main` that is confirmed or that GitHub answered, and leaves out each head that its merge journal holds with a merge commit, with GitHub's reply to its merge call, or as merged. It starts no staging on such a commit or with such a head, also from a group that it recorded before the landing ended, and in land mode it starts none with a head whose merge call is still in doubt. A merge outside the landing makes no such commit, and a drain starts the count again.
 time: 2027-01-01T14:44:50Z
 custom:
   Issue: INFRA-7964
