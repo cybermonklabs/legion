@@ -1,7 +1,7 @@
 kind: Removed
 body: |-
-  The schemas of GET /api/v1/going/catalogue and GET /api/v2/going-actions are gone with those
-  routes, and the TypeScript types GoingAction, GoingCatalogueBody, GoingRoute and ToolField with them.
+  The schemas of the answer of GET /api/v2/going-actions are gone with that route: GoingActionV2,
+  GoingRouteV2, PageOfGoingActionV2 and ToolField.
 time: 2026-12-30T08:19:32Z
 custom:
   Issue: INFRA-1588

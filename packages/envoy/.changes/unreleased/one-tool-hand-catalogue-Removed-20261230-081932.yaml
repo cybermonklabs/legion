@@ -1,8 +1,9 @@
 kind: Removed
 body: |-
-  GET /api/v1/going/catalogue and GET /api/v2/going-actions are gone, with the hand-written table of
-  dispatch tools they served. The command bar reads the catalogue the server builds from its route
-  declarations instead.
+  GET /api/v2/going-actions is gone, with the hand-written table of dispatch tools it served, and
+  answers 410 API_ROUTE_ENDED. Nothing takes its place, also for a reader of GET /api/v1/going/catalogue,
+  whom another note of this release sends to it: the command bar reads the catalogue the server builds
+  from its route declarations instead.
 time: 2026-12-30T08:19:32Z
 custom:
     Issue: INFRA-1588
