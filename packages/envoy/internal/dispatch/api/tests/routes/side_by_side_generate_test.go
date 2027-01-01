@@ -19,7 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -74,9 +75,9 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 		{id: "broker-other-key", what: "the broker token of the request's session, bound to another key than the one that signs its proof",
 			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
 				return w.says(ciphertoken.Introspection{
-					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
 					Projects: []string{target.project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
+					ClientID: cipheroauth.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
 				})
 			})},
 		{id: "broker-unknown", what: "a broker token the broker does not know",
@@ -195,7 +196,6 @@ var sideBySideHeaders = map[string]map[string][]string{
 	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"PUT /api/v2/asks/{id}/rewrite":                  {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v2/asks/{id}/rewrites":                {graphkit.TestModelHeader: {"tour"}},
-	"POST /api/v1/asks/{id}/instructed-rewrites":     {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v2/asks/{id}/instructed-rewrites":     {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v1/definitions":                       {graphkit.TestModelHeader: {"tour"}},
 	"POST /api/v2/definitions":                       {graphkit.TestModelHeader: {"tour"}},

@@ -715,20 +715,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_run_names",
-    srcs = _SCENARIO_CONTRACTS + [
-        ".env.test",
-        "bunfig.toml",
-        "scripts/skill-scenarios/test-limit.ts",
-        "scripts/skill-scenarios/testdata/owner-cases.json",
-        "test-timeout-preload.ts",
-        "test/omp-logs.ts",
-        "tsconfig.json",
-    ],
-    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
-)
-
-filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],

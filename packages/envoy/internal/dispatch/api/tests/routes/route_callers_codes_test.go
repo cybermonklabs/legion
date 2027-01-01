@@ -40,6 +40,9 @@ func changedCaseAnswers(want map[callerRow]callerAnswer, mounts []callerMount, n
 			for _, kind := range capturedCallers() {
 				was, stood := want[entry.answer(server, kind.id).row()]
 				is, stands := want[mount.answer(server, kind.id).row()]
+				if was.CacheControl == "" {
+					was.CacheControl = is.CacheControl
+				}
 				if stood && stands && !was.Reply().movesTo(is.Reply(), named) {
 					changed = append(changed, fmt.Sprintf("%s is answered %s, and at its entry's own address, %s, %s: "+
 						"a case answers as its entry does, but for a code that callerCodeChanges renames", is.where(), is.Reply(), entry.Name(), was.Reply()))
@@ -51,7 +54,8 @@ func changedCaseAnswers(want map[callerRow]callerAnswer, mounts []callerMount, n
 }
 
 // A caller whom an address refused is refused by its case too, with the same answer but for a code
-// that the list renames, and nobody else is.
+// that the list renames, and nobody else is. The older rows name no Cache-Control, and callerRun.Take
+// judges that header for both.
 func TestACaseAnswersAsItsEntryButForTheNamedCodes(t *testing.T) {
 	t.Parallel()
 	mounts := callerHoldMounts(t, &core.Server{})
@@ -71,6 +75,9 @@ func TestACaseAnswersAsItsEntryButForTheNamedCodes(t *testing.T) {
 		{"a named pair the other way round", callerReply{status: 400, code: "INVALID_INPUT"}, callerReply{status: 400, code: "INVALID_QUERY"}, false},
 		{"a named pair and one thing more", callerReply{status: 400, code: "INVALID_QUERY", namesKey: true}, callerReply{status: 400, code: "INVALID_INPUT"}, false},
 		{"the code of a pair and another status alone", callerReply{status: 400, code: "INVALID_QUERY"}, callerReply{status: 422, code: "INVALID_QUERY"}, false},
+		{"an older row that names no Cache-Control", callerReply{status: 200}, callerReply{status: 200, cacheControl: "private, no-cache"}, true},
+		{"a case that names no Cache-Control", callerReply{status: 200, cacheControl: "private, no-cache"}, callerReply{status: 200}, false},
+		{"another Cache-Control", callerReply{status: 200, cacheControl: "private, no-store"}, callerReply{status: 200, cacheControl: "private, no-cache"}, false},
 		{"a caller who was refused and is let in", callerReply{status: 403, code: "RESTRICTED_MEMBER"}, callerReply{status: 200}, false},
 		{"a caller who was let in and is refused", callerReply{status: 200}, callerReply{status: 403, code: "RESTRICTED_MEMBER"}, false},
 	} {
@@ -80,7 +87,7 @@ func TestACaseAnswersAsItsEntryButForTheNamedCodes(t *testing.T) {
 			reply callerReply
 		}{{entry, row.was}, {mounts[at], row.is}} {
 			answer := held.mount.answer(callerServers[0], "restricted")
-			answer.Status, answer.Code, answer.NamesKey = held.reply.status, held.reply.code, held.reply.namesKey
+			answer.Status, answer.Code, answer.NamesKey, answer.CacheControl = held.reply.status, held.reply.code, held.reply.namesKey, held.reply.cacheControl
 			want[answer.row()] = answer
 		}
 		changed := changedCaseAnswers(want, mounts, named)
@@ -90,7 +97,7 @@ func TestACaseAnswersAsItsEntryButForTheNamedCodes(t *testing.T) {
 		if !row.moves && (len(changed) != 1 || !strings.HasPrefix(changed[0], "DELETE /api/v2/made-up-holds (claim) as restricted, ")) {
 			t.Errorf("%s is refused with %q, want the case and the caller named", row.name, changed)
 		}
-		if unnamed := changedCaseAnswers(want, mounts, nil); row.was != row.is && len(unnamed) != 1 {
+		if unnamed := changedCaseAnswers(want, mounts, nil); (row.was.code != row.is.code || !row.moves) && len(unnamed) != 1 {
 			t.Errorf("%s passes with no pair named: %q", row.name, unnamed)
 		}
 		maps.DeleteFunc(want, func(held callerRow, _ callerAnswer) bool { return held.caseName == "" })

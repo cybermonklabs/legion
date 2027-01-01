@@ -65,15 +65,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
-  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
-  capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
-  refuses startup, naming the setting and the entry. The bot of a named repository takes the
-  broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and
-  `<prefix>_LAND_WORKFLOWS` wherever the text below names `GITHUB_MERGE_BOT_STAGE`, its
-  `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS` profile, at startup and for
-  each write. So a test repository can hold grants that Legion's profiles do not, and Legion's
-  profiles can stay on Legion alone. Every repository posts `merge-bot` with
-  `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital
+  letters and digits in words joined by single underscores, from a letter, as the secrets
+  broker's names are. Any other entry refuses startup, naming the setting and the entry. The bot
+  of a named repository takes the broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`,
+  `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` wherever the text below names
+  `GITHUB_MERGE_BOT_STAGE`, its `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS`
+  profile, at startup and for each write. So a test repository can hold grants that Legion's
+  profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
+  `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -1352,9 +1352,16 @@ retains the collected evidence, including an unsuccessful check.
   and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
   The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
+  job's name expression only when the job runs. A draft's event also starts `prepare-packages`, which
+  reads whether the pull request is ready now at the run's head; when it is, `ci` tests the head.
+  GitHub can start a draft event's run after the run of "ready for review" at the same head, and a
+  required check counts only the newest run of its workflow at a head, so a run that skips on the
+  event's draft flag alone hides the ready run's `ci`. The check refuses a `ci` job
+  that could pass a skipped run as `ci`, or never start at a staging push or a head of a pull request
+  that is not a draft. It accepts `ci` alone under the prescribed draft condition and job name, or
+  unconditional, and `ci` with the helpers only under the condition and name that read
+  `prepare-packages`' answer. It compares only job conditions and names: it does not read the
+  steps that give that answer, so a pass does not show that a late draft run starts `ci`.
   The draft condition under the name `ci` fails, as do `pull_request` types that leave out
   `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
   `ci` must run for every pull request into the selected branch, so any branch or path filter

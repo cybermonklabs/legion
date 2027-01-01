@@ -93,7 +93,12 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusNoContent,
-			Setup:   threadFollower(func() string { return apitest.TourSession }),
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := threadFollower(func() string { return apitest.TourSession })(t, tour)
+				apitest.WantStatus(t, "follow the thread that the step leaves", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
+					"/api/v2/comments/"+request.Path["id"]+"/followers/"+request.Path["session_id"], nil, "alice"), http.StatusOK)
+				return request
+			},
 			Missing: commentMissing,
 		},
 		{

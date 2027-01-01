@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )
 
@@ -27,7 +28,6 @@ go_test(
     size = "small",
     srcs = [
         "absent_fields_test.go",
-        "modules_hooks_test.go",
         "modules_test.go",
     ],
     data = [
@@ -38,5 +38,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/platform/routing",
     ],
 )

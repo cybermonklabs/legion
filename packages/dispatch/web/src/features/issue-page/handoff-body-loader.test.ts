@@ -1,10 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS, type HandoffBodies } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { HandoffBodies } from "../../api/types";
 import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-body-loader";
 
 const KEY = "ACME-1";
