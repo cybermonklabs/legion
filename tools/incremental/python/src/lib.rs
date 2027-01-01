@@ -355,9 +355,9 @@ impl Plugin for Inside {
         let _span = Span::new(Class::Plugin);
         Python::attach(|py| {
             let host = self.host.bind(py);
-            units.iter().try_for_each(|unit| {
-                host.call_method1("outputs_come_back", (*unit,)).map(drop)
-            })
+            units
+                .iter()
+                .try_for_each(|unit| host.call_method1("outputs_come_back", (*unit,)).map(drop))
         })
         .map_err(python)
     }
