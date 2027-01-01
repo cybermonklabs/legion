@@ -526,6 +526,11 @@ A table that will go says what ends it and which issue deletes it.
 `TestEveryTableStatesWhatItHolds` compares the file with the schema; the head of the file gives the form of a line.
 The test compares words, so only a reader can see that two sentences mean one thing.
 
+**A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
+`select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
+In the first case the migration also deletes the table's row there ([Key fill](#key-fill)).
+From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
@@ -877,7 +882,7 @@ Its migration takes these steps in one transaction and in this order:
 3. Compare the two tables in both directions.
    Raise an exception if a row is missing or a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
 
-4. Make a trigger on each table, after insert, update and delete, that makes the same change in the other one.
+4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
 
 5. Make a trigger on new, before insert, that first takes the row in old: `insert into old … on conflict (key) do update set key = old.key`.
@@ -912,10 +917,20 @@ Three kinds of tables need more:
 - If the copy is too large for one migration, an earlier release makes new, with the trigger from old to new, and a job copies in batches.
   The migration of the first release then locks both tables and starts at the comparison.
 
+Two rules come from the project keys of the rows, which Dispatch itself changes in both tables when an item moves to another project:
+
+- Each trigger that fires on an update names the value columns, in the first release and in the second.
+  A trigger on old that refuses every update also refuses the new keys, and with them the move.
+  The key fill stops at a trigger before an update that names no columns, unless it knows the trigger (`triggersBeforeKeys` in `key_fill_guard.go`).
+
+- Old has a smaller `LockOrder` than new in `RowSecurityClasses`, and both have one.
+  A move changes the tables in that order, and then the tables without one by name, so otherwise it can take new before old and deadlock with the other writes.
+  Several old tables get the order in which the older build takes them.
+
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
 The migration compares the tables for the last time and moves each foreign key from old to new.
-Then it replaces the triggers with one that refuses an insert or an update on old, and the function with one that always answers yes.
+Then it replaces the triggers with one that refuses an insert or an update of a value on old, `before insert or update of <value columns>`, and the function with one that always answers yes.
 From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
@@ -931,6 +946,7 @@ At the end both tables hold what the last write of each item left, and each adde
 Without the trigger of step 5, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
 Without the lock on the row in new, writes are lost.
 With triggers that ignore a delete, the function of step 6 finds that the tables differ.
+Then, in each release, move an item that has a row in old to another project, and read both rows after it.
 
 **Values that a trigger cannot keep equal, such as the text of a document, move in one cutover.**
 The migration moves and compares the values, and the database refuses every later write of an older build to the old place.

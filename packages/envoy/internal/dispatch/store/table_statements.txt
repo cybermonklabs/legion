@@ -5,7 +5,7 @@
 #
 #   <table> <kind> | <what it holds> | <further parts>
 #
-# No two tables hold the same thing, unless one of the two names the other in "into" or "replaces". The kinds:
+# No two tables hold the same thing, unless one of the two names the other in "replaces". The kinds:
 #   node         a thing that has a name and a state, such as an issue, a project or a document
 #   text         words that somebody wrote, or a version or a part of them
 #   link         one thing belongs to, names or follows another

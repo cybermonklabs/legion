@@ -122,7 +122,7 @@ func TestATableStatementIsRefused(t *testing.T) {
 		{"a name twice", []string{old, old, posts}, "twice"},
 
 		{"the same thing as another table", []string{"old text | The  posts", posts}, "old and posts hold the same thing"},
-		{"the same thing as the table that takes its rows", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it | into posts", posts}, ""},
+		{"the same thing as the table that takes its rows", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it | into posts", posts}, "old and posts hold the same thing"},
 		{"the same thing as the table that it replaces", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it", posts + " | replaces old"}, ""},
 		{"it replaces a table that stays", []string{"old text | the posts", posts + " | replaces old"}, "posts replaces old, which has no end"},
 
@@ -284,8 +284,8 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 		}
 		holds := strings.ToLower(strings.Join(strings.Fields(statement.Holds), " "))
 		other, taken := byHolds[holds]
-		if taken && !takesThePlaceOf(statement, statements[other]) && !takesThePlaceOf(statements[other], statement) {
-			refuse("%s and %s hold the same thing, %q: keep one of them, or name in one which table takes its place", other, name, statement.Holds)
+		if taken && statement.Replaces != other && statements[other].Replaces != name {
+			refuse("%s and %s hold the same thing, %q: keep one of them, or say in the one that takes the place of the other \"replaces <table>\"", other, name, statement.Holds)
 		}
 		byHolds[holds] = name
 	}
@@ -324,10 +324,6 @@ func tablesNamedLike(name string, relations map[string]statedRelation) string {
 		return ""
 	}
 	return ". Tables that share the most words of its name: " + strings.Join(nearest[:min(10, len(nearest))], ", ")
-}
-
-func takesThePlaceOf(newer, older tableStatement) bool {
-	return newer.Replaces == older.Table || slices.Contains(older.Into, newer.Table)
 }
 
 func statedLines(text string) []string {
