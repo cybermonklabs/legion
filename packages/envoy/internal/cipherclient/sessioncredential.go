@@ -133,7 +133,7 @@ func (c *SessionCredential) heldThroughIdentityOutage(ctx context.Context, clien
 	key.Principal = c.clientKey.Principal
 	now := c.client.Client.Now()
 	left := c.held.token.Expiry.Sub(now)
-	if key != c.clientKey || left <= 0 || key.Scope == oauthwire.ScopeRead && left < sessionReadLeastLife {
+	if key != c.clientKey || key.Scope == oauthwire.ScopeRead && left < sessionReadLeastLife {
 		return false
 	}
 	c.client.Client.logf(ctx, "the identity could not be read to refill the session's broker token; the live token in hand serves until it can")
