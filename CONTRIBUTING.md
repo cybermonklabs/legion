@@ -263,6 +263,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It leaves out three tests that new migrations can fail by design, and its output names each one: `TestMigrateAppliesNothingASecondTime` asserts that no newer migration exists, `TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase` asserts the exact catalog, and `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` asserts that no integer column exists that its release does not write.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
