@@ -12,7 +12,7 @@ export function dockerDaemonAnswers(
       "/bin/bash",
       "-c",
       `source "$1" &&
-docker_call 30 '' docker version --format '{{.Server.Version}}' &&
+docker_call 40 '' docker version --format '{{.Server.Version}}' &&
 [ "$rig_docker_complete" = yes ]`,
       "docker-daemon",
       adapter,
