@@ -273,6 +273,34 @@ describe("the servers of each path", () => {
     })
   );
 
+  test.each(["the next start", "a /resume"])(
+    "messages that the agent had no time to read wake it once at %s",
+    async (back) =>
+      await inRow(async () => {
+        const { host, envoy } = await start("left-unread");
+        const raw = personMail({ body: WORDS });
+        host.dispatch.stores(raw);
+        expect(await envoy.library.give("m-1", raw)).toBe("handled");
+        expect(await envoy.library.give("m-2", sessionMail("card-left"))).toBe("handled");
+        const wakes = (on: typeof host) => on.shown("arrived with no turn to read");
+        const left = host.journal();
+        const isStart = back === "the next start";
+        if (!isStart) {
+          await host.switchTo(new ConfirmedJournal([], "ses_between"), "new");
+          expect(wakes(host)).toEqual([]);
+          await host.switchTo(left.reopened("all"), "resume");
+        }
+        const open = isStart ? (await startAgain("left-unread-again", host)).host : host;
+        await until(
+          "the wake",
+          rowProbe(() => wakes(open).length > 0)
+        );
+        expect(wakes(open).map(({ content }) => content)).toEqual([
+          "2 Envoy messages above arrived with no turn to read them: read them and act on them.",
+        ]);
+      })()
+  );
+
   test(
     "each path dials only the servers of its own setting",
     inRow(async () => {

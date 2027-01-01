@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
+import { decodeHostRecord } from "@legion/envoy-client/host/records";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import { storedTag, stringField } from "@legion/pi-shared/read-once";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
+import { ENVOY_MESSAGE } from "./missed-messages";
 
 export const STARTUP_CARD_CAP_MS = 30_000;
 
@@ -125,6 +130,80 @@ export function unreadCards(
   return unread + unplaced.size;
 }
 
+const PROGRAM_STOPPED = "Previous OMP process exited before completing the turn.";
+
+const field = (holder: unknown, key: string): unknown =>
+  typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
+
+function isModelOutput(message: unknown): boolean {
+  if (stringField(message, "role") !== "assistant") return false;
+  const end = stringField(message, "stopReason");
+  return end === "aborted"
+    ? stringField(message, "errorMessage") !== PROGRAM_STOPPED
+    : end !== "error";
+}
+
+const sinceModelOutput = (branch: readonly unknown[]): readonly unknown[] =>
+  branch.slice(branch.findLastIndex((entry) => isModelOutput(field(entry, "message"))) + 1);
+
+const isSamePost = (one: HandledIdentity, other: HandledIdentity): boolean =>
+  one.person === undefined
+    ? one.eventId !== undefined && one.eventId === other.eventId
+    : one.person.id === other.person?.id && one.person.attempt === other.person.attempt;
+
+interface SavedPosts {
+  readonly typed: readonly HandledIdentity[];
+  readonly stopped: readonly HandledIdentity[];
+}
+
+function savedPosts(branch: readonly unknown[], sessionId: string): SavedPosts {
+  const typed: HandledIdentity[] = [];
+  const stopped: HandledIdentity[] = [];
+  for (const stored of branch.flatMap((entry) => hostRecordsFromEntry(entry) ?? [])) {
+    const decoded = decodeHostRecord(stored);
+    const record = decoded.kind === "found" ? decoded.value.record : undefined;
+    if (record?.sessionId !== sessionId) continue;
+    if (record.kind === "acceptance-attempt") {
+      const { identity, stoppedAt } = record.payload;
+      (stoppedAt === undefined ? typed : stopped).push(identity);
+    } else if (record.kind === "completion") {
+      const { identity, outcome } = record.payload;
+      if (outcome.kind === "withdrawn" || outcome.kind === "stop-not-known") stopped.push(identity);
+    }
+  }
+  return { typed, stopped };
+}
+
+function isOwnMessage(line: unknown, sessionId: string, posts: SavedPosts): boolean {
+  const isOpen = (identity: HandledIdentity): boolean =>
+    !posts.stopped.some((stopped) => isSamePost(stopped, identity));
+  if (stringField(line, "customType") === ENVOY_MESSAGE) {
+    const details = field(line, "details");
+    const card = HandledIdentitySchema.safeParse(field(details, "envoyIdentity"));
+    return (
+      envoyCardMarker(details) !== undefined &&
+      card.success &&
+      card.data.sessionId === sessionId &&
+      isOpen(card.data)
+    );
+  }
+  const message = field(line, "message");
+  if (message !== undefined && stringField(message, "role") !== "user") return false;
+  const tag = storedTag(message ?? line);
+  return tag !== undefined && posts.typed.some((sent) => sent.person?.id === tag && isOpen(sent));
+}
+
+function leftUnread(branch: readonly unknown[], sessionId: string): ReadonlySet<unknown> {
+  const lines = sinceModelOutput(branch).filter(
+    (entry) => field(entry, "type") === "message" || field(entry, "type") === "custom_message"
+  );
+  if (lines.length === 0) return new Set();
+  const posts = savedPosts(branch, sessionId);
+  return new Set(
+    lines.filter((line) => isOwnMessage(line, sessionId, posts)).map((line) => field(line, "id"))
+  );
+}
+
 export class CardWake {
   readonly #deps: CardWakeDeps;
   readonly #cardTypes: ReadonlySet<string>;
@@ -134,6 +213,7 @@ export class CardWake {
   readonly #unseenStartup = new Map<string, number>();
   #seen: SeenCard[] = [];
   readonly #owed = new Set<string>();
+  #left: ReadonlySet<unknown> = new Set();
   #checkDue: number | undefined;
   #checkGeneration = 0;
 
@@ -199,9 +279,18 @@ export class CardWake {
 
   agentEnd(context: CardWakeContext): void {
     this.#runActive = false;
-    if (this.#unseenStartup.size > 0 || this.#seen.some((card) => card.startup)) {
+    if (
+      this.#unseenStartup.size > 0 ||
+      this.#left.size > 0 ||
+      this.#seen.some((card) => card.startup)
+    ) {
       this.#arm(context);
     }
+  }
+
+  resumed(context: CardWakeContext, sessionId: string): void {
+    this.#left = leftUnread(context.sessionManager.getBranch?.() ?? [], sessionId);
+    if (this.#left.size > 0) this.#arm(context, STARTUP_TURN_POLL_MS);
   }
 
   noteIfIdle(context: Pick<CardWakeContext, "isIdle">): void {
@@ -212,6 +301,7 @@ export class CardWake {
     this.#checkGeneration += 1;
     this.#checkDue = undefined;
     this.#seen = [];
+    this.#left = new Set();
     this.#unseenStartup.clear();
     this.#owed.clear();
   }
@@ -258,7 +348,7 @@ export class CardWake {
     }
     const idle = context.isIdle?.();
     if (idle !== true) {
-      if (idle === false && !this.#runActive && this.#seen.length > 0) {
+      if (idle === false && !this.#runActive && this.#seen.length + this.#left.size > 0) {
         this.#arm(context, BUSY_CHECK_POLL_MS);
         return;
       }
@@ -271,7 +361,7 @@ export class CardWake {
       for (const card of this.#seen) {
         if (card.startup) this.#owed.add(card.id);
       }
-      if (this.#seen.length > 0) {
+      if (this.#seen.length + this.#left.size > 0) {
         this.#deps.record?.({ heldFor: held, at: now });
         this.#arm(context, held);
       }
@@ -280,11 +370,14 @@ export class CardWake {
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
+    const left = this.#left;
+    const branch =
+      pending.size + left.size === 0 ? [] : (context.sessionManager.getBranch?.() ?? []);
     const unread =
-      pending.size === 0
-        ? 0
-        : unreadCards(context.sessionManager.getBranch?.() ?? [], pending, this.#owed);
+      (pending.size === 0 ? 0 : unreadCards(branch, pending, this.#owed)) +
+      sinceModelOutput(branch).filter((line) => left.has(field(line, "id"))).length;
     this.#seen = [];
+    this.#left = new Set();
     this.#owed.clear();
     this.#startupPhase = false;
     if (unread === 0) return;

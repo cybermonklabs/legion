@@ -396,6 +396,13 @@ claude-envoy is the same design for Claude Code.
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
+- A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
+  A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.
+  Read means that the model has produced something after the line.
+  An answer that ended in an error does not count, nor does one that the program's stop cut off, which Oh My Pi marks with an error text of its own.
+  A turn that a person ended does count.
+  The check comes one second after the start's handlers, since Oh My Pi gives the start's own prompt after them, and that turn goes first.
+
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
   The host's roster or transcript ancestry identifies the owning relay.
