@@ -793,19 +793,18 @@ export function usePlanGate(
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (view === null || !reviewing) return;
-    const look = (moved: boolean) => {
+    const look = () => {
       const now = markRows(view, marksNow());
       setRead(now.read);
       setDrawn(now.drawn);
-      if (moved && now.fresh) live.holdRead();
+      if (now.fresh) live.holdRead();
     };
-    const moved = () => look(true);
-    look(false);
-    document.addEventListener("scroll", moved, { capture: true, passive: true });
-    window.addEventListener("resize", moved);
+    look();
+    document.addEventListener("scroll", look, { capture: true, passive: true });
+    window.addEventListener("resize", look);
     return () => {
-      document.removeEventListener("scroll", moved, { capture: true });
-      window.removeEventListener("resize", moved);
+      document.removeEventListener("scroll", look, { capture: true });
+      window.removeEventListener("resize", look);
     };
   });
   const shownKey = plan === undefined ? undefined : `${plan.plan}:${plan.version}`;
@@ -832,6 +831,7 @@ export function usePlanGate(
       const { act } = planEnter(stateOf(now.read, now.drawn));
       if (act === "read") live.reread();
       else if (act === "see" && readOn(view, marksNow())) live.holdRead();
+      else if (now.fresh) live.holdRead();
       else if (act === "approve" || act === "wait") live.approve();
     },
     onPlan: phase === "review" ? planEnter(stateOf(read, drawn)) : undefined,
