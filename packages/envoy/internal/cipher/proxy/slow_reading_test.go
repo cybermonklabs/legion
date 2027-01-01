@@ -261,10 +261,12 @@ func endOf(ended called) string {
 
 // TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid: each moment of the grid has one reading,
 // whatever the readings before it are held by, and a reading that starts late does not move the grid.
+// Calls that join with a check from before the last reading bring the next one forward once, to one
+// interval after the oldest of their checks that still stands, and the grid goes on from there.
 //
 // The negative controls: arm the watch from a reading's end, and no reading follows one that is held.
 // Arm it for the last moment that passed, and an interval whose reading started late gets a second
-// one.
+// one. With service-end-next-reading-by-the-join, no call brings a reading forward.
 func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 	open := func(t *testing.T) (r *rig, grants *lateGrants, call *heldCall, first time.Time, reads func() []time.Time) {
 		t.Helper()
@@ -315,6 +317,25 @@ func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 		})
 		ends(t, r, call, next.Sub(fake.Now()))
 		want := []time.Time{first, late, next}
+		if got := reads(); !slices.EqualFunc(got, want, time.Time.Equal) {
+			t.Fatalf("the watch read the grant at %v; want %v", got, want)
+		}
+	})
+
+	t.Run("calls join with checks from before the last reading", func(t *testing.T) {
+		r, _, call, first, reads := open(t)
+		fake := r.fake(t)
+		r.watchTick(t)
+		awaitWatchesArmed(t, r, first.Add(watchInterval))
+		fake.Advance(time.Second)
+		for _, age := range []time.Duration{0, 2 * time.Second, 3 * time.Second, time.Second, 2 * time.Second, watchInterval + time.Second} {
+			standingCall(t, r, workerPlaceholder, requests.AirlockConnection{GrantID: testGrantID}, fake.Now().Add(-age), func(*cutCall) {})
+		}
+		forward := first.Add(2 * time.Second)
+		fake.Set(forward)
+		awaitWatchesArmed(t, r, forward.Add(watchInterval))
+		ends(t, r, call, watchInterval)
+		want := []time.Time{first, forward, forward.Add(watchInterval)}
 		if got := reads(); !slices.EqualFunc(got, want, time.Time.Equal) {
 			t.Fatalf("the watch read the grant at %v; want %v", got, want)
 		}

@@ -5,8 +5,8 @@
 # must fail: TestACarriedCallCutsForATimelyReplyToAnOlderAsk
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -44,7 +44,7 @@
- // the first: an end that commits just after a reading has read the grant waits this long. Each
+@@ -51,7 +51,7 @@
+ // became of it: an end that commits just after a reading has read the grant waits this long. Each
  // reading costs the database the reads of one request, so a shorter interval costs every pod
  // more of them for each grant it carries a call of. scripts/revocation-check.sh reads this line.
 -const watchInterval = 4 * time.Second
