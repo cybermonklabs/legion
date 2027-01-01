@@ -133,7 +133,7 @@ type RouteDecl struct {
 	RefusesClosedOwner bool
 	AbsentFields       []asof.AbsentField
 	Freshness          Freshness
-	Deadline           Deadline
+	Deadline           time.Duration
 	GoingExempt        string
 }
 

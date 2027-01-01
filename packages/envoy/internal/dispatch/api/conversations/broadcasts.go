@@ -127,7 +127,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), requested, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

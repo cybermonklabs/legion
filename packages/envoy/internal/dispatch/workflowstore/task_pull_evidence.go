@@ -222,21 +222,26 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		var facts taskPullState
 		var readiness *taskPullWindowReadiness
 		var conflictInvalidatedAt *time.Time
-		var configured, baseCurrent, policyCurrent, latestIdentity bool
+		var configured, baseCurrent, rulesRefCurrent, policyFenceCurrent, latestIdentity bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts,
-			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &policyCurrent, &latestIdentity,
+			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &policyFenceCurrent, &latestIdentity,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest); err != nil {
 			return err
 		}
-		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
-		facts.currentConflict = facts.latest && latestIdentity && configured && baseCurrent && readiness != nil &&
-			readiness.Head == p.Head && readiness.BaseRef == p.Base && readiness.Conflict == "CONFLICTING" &&
-			!readiness.ReadAt.IsZero() && (conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) &&
+		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, rulesRefCurrent && policyFenceCurrent)
+		sameReadinessSubject := facts.latest && configured && readiness != nil &&
+			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
+		facts.currentConflict = sameReadinessSubject && latestIdentity && baseCurrent &&
+			(conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
+		if sameReadinessSubject && rulesRefCurrent && (p.State == "merged" || policyFenceCurrent) &&
+			readiness.Rules != nil && readiness.Rules.Checks.Read {
+			facts.reviewCheckPolicy = readiness
+		}
 		w.addPull(p, facts)
 	}
 	if err := rows.Err(); err != nil {
@@ -432,37 +437,46 @@ func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
 }
 
 func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
+	return len(o.unfinishedRequiredChecks(nil)) == 0
+}
+
+func (o *taskPullWindowReadiness) unfinishedRequiredChecks(observed []taskPullCheck) []string {
+	checks := observed
+	if o.HeadChecks != nil && o.HeadChecks.Commit == o.Head {
+		checks = append(slices.Clone(observed), o.HeadChecks.Contexts...)
+	}
+	var unfinished []string
 	for _, name := range o.Rules.Required {
-		if checknames.DispatchWritten(name) {
+		if !checknames.DispatchWritten(name) && !requiredCheckEnded(name, o.Rules.Checks.CheckApps[name], checks) {
+			unfinished = append(unfinished, name)
+		}
+	}
+	return unfinished
+}
+
+func requiredCheckEnded(name string, pins []int64, checks []taskPullCheck) bool {
+	type source struct {
+		app    int64
+		status bool
+	}
+	latest := make(map[source]taskPullCheck)
+	for _, check := range checks {
+		if check.Name != name || len(pins) != 0 && (check.Run == 0 || !slices.Contains(pins, check.App)) {
 			continue
 		}
-		if o.HeadChecks == nil || o.HeadChecks.Commit != o.Head {
+		key := source{check.App, check.Run == 0}
+		if prior, ok := latest[key]; !ok || check.Run > prior.Run || key.status && check.At.After(prior.At) {
+			latest[key] = check
+		}
+	}
+	if len(latest) < max(1, len(pins)) {
+		return false
+	}
+	for _, check := range latest {
+		switch check.State {
+		case "COMPLETED", "SUCCESS", "FAILURE", "ERROR":
+		default:
 			return false
-		}
-		pins := o.Rules.Checks.CheckApps[name]
-		type source struct {
-			app    int64
-			status bool
-		}
-		latest := make(map[source]taskPullCheck)
-		for _, check := range o.HeadChecks.Contexts {
-			if check.Name != name || len(pins) != 0 && (check.Run == 0 || !slices.Contains(pins, check.App)) {
-				continue
-			}
-			key := source{check.App, check.Run == 0}
-			if prior, ok := latest[key]; !ok || check.Run > prior.Run || key.status && check.At.After(prior.At) {
-				latest[key] = check
-			}
-		}
-		if len(latest) < max(1, len(pins)) {
-			return false
-		}
-		for _, check := range latest {
-			switch check.State {
-			case "COMPLETED", "SUCCESS", "FAILURE", "ERROR":
-			default:
-				return false
-			}
 		}
 	}
 	return true
@@ -543,9 +557,9 @@ const taskPullEvidenceQuery = `
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
-	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
-	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
-	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
+	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref), false),
+	       (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
+	          (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo),
 	       coalesce(case when w.github_readiness->>'conflict' = 'CONFLICTING' then
 	           h.repo = (select p.repo from pull_request_heads p
 	                     where p.number = h.number and p.pull_repository_id = h.pull_repository_id

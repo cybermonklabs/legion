@@ -115,6 +115,7 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, recovery
 }
 
 func (s *Server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
 	s.WriteArtifactText(w, r, textNotFound)
 }
 
