@@ -278,7 +278,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 		raw := map[string]map[string]map[string]int{}
 		for _, project := range []string{"", built.project} {
 			label := fmt.Sprintf("a search of project %q by a reader who may see half the items %t:", project, half)
-			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw,
+			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw, false,
 				*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "absentword OR -otherabsentword", Project: project,
 					Limit: apisearch.SearchMaxLimitForTest, Who: model.BrowserActor("alice"), Viewer: apitest.EveryProjectViewer}))
 			var words struct{ Others []json.RawMessage }
@@ -295,7 +295,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 					t.Errorf("%s every text of kind %s can reach the page, want more of one rank than it takes: %v", label, kind, beyond)
 				}
 			}
-			head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
+			head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live), ""), cutSideReadOf(t, database, cutEveryRow(search.main), "")
 			for at, stage := range cutStageReads {
 				cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
 			}
@@ -492,7 +492,8 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
 	controls := c.every == 0 && !c.few
-	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
+	holdRanked := pageSize == searchkit.SearchDefaultLimit
+	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject, holdRanked,
 		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: pageSize, Who: alice, Viewer: aliceSees}))
 	if controls {
 		kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
@@ -510,14 +511,14 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 	var others, filtered []cutSearch
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
-		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
+		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject, holdRanked,
 			*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Since: &since, Limit: pageSize, Who: alice, Viewer: aliceSees}))
 		filtered = []cutSearch{
-			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
+			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject, holdRanked,
 				*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Status: status, Limit: pageSize, Who: alice, Viewer: aliceSees})),
 			writtenSince,
 		}
-		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
+		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject, holdRanked,
 			*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: pageSize, Who: alice, Viewer: aliceSees}))}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
@@ -744,6 +745,8 @@ type cutSearch struct {
 	pageSize   int
 	routes     cutServer
 	live, main explaintest.Statement
+	holdRanked bool
+	omitted    json.RawMessage
 	raw        map[string]map[string]int
 }
 
@@ -809,15 +812,47 @@ func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.
 	return append(arguments, words)
 }
 
+func cutRankedWordArguments(t *testing.T, database *store.Store, cut asof.Cut, parameters searchkit.SearchParametersForTest, identity string) ([]any, json.RawMessage) {
+	t.Helper()
+	ctx := asof.WithCut(t.Context(), cut)
+	query := searchkit.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: cut.Time()}, parameters.Kinds)
+	const prefix = "row_number() over (partition by t.kind order by "
+	const suffix = " desc, t.id) as place"
+	_, order, found := strings.Cut(query, prefix)
+	updated, _, hasPlace := strings.Cut(order, suffix)
+	if !found || !hasPlace || strings.Count(query, prefix) != 1 || strings.Count(query, suffix) != 1 {
+		t.Fatal("the cut's word query no longer names one order for tied texts")
+	}
+	query = strings.Replace(query, suffix, suffix+",\n         "+updated+" as updated_at", 1)
+	query = strings.TrimSpace(query) + `,
+       (select coalesce(json_agg(omitted), '[]') from (
+          select v.kind, v.id, v.r, null::timestamptz as updated_at
+            from text_visible v where v.r < v.bound
+          union all
+          select t.kind, t.id, b.r, t.updated_at
+            from text_tied t join text_bounds b on b.kind = t.kind where t.place > $3
+        ) omitted)`
+	var words core.RankedWords
+	var omitted json.RawMessage
+	if err := database.Pool.QueryRow(ctx, query, searchkit.SearchAsOfWordsArgumentsForTest(parameters)...).
+		Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others, &omitted); err != nil {
+		t.Fatalf("rank the texts that hold the words of %q and read those left past the bound: %v", parameters.Text, err)
+	}
+	if len(omitted) == 0 {
+		t.Fatal("the word query returned no account of the texts left past its bound")
+	}
+	args := searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), identity)
+	return append(args, words.Encoded()), omitted
+}
+
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
-	rawByProject map[string]map[string]map[string]int, parameters searchkit.SearchParametersForTest) cutSearch {
+	rawByProject map[string]map[string]map[string]int, holdRanked bool, parameters searchkit.SearchParametersForTest) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	(*searchkit.SearchParametersVersionsForTest(&parameters)) = &versions
 	statement, _ := searchkit.MeaningStatementAtACutForTest(parameters)
 	query, scope := url.Values{"q": {(*searchkit.SearchParametersTextForTest(&parameters))}, "limit": {strconv.Itoa((*searchkit.SearchParametersLimitForTest(&parameters)))}}, searchkit.MeaningEveryProjectForTest
-	if (*searchkit.SearchParametersLimitForTest(&parameters)) == searchkit.SearchDefaultLimit &&
-		strings.HasPrefix(t.Name(), "TestASearchAtACutKeepsMainsWindowsAndAnswers") {
+	if holdRanked {
 		query.Del("limit")
 	}
 	if (*searchkit.SearchParametersProjectForTest(&parameters)) != "" {
@@ -834,13 +869,21 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind the head's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	main, err := asof.Bind(cutMainMeaningQuery(t, versions, searchkit.SearchParametersRanksFirstAtACutForTest(parameters), scope), cut)
+	ranksFirst := searchkit.SearchParametersRanksFirstAtACutForTest(parameters)
+	main, err := asof.Bind(cutMainMeaningQuery(t, versions, ranksFirst, scope), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	args := searchMeaningArgumentsAtACut(t, database, cut, parameters, searchkit.SearchParametersRanksFirstAtACutForTest(parameters), identity)
+	var args []any
+	var omitted json.RawMessage
+	if holdRanked && ranksFirst {
+		args, omitted = cutRankedWordArguments(t, database, cut, parameters, identity)
+	} else {
+		args = searchMeaningArgumentsAtACut(t, database, cut, parameters, ranksFirst, identity)
+	}
 	search := cutSearch{name: name, query: query, pageSize: (*searchkit.SearchParametersLimitForTest(&parameters)),
-		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args[:searchkit.SearchWordsParamForTest-1]}}
+		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args[:searchkit.SearchWordsParamForTest-1]},
+		holdRanked: holdRanked, omitted: omitted}
 	if _, found := rawByProject[(*searchkit.SearchParametersProjectForTest(&parameters))]; !found {
 		done := searchWindowPhase(t, "raw-window-counts")
 		rawByProject[(*searchkit.SearchParametersProjectForTest(&parameters))] = cutWalkRawCounts(t, database, cut, search.live)
@@ -853,16 +896,29 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
 	done := searchWindowPhase(t, "head-stages")
-	head := cutSideReadOf(t, database, cutUnpaged(t, search.live))
+	subject := cutUnpaged(t, search.live)
+	var headRanked, mainRanked string
+	if search.holdRanked {
+		headRanked, mainRanked = cutRankedRows, cutRankedRows
+		if search.omitted != nil {
+			subject.Args = append(slices.Clone(subject.Args), search.omitted)
+			headRanked = cutRankedWithOmitted(len(subject.Args))
+		}
+	}
+	head := cutSideReadOf(t, database, subject, headRanked)
 	done()
 	done = searchWindowPhase(t, "frozen-stages")
-	main := cutSideReadOf(t, database, cutEveryRow(search.main))
+	main := cutSideReadOf(t, database, cutEveryRow(search.main), mainRanked)
 	done()
 	done = searchWindowPhase(t, "walk-comparison")
 	arms := cutWalksHold(t, database, search.raw, search.main, head.sides, main.sides, label)
 	for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 		cutStageHolds(t, fmt.Sprintf("%s representative windows of the %s arm", label, kind),
 			arms[kind].head.representativeRows(), arms[kind].main.representativeRows())
+	}
+	if search.holdRanked {
+		cutStageHolds(t, label+" ranked", head.ranked, main.ranked)
+		t.Logf("%s: compared %d ranked rows of the head's statement with %d of main's", label, len(head.ranked), len(main.ranked))
 	}
 	for at, stage := range cutStageReads {
 		cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
@@ -885,6 +941,22 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 
 type cutStageRead struct{ name, relation, order string }
 
+const cutRankedRows = `(select kind, list, id, r, pos, window_id, covers, own, updated_at from ranked)`
+
+func cutRankedWithOmitted(parameter int) string {
+	// The earlier word query leaves keyword rows beyond its bound out of the
+	// page's ranked relation and sends their IDs for the total count.
+	return fmt.Sprintf(`(select kind, list, id, r, pos, window_id, covers, own, updated_at from ranked
+  union all
+  select o.kind, 'keyword' as list, o.id, o.r,
+         row_number() over (partition by o.kind order by o.r desc, o.updated_at desc, o.id)
+           + coalesce(kept.rows, 0) as pos,
+         null::text, null::text[], false, o.updated_at
+    from json_to_recordset($%d::json) as o(kind text, id text, r real, updated_at timestamptz)
+    join text_others using (kind, id)
+    left join (select kind, count(*) as rows from ranked where list = 'keyword' group by kind) kept using (kind))`, parameter)
+}
+
 var cutStageReads = []cutStageRead{
 	{"legs", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from legs)", "kind, list, pos, id"},
 	{"legs_unique", "(select kind, id, covers, updated_at from legs_unique)", "kind, id"},
@@ -895,15 +967,19 @@ var cutStageReads = []cutStageRead{
 type cutSideRead struct {
 	sides  map[string]cutWalkSide
 	stages [][]string
+	ranked []string
 	rows   displaymodel.SearchResponse
 }
 
-func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.Statement) cutSideRead {
+func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.Statement, ranked string) cutSideRead {
 	t.Helper()
 	kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	sql, selects := cutWalkArrays(t, statement.SQL, kinds)
 	for _, stage := range cutStageReads {
 		selects = append(selects, cutRelationSelect(stage.relation, stage.order))
+	}
+	if ranked != "" {
+		selects = append(selects, cutRelationSelect(ranked, "kind, list, pos, id"))
 	}
 	arrays := make([]string, len(selects))
 	for at, read := range selects {
@@ -930,6 +1006,10 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	}
 	walks := 2 * len(kinds)
 	read.sides, read.stages = cutWalkSidesOf(t, kinds, columns[:walks]), columns[walks:]
+	if ranked != "" {
+		read.ranked = read.stages[len(cutStageReads)]
+		read.stages = read.stages[:len(cutStageReads)]
+	}
 	return read
 }
 
