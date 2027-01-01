@@ -2,7 +2,10 @@
 
 package store
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 const testReportRecordedEventType = "test_report.recorded"
 
@@ -12,7 +15,7 @@ const testReportRecordedKeysHead = `-- 20270101141838_test_report_recorded_event
 -- function's body and locks no table.
 `
 
-const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20270101114857 made it: a test_report.recorded written after this is for readers of every
+const testReportRecordedKeysDownHead = `-- Puts back events_row_security_stamp as 20270101140020 made it: a test_report.recorded written after this is for readers of every
 -- project alone. Run it only once no process serves a build that writes test_report.recorded.
 `
 
@@ -22,13 +25,24 @@ func withoutTestReportRecorded(types []string) []string {
 	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return kind == testReportRecordedEventType })
 }
 
-// beforeTestReportRecorded is the registry as 20270101114857, main's check-in stamp of events, left it.
-func beforeTestReportRecorded() RowSecurityList {
-	classes := cloneRowSecurityClasses(RowSecurityClasses)
+// beforeTestReports is classes with test_report.recorded left out of the event types that the stamp of events judges,
+// as every stage of that stamp before this migration rendered it. It changes that list alone, so each other part of
+// the rule, such as the event types of direct posts that no project owns, stays as classes has it.
+func beforeTestReports(classes RowSecurityList) RowSecurityList {
+	if _, ok := classes["events"]; !ok {
+		return classes
+	}
+	classes = cloneRowSecurityClasses(classes)
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutTestReportRecorded(judgedEventTypes), ownerlessEventTypes)
+	events.EveryProjectWhen = strings.Replace(events.EveryProjectWhen, eventTypeOutside("t.type", judgedEventTypes),
+		eventTypeOutside("t.type", withoutTestReportRecorded(judgedEventTypes)), 1)
 	classes["events"] = events
 	return classes
+}
+
+// beforeTestReportRecorded is the registry as 20270101140020, main's direct-post stamps, left the stamp of events.
+func beforeTestReportRecorded() RowSecurityList {
+	return beforeTestReports(RowSecurityClasses)
 }
 
 // RowSecurityTestReportRecordedSQL replaces the stamp of events by one that judges test_report.recorded.
