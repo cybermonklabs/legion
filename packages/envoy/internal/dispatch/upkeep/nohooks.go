@@ -20,6 +20,6 @@ func (runnerHooks) runBeforeBatchCommit(context.Context) error { return nil }
 
 func (runnerHooks) runBeforeActivationFill(_ context.Context, _ pgx.Tx, err error) error { return err }
 
-func (runnerHooks) runBeforeWindowsDrop(context.Context) error { return nil }
+func (runnerHooks) runBeforeWindowsDrop(_ context.Context, drop func() error) error { return drop() }
 
 func (runnerHooks) runBeforeHeldRetry() {}

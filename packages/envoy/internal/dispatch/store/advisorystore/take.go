@@ -49,14 +49,12 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
-	takeSpelling
 	row           *Row
 	statement     Statement
 	args          []any
 	key           string
 	keys          []string
-	modes         []Mode
-	owners        bool
+	owners        ownerKeys
 	firstRefused  bool
 	answersGrants bool
 	embedded      bool
@@ -173,20 +171,6 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
-func ownerOf(key string) *Row {
-	kind, _, _ := strings.Cut(key, ":")
-	switch kind {
-	case "issue":
-		return &OwnerIssue
-	case "artifact":
-		return &OwnerArtifact
-	case "project":
-		return &OwnerProject
-	default:
-		panic("advisorystore: unknown owner kind: " + kind)
-	}
-}
-
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins
@@ -258,8 +242,6 @@ func LockDeployProgram(repo, program string, mode Mode) Take {
 func LockDeployProgramSet(repo string, mode Mode) Take {
 	return TakeOf(&DeployProgramSet, mode, Transaction, repo)
 }
-
-func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, and logs one delivery change. Each argument is an SQL expression for the function's
@@ -606,7 +588,7 @@ func (r *takeRows) Next() bool {
 		column = 1
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
-	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
+	scalar := tried && a.take.keys == nil
 	ranks := tried && a.take.firstRefused
 	if timed || scalar || ranks {
 		if cap(r.dest) < len(values) {
@@ -629,15 +611,8 @@ func (r *takeRows) Next() bool {
 			return false
 		}
 	}
-	if tried && a.take.owners {
-		if a.ownerGrant == "" {
-			a.ownerGrant = string(values[column])
-		} else {
-			if a.ownerGrants == nil {
-				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
-			}
-			a.ownerGrants[string(values[column])] = struct{}{}
-		}
+	if tried {
+		a.take.owners.note(values[column])
 	}
 	if ranks {
 		a.refused = true
