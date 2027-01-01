@@ -54,7 +54,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 			started := time.Now()
 			answered := make(chan error, 1)
 			go func() {
-				answered <- countsTransaction(ctx, clock.Real(), started.Add(tc.bound), counts, true, func(pgx.Tx) error { return nil })
+				answered <- countsTransaction(ctx, clock.Real(), started.Add(tc.bound), counts, func(tx pgx.Tx) error { return lockCounts(ctx, tx) })
 			}()
 			if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 				t.Fatalf("the counts transaction answered %v before it queued behind the held counts lock", err)
@@ -105,7 +105,12 @@ func TestTheQueuesLockWaitsPastTheRolesDefault(t *testing.T) {
 		}
 	}
 	kinds, ids, hashes := []string{"comment"}, []string{"LOCK-1"}, []string{"h1"}
-	tables := func(ctx context.Context, tx pgx.Tx) error { _, err := lockItems(ctx, tx, nil); return err }
+	tables := func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := lockItems(ctx, tx, nil); !errors.Is(err, errNoRowFree) {
+			return err
+		}
+		return nil
+	}
 	vectors := func(ctx context.Context, tx pgx.Tx) error { return lockVectorRows(ctx, tx, kinds, ids) }
 	queued := func(ctx context.Context, tx pgx.Tx) error { return lockQueuedRows(ctx, tx, kinds, ids, hashes) }
 	items := func(ctx context.Context, tx pgx.Tx) error { return lockQueueItemRows(ctx, tx, kinds, ids) }

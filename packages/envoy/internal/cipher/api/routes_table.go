@@ -227,7 +227,7 @@ type routeHandler struct {
 // context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
 // and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
 // which writes no line and is counted cancelled. Each bound and the callers it sits below are
-// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline). A row wraps its adapter in it,
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline, LossesDeadline). A row wraps its adapter in it,
 // bounded(bound, adapter(…)), which is the one wrapper cmd/cipher-refgen reads the adapter out of.
 func bounded(bound time.Duration, h routeHandler) routeHandler {
 	h.bound = bound
@@ -743,8 +743,8 @@ func routes() []apiRoute {
 		// its enrollment acts for, and one the grant admits only as an approver is 403
 		// NOT_APPROVER, saying why. Each of these revokes nothing. While Dispatch does not answer
 		// what kind of member the person is (a timeout, a failed connection, a 408 or a 429
-		// whatever its body names, a gateway's 502, 503 or 504, Dispatch's own DATABASE_UNAVAILABLE
-		// or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code or INTERNAL, which Dispatch answers
+		// whatever its body names, a gateway's 502, 503 or 504, Dispatch's own DATABASE_UNAVAILABLE,
+		// DATABASE_BUSY or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code or INTERNAL, which it answers
 		// while its database fails), a person it last answered a full member is read as one, from
 		// the kind the broker keeps, and revokes as while it answers; for anyone else, only the
 		// person the grant names as its approver ends it as an approver. Every revoke through a
@@ -790,6 +790,18 @@ func routes() []apiRoute {
 		// the caller's word, which does more than take power away: naming the holder lifts the
 		// refusal an earlier revoke recorded for that account, and nothing else.
 		{http.MethodPost, "/v1/person-subjects/revoke", accountAuth(relaysDecisions, (*server).revokePersonSubject)},
+		// Take the losses of access that Dispatch tells the broker of, 1 to 500 in one request: a
+		// person lost a project, a full member became a limited one, or a project turned private,
+		// which is everybody's loss of it. Each access token and each stored grant that a loss
+		// names ends at once, whoever may still hold it. A token that was asked for before the
+		// loss, and would have been stored after it, is refused temporarily_unavailable, and the
+		// copies of the broker that cut the hub's connections cut those of the ended tokens. A loss
+		// is known by its id, so one that is told again ends nothing. One that names a person or a
+		// project that the broker holds nothing of ends nothing either and is no refusal. 204 says
+		// yes to every loss of the request, and any other answer to none, so the caller tells all of
+		// them again. It works for at most 15 seconds (wire.LossesDeadline), less than the 20
+		// Dispatch waits.
+		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
 		// Read the broker's grant log for one closed period, for a quarterly access review:
 		// every audit row between ?since and ?until (RFC 3339, half-open), oldest first, each
 		// naming the session that wrote it, that session's person, the service the broker

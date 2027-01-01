@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -105,6 +106,7 @@ type twoBuilds struct {
 	*dispatchPair
 	build      previousBuild
 	executable twoBuildExecutable
+	heartbeat  time.Duration
 }
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
@@ -225,9 +227,33 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
+			for _, hold := range endLiveHolds(t, db) {
+				if step.binary.earlier {
+					t.Logf("the stopped earlier build %s left a live hold, which ends here: %s", commit, hold)
+				} else {
+					t.Errorf("the stopped build %s left a live hold: %s; want none, so that the next server can take it at once", commit, hold)
+				}
+			}
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
 	}
+}
+
+func endLiveHolds(t *testing.T, db *store.Store) []string { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	rows, err := db.Pool.Query(testwait.Context(t), `
+		update duty_holds held set expires_at = now()
+		from (select name, expires_at - now() as remaining from duty_holds where expires_at > now()) live
+		where held.name = live.name
+		returning live.name || ', with ' || live.remaining || ' left'`)
+	if err != nil {
+		t.Fatalf("end the live holds: %v", err)
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the live holds that ended: %v", err)
+	}
+	return ended
 }
 
 func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild rows
@@ -356,6 +382,11 @@ func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit strin
 }
 
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
+	if b.heartbeat > 0 {
+		quick := map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": b.heartbeat.String()}
+		maps.Copy(quick, env)
+		env = quick
+	}
 	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 

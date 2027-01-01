@@ -1,0 +1,14 @@
+# nats-calls-unfinished-name-goes-with-its-value: an unfinished session that the value of the replaced ones lacks is forgotten, and nobody delivers its mail.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnfinishedNameStaysWhereItsValueIsGone
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -174,7 +174,7 @@
+ 	}
+ 	var replaced stores.Replaced
+ 	if len(c.names) != 0 {
+-		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names, at.Record.Unfinished); err != nil {
++		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names, nil); err != nil {
+ 			return native.SessionListResult{}, err
+ 		}
+ 	}

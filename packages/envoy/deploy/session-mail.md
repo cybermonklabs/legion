@@ -149,6 +149,8 @@ For a fleet alarm, use an affected session from the service's logs.
 | `store_settings` | The session-record store has undeclared settings for 1 minute. | Correct the settings through the provisioner. |
 | `move_unknown` | A move record is unknown or missing despite a recorded move. | Use the deployment's recovery procedure; this command cannot choose a path. |
 | `value_too_large` | A session's record, or the names of the sessions it replaced, would no longer fit into one value. The write was not made, and the call was told to try again. | Keep the session id and its report for the read service's repair. A repeated call fails the same way while the value is too large. Do not edit the record. |
+| `renewal_late` | No pass has gone through all lists for more than an hour, or no replica reports one: the passes stand still, or the log takes nothing. Every list ends after three days without these passes. | Restore the read service, its access to `envoy_session_records`, and the log's writes. The alarm ends with the next pass that goes through. |
+| `list_old` | A list that must be renewed could not be, and the log last took it more than 48 hours ago. | Restore the log's writes within a day. Do not write a list by hand. |
 | `handover_old` | A required handover has not been renewed for more than 48 hours. | Check the read service's list renewal, then report on the successor. |
 | A fan-out slice stands still or falls behind | The log advances but that slice does not keep up. | Compare `fanout` in successive reports; clear damage or capacity problems before restarting. |
 | A store reaches 70% or 90% | Retained data approaches its declared capacity. | Follow the store's capacity procedure before `mailboxes_full` stops new copies. |

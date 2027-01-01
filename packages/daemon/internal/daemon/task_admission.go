@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -142,7 +143,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				if recorded.StoppedBy != "" {
+					w.taskIssues.deferAdmissionRead(fact.Key)
+				} else {
+					w.taskIssues.deferRead(hint)
+				}
 				continue
 			}
 			if settled {
@@ -150,12 +155,12 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
 			if err != nil {
-				w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
+				w.log.Warn("could not read whether the stopped child's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
 			}
 			if len(events) > 0 {
-				w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
+				w.offerListedEvents(ctx, events, hint, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, hint) })
 				continue
 			}
 		}
@@ -336,7 +341,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	if taskSnapshotStops(snapshot) {
-		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact, &missedStopScan{})
 		return err
 	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
@@ -637,4 +642,55 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 	}
 	fact.LabelSetter = setter
 	return fact, fact.LabelSetByPerson(), nil
+}
+
+func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	if !r.MoveToActive {
+		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
+	}
+	if r.LocalRevision > r.Revision {
+		return moveToActive(ctx, client, r)
+	}
+	var revision int64
+	var cleanupErr error
+	err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
+		Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+			Operation: "legion:admission:" + r.ID},
+		RetakesSameWrite: true,
+		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
+			if w.beforeAdmissionMove != nil {
+				if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
+					return false, err
+				}
+			}
+			var err error
+			revision, err = moveToActive(ctx, client, r)
+			return revision == 0 && err == nil, err
+		},
+		DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
+	})
+	return revision, errors.Join(err, cleanupErr)
+}
+
+func moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	revision, err := client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
+	if err != nil || revision != 0 {
+		return revision, err
+	}
+	return moveLandedUnderTheFormerKey(ctx, client, r)
+}
+
+func moveLandedUnderTheFormerKey(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	page, err := client.EventsPage(ctx, r.Issue, r.Revision)
+	if dispatch.Missing(err) || err == nil && len(page.Events) == 0 {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	firstEvent, err := intake.NewestStatusChangeUpTo(page.Events[:1], math.MaxInt64)
+	if err != nil || firstEvent == nil || !firstEvent.DaemonActor || firstEvent.Status != "in_progress" {
+		return 0, err
+	}
+	return firstEvent.Seq, nil
 }

@@ -39,6 +39,7 @@ type rig struct {
 	clock            *movingClock
 	replicas         []*replica
 	daemon, dispatch *caller
+	operator         *caller
 	catchup          *nats.Conn
 }
 
@@ -62,9 +63,12 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 		p.start()
 		r.replicas = append(r.replicas, p)
 	}
-	r.daemon = r.caller(native.RoleCallerDaemon, "acme", native.CanonicalScope{
-		Scope: native.RoleScopeNamed, Projects: []string{"ACME"}, OnBehalfOf: native.RoleServiceOnBehalfOf(native.RoleCallerDaemon, "acme"),
-	})
+	under := func(kind string) *caller {
+		return r.caller(kind, "acme", native.CanonicalScope{
+			Scope: native.RoleScopeNamed, Projects: []string{"ACME"}, OnBehalfOf: native.RoleServiceOnBehalfOf(kind, "acme"),
+		})
+	}
+	r.daemon, r.operator = under(native.RoleCallerDaemon), under(native.RoleCallerOperator)
 	dispatch, err := native.RoleServiceDispatchScope("dispatch-a")
 	if err != nil {
 		t.Fatal(err)
@@ -132,9 +136,12 @@ func (r *rig) onlyThrough(p *replica, do func()) {
 
 func trusted(t *testing.T) server.TrustedScopes {
 	t.Helper()
+	row := func(kind string) string {
+		return `{"kind":"` + kind + `","identity":"acme","scope":{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0}}`
+	}
 	values, err := server.ReadSettings([]string{
 		"NATS_URLS=nats://127.0.0.1:4222", "NATS_SERVICE_TOKEN_FILE=/dev/null",
-		`ENVOY_ROLE_TRUSTED_SCOPES=[{"kind":"daemon","identity":"acme","scope":{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":0}}]`,
+		`ENVOY_ROLE_TRUSTED_SCOPES=[` + row(native.RoleCallerDaemon) + "," + row(native.RoleCallerOperator) + `]`,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +260,7 @@ type agent struct {
 	r       *rig
 	by      *caller
 	process string
+	modes   []string
 	role    rolelease.Role
 	epoch   uint64
 	gapAt   uint64
@@ -338,8 +346,19 @@ func (a *agent) triesToAsk() native.RoleLeaseRead {
 
 func (a *agent) beat() {
 	a.r.t.Helper()
-	record := native.Presence{SessionID: a.by.identity, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent"}
+	record := native.Presence{SessionID: a.by.identity, ClientInstanceID: a.process, Plugin: "scenario", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent", Capabilities: a.modes}
 	if _, err := presence.Write(testwait.Context(a.r.t), a.r.admin, a.by.identity, record); err != nil {
+		a.r.t.Fatal(err)
+	}
+}
+
+func (a *agent) beatsUnreadably() {
+	a.r.t.Helper()
+	subject, err := native.PresenceKeySubject(a.by.identity, a.process)
+	if err != nil {
+		a.r.t.Fatal(err)
+	}
+	if _, err := a.r.admin.Request(subject, []byte("{}"), testwait.UntilGiveUp(a.r.t)); err != nil {
 		a.r.t.Fatal(err)
 	}
 }
