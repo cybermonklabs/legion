@@ -28,7 +28,7 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
+// at a wake or after keptCountRetry. Every transaction it opens starts with keptCountSettings, so none
 // holds a migration's concurrent index build, which waits for every older snapshot, for long: a
 // unit its bounds end rolls back, the pending rows and marks it read stay for a later unit, and a
 // batch of asks to fill, taken off the list before its unit began, waits for the next read of that
@@ -83,16 +83,14 @@ const (
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
-// keptCountBegin is the begin of each of the worker's transactions: REPEATABLE READ, ended at
-// keptCountTransactionBound whatever holds it, a statement or its client stalled between two, each
-// statement ended at keptCountStatementBound, and marked as the worker's. Every statement after
-// BEGIN is a SET, which takes no snapshot, so the transaction's snapshot, taken by its first
-// statement that reads, stands only once every bound is armed: a SELECT of set_config would take
-// it at its own parse, before its calls run. It is one message with no arguments, which pgx sends
-// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer
-// a session default armed at the begin when a positive value replaces it, and arms one anew only
-// from 0.
-var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
+// keptCountSettings goes with the begin of each of the worker's transactions: it ends the transaction
+// at keptCountTransactionBound whatever holds it, a statement or its client stalled between two, ends
+// each statement at keptCountStatementBound, and marks the transaction as the worker's. Each part is a
+// SET, which takes no snapshot, so the transaction's snapshot, taken by its first statement that reads,
+// stands only once every bound is armed: a SELECT of set_config would take it at its own parse, before
+// its calls run. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session
+// default armed at the begin when a positive value replaces it, and arms one anew only from 0.
+var keptCountSettings = `set local transaction_timeout = 0; ` +
 	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
 	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
 	`set local dispatch.backlink_counts_worker = on`
@@ -208,10 +206,10 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens one of the worker's transactions (keptCountBegin), as the worker that may change the
-// count's own tables.
+// begin opens one of the worker's transactions, REPEATABLE READ under keptCountSettings, as the worker
+// that may change the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	return w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: keptCountBegin})
+	return w.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, keptCountSettings)
 }
 
 // expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
@@ -381,7 +379,7 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 	return err
 }
 
-// keptCountTimedOut says whether err is the end of a unit at one of keptCountBegin's bounds: its
+// keptCountTimedOut says whether err is the end of a unit at one of keptCountSettings' bounds: its
 // transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
 // raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {

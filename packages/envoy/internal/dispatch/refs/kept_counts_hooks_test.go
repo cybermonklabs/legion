@@ -390,7 +390,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 	}
 }
 
-// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
+// Each of the worker's transactions starts with keptCountSettings, so a unit something holds ends at a
 // bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the

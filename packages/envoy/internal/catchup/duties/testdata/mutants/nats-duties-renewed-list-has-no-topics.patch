@@ -1,0 +1,13 @@
+# nats-duties-renewed-list-has-no-topics: the renewal writes the list of a session without its topics.
+# package: ./internal/catchup/duties/
+# must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -73,6 +73,7 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
+ 		}
+ 		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
+ 		if mailrules.RenewList(facts) {
++			state.NewestList.Topics = []string{}
+ 			if _, err := k.write(ctx, c, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
+ 				if !errors.Is(err, ErrChanged) {
+ 					k.countOld(ctx, c, session, facts, err)
