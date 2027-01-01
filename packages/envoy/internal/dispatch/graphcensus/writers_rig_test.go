@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -339,7 +340,7 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
+// sweepUntil runs usecases.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
 // A pass starts no statement past one interval (api's sweepStopped), so the interval is long
 // enough for a pass to reach the runs on a loaded machine.
@@ -350,13 +351,22 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
+		usecases.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
 	}()
 	defer func() {
 		stop()
 		<-stopped
 	}()
 	r.awaitTrue(t, what, query, args...)
+}
+
+func (r *writersRig) indexOwedDocuments(t *testing.T) int {
+	t.Helper()
+	tick, err := r.documents.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	if err != nil {
+		t.Fatalf("index the blocks of the documents that owe it: %v", err)
+	}
+	return tick.Documents
 }
 
 // settledAttempts waits through the shared wait until no attempt of the comment or message id is

@@ -84,12 +84,12 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 	}
 }
 
-var narrowInboxIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed"}
+var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
 func withReplacedIndexes(names ...string) []string {
-	return slices.Concat(names, narrowInboxIndexes, repeatKeyIndexes)
+	return slices.Concat(names, narrowIndexes, repeatKeyIndexes)
 }
 
 func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ...string) {
@@ -126,7 +126,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
-		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.graph_tuples_repeat_key",
+		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
@@ -634,7 +634,7 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		}
 	}
 	dropped, err := store.RetireIndexes(ctx)
-	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, narrowInboxIndexes,
+	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, narrowIndexes,
 		[]string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"})...)
 	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)

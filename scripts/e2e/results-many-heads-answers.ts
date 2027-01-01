@@ -78,7 +78,9 @@ export function consumedResponseOf(
   const receipts = read.consumed ?? [];
   const receipt = receipts.at(-1);
   if (receipt === undefined) {
-    return { problems: ["no consumed-response receipt; the client's response cannot be identified"] };
+    return {
+      problems: ["no consumed-response receipt; the client's response cannot be identified"],
+    };
   }
   const problems: string[] = [];
   if ((read.uncorrelated?.answers.length ?? 0) > 0 || (read.uncorrelated?.access.length ?? 0) > 0) {
@@ -89,14 +91,16 @@ export function consumedResponseOf(
   }
   if (
     receipts.some((each) => each.logical_read !== read.logical_read) ||
-    receipts.slice(0, -1).some(
-      (each) =>
-        (each.exchange === receipt.exchange && each.status !== receipt.status) ||
-        (each.status === 200 &&
-          (each.exchange !== receipt.exchange ||
-            each.sha256 !== receipt.sha256 ||
-            each.bytes !== receipt.bytes))
-    )
+    receipts
+      .slice(0, -1)
+      .some(
+        (each) =>
+          (each.exchange === receipt.exchange && each.status !== receipt.status) ||
+          (each.status === 200 &&
+            (each.exchange !== receipt.exchange ||
+              each.sha256 !== receipt.sha256 ||
+              each.bytes !== receipt.bytes))
+      )
   ) {
     problems.push("conflicting consumed-response receipts name different successful responses");
   }
@@ -160,7 +164,8 @@ export function logicalReadProblems(
   if (read.wall_ms >= boundMs) {
     problems.push(`it took ${read.wall_ms} ms, past the client's ${boundMs}`);
   }
-  if (selected.answer === undefined) problems.push("its client got no complete consumed 200 answer");
+  if (selected.answer === undefined)
+    problems.push("its client got no complete consumed 200 answer");
   return problems;
 }
 

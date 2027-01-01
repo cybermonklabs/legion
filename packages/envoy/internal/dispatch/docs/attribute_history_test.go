@@ -36,7 +36,7 @@ type storedTuple struct {
 func storedTupleLog(t *testing.T, database *store.Store) []storedTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, legacy_source_seq, asserted, xmin::text
+		select seq, from_kind, from_id, kind, to_kind, to_id, at, coalesce(who::text, ''), source_event, legacy_source_seq, asserted, xmin::text
 		from graph_tuples order by seq`)
 	if err != nil {
 		t.Fatalf("read the tuple log: %v", err)
@@ -253,7 +253,7 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		t.Fatalf("read the edges of %s: %v", subject, err)
 	}
 	if edges != 1 {
-		t.Errorf("graph_edges holds %d edges from %s to its document %s, want the one its in_document tuple states: its row names its node, so the tuple arm answers it",
+		t.Errorf("graph_edges holds %d edges from %s to its document %s, want the one its document_blocks row holds",
 			edges, subject, refKey)
 	}
 	if literals != 0 {

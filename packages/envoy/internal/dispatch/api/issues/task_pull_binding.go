@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -62,7 +62,7 @@ type originalTaskPull struct {
 	err  error
 }
 
-func (pulls originalTaskPulls) read(ctx context.Context, s *apiMoveCore.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
+func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
 	pull, held := pulls[ref]
 	if !held {
 		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
@@ -148,16 +148,17 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repositories, numbers)
 }
 
-func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {
+func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) ([]model.Event, error) {
 	if reads.inherited != "" {
 		repository, err := refs.IssueRepository(ctx, tx, plan.Issue)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if repository == nil || refs.RepoKey(*repository) != reads.inherited {
-			return core.ErrReportStale
+			return nil, core.ErrReportStale
 		}
 	}
+	var appended []model.Event
 	for _, task := range plan.Tasks {
 		if task.PullRequest == 0 {
 			continue
@@ -165,59 +166,62 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
 		observed, prepared := reads.observed[ref]
 		if !prepared {
-			return core.ErrReportStale
+			return nil, core.ErrReportStale
 		}
-		if err := reads.bindTaskPull(ctx, tx, broker, plan.Issue, task, observed); err != nil {
-			return err
+		bound, err := reads.bindTaskPull(ctx, tx, broker, plan.Issue, task, observed)
+		if err != nil {
+			return nil, err
 		}
+		appended = append(appended, bound...)
 	}
-	return nil
+	return appended, nil
 }
 
-func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, task workflowstore.PlanTask, observed *delivery.PullRequestHead) error {
+func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, task workflowstore.PlanTask, observed *delivery.PullRequestHead) ([]model.Event, error) {
 	repository := task.Repository
 	var boundIssue, boundTask string
 	err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
 		repository, task.PullRequest).Scan(&boundIssue, &boundTask)
 	if err == nil {
-		return reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask)
+		return nil, reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return nil, err
 	}
 	current, err := readOwnTaskPullHead(ctx, tx, issue, repository, task.PullRequest)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var appended []model.Event
 	if observed != nil {
-		if err := delivery.RecordObservedTaskPullHead(ctx, tx, broker, *observed); err != nil {
-			return err
+		if appended, err = delivery.RecordObservedTaskPullHead(ctx, tx, broker, *observed); err != nil {
+			return nil, err
 		}
 		if current, err = readOwnTaskPullHead(ctx, tx, issue, repository, task.PullRequest); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !commitid.Valid(current.Head) || current.Branch == "" || current.InRepository == nil {
-		return unknownTaskPull(task, repository)
+		return nil, unknownTaskPull(task, repository)
 	}
 	if !*current.InRepository {
-		return outsideTaskPull(task, repository)
+		return nil, outsideTaskPull(task, repository)
 	}
 	if !current.Identified() {
-		return unidentifiedTaskPull(task, repository)
+		return nil, unidentifiedTaskPull(task, repository)
 	}
 	// GitHub's ids name the pull request, and its repository's id must be the one the issue's
-	// project recorded from GitHub's repository read (ruling (a)): another id binds nothing.
+	// project recorded from a GitHub answer naming the repository (ruling (a)): another id binds nothing.
 	if held, reason, err := delivery.RepositoryIDHeld(ctx, tx, issue, current.RepositoryID); err != nil {
-		return err
+		return nil, err
 	} else if !held {
-		return unverifiedTaskPull(task, repository, reason)
+		return nil, unverifiedTaskPull(task, repository, reason)
 	}
 	if observed != nil {
 		// PostgreSQL stores EventAt with microsecond precision.
 		if current.Head != observed.HeadSHA || current.Branch != observed.HeadRef ||
 			current.EventAt == nil || observed.EventAt == nil || !current.EventAt.Equal(observed.EventAt.Truncate(time.Microsecond)) {
-			return core.ErrReportStale
+			return nil, core.ErrReportStale
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -225,18 +229,21 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 			(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
 		values ($1, $2, $3, $4, nullif($5::text, ''), $6, $7, $8) on conflict (repo, number) do nothing`,
 		repository, task.PullRequest, issue, task.TaskKey(), current.Author, current.Branch, current.RepositoryID, current.PullRequestID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
 		repository, task.PullRequest).Scan(&boundIssue, &boundTask); err != nil {
-		return err
+		return nil, err
 	}
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
-		return err
+		return nil, err
 	}
-	return store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
-		return delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+	err = store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
+		attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+		appended = append(appended, attributed...)
+		return err
 	})
+	return appended, err
 }
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {

@@ -16,10 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
-// (graphcensus.BackfillObjects) nor that repair acts on a seeded row. No block ask names its issue's
-// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
+// (api.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
@@ -33,9 +30,8 @@
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
-// figures are production's own, per issue Legion worked: they are sized so that the Legion facts
-// consumer's admission page of the project at --scale 1 is at least production INFRA's
-// (sizes.admissionPage).
+// figures are production's own, per issue Legion worked: they are sized so that the admission page
+// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
 //
 // The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
 // store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
@@ -53,6 +49,12 @@
 // event's keyword version and its parts, and nothing else (StoreQuestions), for loadgen seed-asks,
 // which seeds through Dispatch's routes questions the create's cap would refuse.
 // --database-url-file names a file that holds the database's URL, in place of --database-url.
+//
+// --answered-questions and --answered-in-largest add answered questions to the default corpus until
+// it holds as many as they say, in all and in the largest project. --embedder-identity writes the
+// vectors under the identity of the embedder that a server will run with, on every row of
+// embeddings, and pauses the build of the per-project vector graphs. That server then keeps the
+// vectors and has nothing to embed or build while it is measured.
 package main
 
 import (
@@ -68,6 +70,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,6 +100,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
+	answered := flags.Int("answered-questions", 0, "with --answered-in-largest, how many answered questions the default corpus holds in all; more than it answers by itself")
+	answeredInLargest := flags.Int("answered-in-largest", 0, "with --answered-questions, how many of them are in the largest project")
+	embedder := flags.String("embedder-identity", "", "write every row of embeddings a vector under this embedder's identity, such as azure:<endpoint host>/<deployment>, and pause the build of the per-project vector graphs, so that a server with that embedder has no vector to make (default: "+embeddingModel+" on part of the rows)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
@@ -136,6 +142,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	sizes, err := flagSizes(*profile, *scale, *inboxReader)
+	if err == nil {
+		sizes.answered = answeredQuestions{Total: *answered, InLargest: *answeredInLargest}
+		sizes.embedder = strings.TrimSpace(*embedder)
+		err = sizes.answered.check(*profile)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
@@ -297,7 +308,10 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		if err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+		if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+			_, err := conn.Exec(ctx, statements)
+			return err
+		}); err != nil {
 			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
 		made = append(made, object)

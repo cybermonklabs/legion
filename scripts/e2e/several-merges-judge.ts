@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ghPage, readPages } from "./daemon-writes";
@@ -67,6 +67,7 @@ export type Evidence = {
   mergedOnDefault: string[];
   restart?: Restart;
   checks: Check[];
+  workerStarts: Record<string, string>;
 };
 
 function check(ok: unknown, message: string): asserts ok {
@@ -126,7 +127,10 @@ export function judge(e: Evidence): string[] {
       [beforePid, afterPid].every((pid) => Number.isSafeInteger(pid) && pid > 1),
     "the restart did not identify two distinct daemon processes"
   );
-  check(Number.isInteger(port) && port > 0 && port <= 65535, "the restart names no valid daemon port");
+  check(
+    Number.isInteger(port) && port > 0 && port <= 65535,
+    "the restart names no valid daemon port"
+  );
   const stoppedAt = clock(restart.stoppedAt, "the original daemon's stop");
   const startedAt = clock(restart.startedAt, "the restarted daemon's start");
   const healthyAt = clock(restart.healthyAt, "the restart's health check");
@@ -156,6 +160,7 @@ export function judge(e: Evidence): string[] {
   };
 
   const lines: string[] = [];
+  const mergers = new Map<string, Step>();
   for (const merge of [left, right]) {
     const { task, number, mergedAt, paths } = merge;
     const path = `runs/${e.issue}/${task}.txt`;
@@ -167,8 +172,9 @@ export function judge(e: Evidence): string[] {
         "right handed off before the restarted daemon answered its health check"
       );
     }
-    passed(task, "step", "reviewer", number);
+    passed(`${task}-review`, "step", "reviewer", number);
     const merger = passed(task, "merge", "merger", number);
+    mergers.set(task, merger);
     const retro = passed(task, "retro", undefined, number);
     const at = clock(mergedAt);
     check(
@@ -193,10 +199,25 @@ export function judge(e: Evidence): string[] {
     );
   }
 
-  const rightSteps = e.steps.filter((s) => s.task === "right" && s.kind === "step");
-  const overlapping = rightSteps.find(
-    (s) => clock(s.started_at) <= leftAt && clock(s.ended_at) >= leftAt + second
-  );
+  const workerBegan = (s: Step) => {
+    const start = e.workerStarts[s.session];
+    observed(
+      start,
+      `no Oh My Pi session file of session ${s.session} gives when ${s.task}'s ${s.role} began`
+    );
+    const began = clock(start, `the start of session ${s.session}`);
+    const granted = clock(s.started_at, `${s.task}'s ${s.role} start`);
+    return began > granted ? began : granted;
+  };
+  const overlapping = e.steps
+    .filter(
+      (s) =>
+        s.task === "right" &&
+        s.kind === "step" &&
+        clock(s.started_at) <= leftAt &&
+        clock(s.ended_at) >= leftAt + second
+    )
+    .find((s) => workerBegan(s) <= leftAt);
   check(
     overlapping,
     `right was not running throughout the second of left's merge at ${left.mergedAt}`
@@ -204,6 +225,7 @@ export function judge(e: Evidence): string[] {
   observed(overlapping.id && overlapping.session, "the overlapping right step names no agent");
   let firstFollow = passed("follow", "step", "follow-check");
   let firstFollowAt = clock(firstFollow.started_at, "follow's start");
+  const leftReported = clock(mergers.get("left")?.ended_at, "left's merger end");
   for (const s of e.steps.filter((s) => s.task === "follow")) {
     observed(s.pull_request !== undefined, "follow's record gives no pull request field");
     check(s.kind !== "merge" && s.pull_request === null, "follow opened or merged a pull request");
@@ -213,8 +235,8 @@ export function judge(e: Evidence): string[] {
       `follow started before left's merge (${s.started_at} vs ${left.mergedAt})`
     );
     observed(
-      start >= leftAt + second,
-      "follow started within the second of left's merge; their order is unknown"
+      start >= leftAt + second || start > leftReported,
+      "follow started within the second of left's merge, before left's merger run ended; their order is unknown"
     );
     if (s.kind === "step" && s.role === "follow-check" && start < firstFollowAt) {
       firstFollow = s;
@@ -227,7 +249,7 @@ export function judge(e: Evidence): string[] {
   );
   check(firstFollowAt < stoppedAt, "follow did not start before the daemon stopped");
   lines.push(
-    `right's ${overlapping.role} ran ${overlapping.started_at}–${overlapping.ended_at}; follow started ${firstFollow.started_at}, between the merges, and opened no pull request`
+    `right's ${overlapping.role} was granted at ${overlapping.started_at}, its worker began at ${e.workerStarts[overlapping.session]} and it ended at ${overlapping.ended_at}; follow started ${firstFollow.started_at}, between the merges, and opened no pull request`
   );
   lines.push(
     `daemon on port ${port}: PID ${beforePid} stopped at ${restart.stoppedAt}; PID ${afterPid} started at ${restart.startedAt} and answered /healthz at ${restart.healthyAt}`
@@ -349,7 +371,61 @@ type CheckRun = {
 };
 type Event = { type: string; actor?: Close["actor"]; payload?: { closed_at: string } };
 
-async function evidence(repo: string, capture: string, restartFile: string): Promise<Evidence> {
+const titleSlot = (line: unknown): boolean => {
+  if (typeof line !== "object" || line === null) return false;
+  const slot = line as Record<string, unknown>;
+  return (
+    slot.type === "title" &&
+    slot.v === 1 &&
+    typeof slot.title === "string" &&
+    typeof slot.updatedAt === "string" &&
+    typeof slot.pad === "string" &&
+    (!("source" in slot) || slot.source === "auto" || slot.source === "user")
+  );
+};
+
+const parsedLine = (line: string | undefined): unknown => {
+  try {
+    return JSON.parse(line ?? "");
+  } catch {
+    return undefined;
+  }
+};
+
+export async function sessionStarts(
+  dir: string,
+  sessions: Set<string>
+): Promise<Record<string, string>> {
+  const starts: Record<string, string> = {};
+  for (const folder of await readdir(dir, { withFileTypes: true })) {
+    if (!folder.isDirectory() && !folder.isSymbolicLink()) continue;
+    const files = await readdir(join(dir, folder.name)).catch(() => [] as string[]);
+    for (const name of files) {
+      const stem = name.endsWith(".jsonl") ? name.slice(0, -".jsonl".length) : "";
+      const id = stem.slice(stem.indexOf("_") + 1);
+      if (!stem.includes("_") || !sessions.has(id)) continue;
+      const text = await readFile(join(dir, folder.name, name), "utf8").catch(() => "");
+      const [first, second] = text.split("\n", 2);
+      const line = titleSlot(parsedLine(first)) ? parsedLine(second) : parsedLine(first);
+      const header = (typeof line === "object" && line !== null ? line : {}) as {
+        type?: unknown;
+        timestamp?: unknown;
+      };
+      if (header.type !== "session" || typeof header.timestamp !== "string") continue;
+      const at = clock(header.timestamp, `the header of ${name}`);
+      const earlier = starts[id];
+      if (earlier === undefined || at < clock(earlier)) starts[id] = header.timestamp;
+    }
+  }
+  return starts;
+}
+
+async function evidence(
+  repo: string,
+  capture: string,
+  restartFile: string,
+  sessions: string
+): Promise<Evidence> {
   const index = JSON.parse(await readFile(join(capture, "index.json"), "utf8")) as {
     files?: string[];
     errors?: Record<string, string>;
@@ -399,7 +475,12 @@ async function evidence(repo: string, capture: string, restartFile: string): Pro
       return r.parameters.required_status_checks;
     });
   observed(required.length, "the fixture's default branch has no observed required check rule");
-  const steps = stepsRead.tasks.flatMap((t) => t.steps.map((s) => ({ ...s, task: t.task })));
+  const steps = stepsRead.tasks.flatMap((t) =>
+    t.steps.map((s) => ({
+      ...s,
+      task: t.task.match(/^generated\/[a-z]+\/\d+\/.*#([^#@]+)@\d+$/)?.[1] ?? t.task,
+    }))
+  );
   const merges: Merge[] = [];
   for (const pull of pulls) {
     observed(typeof pull.merged === "boolean", `#${pull.number} has no GitHub merge state`);
@@ -479,6 +560,7 @@ async function evidence(repo: string, capture: string, restartFile: string): Pro
     mergedOnDefault: await mergesOnto(repo, defaultBranch, merges),
     restart,
     checks: checksOf(results),
+    workerStarts: await sessionStarts(sessions, new Set(steps.map((s) => s.session))),
   };
 }
 
@@ -507,16 +589,21 @@ if (import.meta.main) {
         capture: { type: "string" },
         restart: { type: "string" },
         "drop-merge": { type: "string" },
+        sessions: { type: "string" },
       },
     });
     const drop = v["drop-merge"];
     observed(
-      v.repo && v.capture && v.restart && (drop === undefined || drop === "left" || drop === "right"),
-      "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE [--drop-merge left|right]"
+      v.repo &&
+        v.capture &&
+        v.restart &&
+        v.sessions &&
+        (drop === undefined || drop === "left" || drop === "right"),
+      "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE --sessions DIR [--drop-merge left|right]"
     );
     let e: Evidence;
     try {
-      e = await evidence(v.repo, v.capture, v.restart);
+      e = await evidence(v.repo, v.capture, v.restart, v.sessions);
     } catch (err) {
       throw new Unknown(err instanceof Error ? err.message : String(err));
     }

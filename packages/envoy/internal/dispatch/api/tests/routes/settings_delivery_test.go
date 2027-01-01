@@ -19,7 +19,7 @@ import (
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -136,7 +136,7 @@ func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	var got delivery.DeliverySettings
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET: %v (%s)", err, read.Body.String())
@@ -247,7 +247,7 @@ func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	var got map[string]any
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET: %v (%s)", err, read.Body.String())
@@ -282,7 +282,7 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/settings/delivery", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice")
 	var got map[string]any
 	if err := json.Unmarshal(read.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode GET: %v (%s)", err, read.Body.String())

@@ -4,8 +4,15 @@ import "github.com/sjawhar/legion/daemon/internal/leakguard"
 
 const VolumeRoot = "/legion"
 
-// RoleStateHome is the XDG_STATE_HOME of a role in the pod of an issue.
-func RoleStateHome(role string) string { return VolumeRoot + "/scratch/state/" + role }
+// RoleStateHomeRoot is the directory on the issue volume that holds each role's XDG_STATE_HOME,
+// one directory for each slot. rolestart sets each role's XDG_STATE_HOME to RoleStateHome of its
+// slot, and ProtectedPaths lists it among the paths that the volume trimmer keeps.
+const RoleStateHomeRoot = VolumeRoot + "/scratch/state"
+
+// RoleStateHome is the XDG_STATE_HOME of the role in slot: its directory under RoleStateHomeRoot.
+func RoleStateHome(slot string) string {
+	return RoleStateHomeRoot + "/" + slot
+}
 
 type EntryRule string
 
@@ -40,7 +47,7 @@ var ProtectedPaths = []string{
 	VolumeRoot + "/workspaces",
 	VolumeRoot + "/repos",
 	VolumeRoot + "/reviews",
-	VolumeRoot + "/scratch/state",
+	RoleStateHomeRoot,
 	VolumeRoot + "/scratch/data",
 	VolumeRoot + "/go/mod",
 	VolumeRoot + "/uv/cache",

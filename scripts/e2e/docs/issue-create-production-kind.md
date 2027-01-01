@@ -85,7 +85,9 @@ The control closes its probe issue with the real `dispatch` command on scratch D
 
 ## Running it
 
-Run from an amd64 Linux checkout with Docker, Go, Git, kubectl, curl, jq, bun, openssl, zstd, a tar with `--zstd`, and the head worker image available by digest:
+Run from an amd64 Linux checkout with Docker, Go, Git, kubectl, curl, jq, bun, openssl, zstd, a tar with `--zstd`, and the head worker image available by digest, after `bun install --frozen-lockfile` at the checkout's root.
+The script refuses to start without `node_modules`, since the live rig packs the panes' plugins from the checkout only after the cluster is up and the image is loaded.
+It also refuses a host `kubectl` that does not run in a container, such as a version manager's shim, since it mounts that file into its driver's container:
 
 ```sh
 LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \

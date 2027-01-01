@@ -126,7 +126,7 @@ func TestARetainedWholeCheckRunUsesExactMemberNames(t *testing.T) {
 				if result := applyCommitted(t, pool, NewRegistry(), copy)[0]; result.Parked != ParkedNoHandler {
 					t.Fatalf("expected the retained copy to park until its handler exists: %+v", result)
 				}
-				outcome, err := NewReplayer(registry, nil).Batch(ctx, pool, time.Now())
+				outcome, err := NewReplayer(registry).Batch(ctx, pool, time.Now())
 				if err != nil || outcome.Applied[contracts.GithubCheckRun] != 1 || outcome.Poisoned != 0 {
 					t.Errorf("replay of the retained copy = %+v, %v; want one applied copy", outcome, err)
 				}

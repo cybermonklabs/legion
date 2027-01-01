@@ -272,12 +272,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261229230807_workflow_step_aggregate_views":      {},
 		"20261230225200_embedding_window_membership_repair": {},
+		"20261230232000_search_upkeep_switch_functions":     {},
 		"20261230225300_embedding_queue_by_owner":           {},
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20261231234500_event_actor_reader": {},
+		"20261231202300_graph_edges_block_membership": {
+			"graph_edges": {"AccessExclusiveLock"},
 		},
 	}
 
@@ -404,7 +409,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
-	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	controlLocks, err := readRelationLocks(int32(BackendPID(control)))
 	if err != nil {
 		t.Fatal(err)
 	}

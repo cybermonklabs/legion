@@ -24,9 +24,9 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	refused  error
+	reading  TextReading
 	schema   Schema
-
-	DroppedImageLinks int
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -97,16 +97,17 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
 	schema := ServedSchema()
-	if kept != nil && kept.Tree != nil && kept.schema == schema && kept.Markdown == markdown {
-		return *kept, nil
+	if kept != nil && (kept.Tree != nil || kept.refused != nil) && kept.schema == schema && kept.Markdown == markdown {
+		return *kept, renderedNesting(doc, kept.refused)
 	}
 	countReadBack(len(markdown))
-	back, err := ParseRendering(markdown)
-	read := WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}
-	if err = renderedNesting(doc, err); err == nil && kept != nil {
+	budget := countingBudget()
+	back, refused := parseStampedAt(markdown, fromStart, dropLeadingMark, budget, MintBlockID)
+	read := WrittenReadBack{Markdown: markdown, Tree: back, refused: refused, schema: schema, reading: readingOf(schema, markdown, countsOf(budget))}
+	if kept != nil {
 		*kept = read
 	}
-	return read, err
+	return read, renderedNesting(doc, refused)
 }
 
 func NewMisread(before, after *Node) (string, error) {

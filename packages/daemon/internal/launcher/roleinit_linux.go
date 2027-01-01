@@ -86,12 +86,35 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 
 func roleWorkspace(ctx context.Context) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
-	if dir == "" {
+	name, revision := os.Getenv(workspace.TaskWorktreeNameVariable), os.Getenv(workspace.TaskWorktreeHeadVariable)
+	taskWorktree := name != "" || revision != ""
+	if dir == "" && !taskWorktree {
 		return nil
 	}
 	if repo := os.Getenv(workspace.TaskRepositoryVariable); repo != "" {
 		if err := provisionOutsideRepository(ctx, dir, repo); err != nil {
 			return fmt.Errorf("prepare the task's original repository: %w", err)
+		}
+	}
+	if taskWorktree {
+		git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
+		if git == "" || jj == "" {
+			return errors.New("the task worktree needs the pod's Git and Jujutsu executables")
+		}
+		origin, err := workspace.GitOriginFrom(os.LookupEnv)
+		if err != nil {
+			return err
+		}
+		run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
+			map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
+		opened, err := workspace.ProvisionPodTaskAt(ctx, run, dir, os.Getenv(workspace.TaskDefaultBranchVariable),
+			name, revision, origin, func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) })
+		if err != nil {
+			return fmt.Errorf("prepare the assigned task worktree: %w", err)
+		}
+		dir = opened.Dir
+		if err := errors.Join(os.Setenv("LEGION_WORKSPACE", dir), os.Unsetenv(workspace.TaskWorktreeNameVariable), os.Unsetenv(workspace.TaskWorktreeHeadVariable)); err != nil {
+			return err
 		}
 	}
 	if root, err := workspace.ReviewRootOf(dir); err == nil {
@@ -103,7 +126,11 @@ func roleWorkspace(ctx context.Context) error {
 		return err
 	}
 	if err := os.Chdir(dir); err != nil {
-		return fmt.Errorf("start the role in %s: %w", dir, err)
+		err = fmt.Errorf("start the role in %s: %w", dir, err)
+		if taskWorktree {
+			return &workspace.TaskCheckoutUnavailable{Revision: revision, Err: err}
+		}
+		return err
 	}
 	return nil
 }
@@ -267,8 +294,12 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		if !replaced.temporary {
 			continue
 		}
-		own := filepath.Base(replaced.from(role, homes))
-		if err := makeUnlinked(cfg.TempDir, cfg.Role, own); err != nil {
+		volume := filepath.Dir(cfg.TempDir)
+		own, err := filepath.Rel(volume, replaced.from(role, homes))
+		if err == nil {
+			err = makeUnlinked(volume, strings.Split(own, string(filepath.Separator))...)
+		}
+		if err != nil {
 			return fmt.Errorf("make the role's own %s directory: %w", own, err)
 		}
 	}
@@ -1009,7 +1040,7 @@ func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 		{cover.TempDir, "the roles' temporary directory"},
 		{cover.homeLayersRoot(), "the pods' home layers directory"},
 	} {
-		err := makeUnlinked(made.path)
+		err := makeUnlinked(filepath.Dir(made.path), filepath.Base(made.path))
 		switch {
 		case err == nil:
 		case absentMayStay && noRoom(err):

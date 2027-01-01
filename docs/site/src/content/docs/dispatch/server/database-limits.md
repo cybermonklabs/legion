@@ -65,7 +65,7 @@ Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packag
 
 The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.
 It closes the connection once its holder has given it back.
-A connection that nobody uses for 30 minutes closes before that.
+A connection that nobody uses for 30 minutes closes before that, except those of the delivery relay, which stay open for their whole time.
 The first saves on a new connection are slower, because its Postgres session has nothing cached yet.
 
 `pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
@@ -156,7 +156,7 @@ The server's background work is charged to no one, so a low `process_db_ms` does
 ## Lock waits
 
 When a statement of the server does nothing but take a lock, it waits past the 30-second default, because the lock's holder can rightly hold it longer.
-For example, the block index of a large document holds its owner's lock for tens of seconds.
+For example, the write of a whole document version has a longer limit of its own, and it holds its owner's lock until it commits.
 
 The wait still ends in these cases:
 

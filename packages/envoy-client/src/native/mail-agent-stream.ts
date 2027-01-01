@@ -2,7 +2,10 @@ import { agentStreamControlSubject, agentStreamFramesSubject } from "@legion/con
 import type { Msg } from "@nats-io/nats-core";
 import type { MailLink } from "./mail-link";
 
-export type TakeOrder = (order: Uint8Array, reply?: (answer: Uint8Array) => boolean) => void;
+export type TakeOrder = (
+  order: Uint8Array,
+  reply?: (answer: Uint8Array) => boolean
+) => void | Promise<void>;
 
 export class MailAgentStream {
   readonly #session: string;

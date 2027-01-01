@@ -79,6 +79,14 @@ var retiredIndexes = []retiredIndex{{
 	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
 }, {
 	schema:                "public",
+	table:                 "issues",
+	name:                  "issues_rank_order",
+	replacement:           "issues_rank_list_order",
+	replacementDefinition: `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C") INCLUDE (project_key, status)`,
+	definition:            `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C")`,
+	build:                 `(rank, created_at, key collate "C")`,
+}, {
+	schema:                "public",
 	table:                 "graph_tuples",
 	name:                  "graph_tuples_once",
 	replacement:           "graph_tuples_repeat_key",
@@ -154,9 +162,7 @@ func RetiredIndexes() []string {
 }
 
 func IndexRetired(qualifiedName string) bool {
-	if slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
-		return index.qualified(index.name) == qualifiedName
-	}) {
+	if slices.Contains(RetiredIndexes(), qualifiedName) {
 		return true
 	}
 	return slices.ContainsFunc(retiredPartitionIndexes, func(index retiredPartitionIndex) bool {

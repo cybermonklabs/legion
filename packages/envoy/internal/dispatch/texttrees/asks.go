@@ -14,6 +14,7 @@ func AskRewriteOf(rewrite model.TextRewrite) displaymodel.AskRewriteRead {
 			Options: AskOptions(original.Options), Multiple: original.Multiple,
 		},
 		Instructions: rewrite.Instructions,
+		BlockReceipt: rewrite.BlockReceipt,
 	}
 }
 

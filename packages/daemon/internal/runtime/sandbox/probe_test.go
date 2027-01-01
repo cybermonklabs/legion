@@ -1986,6 +1986,22 @@ func TestTheProbeIsToldTheOperatorsVariablesAsWritten(t *testing.T) {
 	}
 }
 
+func TestTheProbeNamesNoSettingsFileWhereTheOperatorNamesNone(t *testing.T) {
+	t.Parallel()
+	for name, operator := range map[string]map[string]string{"no list": nil, "an empty list": {"PI_CONFIG_FILES": ""}} {
+		opts := goldenOptions()
+		opts.Pod.Env = operator
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := envOf(r.probeManifest(probeSandboxName, ImageProbe{Contract: 3}, time.Now()).Spec.PodTemplate.Spec.Containers[0])
+		if got := env["PI_CONFIG_FILES"]; got != ":" {
+			t.Errorf("%s: the probe is told PI_CONFIG_FILES = %q, want %q: Oh My Pi fills an empty list from an .env file, and no role does", name, got, ":")
+		}
+	}
+}
+
 func TestTheProbeIsToldItIsTheDaemonsBootRun(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()

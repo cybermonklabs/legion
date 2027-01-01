@@ -81,14 +81,15 @@ case "$1 $2" in
   cat "$dir/desired" ;;
 "ecs update-service") echo 1 ;;
 "ecs run-task") echo arn:aws:ecs:us-west-2:000000000000:task/example/one ;;
-"ecs wait")
+"ecs describe-tasks")
+  [ "$6" = arn:aws:ecs:us-west-2:000000000000:task/example/one ] || exit 2
   rounds=$(cat "$dir/rounds-still-running")
   if [ "$rounds" -gt 0 ]; then
     echo $((rounds - 1)) > "$dir/rounds-still-running"
-    echo "Waiter TasksStopped failed: Max attempts exceeded" >&2
-    exit 255
+    printf 'RUNNING\tNone\n'
+  else
+    printf 'STOPPED\t0\n'
   fi ;;
-"ecs describe-tasks") echo 0 ;;
 *) echo "fake aws: no answer for $*" >&2; exit 2 ;;
 esac
 `
@@ -97,11 +98,13 @@ func operatorRun(t *testing.T, script string, files map[string]string) (int, str
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "aws"), []byte(fakeAWS), 0o755))
+	clock := filepath.Join(dir, "clock")
+	require.NoError(t, os.WriteFile(clock, []byte("sleep() { SECONDS=$((SECONDS + 600)); }\n"), 0o600))
 	for name, content := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
 	}
 	cmd := exec.CommandContext(testwait.Context(t), "/bin/bash", "-c", script)
-	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "BASH_ENV="+clock)
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if err != nil {
@@ -140,7 +143,7 @@ func TestATaskOverTheWholeDatabaseHasThirtyMinutes(t *testing.T) {
 			said         string
 		}{
 			{"a task that ends in its third ten minutes", "2", 0, "the task is still running after 20 minutes; waiting again"},
-			{"a task that outlasts thirty minutes", "3", 1, "Max attempts exceeded"},
+			{"a task that outlasts thirty minutes", "3", 1, "did not stop within 30 minutes"},
 		} {
 			t.Run(command+", "+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -148,7 +151,7 @@ func TestATaskOverTheWholeDatabaseHasThirtyMinutes(t *testing.T) {
 				require.Equal(t, row.code, code, out)
 				require.Contains(t, out, row.said)
 				require.Len(t, callsTo(calls, "ecs", "run-task"), 1)
-				require.Len(t, callsTo(calls, "ecs", "wait"), 3)
+				require.Len(t, callsTo(calls, "ecs", "describe-tasks"), 3)
 			})
 		}
 	}

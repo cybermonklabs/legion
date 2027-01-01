@@ -898,7 +898,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 
 func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	t.Parallel()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -917,7 +917,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &envoybustest.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &envoybustest.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -960,7 +960,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 				ok     string
 			}{{database, http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
 				response := httptest.NewRecorder()
-				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, issuers{}, nil)
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 				var body map[string]json.RawMessage
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -1025,7 +1025,7 @@ func TestDispatchHandlerLivezAnswersWithoutDependencies(t *testing.T) {
 		t.Errorf("the router served %s %s", r.Method, r.URL.Path)
 	})
 	response := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	dispatchHandler(router, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("GET /livez status = %d, want %d", response.Code, http.StatusNoContent)
 	}
@@ -1046,7 +1046,7 @@ func TestDispatchHandlerServesMetrics(t *testing.T) {
 	failures.Inc([2]string{"reason", "denied"})
 
 	response := httptest.NewRecorder()
-	dispatchHandler(router, registry, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	dispatchHandler(router, registry, nil, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", response.Code, http.StatusOK)
 	}
@@ -1064,7 +1064,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1092,7 +1092,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -1127,7 +1127,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -1162,7 +1162,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
@@ -1170,6 +1170,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
+		"role_delivery": "", "role_service_replies": nil,
 	}
 	for field, value := range want {
 		if got, found := health[field]; !found || got != value {
@@ -1189,7 +1190,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	database := storetest.Open(t)
 	succeededAt := time.Date(2026, 11, 18, 3, 4, 5, 678901000, time.FixedZone("UTC+2", 2*60*60))
 	failedAt := succeededAt.Add(90 * time.Second)
-	cause := "GET https://api.github.com/repos/acme/deploy/installation: status 503: unavailable"
+	cause := githubreads.Failure{Kind: githubreads.NoAnswer}.Public()
 	recorded := loadedGitHubReadCopy(t, []githubreads.Recorded{
 		{Read: githubreads.ArchitectureImport, At: succeededAt, Succeeded: true},
 		{Read: githubreads.DeliveryReconcile, At: failedAt, Cause: cause},
@@ -1240,6 +1241,26 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	})
 }
 
+// TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed: each read's stored cause holds words that
+// name an issue, as a server of an earlier release stores them. Anyone may read /healthz, so it answers
+// that the read failed, and when, and none of those words.
+func TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed(t *testing.T) {
+	t.Parallel()
+	failedAt := time.Date(2026, 12, 7, 3, 4, 5, 0, time.UTC)
+	var rows []githubreads.Recorded
+	runs, want := map[githubreads.Read]bool{}, map[string]map[string]any{}
+	for _, read := range githubreadstest.Reads() {
+		rows = append(rows, githubreads.Recorded{Read: read, At: failedAt, Cause: "read the Legion state of VAULT-1: status 503"})
+		runs[read] = true
+		want[string(read)] = map[string]any{"state": "failed", "at": failedAt.Format(time.RFC3339Nano), "cause": "The read failed."}
+	}
+	_, health := probeGitHubReads(t, storetest.Open(t), &gitHubReads{recordCopy: loadedGitHubReadCopy(t, rows), runs: runs})
+	if strings.Contains(string(health.GitHub), "VAULT") {
+		t.Errorf("healthz names VAULT's issue: %s", health.GitHub)
+	}
+	requireGitHubReads(t, "with the words of an earlier release stored", health.GitHub, want)
+}
+
 func loadedGitHubReadCopy(t *testing.T, rows []githubreads.Recorded) *githubreads.Copy {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1262,7 +1283,7 @@ type gitHubReadsHealth struct {
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1324,7 +1345,7 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1375,7 +1396,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	handler := dispatchHandler(http.NotFoundHandler(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NotFoundHandler(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/healthz", nil))
 	var health map[string]any
@@ -1451,7 +1472,7 @@ func TestHealthzBoundsColdOutages(t *testing.T) {
 				bucket = unansweringBucket{filestest.NewMemory(), fake, bucketStarted}
 				wantFiles = false
 			}
-			handler := healthzHandler(db, fake, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil)
+			handler := healthzHandler(db, fake, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, issuers{}, nil)
 			response := httptest.NewRecorder()
 			done := make(chan struct{})
 			stopped.Store(true)
@@ -2921,6 +2942,24 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
+func TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds(t *testing.T) {
+	t.Parallel()
+	keywordFillTableReadsAtADeploymentsBounds(t, benchtime.EveryRun)
+}
+
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock times the boot's read of the
+// keyword fill's cursor table at a deployment's bounds, once with the table locked and once with a
+// read that runs on, against the client's deadline on the machine's clock. It needs no seeded
+// database, only a Postgres server in DISPATCH_TEST_DATABASE_URL, and its gate is
+// DISPATCH_BENCH_TIMING: it skips without it.
+// TestAKeywordFillTableReadEndsAtTheServerUnderADeploymentsBounds makes the same reads at the same
+// bounds in each CI run of dispatch_test, with the client's deadline on a frozen clock. dispatch_test
+// leaves this test out with -test.skip, and dispatch_measurements, which is no test target, runs it
+// from Bazel in the shell's environment (go_test_by_hand):
+//
+//	DISPATCH_TEST_DATABASE_URL=<postgres server> DISPATCH_BENCH_TIMING=1 \
+//	  bazel run //packages/envoy/cmd/dispatch:dispatch_measurements
+//
 //nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
@@ -2971,12 +3010,13 @@ func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
 func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	var deadline bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var base bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	var started time.Time
 	if lane == benchtime.OnTheClock {
-		deadline = clock.Real()
+		base = clock.Real()
 		started = time.Now()
 	}
+	deadline := &armedDeadlines{bootClock: base}
 	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
 	var took time.Duration
 	if lane == benchtime.OnTheClock {
@@ -2991,6 +3031,9 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
 			table, traced.setting, traced.value, bounds.client)
 	}
+	if len(deadline.armed) != 1 || deadline.armed[0] != bounds.client {
+		t.Errorf("the read of %s armed the client's deadlines %v; want one, %v", table, deadline.armed, bounds.client)
+	}
 	state := store.ReadSQLState(err)
 	if !state.Is(code) || !strings.Contains(state.PgError().Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
@@ -3001,6 +3044,16 @@ func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *st
 			t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
 		}
 	}
+}
+
+type armedDeadlines struct {
+	bootClock
+	armed []time.Duration
+}
+
+func (c *armedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.armed = append(c.armed, d)
+	return c.bootClock.WithTimeout(ctx, d)
 }
 
 type readBounds struct {

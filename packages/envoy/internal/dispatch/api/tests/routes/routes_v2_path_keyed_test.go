@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -114,7 +115,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			}
 		}
 
-		if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects",
+		if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/projects",
 			map[string]string{"key": apitest.BrokerTestProject, "name": "The token's project"}, "alice"); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: %d %s", apitest.BrokerTestProject, created.Code, created.Body.String())
 		}
@@ -151,7 +152,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			t.Fatalf("a text past a JSON body's bound answered %d %s, want 200 within the route's own", above.Code, above.Body.String())
 		}
 		past := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path,
-			map[string]any{"markdown": strings.Repeat("a", int(core.MarkdownRoundTripLimitForTest))}, "alice")
+			map[string]any{"markdown": strings.Repeat("a", int(graph.MarkdownRoundTripLimitForTest))}, "alice")
 		if code, _ := testserver.RefusalOf(t, past); past.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
 			t.Fatalf("a body past the route's own bound answered %d %s, want 413 REQUEST_TOO_LARGE", past.Code, past.Body.String())
 		}

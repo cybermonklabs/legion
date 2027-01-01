@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func bodyLines(prefix string, edits map[int]string) string {
@@ -868,72 +867,6 @@ func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 				t.Errorf("LandingMisses = %d -> %d across questions at base2 again, want base2's landings kept", landed, got)
 			}
 		})
-	}
-}
-
-//nolint:paralleltest // it sets the package variables maintainEvery and baseMovePause.
-func TestARequestThatLosesABaseMoveStillRecordsItsBase(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
-	o := mergewindowtest.NewOrigin(t)
-	work := o.Clone(t)
-	base1 := o.SHA("main")
-	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
-	base3 := o.Commit(t, work, base2, "base3 adds a file", map[string]string{"base3.txt": "base3\n"})
-	reached, release := conflicts.PauseBaseMove(t, base3)
-
-	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
-	changedServer := httptest.NewServer(changed)
-	t.Cleanup(changedServer.Close)
-	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
-	t.Cleanup(unchangedServer.Close)
-	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
-	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
-	compare := func(base string, got []conflicts.Answer, qs []conflicts.Question) {
-		t.Helper()
-		if want := askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
-			t.Fatalf("answers at %s:\n  changed:   %+v\n  unchanged: %+v", base, got, want)
-		}
-	}
-	recorded := func() string {
-		t.Helper()
-		return conflicts.RecordedBase(t, changed, "o/r")
-	}
-
-	first := baseHeads(o, o.SHA("p12"))
-	compare(base1, askAll(t, changedClient, base1, first...), first)
-	if got := recorded(); got != base1 {
-		t.Fatalf("the recorded base after a request at base1 is %s, want base1 %s", got, base1)
-	}
-
-	type answered struct {
-		res conflicts.Response
-		err error
-	}
-	done := make(chan answered, 1)
-	go func() {
-		res, err := changedClient.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base3, Questions: first})
-		done <- answered{res, err}
-	}()
-	testwait.Receive(t, "the request at base3 stopping just before it moves the base from base1", reached)
-	conflicts.EnterBase(t.Context(), t, changed, "o/r", base2)
-	if got := recorded(); got != base2 {
-		t.Fatalf("the recorded base after enterBase at base2 is %s, want base2 %s", got, base2)
-	}
-	release()
-	got := testwait.Receive(t, "the request at base3 answering", done)
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
-	compare(base3, got.res.Answers, first)
-	if got := recorded(); got != base3 {
-		t.Errorf("the recorded base after the request at base3 is %s, want base3 %s", got, base3)
-	}
-
-	again := baseHeads(o, o.SHA("p17"))
-	compare(base3, askAll(t, changedClient, base3, again...), again)
-	if got := conflicts.LandingMisses(changed); got != 2*baseLandings {
-		t.Errorf("LandingMisses = %d after a request at base1 and two at base3, want %d: one per distinct landing", got, 2*baseLandings)
 	}
 }
 

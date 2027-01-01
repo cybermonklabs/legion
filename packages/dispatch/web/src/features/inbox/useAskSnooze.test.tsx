@@ -9,6 +9,7 @@ import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerMyInbox } from "../../__tests__/network";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -807,7 +808,9 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
 test("a settled snooze reads the reader's ask counts again, taken or refused, and a bulk one too", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const taken = Promise.withResolvers<AskSnoozeMark>();
   const snoozeAsk = answerAskSnoozes()
     .mockReturnValueOnce(taken.promise)
@@ -828,31 +831,31 @@ test("a settled snooze reads the reader's ask counts again, taken or refused, an
   );
   try {
     await waitFor(() => expect(hook.result.current.count).toBe(1));
-    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
 
     act(() => hook.result.current.one.submit(UNTIL));
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
       await settle();
     });
-    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
     await act(async () => {
       taken.resolve({ snoozed_until: UNTIL });
       await settle();
     });
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
 
     act(() => hook.result.current.one.submit(UNTIL));
     await waitFor(() => expect(hook.result.current.one.failed).toBe(true));
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(3));
 
     await act(async () => {
       await hook.result.current.many.submit(["ask-1", "ask-2"], UNTIL);
     });
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(4));
   } finally {
     hook.unmount();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
   }
 });
 
@@ -1141,7 +1144,7 @@ test("a kept snooze made again after a kept un-snooze is a snooze to its own mom
     await waitFor(() => expect(hook.result.current.kept?.note).toContain("the un-snooze"));
     const landed = Promise.withResolvers<void>();
     unsnoozed.mockImplementation(() => landed.promise);
-    act(() => hook.result.current.kept?.retry());
+    act(() => hook.result.current.kept?.retry?.());
     await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
     expect(hook.result.current.pendingUntil).toBeNull();
     await act(async () => landed.resolve());

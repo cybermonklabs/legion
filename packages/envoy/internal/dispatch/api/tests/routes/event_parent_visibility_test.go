@@ -207,7 +207,7 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 		}
 		t.Errorf("public child's status event is missing (authorized=%t): %s", authorized, raw)
 	}
-	assertSocket := func(t *testing.T, read []model.Event, raw []json.RawMessage, authorized bool) {
+	assertSeen := func(t *testing.T, read []model.Event, raw []json.RawMessage, authorized bool) {
 		t.Helper()
 		if authorized {
 			assert(t, read, raw, true)
@@ -226,7 +226,7 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 		for {
 			frame, event := testserver.NextEvent(t, client, "events")
 			if event.IssueKey != nil && *event.IssueKey == last && event.Type == "issue.created" {
-				assertSocket(t, read, raw, authorized)
+				assertSeen(t, read, raw, authorized)
 				return
 			}
 			var sent model.Event
@@ -277,7 +277,7 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 					read = apitest.DecodeBody[[]model.Event](t, answer)
 					raw = apitest.DecodeBody[[]json.RawMessage](t, answer)
 				}
-				assertSocket(t, read, raw, authorized)
+				assertSeen(t, read, raw, authorized)
 			}
 		})
 	}

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -754,6 +753,7 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 
 func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	t.Parallel()
+	var logs syncBuffer
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -769,7 +769,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits.LaunchFailures = 2
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, jsonLogger(&logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -816,35 +816,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in exhausted instead", len(calls))
 	}
 
-	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
-		Failure: &record.NoticeFailure{Cause: string(supervise.CauseStalePlugin), Detail: failed.Failure,
-			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
-			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2}}}
-	var notices []record.OutboxPayload
-	testwait.Eventually(t, "the architect to be told of the finished planner's failure", func() bool {
-		notices = nil
-		rows, err := pool.Query(ctx, "select id, kind, issue, payload from outbox where kind in ('notice', 'controller_notice') order by id")
-		if err != nil {
-			t.Fatalf("read the notice rows: %v", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row record.OutboxRow
-			if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-				t.Fatalf("scan a notice row: %v", err)
-			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode notice row %d: %v", row.ID, err)
-			}
-			notices = append(notices, payload)
-		}
-		return len(notices) > 0
-	})
-	if len(notices) != 1 || !reflect.DeepEqual(notices[0], record.OutboxPayload(died)) {
-		t.Fatalf("notices = %+v, want the one worker-died %+v", notices, died)
-	}
+	wantFailureOnlyLogged(t, pool, &logs, claim.RolePlanner, supervise.CauseStalePlugin)
 }
 
 func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {

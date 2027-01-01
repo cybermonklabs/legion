@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,6 +137,56 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 				t.Fatalf("the role's claim after the refusal = %q, %v; want %q, untouched", held, err, tc.holder)
 			}
 		})
+	}
+}
+
+func TestARefusedPublishToABareRoleNameNamesWhereTheRoleIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		roles []string
+		held  string
+	}{
+		{"nobody holds a role of the name", []string{"ACME.tester"}, ""},
+		{"one project's role is held", []string{"ACME.tester", "ACME.reviewer"},
+			"; a role of this name is held as notifications.role.ACME.reviewer"},
+		{"two projects' roles are held", []string{"INFRA.reviewer", "ACME.reviewer"},
+			"; a role of this name is held as notifications.role.ACME.reviewer and as notifications.role.INFRA.reviewer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d, _, _ := heldSessionKeptRoleDeps(t)
+			for i, role := range row.roles {
+				claimRoleInView(t, d, fmt.Sprintf("ses_bare_name_%d", i), role)
+			}
+			recorder, _ := publishThrough(d, noSessionPublish("reviewer", "please review"))
+			requireBareRoleRefusal(t, recorder, row.held)
+		})
+	}
+}
+
+func claimRoleInView(t *testing.T, d *listenerDeps, holder, role string) {
+	t.Helper()
+	claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
+	awaitRoleInView(t, d, holder, role)
+}
+
+func awaitRoleInView(t *testing.T, d *listenerDeps, holder, role string) {
+	t.Helper()
+	testwait.Eventually(t, "the listener's copy of the claims to name "+holder+" for "+role, func() bool {
+		held, err := d.registry.RolesHeldBy(holder)
+		return err == nil && slices.Contains(held, role)
+	})
+}
+
+func requireBareRoleRefusal(t *testing.T, recorder *httptest.ResponseRecorder, held string) {
+	t.Helper()
+	var refusal listenerwire.RoleRefusal
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusNotFound {
+		t.Fatalf("the publish to a bare role name answered %d %s (%v), want 404", recorder.Code, recorder.Body.String(), err)
+	}
+	if said, _, _ := strings.Cut(refusal.Error, "; nothing was kept"); said != "no holder for role reviewer"+held {
+		t.Fatalf("the refusal says %q, want %q", said, "no holder for role reviewer"+held)
 	}
 }
 

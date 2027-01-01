@@ -121,14 +121,14 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		store := openTestStore(t)
 		ctx := t.Context()
 		wantDropped := withReplacedIndexes(retiredGraph)
-		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.graph_tuples_repeat_key"}
+		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key"}
 		checkReplacedIndexes := func(wantReplaced bool) {
 			t.Helper()
 			for _, name := range withReplacedIndexes() {
-				requireReplacedIndexState(t, store, name, wantReplaced, wantReplaced)
+				requireIndexState(t, store, name, wantReplaced, wantReplaced)
 			}
 			for _, name := range replacements {
-				requireReplacedIndexState(t, store, name, true, true)
+				requireIndexState(t, store, name, true, true)
 			}
 		}
 		requireRetiredGraphStands(t, store, "before the retirement")
@@ -172,13 +172,15 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		dropped, retryDrops                                                   []string
 	}{
 		{"unread", "user_threads", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering", "thread_id",
-			slices.Concat([]string{retiredGraph, "public.user_threads_dismissed"}, repeatKeyIndexes), []string{"public.user_threads_unread"}},
+			slices.Concat([]string{retiredGraph, "public.user_threads_dismissed", "public.issues_rank_order"}, repeatKeyIndexes), []string{"public.user_threads_unread"}},
 		{"dismissed", "user_threads", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering", "thread_id",
-			slices.Concat([]string{retiredGraph, "public.user_threads_unread"}, repeatKeyIndexes), []string{"public.user_threads_dismissed"}},
+			slices.Concat([]string{retiredGraph, "public.user_threads_unread", "public.issues_rank_order"}, repeatKeyIndexes), []string{"public.user_threads_dismissed"}},
+		{"rank", "issues", "public.issues_rank_order", "issues_rank_list_order", "public.user_threads_dismissed", "public.user_threads_dismissed_covering", "key",
+			slices.Concat([]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, repeatKeyIndexes), []string{"public.issues_rank_order"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
-			slices.Concat([]string{retiredGraph}, narrowInboxIndexes), repeatKeyIndexes},
+			slices.Concat([]string{retiredGraph}, narrowIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",
-			slices.Concat([]string{retiredGraph}, narrowInboxIndexes, []string{"public.graph_tuples_once"}), []string{"public.graph_tuples_value_once"}},
+			slices.Concat([]string{retiredGraph}, narrowIndexes, []string{"public.graph_tuples_once"}), []string{"public.graph_tuples_value_once"}},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
 			for _, failure := range []struct {
@@ -201,7 +203,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					replacement := "public." + pair.replacement
 					wantPresent := failure.state != missingReplacement
 					wantReadable := failure.state == wrongReplacementDefinition
-					requireReplacedIndexState(t, store, replacement, true, true)
+					requireIndexState(t, store, replacement, true, true)
 					var definition string
 					if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1))`, replacement).Scan(&definition); err != nil {
 						t.Fatal(err)
@@ -227,7 +229,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 						case invalidReplacement:
 							failUnderLockTimeout(t, store, "lock table "+pair.table+" in row exclusive mode", build)
 						}
-						requireReplacedIndexState(t, store, replacement, wantPresent, wantReadable)
+						requireIndexState(t, store, replacement, wantPresent, wantReadable)
 					}
 					if !failure.atCheck {
 						change()
@@ -255,11 +257,11 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					if checks != wantChecks {
 						t.Fatalf("checks on the drop session: got %d, want %d", checks, wantChecks)
 					}
-					requireReplacedIndexState(t, store, pair.replaced, true, true)
+					requireIndexState(t, store, pair.replaced, true, true)
 					otherStillStands := !slices.Contains(pair.dropped, pair.other)
-					requireReplacedIndexState(t, store, pair.other, otherStillStands, otherStillStands)
-					requireReplacedIndexState(t, store, pair.otherReplacement, true, true)
-					requireReplacedIndexState(t, store, replacement, wantPresent, wantReadable)
+					requireIndexState(t, store, pair.other, otherStillStands, otherStillStands)
+					requireIndexState(t, store, pair.otherReplacement, true, true)
+					requireIndexState(t, store, replacement, wantPresent, wantReadable)
 
 					store.retirementHooks.beforeCheck = nil
 					if wantPresent {
@@ -268,14 +270,14 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 					if _, err := store.Pool.Exec(ctx, build); err != nil {
 						t.Fatalf("rebuild %s: %v", replacement, err)
 					}
-					requireReplacedIndexState(t, store, replacement, true, true)
+					requireIndexState(t, store, replacement, true, true)
 					if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, pair.retryDrops) {
 						t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, pair.retryDrops)
 					}
 					for _, name := range withReplacedIndexes() {
-						requireReplacedIndexState(t, store, name, false, false)
+						requireIndexState(t, store, name, false, false)
 					}
-					requireReplacedIndexState(t, store, replacement, true, true)
+					requireIndexState(t, store, replacement, true, true)
 				})
 			}
 		})
@@ -326,7 +328,7 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range repeatKeyIndexes {
-		requireReplacedIndexState(t, store, name, true, true)
+		requireIndexState(t, store, name, true, true)
 	}
 	claim("issue", "graph_tuples_once")
 	claim("value", "graph_tuples_value_once")
@@ -348,7 +350,7 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 		if err := runDownFile(ctx, conn, down, readMigrationText(t, down)); !errors.As(err, &refused) || refused.Code != pgerrcode.RaiseException || !strings.Contains(refused.Message, why) {
 			t.Fatalf("%s %s answered %v; want it to refuse, since %s", down, while, err, why)
 		}
-		requireReplacedIndexState(t, store, "public.graph_tuples_repeat_key", true, true)
+		requireIndexState(t, store, "public.graph_tuples_repeat_key", true, true)
 	}
 	const notBothStand = "graph_tuples_once and graph_tuples_value_once do not both stand as they were"
 	refuses("with both older keys gone", notBothStand)
@@ -572,7 +574,7 @@ func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	}
 }
 
-func requireReplacedIndexState(t *testing.T, store *Store, name string, wantPresent, wantReadable bool) {
+func requireIndexState(t *testing.T, store *Store, name string, wantPresent, wantReadable bool) {
 	t.Helper()
 	var present, valid, readyAndLive bool
 	if err := store.Pool.QueryRow(t.Context(), `select count(*) = 1,

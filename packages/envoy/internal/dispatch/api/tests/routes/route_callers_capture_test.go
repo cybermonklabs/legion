@@ -31,10 +31,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
-	"write testdata/caller_answers_base.json from this tree's answers, in place of holding the tree to it")
+	"write the files of testdata/caller_answers from this tree's answers, in place of holding the tree to them")
+
+var captureCallerModule = flag.String("capture-caller-module", "",
+	"with -capture-caller-answers, the one module whose file is written, <module>.json; every other file keeps its bytes")
 
 const (
 	callerReaderSession   = "ses_caller_reader01"
@@ -392,6 +396,7 @@ const passBase = "pass (a): each answer is the base's"
 
 type callerRun struct {
 	capture  bool
+	moved    func(callerSend) callerSend
 	mu       sync.Mutex
 	got      []callerAnswer
 	want     map[callerRow]callerAnswer
@@ -438,6 +443,9 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 		selected, bound := w.forCaller(t, mount, kind)
 		call := built
 		call.send = callerReleaseProof(t, mount, kind, built.send)
+		if run.moved != nil {
+			call.send = run.moved(call.send)
+		}
 		request := kind.present(t, selected, call.send, call.target)
 		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		send := func() callerReply { return selected.Send(t, bound, request) }
@@ -454,7 +462,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 			NamedCaller: reply.caller,
 		}
-		if want, ok := run.Take(answer); ok && callerRuleChecks != nil {
+		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && run.moved == nil {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}
@@ -503,6 +511,9 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 		t.Fatalf("the upgrade of %s got no answer: %v", mount.Name(), err)
 	}
 	testwait.Receive(t, "the handler of "+mount.Name()+" to return", w.upgradeDone)
+	if w.socketServed != nil {
+		w.socketServed(t)
+	}
 	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
 }
 
@@ -515,9 +526,8 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // mounts and the outage join also on one with Deps.IssueCreateScope on.
 //
 // This test starts no server. It holds the parts to a partition of those sends
-// (callerPartitionProblems), so that each row of testdata/caller_answers_base.json is one part's to
-// answer, and the table to the callers, the command and the base commit this package names. The
-// mounts no caller is answered below 400 on must be the ones callerUnadmitted names.
+// (callerPartitionProblems), so that each row of the files of testdata/caller_answers is one part's
+// to answer. The mounts no caller is answered below 400 on must be the ones callerUnadmitted names.
 //
 // Each part (compareCallerPart) sends its own mounts, in the table's order. The reads of a part
 // share a world. Each write has a world of its own: what a write leaves behind, such as a session's
@@ -540,18 +550,34 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // that envoy_dispatch_auth_duration_seconds names, so an IAP assertion it reads counts as none;
 // auth_series_test.go holds an assertion's label.
 //
-// With -capture-caller-answers this test alone runs. It writes the table from the answers it gets,
-// and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's
-// for it to write the table. The table records the checkout's commit and the command; its answers
-// are the base's only when the checkout's product code is. A capture has worlds of its own, which
+// With -capture-caller-answers this test alone runs. It writes the answers it gets to the files of
+// testdata/caller_answers, or with -capture-caller-module to that module's file alone, and judges
+// only the mounts no caller is answered below 400 on, which must be callerUnadmitted's for it to
+// write. A file names the command and the checkout's commit, and no capture starts over product
+// code which that commit does not hold. A capture of one module sends every mount too, since a
+// read's answer depends on the mounts that share its world. A capture has worlds of its own, which
 // are not the parts': one of the reads for each server setting, and one of each write.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	mounts := callerMounts(t)
 	if !*captureCallerAnswers {
+		if *captureCallerModule != "" {
+			t.Fatal("-capture-caller-module selects a file for -capture-caller-answers, which is not set")
+		}
 		holdCallerPartition(t, mounts)
 		return
+	}
+	commit, err := callerSourceCommit(t.Context(), testcheckout.Dir(t))
+	if err != nil {
+		t.Fatalf("the capture is not started: %v", err)
+	}
+	recording, err := callerFragments(callerAnswersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := callerOwed(mounts).divided(recording, *captureCallerModule); err != nil {
+		t.Fatalf("the capture is not started: %v", err)
 	}
 	requests := callerRequests(t, mounts)
 	run := &callerRun{capture: true}
@@ -595,7 +621,24 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
 		return
 	}
-	callerTableOf(run.got).Write(t)
+	table := callerTableOf(run.got)
+	table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
+	table.Write(t, recording, *captureCallerModule)
+}
+
+func callerOwed(mounts []callerMount) callerAnswers {
+	var owed callerAnswers
+	for _, server := range callerServers {
+		for _, mount := range mounts {
+			if server.sends(mount) {
+				owed.Mounts = append(owed.Mounts, callerMountAnswers{
+					Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(server.hooks),
+					IssueCreateScope: server.issueCreateScopeSetting(), Projects: server.projectsSetting(),
+				})
+			}
+		}
+	}
+	return owed
 }
 
 var callerUnadmitted = map[string]string{

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -26,7 +27,8 @@ type Reader struct {
 	SeesResult        func(project string) bool
 	KeepsUnsourced    bool
 
-	seesListed func(session string) bool
+	seesListed      func(session string) bool
+	readsDeliveryOf func(target, session string) bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -39,14 +41,16 @@ func (r Reader) knowsSession(id string) bool {
 	return r.is(id) || r.seesListed != nil && r.seesListed(id)
 }
 
-// HideSessions takes out of the payload of an event that a list shows what it says of a session that seesSession refuses, and reports
-// whether that changed it. It takes what Cut takes for a session that reads the event live, with these differences for the readers of
-// a list: a hidden session is blank where Cut leaves the member out, a list of sessions keeps those that seesSession takes, a delivery
-// keeps the ids of its session and its envelope and loses its title and its errors alone. One to a role that names no session loses its
-// title, which can be that of any session that holds the role, and keeps its errors unless the role is of a project that sees refuses.
-// The authors of the event are not its to judge.
-func HideSessions(kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool) (bool, error) {
-	reader := Reader{Sees: sees, seesListed: seesSession}
+// HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's
+// event lists or of a page's live socket, and reports whether that changed it. It takes what Cut takes for a session that reads the
+// event from the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps
+// those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone. One
+// to a role that names no session loses its title, which can be that of any session that holds the role. One that readsDelivery
+// (access.ReadsDelivery) refuses reads as KeptForRole. The authors of the event are not its to judge.
+func HideSessions(
+	kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool, readsDelivery func(target, session string) bool,
+) (bool, error) {
+	reader := Reader{Sees: sees, seesListed: seesSession, readsDeliveryOf: readsDelivery}
 	sessionsHidden, err := reader.hideSessions(kind, payload)
 	if err != nil {
 		return false, err
@@ -84,6 +88,7 @@ func recoverCut(event *map[string]json.RawMessage, err *error) {
 
 const (
 	messageAccepted             = "message.accepted"
+	stepRecorded                = "step.recorded"
 	subscriptionRemoveRequested = "subscription.remove_requested"
 )
 
@@ -124,7 +129,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	followerEvent := slices.Contains(followerEventTypes, kind)
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
-		reader.SeesUnknownQuote, reader.SeesCutReferences, reader.seesUnplaced)
+		reader.SeesUnknownQuote, reader.SeesCutReferences, func(contracts.DispatchReference) bool { return reader.seesUnplaced() })
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -150,7 +155,11 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
-	if sessionsHidden || resultsHidden || recipientsHidden {
+	attemptHidden := kind == stepRecorded && payload["attempt"] != nil && !reader.seesUnplaced()
+	if attemptHidden {
+		delete(payload, "attempt")
+	}
+	if sessionsHidden || resultsHidden || recipientsHidden || attemptHidden {
 		if projected, err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}
@@ -307,8 +316,9 @@ func (r Reader) hideActor(event map[string]json.RawMessage, source string) (bool
 const approvalFollowers = "approval_followers"
 
 var sessionMembers = map[string][]string{
+	"issue.role_failed":          {"session"},
 	"project.controller_changed": {"session", "previous_session"},
-	"step.recorded":              {"session"},
+	stepRecorded:                 {"session"},
 }
 
 const blankSession = `""`
@@ -400,7 +410,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 	return true, nil
 }
 
-const hiddenDeliveryErrorJSON = `"the delivery failed"`
+const hiddenDeliveryErrorJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
 var errListEntry = errors.New("an entry of a list is no object")
 
@@ -420,10 +430,12 @@ func (r Reader) keepOwnDelivery(kind string, payload map[string]json.RawMessage)
 func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) (bool, error) {
 	target := roleframe.JSONText(payload["target"])
 	switch {
-	case kind == "message.delivery" || kind == messageAccepted || kind == "message.withdrawn":
-		return r.hideDelivery(payload, target, `""`), nil
-	case kind == "comment.delivery":
-		return r.hideDelivery(payload, target, `null`), nil
+	case contracts.IsDispatchReceiptEvent(kind):
+		none := `""`
+		if strings.HasPrefix(kind, "comment.") {
+			none = `null`
+		}
+		return r.hideDelivery(payload, target, none), nil
 	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
 		return false, nil
 	}
@@ -450,17 +462,25 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 	if strings.HasPrefix(kind, "message.") {
 		none = `""`
 	}
-	deliveriesHidden, err := r.hideEach(payload, "deliveries", none, func(map[string]json.RawMessage) bool { return true })
+	hide := func(delivery map[string]json.RawMessage, target, none string) bool {
+		if !r.readsDelivery(target, roleframe.JSONText(delivery["session_id"])) {
+			return KeptForRole(delivery, none)
+		}
+		return r.hideDelivery(delivery, target, none)
+	}
+	deliveriesHidden, err := r.hideEach(payload, "deliveries", func(delivery map[string]json.RawMessage, target string) bool {
+		return hide(delivery, target, none)
+	})
 	if err != nil {
 		return false, err
 	}
-	mentionsHidden, err := r.hideEach(payload, "mentions", `null`, func(mention map[string]json.RawMessage) bool {
-		return strings.HasPrefix(roleframe.JSONText(mention["target"]), "role:")
+	mentionsHidden, err := r.hideEach(payload, "mentions", func(mention map[string]json.RawMessage, target string) bool {
+		return strings.HasPrefix(roleframe.JSONText(mention["target"]), "role:") && hide(mention, target, `null`)
 	})
 	return changed || deliveriesHidden || mentionsHidden, err
 }
 
-func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string, holds func(map[string]json.RawMessage) bool) (bool, error) {
+func (r Reader) hideEach(payload map[string]json.RawMessage, field string, hide func(entry map[string]json.RawMessage, target string) bool) (bool, error) {
 	raw := payload[field]
 	if raw == nil {
 		return false, nil
@@ -482,7 +502,7 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 		if target == "" {
 			target = roleframe.JSONText(payload["target"])
 		}
-		if !holds(entry) || !r.hideDelivery(entry, target, none) {
+		if !hide(entry, target) {
 			continue
 		}
 		if entries[index], err = contracts.EncodeInStoredOrder(raw, entry); err != nil {
@@ -494,6 +514,45 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 		payload[field], _ = json.Marshal(entries)
 	}
 	return changed, nil
+}
+
+// readsDelivery says that the reader may read what became of a delivery to target that reached session. For a reader of Dispatch
+// that is access.ReadsDelivery, and the listener judges by the same rule. An edge listener knows nothing of its reader's projects
+// beyond those that a frame names, so it gives each (SeesResult is nil there).
+func (r Reader) readsDelivery(target, session string) bool {
+	if r.readsDeliveryOf != nil {
+		return r.readsDeliveryOf(target, session)
+	}
+	role, routed := strings.CutPrefix(target, "role:")
+	return !routed || r.SeesResult == nil || session != "" && r.is(session) ||
+		!slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return !r.SeesResult(project) })
+}
+
+// writtenOfDelivery are the members of a delivery that say what was sent, and nothing of what became of it.
+var writtenOfDelivery = []string{"comment_id", "message_id", "target", "attempt", "delivery", "created_at", "requested_by", "body"}
+
+// KeptForRole gives a delivery to a role, or a mention of one, the form of one that Dispatch keeps for whoever holds the role next,
+// whatever became of it, so that it doesn't tell whether anybody holds the role. none is the session_id of one that reached nobody. A
+// member that it doesn't know is left out. It reports whether that changed delivery.
+func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
+	waiting := map[string]string{
+		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
+		"reply_id": `null`, "accepted_at": `null`, "accepted_as": `null`,
+	}
+	changed := false
+	for member, raw := range delivery {
+		kept, stays := waiting[member]
+		switch {
+		case slices.Contains(writtenOfDelivery, member) || stays && string(raw) == kept:
+			continue
+		case stays:
+			delivery[member] = json.RawMessage(kept)
+		default:
+			delete(delivery, member)
+		}
+		changed = true
+	}
+	return changed
 }
 
 func (r Reader) seesDelivery(session, target string) bool {

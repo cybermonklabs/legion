@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "also_references": {
+      "type": "boolean"
+    },
     "artifact": {
       "anyOf": [
         {
@@ -43,7 +46,9 @@
       "enum": [
         "members",
         "links",
-        "linked_from"
+        "linked_from",
+        "mentions_out",
+        "mentions_in"
       ],
       "type": "string"
     },

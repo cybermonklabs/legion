@@ -41,13 +41,16 @@ const SessionsTotalHeader = "Envoy-Total"
 // IDs lists none. Dir and Title match a substring of the session's dir and title, and Machine the
 // session's host or machine_id exactly. OmitSubagents leaves out a session whose title ends
 // "(@<name> subagent)", OmitUntitled one whose title is empty, and ExcludeIDs the sessions it
-// names, such as the caller's own. IDs, Dir and Title apply before the listener hides the sessions
-// of private projects the caller may not see; Machine, OmitSubagents, OmitUntitled and ExcludeIDs
-// apply after the caller's view, so what they keep tells nothing of a hidden session.
+// names, such as the caller's own. IDs apply before the listener hides the sessions of private
+// projects the caller may not see, and Dir and Title once it has judged a session's own projects,
+// before its roles and topics; Machine, OmitSubagents, OmitUntitled and ExcludeIDs apply after the
+// caller's view, so what they keep tells nothing of a hidden session.
 //
-// Limit 0 asks for every matching session in one answer, cut from one read of the listener's
-// session copy: the complete set, each session once. A Limit from 1 to MaxSessionPageLimit asks for
-// the first Limit matching sessions in the order of their session_id, and the answer's
+// Limit 0 asks for every matching session in one answer, from one read of the listener's session
+// copy: the complete set, each session once. IncludeUnresponsive adds the sessions that run with no
+// entry in that copy, which name no directory and no machine. They are read after the copy, so a
+// session that registers again during the request can be missing. A Limit from 1 to
+// MaxSessionPageLimit asks for the first Limit matching sessions in the order of their session_id, and the answer's
 // SessionsTotalHeader holds how many matched (SessionsTotal). An answer holds every matching
 // session when its query has no Limit, or when its total equals its row count. No answer continues
 // another.

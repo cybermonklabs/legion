@@ -24,7 +24,7 @@ func TestAnIssueCreateOnARepeatableReadDatabaseCommits(t *testing.T) {
 	ctx := t.Context()
 	base := storetest.Open(t)
 	url := base.Pool.Config().ConnString()
-	if _, err := base.Pool.Exec(ctx, `do $$ begin
+	if err := storetest.RunScript(ctx, base.Pool, `do $$ begin
 		execute format('alter database %I set default_transaction_isolation = %L', current_database(), 'repeatable read');
 	end $$`); err != nil {
 		t.Fatalf("make repeatable read the database's default: %v", err)
@@ -45,7 +45,7 @@ func TestAnIssueCreateOnARepeatableReadDatabaseCommits(t *testing.T) {
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "RR", "name": "Repeatable read",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

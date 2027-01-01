@@ -13,11 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -112,11 +114,11 @@ func NewCloseDeployRig(t *testing.T, program string, sampled, exact bool) CloseD
 			t.Fatalf("annotate the result: %d %s", response.Code, response.Body)
 		}
 	}
-	read, err := rig.Served.ReadVerifiedCloseChecks(t.Context(), rig.Key)
+	read, err := issuekit.Of(rig.Served.Server).ReadVerifiedCloseChecks(t.Context(), rig.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sample, branches := core.VerifiedCloseDeploysForTest(read, apitest.CloseRepo), core.VerifiedCloseReadsExactBranchesForTest(read)
+	sample, branches := issuekit.VerifiedCloseDeploysForTest(read, apitest.CloseRepo), issuekit.VerifiedCloseReadsExactBranchesForTest(read)
 	if !sample.Held || sample.Implicit != (program == "") || (len(sample.Deploys) != 0) != sampled || branches != exact {
 		t.Fatalf("the close samples the deploys %+v and exact branches: %t, want implicit %t, sampled %t and exact %t",
 			sample, branches, program == "", sampled, exact)
@@ -124,7 +126,7 @@ func NewCloseDeployRig(t *testing.T, program string, sampled, exact bool) CloseD
 	return rig
 }
 
-func (rig CloseDeployRig) Serve(t *testing.T, hook BatchStatementHook) (*api.ServerForTest, http.Handler, uint32) {
+func (rig CloseDeployRig) Serve(t *testing.T, hook BatchStatementHook) (*api.ServerForTest, http.Handler, storetest.CurrentPID) {
 	t.Helper()
 	config := rig.Database.Pool.Config()
 	if hook != nil {

@@ -48,10 +48,10 @@ var ResultRecorded = declareEventPayload[CheckResultEventPayload]("result.record
 var ResultRetracted = declareEventPayload[CheckResultRetractedEventPayload]("result.retracted")
 
 // CheckResultSupersededEventPayload is `result.superseded`: the result that stands and the earlier
-// result of the same check that it supersedes.
+// result of the same check that it supersedes. It names the check and the two results alone, because
+// it does not say which issue recorded each.
 type CheckResultSupersededEventPayload struct {
 	CheckBlockID string `json:"check_block_id"`
-	CommitSHA    string `json:"commit_sha"`
 	ResultID     string `json:"result_id"`
 	Supersedes   string `json:"supersedes"`
 }
