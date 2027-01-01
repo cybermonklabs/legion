@@ -119,7 +119,7 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 		return ControllerConfig{}, errors.New("nats_urls is required in the controller configuration")
 	}
 	if node, set := values["native_nats_urls"]; set {
-		if cfg.NativeNatsURLs, err = readNatsURLs(node, "native_nats_urls"); err != nil {
+		if cfg.NativeNatsURLs, err = readNatsURLs(node, "nats_urls"); err != nil {
 			return ControllerConfig{}, err
 		}
 	}

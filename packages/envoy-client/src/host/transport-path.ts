@@ -230,7 +230,7 @@ export function createTransportPath<Context>(
     if ("unavailable" in native) return { kind: "unavailable", reason: native.unavailable };
     return takes === undefined
       ? { kind: "waiting-modes", path: "native" }
-      : { kind: "path", path: "native", servers: native };
+      : { kind: "path", path: "native", servers: options.servers.relay };
   }
 
   function selects(answer: NatsToken, path: TransportPath | undefined): boolean {
