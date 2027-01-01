@@ -205,6 +205,9 @@ func (rig *originRig) reads() []originRead {
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
+		{path: "/api/v2/artifacts/" + rig.document, names: []string{agentOfBoth}},
+		{path: "/api/v2/artifacts/" + rig.document + "?include=text", names: []string{agentOfBoth}},
+		{path: "/api/v2/artifacts/" + rig.document + "?version=1&include=text,blocks", names: []string{agentOfBoth}},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads,
