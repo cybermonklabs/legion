@@ -59,7 +59,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const text = await request.text();
   const body = text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>);
   if (searchParams.has("dry_run")) {
-    return Response.json({ id: body?["comparison"], outcome: "passed" });
+    return Response.json({ id: body?.["comparison"], outcome: "passed" });
   }
   requests.push({ method: request.method, path: pathname, body });
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
