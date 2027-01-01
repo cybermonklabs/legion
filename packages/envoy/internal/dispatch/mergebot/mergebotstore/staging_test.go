@@ -310,12 +310,11 @@ func TestObserveCancelsStoresTheRecoverysReasonAndNamesOnThePush(t *testing.T) {
 	}
 }
 
-// A push's recovery keeps the wait for a listed check that the bot was under when it stored the
-// push's first lost work (StagingPush.CancelCheckWait), so a reader can judge whether the bot gave
-// the push up before both waits ended, whatever wait the deployment sets later. A call that resumes
-// the recovery under another wait, as the next step does after a stop, keeps the first wait, as
-// does a refused call. A push with no lost work, or whose lost work an earlier build stored, reads
-// no wait.
+// A push's recovery keeps the check wait configured when the bot stored the push's first lost work
+// (StagingPush.CancelCheckWait), whatever wait the deployment sets later. A call that resumes the
+// recovery under another wait, as the next step does after a stop, keeps the first wait, as does a
+// refused call. A push with no lost work, or whose lost work an earlier build stored, reads no wait:
+// its column is NULL.
 func TestObserveCancelsKeepsTheCheckWaitOfThePushsFirstLostWork(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)

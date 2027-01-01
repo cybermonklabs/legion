@@ -1,12 +1,16 @@
 kind: Added
 body: |-
-  The merge bot keeps, with a push's first lost work, the wait for a listed check that it was
-  under (`DISPATCH_MERGE_BOT_CHECK_WAIT`, 10 minutes where unset): the new column
-  `merge_bot_staging_pushes.cancel_check_wait` (an interval; migration
-  `20270101174530_merge_bot_staging_cancel_check_wait`). A resumed recovery keeps the first wait.
-  `GET /api/v2/merge-bot/staging` gives it in each push's `cancel` as `check_wait`, a Go duration
-  such as `10m0s`, or null for lost work that an earlier release stored; the bot waits twice that
-  before a run has no result. `merge-bot-check` reads the member in its mirror of the answer.
+  The merge bot keeps, with a push's first lost work, the check wait configured at that moment
+  (`DISPATCH_MERGE_BOT_CHECK_WAIT`, 10 minutes where unset), rounded up to a whole microsecond: the
+  new column `merge_bot_staging_pushes.cancel_check_wait` (an interval; migration
+  `20270101174530_merge_bot_staging_cancel_check_wait`). The bot waits twice that wait only before
+  it gives up on a listed check that has not reported; it records the same wait when it stores lost
+  work for another reason, such as a run that ended with no result. A resumed recovery keeps the
+  first wait. The store refuses lost work that names no work, or whose wait is not above zero.
+  `GET /api/v2/merge-bot/staging` gives the wait in each push's `cancel` as `check_wait`, a Go
+  duration such as `10m0s` (`0s` for a stored zero). `check_wait` is required in every `cancel` and
+  may be null: null means only lost work that a release before this one stored.
+  `merge-bot-check` reads the member in its mirror of the answer.
 time: 2027-01-01T18:06:45Z
 custom:
   Issue: INFRA-7964

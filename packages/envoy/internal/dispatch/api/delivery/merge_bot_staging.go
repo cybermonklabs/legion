@@ -68,10 +68,7 @@ type mergeBotStagingPushV2 struct {
 // mergeBotStagingPushCancelV2 is the lost work the bot stored for a push. Reason is the reason of
 // the push after it, outside_cancel where an earlier build stored the lost work with no reason.
 // Named is the pull requests that the departures of a third such end name, empty where none are
-// stored. CheckWait is the wait for a listed check that the bot was under when it stored the lost
-// work (DISPATCH_MERGE_BOT_CHECK_WAIT), a Go duration such as 10m0s: the bot waits twice that
-// before a run has no result. It is null where an earlier build stored the lost work. Works is each
-// lost work, ordered by work.
+// stored. Works is each lost work, ordered by work.
 type mergeBotStagingPushCancelV2 struct {
 	Reason    string                            `json:"reason"`
 	Named     []int                             `json:"named" nullable:"false"`

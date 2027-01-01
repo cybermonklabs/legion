@@ -975,11 +975,6 @@ func (b *Bot) endMode(s Staging) string {
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1), Reason: reason}))
 }
-
-// cancelStaging stores works as the lost work of push, with named, reason and the bot's wait for a
-// listed check (checkWait), then tests the same commit again, or ends the staging once CancelLimit
-// runs had no result. stepTester calls it again to resume a recovery that it stored: the store then
-// keeps the wait of the first store, as the resume is no new cancel.
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	works = slices.Clone(works)
 	slices.Sort(works)

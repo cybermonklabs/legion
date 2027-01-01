@@ -274,7 +274,6 @@ func TestStagingTheCheckWaitRunsFromTheRunsOwnCompletion(t *testing.T) {
 	}
 }
 
-// checkWaitsSeen records the wait for a listed check that each store of lost work passes.
 type checkWaitsSeen struct {
 	mergebot.StagingStore
 	mu    sync.Mutex

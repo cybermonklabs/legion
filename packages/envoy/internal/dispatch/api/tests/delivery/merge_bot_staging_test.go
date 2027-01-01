@@ -325,8 +325,8 @@ func stagingJSONText(t *testing.T, value any) string {
 
 // Each push gives the database time at which the bot first saw its run end (completed_at), the
 // jobs of a stored timeout (timed_out), and its stored lost work (cancel): the reason of the push
-// after it, the pull requests its departures name, the wait for a listed check the bot was under
-// when it stored the lost work (check_wait, a Go duration), and each lost work with its run and the
+// after it, the pull requests its departures name, the check wait configured when the bot stored
+// the lost work (check_wait, a Go duration), and each lost work with its run and the
 // time the bot stored it, ordered by work. Lost work that an earlier build stored has no reason, no
 // names and no wait: it reads as an outside cancel's, with no names and a null check_wait. A push
 // with no lost work has a null cancel, and a push with no timeout an empty timed_out.

@@ -177,8 +177,6 @@ func ParseCheckWait(raw string) (time.Duration, error) {
 	return wait, nil
 }
 
-// checkWait is the deployment's wait for a listed check to end (Bot.CheckWait), CheckWait where
-// that is zero.
 func (b *Bot) checkWait() time.Duration {
 	if b.CheckWait > 0 {
 		return b.CheckWait
@@ -187,7 +185,7 @@ func (b *Bot) checkWait() time.Duration {
 }
 
 // checkWaits is how long the bot waits in all for a listed check to end: the deployment's wait
-// (checkWait), twice.
+// (CheckWait), twice.
 func (b *Bot) checkWaits() time.Duration {
 	return 2 * b.checkWait()
 }
