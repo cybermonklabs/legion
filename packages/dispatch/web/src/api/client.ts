@@ -1,3 +1,29 @@
+import type {
+  Actor,
+  Agent,
+  AgentPodRow,
+  AgentStateRow,
+  ArtifactBlock,
+  ArtifactText,
+  ArtifactVersionContent,
+  ArtifactVersionText,
+  AuthenticatedUser,
+  CommentWithTrees,
+  CreateArtifactInput,
+  DispatchEvent,
+  DuplicateCandidate,
+  IDCandidate,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferencesAnswer,
+  IssueSummaryPage,
+  NewIssueSettings,
+  ParentStatusConflictIssue,
+  RecordResponse,
+  StatusChangeEntry,
+  TargetCandidate,
+  UserIssueState,
+} from "@legion/contracts";
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
@@ -44,9 +70,14 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ArtifactV2,
+  AskRewriteAnswer,
+  CommentBodyInput,
+  CommentBodyV2,
+  MeInbox,
+} from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -77,39 +108,9 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
+import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
-
-import type {
-  Actor,
-  Agent,
-  AgentCommentRow,
-  AgentPodRow,
-  AgentStateRow,
-  ArtifactBlock,
-  ArtifactText,
-  ArtifactV2,
-  ArtifactVersionContent,
-  ArtifactVersionText,
-  AskRewriteAnswer,
-  AuthenticatedUser,
-  CommentWithTrees,
-  CreateArtifactInput,
-  DispatchEvent,
-  DispatchUser,
-  DuplicateCandidate,
-  IDCandidate,
-  IssueAskRow,
-  IssueAskThreadRow,
-  IssueReferencesAnswer,
-  IssueSummaryPage,
-  NewIssueSettings,
-  ParentStatusConflictIssue,
-  ProjectDefaultAssignee,
-  RecordResponse,
-  StatusChangeEntry,
-  TargetCandidate,
-  UserIssueState,
-} from "./types";
+import type { AgentCommentRow } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;

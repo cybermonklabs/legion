@@ -277,6 +277,7 @@ _PARTS = {
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        parallel = 4,
         tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(

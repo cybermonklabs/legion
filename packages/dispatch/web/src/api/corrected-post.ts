@@ -1,5 +1,22 @@
-import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
-import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  Artifact,
+  ArtifactVersionContent,
+  AskThread,
+  AskThreadPage,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  GraphReferences,
+  IssueDetails,
+  IssueReferencesAnswer,
+  MyAnswersResponse,
+  MyRepliesResponse,
+} from "@legion/contracts";
+import type {
+  PageOfPersonNode,
+  ReferencedByRowsV2,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type Mutation,
   partialMatchKey,
@@ -8,9 +25,7 @@ import {
   type QueryKey,
   replaceEqualDeep,
 } from "@tanstack/react-query";
-
 import { postDeletion } from "../features/refs/post-marks";
-
 import { ApiError, ambiguousItems } from "./client";
 import {
   type CorrectedPost,
@@ -44,20 +59,6 @@ import {
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
-import type {
-  Artifact,
-  ArtifactVersionContent,
-  AskThread,
-  CommentRead,
-  DispatchEvent,
-  GraphReferences,
-  IssueDetails,
-  IssueReferencesAnswer,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  PageOfPersonNode,
-  SearchResultsV2,
-} from "./types";
 import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;

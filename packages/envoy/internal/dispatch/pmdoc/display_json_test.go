@@ -78,29 +78,25 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 }
 
 //nolint:paralleltest // the child changes the process's Go memory limit.
-func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
+func TestTheDisplayCacheTakesItsShareOfTheLimitTheProcessStartedWith(t *testing.T) {
 	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
 	if os.Getenv(child) != "1" {
-		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
-		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=4GiB")
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=2GiB")
 		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("first-use memory limit: %v\n%s", err, output)
+			t.Fatalf("the process that starts with 2 GiB: %v\n%s", err, output)
 		}
 		return
 	}
 
-	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(4 << 30))
 	const markdown = "Only this child reads this display tree."
 	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
 	if len(tree) == 0 {
 		t.Fatal("the first display read returned no tree")
 	}
 	if got := displayCacheBound(); got != 128<<20 {
-		t.Fatalf("display cache bound = %d, want %d after setting the Go limit before first use", got, 128<<20)
-	}
-	debug.SetMemoryLimit(8 << 30)
-	if got := displayCacheBound(); got != 128<<20 {
-		t.Errorf("display cache bound changed after first use: %d, want %d", got, 128<<20)
+		t.Errorf("display cache bound = %d, want %d, the share of the 2 GiB that the process started with", got, 128<<20)
 	}
 	if held, ok := HeldDisplayTree(TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
 		t.Error("the first display tree was not kept")

@@ -5542,7 +5542,7 @@ An async window or a fast batch also leaves 8 KiB free (`native.OriginHeaderRoom
 Predictable repair, backfill and lane-control ids use the normal storage codec.
 Independent random lane ids, independently keyed CI copies and nonce-backed publication protocols retain their own forms.
 Within either storage form, the stream stores one copy of a message per recipient however often it is forwarded, and two messages under one key as two.
-Upgrade every Legion daemon before the listener: a daemon that composes a retried notice again sends other bytes under the same key where the text's source changed between tries, which this listener names as another message and can deliver again, where a listener that names an outbox message by its key alone drops the retry ([Contract discipline](../../../docs/kubernetes/contract-discipline.md#contract-discipline)).
+Upgrade every Legion daemon before the listener: a daemon that composes a retried notice again sends other bytes under the same key where the text's source changed between tries, which this listener names as another message and can deliver again, where a listener that names an outbox message by its key alone drops the retry.
 
 When a role delivery has no holder, or the stream stored no forward for the holder it found,
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane

@@ -1,7 +1,6 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
-import type { DisplayTree } from "../../api/types";
 import type { DecorateMarkdown } from "./markdown-anchors";
 import { markdownClassName, plainHeadlineText } from "./markdown-engine";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";

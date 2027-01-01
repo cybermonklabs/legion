@@ -1,4 +1,4 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import {
   type ComponentPropsWithRef,
@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 
-import type { DisplayTree } from "../../api/types";
 import { timestampDisplay } from "./agent-timestamps";
 import { registerBodyReferences } from "./copy-references";
 import {
