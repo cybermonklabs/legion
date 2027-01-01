@@ -198,11 +198,6 @@ const olderUpkeepOwedSQL = `select owed.kind, owed.id from (
 		  and e.content_hash is distinct from q.content_hash limit 1)
 ) owed limit 1`
 
-// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
-// one plan of a statement for each connection, and a plan made while a table was empty reads all of
-// it, however large it grows, until the table is analyzed.
-const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
-
 // RequireOlderUpkeepSettled returns ErrOlderUpkeepOwed while the older upkeep holds work that only
 // embeddings records. A waiting issue is not owed: its text is its title and its spec, from which the
 // coverage pass queues it again. A database that has switched, or that holds nothing of the older
