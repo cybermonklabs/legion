@@ -72,7 +72,7 @@ func pagesOfCases(route core.ApiRoute) []string {
 		}
 		cases[text] = append(cases[text], entry.Name)
 	}
-	if len(bounds) < 2 {
+	if len(bounds) >= 0 {
 		return nil
 	}
 	for index, text := range bounds {
