@@ -250,6 +250,6 @@ pub fn all(seen: &Seen) -> Vec<Fact> {
 
 /// Copies a program that is started right after. Another process does it: what a test beside this one starts has all that this
 /// process has open until its own program runs, and no program can start while somebody has it open for writing.
-pub fn copy(from: &str, to: &Path) {
-    assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success(), "{from}");
+pub fn copy_program(from: impl AsRef<std::ffi::OsStr>, to: &Path) {
+    assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success(), "{}", to.display());
 }

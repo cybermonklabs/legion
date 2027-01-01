@@ -98,7 +98,7 @@ fn who_reads_its_map_knows_the_root_by_each_file_there() {
     let scratch = Scratch::new("place-maps");
     scratch.write("data.txt", "data");
     std::fs::create_dir(scratch.at.join("bin")).unwrap();
-    std::fs::copy(ODD, scratch.at.join("bin/odd")).unwrap();
+    common::copy_program(ODD, &scratch.at.join("bin/odd"));
     for name in ["maps", "smaps", "numa_maps"] {
         let at = format!("/proc/self/{name}");
         if !Path::new(&at).exists() {
@@ -122,7 +122,7 @@ fn who_reads_its_map_knows_the_root_by_each_file_there() {
 fn what_the_c_library_reads_in_the_map_tells_nobody_and_what_anybody_else_reads_there_does() {
     let (scratch, elsewhere) = (Scratch::new("place-stack"), Scratch::new("place-stack-library"));
     std::fs::create_dir(scratch.at.join("bin")).unwrap();
-    std::fs::copy(ODD, scratch.at.join("bin/odd")).unwrap();
+    common::copy_program(ODD, &scratch.at.join("bin/odd"));
     for of in [&scratch, &elsewhere] {
         of.write("libc.so.7", "/proc/self/maps\0");
         of.write("other.so.7", "/proc/self/maps\0");

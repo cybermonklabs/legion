@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Lists, Map, Scratch, Worker, asked, copy, files, settings, time};
+use common::{Lists, Map, Scratch, Worker, asked, copy_program, files, settings, time};
 use observer::{Ask, Got, Seen, Settings, Way, answer};
 use std::path::PathBuf;
 
@@ -1709,7 +1709,7 @@ fn started(is_accepted: bool, orders: &[&str], unit: &str, files: &[&str]) -> (V
     let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (scratch, mut settings) = ready(&format!("of-the-start-{number}"));
     settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
-    copy("/bin/true", &scratch.at.join("prog"));
+    copy_program("/bin/true", &scratch.at.join("prog"));
     std::os::unix::fs::symlink("a.txt", scratch.at.join("link")).unwrap();
     std::fs::hard_link(scratch.at.join("a.txt"), scratch.at.join("other")).unwrap();
     scratch.write("tool/x", "x\n");
@@ -1906,9 +1906,9 @@ fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
         scratch.write(name, what);
     }
     std::fs::set_permissions(at("script"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    copy("/bin/true", &at("tool/prog"));
-    copy("/bin/cat", &at("tool/cat"));
-    copy("/bin/sh", &at("mine"));
+    copy_program("/bin/true", &at("tool/prog"));
+    copy_program("/bin/cat", &at("tool/cat"));
+    copy_program("/bin/sh", &at("mine"));
     std::os::unix::fs::symlink("/bin/cat", at("link")).unwrap();
     let pipe = std::ffi::CString::new(at("pipe").into_os_string().into_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
