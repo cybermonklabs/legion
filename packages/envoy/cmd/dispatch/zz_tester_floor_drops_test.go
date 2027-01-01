@@ -1,0 +1,476 @@
+//go:build twobuild && testhooks
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const ztBound = 3 * time.Second
+
+var ztMissing = regexp.MustCompile(`(?i)sqlstate[" :=()]+(42P01|42703|42883|42P07)|does not exist|undefined (table|column|function)`)
+
+func ztCleanLog(t *testing.T, name string, p *dispatchProcess) {
+	t.Helper()
+	for line := range strings.SplitSeq(p.Output.String(), "\n") {
+		if ztMissing.MatchString(line) {
+			t.Errorf("the log of the %s holds: %.600s", name, line)
+		}
+	}
+}
+
+func ztIndexLines(t *testing.T, name string, p *dispatchProcess) {
+	t.Helper()
+	for line := range strings.SplitSeq(p.Output.String(), "\n") {
+		if strings.Contains(line, "events_repo_project") || strings.Contains(line, "retire") && strings.Contains(line, "index") {
+			t.Logf("%s: %.400s", name, line)
+		}
+	}
+}
+
+func ztOne[T any](t *testing.T, b *twoBuilds, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := b.database.Pool.QueryRow(testwait.Context(t), sql, args...).Scan(&value); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return value
+}
+
+func ztStanding(t *testing.T, b *twoBuilds) int {
+	t.Helper()
+	return ztOne[int](t, b, `select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = any($1)`, []string{
+		"repo_projects", "project_role_holder_marks", "doc_conditional_edit_queue", "ci_loss_interior_scan",
+		"merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_bot_runner_event_positions", "merge_bot_runner_event_failures",
+	})
+}
+
+// ztSeed fills each table that goes, as a production database has them filled.
+func ztSeed(t *testing.T, b *twoBuilds, project, document string) {
+	t.Helper()
+	for _, statement := range []string{
+		`insert into repo_projects (repo, project, created_by, is_default) select 'acme/old-' || n, $1, '{"kind":"user","id":"alice"}', n = 1 from generate_series(1, 43) n where $2::text <> ''`,
+		`insert into project_role_holder_marks (project_key) select $1 where $2::text <> ''`,
+		`insert into doc_conditional_edit_queue (artifact_id, process_id, queued) select $2::uuid, gen_random_uuid(), 2 from generate_series(1, 3) where $1::text <> ''`,
+		`insert into merge_bot_runner_events (run_id, event) select 'run-' || n, '{}' from generate_series(1, 20) n where $1::text <> $2::text`,
+		`insert into merge_bot_runner_event_positions (durable, stream_sequence, stream_id) select 'runner', 5, 's' where $1::text <> $2::text`,
+		`insert into merge_bot_runner_event_failures (durable, stream_id, stream_sequence, failures) select 'runner', 's', 6, 2 where $1::text <> $2::text`,
+		`insert into merge_bot_runner_events_parked (stream_id, stream_sequence, subject, payload, last_error, deliveries) select 's', 7, 'subject', 'x'::bytea, 'an error', 3 where $1::text <> $2::text`,
+		`insert into ci_loss_interior_scan (stream_epoch, through_seq, after_raw, after_receipt, after_guid) select 1, 2, 3, 4, '' where $1::text <> $2::text`,
+		`insert into events (project_key, seq, type, actor, payload, notify, published_at) select $1, 0, 'settings.repo_project.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('mapping', jsonb_build_object('repo', 'acme/old-1', 'project', $1::text, 'default', false)), false, now() where $2::text <> ''`,
+	} {
+		if _, err := b.database.Pool.Exec(testwait.Context(t), statement, project, document); err != nil {
+			t.Logf("SEED %.90s: %v", statement, err)
+			t.Fail()
+		}
+	}
+}
+
+func ztEdit(p *dispatchProcess, document, token, find, with string) (httpAnswer, error) {
+	body, _ := json.Marshal(map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": find, "with": with}}, "precondition": map[string]string{"document": token},
+	})
+	return p.trySend(http.MethodPost, "/api/v1/artifacts/"+document+"/edits", string(body), asUser(dispatchTestLogin))
+}
+
+func ztToken(p *dispatchProcess, document string) (string, error) {
+	answer, err := p.tryCall(http.MethodGet, "/api/v1/artifacts/"+document+"/text", "", http.StatusOK)
+	if err != nil {
+		return "", err
+	}
+	var text struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(answer, &text); err != nil || text.Token == "" {
+		return "", fmt.Errorf("no token: %v: %s", err, answer)
+	}
+	return text.Token, nil
+}
+
+type ztLoad struct {
+	mu      sync.Mutex
+	longest map[string]time.Duration
+	count   map[string]int
+	failed  []string
+	stop    chan struct{}
+	running sync.WaitGroup
+}
+
+func (l *ztLoad) each(name string, act func(i int) error) {
+	l.running.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-l.stop:
+				return
+			case <-time.After(15 * time.Millisecond):
+			}
+			began := time.Now()
+			err := act(i)
+			took := time.Since(began)
+			l.mu.Lock()
+			l.count[name]++
+			l.longest[name] = max(l.longest[name], took)
+			if err != nil && len(l.failed) < 20 {
+				l.failed = append(l.failed, fmt.Sprintf("%s %d after %s: %v", name, i, took, err))
+			}
+			l.mu.Unlock()
+		}
+	})
+}
+
+// ztStartLoad sends each kind of request that reads or writes artifacts, projects or events.
+func ztStartLoad(t *testing.T, p *dispatchProcess, project, issue string, documents ...string) *ztLoad {
+	t.Helper()
+	l := &ztLoad{longest: map[string]time.Duration{}, count: map[string]int{}, stop: make(chan struct{})}
+	for n, document := range documents {
+		l.each(fmt.Sprintf("edit-%d", n), func(i int) error {
+			token, err := ztToken(p, document)
+			if err != nil {
+				return err
+			}
+			answer, err := ztEdit(p, document, token, fmt.Sprintf("Edit %d.", i), fmt.Sprintf("Edit %d.", i+1))
+			if err == nil && answer.status != http.StatusOK {
+				err = errors.New(answer.String())
+			}
+			return err
+		})
+	}
+	expect := func(method, path, body string, status int) error {
+		_, err := p.tryCall(method, path, body, status)
+		return err
+	}
+	l.each("create issue", func(i int) error {
+		_, _, err := p.tryCreateIssueIn(project, fmt.Sprintf("Load %d", i), "A spec.\n")
+		return err
+	})
+	l.each("comment", func(i int) error {
+		return expect(http.MethodPost, "/api/v1/issues/"+issue+"/comments", fmt.Sprintf(`{"body":"Comment %d"}`, i), http.StatusCreated)
+	})
+	l.each("project default repository", func(i int) error {
+		return expect(http.MethodPatch, "/api/v2/projects/"+project, fmt.Sprintf(`{"default_repository":"acme/load-%d"}`, i%7), http.StatusOK)
+	})
+	l.each("read projects", func(int) error { return expect(http.MethodGet, "/api/v1/projects", "", http.StatusOK) })
+	l.each("read issue", func(int) error { return expect(http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK) })
+	return l
+}
+
+func (l *ztLoad) finish(t *testing.T, what string) {
+	t.Helper()
+	close(l.stop)
+	l.running.Wait()
+	for name, took := range l.longest {
+		t.Logf("%s: %s: %d requests, longest %s", what, name, l.count[name], took)
+		if took > ztBound {
+			t.Errorf("%s: %s: a request took %s, over %s", what, name, took, ztBound)
+		}
+	}
+	for _, failure := range l.failed {
+		t.Errorf("%s: REFUSED %.500s", what, failure)
+	}
+}
+
+// ztHold keeps a reader's transaction open on a relation, as a long read or a dump does.
+func ztHold(t *testing.T, b *twoBuilds, relation string) (release func()) {
+	t.Helper()
+	conn, err := pgx.Connect(testwait.Context(t), b.databaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{"begin isolation level repeatable read", "select count(*) from " + relation} {
+		if _, err := conn.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release = sync.OnceFunc(func() { _ = conn.Close(context.WithoutCancel(t.Context())) })
+	t.Cleanup(release)
+	return release
+}
+
+const ztWaiting = `select exists (select from pg_locks l join pg_class c on c.oid = l.relation
+	where l.database = (select oid from pg_database where datname = current_database()) and not l.granted and l.mode = 'AccessExclusiveLock' and c.relname = $1)`
+
+// ztTries counts the waits of the migrations for a relation, and answers as the last of them begins.
+func ztTries(t *testing.T, b *twoBuilds, relation string, want int) {
+	t.Helper()
+	deadline, waiting, seen := time.Now().Add(2*time.Minute), false, 0
+	for time.Now().Before(deadline) {
+		now := ztOne[bool](t, b, ztWaiting, relation)
+		if now && !waiting {
+			if seen++; seen == want {
+				return
+			}
+		}
+		waiting = now
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the migrations waited %d times for %s, want %d", seen, relation, want)
+}
+
+type ztWritten struct{ tag, project, repository, issue, spec, notes, moved string }
+
+// ztWrite does on one build each write that touched a dropped table once.
+func ztWrite(t *testing.T, b *twoBuilds, p *dispatchProcess, tag string) ztWritten {
+	t.Helper()
+	low := strings.ToLower(tag)
+	w := ztWritten{tag: tag, project: uniqueProjectKey(t, "ZT"), repository: "acme/" + low}
+	p.createProject(t, w.project, "Project "+tag)
+	p.call(t, http.MethodPatch, "/api/v2/projects/"+w.project, jsonBody(t, map[string]string{"default_repository": w.repository}), http.StatusOK)
+	w.issue = createLegionIssue(t, p, w.project, "Issue "+tag)
+	publishRoleHolders(t, p, w.project, w.issue, []map[string]string{{"role": "architect", "session": "ses-" + tag}})
+	_, w.spec = createDocument(t, p, w.project, "Document "+tag, "# Document\n\nBefore.\n")
+	token, err := ztToken(p, w.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := ztEdit(p, w.spec, token, "Before.", "After "+tag+"."); err != nil || answer.status != http.StatusOK {
+		t.Errorf("%s: edit with a precondition: %v %s", tag, err, answer)
+	}
+	if answer, err := ztEdit(p, w.spec, token, "After "+tag+".", "Lost."); err != nil || answer.status != http.StatusConflict || answer.code() != "PRECONDITION_FAILED" {
+		t.Errorf("%s: an edit with a token that no longer holds: %v %s, want 409 PRECONDITION_FAILED", tag, err, answer)
+	}
+	upload := func(owner, name string) string {
+		var uploaded struct {
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		answer := p.call(t, http.MethodPost, "/api/v1/"+owner+"/artifacts", jsonBody(t, map[string]string{"name": name, "content": "# Notes\n\nWords of " + tag + ".\n"}), http.StatusCreated)
+		if err := json.Unmarshal(answer, &uploaded); err != nil || uploaded.Artifact.ID == "" {
+			t.Fatalf("upload: %v: %s", err, answer)
+		}
+		return uploaded.Artifact.ID
+	}
+	w.notes, w.moved = upload("projects/"+w.project, "notes-"+low+".md"), uniqueProjectKey(t, "ZM")
+	p.createProject(t, w.moved, "Target of "+tag)
+	p.call(t, http.MethodPatch, "/api/v1/artifacts/"+w.notes, jsonBody(t, map[string]string{"name": "renamed-" + low + ".md"}), http.StatusOK)
+	if _, err := b.database.Pool.Exec(testwait.Context(t), `update artifacts set project_key = $2 where id = $1::uuid`, w.notes, w.moved); err != nil {
+		t.Errorf("%s: move a document to another project: %v", tag, err)
+	} else if strayed := ztOne[int](t, b, `select count(*) from artifact_versions where artifact_id = $1::uuid and project_key is distinct from $2`, w.notes, w.moved); strayed != 0 {
+		t.Errorf("%s: %d versions of the moved document keep the earlier project", tag, strayed)
+	}
+	gone := upload("issues/"+w.issue, "gone-"+low+".md")
+	if answer := p.send(t, http.MethodDelete, "/api/v1/artifacts/"+gone, "", asUser(dispatchTestLogin)); answer.status >= 300 {
+		t.Errorf("%s: delete a document: %s", tag, answer)
+	}
+	return w
+}
+
+func ztRead(t *testing.T, b *twoBuilds, p *dispatchProcess, writes ...ztWritten) {
+	t.Helper()
+	projects := string(p.call(t, http.MethodGet, "/api/v2/projects", "", http.StatusOK))
+	for _, w := range writes {
+		name := "the " + b.buildName(p) + " reads " + w.tag
+		if !strings.Contains(projects, `"`+w.repository+`"`) {
+			t.Errorf("%s: no default repository %s", name, w.repository)
+		}
+		if got := string(p.call(t, http.MethodGet, "/api/v1/issues/"+w.issue+"/role-holders", "", http.StatusOK)); !strings.Contains(got, "ses-"+w.tag) {
+			t.Errorf("%s: role holders %s", name, got)
+		}
+		testwait.Eventually(t, name+": the edit", func() bool { return strings.Contains(p.documentText(t, w.spec), "After "+w.tag+".") })
+		if got := string(p.call(t, http.MethodGet, "/api/v1/artifacts/"+w.notes, "", http.StatusOK)); !strings.Contains(got, "renamed-"+strings.ToLower(w.tag)) || !strings.Contains(got, w.moved) {
+			t.Errorf("%s: the renamed and moved document: %s", name, got)
+		}
+	}
+}
+
+func ztOldEvent(t *testing.T, b *twoBuilds, p *dispatchProcess) {
+	t.Helper()
+	got := string(p.call(t, http.MethodGet, "/api/v1/events/log?limit=1000", "", http.StatusOK))
+	if !strings.Contains(got, "settings.repo_project.updated") || !strings.Contains(got, "acme/old-1") {
+		t.Errorf("the %s reads the event log without the old mapping event: %.300s", b.buildName(p), got)
+	}
+}
+
+// ztRace sends edits with one token through both builds at once: one holds, each other is refused.
+func ztRace(t *testing.T, project string, builds ...*dispatchProcess) {
+	t.Helper()
+	for round := range 5 {
+		_, document := createDocument(t, builds[round%len(builds)], project, fmt.Sprintf("Race %d", round), "# Race\n\nStart.\n")
+		token, err := ztToken(builds[0], document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const edits = 8
+		answers, failures := make([]httpAnswer, edits), make([]error, edits)
+		var running sync.WaitGroup
+		for n := range edits {
+			running.Go(func() {
+				answers[n], failures[n] = ztEdit(builds[n%len(builds)], document, token, "Start.", fmt.Sprintf("Winner %d.", n))
+			})
+		}
+		running.Wait()
+		won, winner := 0, -1
+		for n, answer := range answers {
+			switch {
+			case failures[n] != nil:
+				t.Errorf("race %d, edit %d: %v", round, n, failures[n])
+			case answer.status == http.StatusOK:
+				won, winner = won+1, n
+			case answer.status != http.StatusConflict || answer.code() != "PRECONDITION_FAILED":
+				t.Errorf("race %d, edit %d: %s", round, n, answer)
+			}
+		}
+		if won != 1 {
+			t.Errorf("race %d: %d edits held, want one: %v", round, won, answers)
+			continue
+		}
+		for _, p := range builds {
+			testwait.Eventually(t, "each build to read the winner", func() bool {
+				return strings.Contains(p.documentText(t, document), fmt.Sprintf("Winner %d.", winner))
+			})
+		}
+	}
+}
+
+// TestZZTesterTablesGoUnderHeldLocks: two migrate steps at once, beside a loaded earlier build, while readers hold artifacts
+// and projects through the first tries.
+func TestZZTesterTablesGoUnderHeldLocks(t *testing.T) {
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		b := unmigratedPair(t, earlier)
+		old := b.startPrevious(t, nil)
+		before := ztWrite(t, b, old, "Before")
+		project := uniqueProjectKey(t, "ZL")
+		old.createProject(t, project, "Load")
+		issue := createLegionIssue(t, old, project, "Load")
+		_, first := createDocument(t, old, project, "First", "# First\n\nEdit 0.\n")
+		_, second := createDocument(t, old, project, "Second", "# Second\n\nEdit 0.\n")
+		ztSeed(t, b, project, first)
+		t.Logf("before: %d tables stand, %d versions", ztStanding(t, b), ztOne[int](t, b, `select count(*) from schema_migrations`))
+
+		releaseArtifacts, releaseProjects := ztHold(t, b, "artifacts"), ztHold(t, b, "projects")
+		load := ztStartLoad(t, old, project, issue, first, second)
+		page, otherPage := lanePage(t), lanePage(t)
+		began := time.Now()
+		one, two := startLaneMigrate(t, b.executable, b.databaseURL(t), page), startLaneMigrate(t, b.executable, b.databaseURL(t), otherPage)
+		ztTries(t, b, "artifacts", 3)
+		time.Sleep(900 * time.Millisecond)
+		releaseArtifacts()
+		t.Logf("artifacts released after %s", time.Since(began))
+		ztTries(t, b, "projects", 3)
+		time.Sleep(900 * time.Millisecond)
+		releaseProjects()
+		t.Logf("projects released after %s", time.Since(began))
+		finishLaneMigrate(t, one, 0)
+		finishLaneMigrate(t, two, 0)
+		t.Logf("both steps ended after %s", time.Since(began))
+		load.finish(t, "while the migrations ran")
+		if stand := ztStanding(t, b); stand != 0 {
+			t.Errorf("%d of the tables stand after the migrations", stand)
+		}
+		ztRead(t, b, old, before)
+		ztCleanLog(t, "earlier build while the tables went", old)
+
+		current := b.startCurrent(t, nil)
+		byOld, byNew := ztWrite(t, b, old, "Older"), ztWrite(t, b, current, "Newer")
+		for _, p := range []*dispatchProcess{old, current} {
+			ztRead(t, b, p, before, byOld, byNew)
+			ztOldEvent(t, b, p)
+		}
+		ztRace(t, project, old, current)
+		stop(t, old, current)
+		ztCleanLog(t, "earlier build", old)
+		ztCleanLog(t, "current build", current)
+		ztIndexLines(t, "current build", current)
+
+		// The rollback: the earlier release's own migrate step, and then its server alone.
+		finishLaneMigrate(t, startLaneMigrate(t, b.build.executable(), b.databaseURL(t), b.build.path("web")), 0)
+		again := b.startPrevious(t, nil)
+		ztRead(t, b, again, before, byOld, byNew)
+		ztOldEvent(t, b, again)
+		ztRead(t, b, again, ztWrite(t, b, again, "Return"))
+		t.Logf("after the return: %d tables stand; key_fills not done: %d", ztStanding(t, b), ztOne[int](t, b, `select count(*) from key_fills where done_at is null`))
+		if open := ztOne[int](t, b, `select count(*) from key_fills where done_at is null and table_name in ('doc_conditional_edit_queue', 'project_role_holder_marks')`); open != 0 {
+			t.Errorf("after the return the key fill waits for %d of the tables that went", open)
+		}
+		stop(t, again)
+		ztCleanLog(t, "earlier build after the return", again)
+	})
+}
+
+// TestZZTesterAMigrateStepKilledHalfWay: the step dies between two drops, the earlier build goes on and starts again there,
+// and a later step ends the work. Then the background drop of the index is cut short, and the next start ends it.
+func TestZZTesterAMigrateStepKilledHalfWay(t *testing.T) {
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		b := unmigratedPair(t, earlier)
+		old := b.startPrevious(t, nil)
+		before := ztWrite(t, b, old, "Before")
+		ztSeed(t, b, before.project, before.spec)
+		releaseProjects := ztHold(t, b, "projects")
+		step := startLaneMigrate(t, b.executable, b.databaseURL(t), lanePage(t))
+		ztTries(t, b, "projects", 1)
+		if err := step.Cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		<-step.Exited
+		releaseProjects()
+		testwait.Eventually(t, "the killed step's session to end", func() bool { return !ztOne[bool](t, b, ztWaiting, "projects") })
+		t.Logf("killed between two drops: %d of 8 tables stand, newest version %d", ztStanding(t, b), ztOne[int64](t, b, `select max(version) from schema_migrations`))
+		if stand := ztStanding(t, b); stand != 7 {
+			t.Errorf("%d tables stand, want 7", stand)
+		}
+		half := ztWrite(t, b, old, "Half")
+		stop(t, old)
+		ztCleanLog(t, "earlier build over half of the migrations", old)
+		old = b.startPrevious(t, nil)
+		halfAgain := ztWrite(t, b, old, "HalfAgain")
+		ztRead(t, b, old, before, half, halfAgain)
+
+		b.migrateLane(t, b.executable)
+		if stand := ztStanding(t, b); stand != 0 {
+			t.Errorf("%d tables stand after the second step", stand)
+		}
+		const index = `select coalesce((select case when i.indisvalid and i.indisready and i.indislive then 'usable' else 'not usable' end
+			from pg_index i where i.indexrelid = to_regclass('public.events_repo_project')), 'gone')`
+		t.Logf("the index after the migrations: %s", ztOne[string](t, b, index))
+		releaseEvents := ztHold(t, b, "events")
+		current := b.startCurrent(t, nil)
+		const dropping = `select coalesce((select pid from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+			and query ~* 'drop index concurrently.*events_repo_project' and state = 'active' and wait_event_type = 'Lock' limit 1), 0)`
+		var pid int
+		testwait.Eventually(t, "the background drop to wait for the reader of events", func() bool { pid = ztOne[int](t, b, dropping); return pid != 0 })
+		load := &ztLoad{longest: map[string]time.Duration{}, count: map[string]int{}, stop: make(chan struct{})}
+		for name, p := range map[string]*dispatchProcess{"earlier": old, "current": current} {
+			load.each("create issue on "+name, func(i int) error {
+				_, _, err := p.tryCreateIssueIn(before.project, fmt.Sprintf("Beside the drop %s %d", name, i), "A spec.\n")
+				return err
+			})
+		}
+		time.Sleep(4 * time.Second)
+		load.finish(t, "while the index drop waited")
+		ztOne[bool](t, b, `select pg_terminate_backend($1)`, pid)
+		if err := current.Cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		<-current.Exited
+		ztIndexLines(t, "current build, killed in the drop", current)
+		t.Logf("the index after the cut: %s", ztOne[string](t, b, index))
+		ztWrite(t, b, old, "AfterCut")
+		releaseEvents()
+		next := b.startCurrent(t, nil)
+		began := time.Now()
+		testwait.Eventually(t, "the next start to end the drop", func() bool { return ztOne[string](t, b, index) == "gone" })
+		t.Logf("the next start dropped the index after %s", time.Since(began))
+		byNext := ztWrite(t, b, next, "Next")
+		for _, p := range []*dispatchProcess{old, next} {
+			ztRead(t, b, p, before, half, halfAgain, byNext)
+			ztOldEvent(t, b, p)
+		}
+		stop(t, old, next)
+		ztIndexLines(t, "next start", next)
+		ztCleanLog(t, "earlier build", old)
+		ztCleanLog(t, "next start", next)
+	})
+}
