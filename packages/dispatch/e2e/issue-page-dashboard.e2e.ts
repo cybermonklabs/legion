@@ -39,6 +39,7 @@ import {
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -112,7 +113,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
-import { childrenSection, focusedNodeId } from "./issue-page-i";
+import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -557,7 +558,9 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await gone(byOption);
 
     const inWords: WaitingItem = { id: seed.asks.inWords, kind: "question" };
-    await itemOf(waiting, inWords).locator("[data-ask-answer]").fill("Nothing waits on you.");
+    await itemOf(waiting, inWords)
+      .locator("[data-ask-answer]")
+      .pressSequentially("Nothing waits on you.");
     await itemOf(waiting, inWords).getByRole("button", { exact: true, name: "Answer" }).click();
     await gone(inWords);
 
@@ -1142,13 +1145,16 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
   });
 });
 
-async function seedQuestions(count: number): Promise<string> {
+async function seedQuestions(
+  count: number
+): Promise<{ readonly key: string; readonly oldest: string }> {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({ project: "CORE", title: "More questions than one page" });
-  for (let index = 1; index <= count; index += 1) {
+  const { id: oldest } = await createAsk(key, { question: "Question 1?" }, asSession());
+  for (let index = 2; index <= count; index += 1) {
     await createAsk(key, { question: `Question ${index}?` }, asSession());
   }
-  return key;
+  return { key, oldest };
 }
 
 async function expectLastRowsHandTheFocusOn(
@@ -1185,7 +1191,7 @@ test("Show the next five pressed by key keeps the focus while items are left, an
   await phase(
     browser,
     () => seedQuestions(11),
-    async (page, key) => {
+    async (page, { key }) => {
       await gotoIssue(page, presetPath(key, "dashboard"));
       const waiting = waitingOf(issuePage(page));
       const more = nextFive(waiting);
@@ -1199,6 +1205,96 @@ test("Show the next five pressed by key keeps the focus while items are left, an
         itemsOf(waiting).last(),
         "the item itself has the focus, not a control in it"
       ).toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who scrolled away from Show the next five stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedQuestions(6),
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await expect(itemOf(waiting, { id: oldest, kind: "question" })).toHaveCount(0);
+      await more.focus();
+      await expect(more).toBeInViewport();
+      const top = () => page.evaluate(() => window.scrollY);
+      expect(await top(), "the button stands below the first window").toBeGreaterThan(0);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, -5000);
+      await expect.poll(top).toBe(0);
+      await expect(more, "the reader scrolled away from the button").not.toBeInViewport();
+      await afterPress(page);
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      expect(await top(), "the page moved under the reader").toBe(0);
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions and 14 children seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who left Show the next five behind the title stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      const seed = await seedQuestions(6);
+      for (let index = 1; index <= 14; index += 1) {
+        const child = await createIssue({
+          parent: seed.key,
+          project: "CORE",
+          title: `Part ${index}`,
+        });
+        await patchIssue(child.key, { status: "done" });
+      }
+      return seed;
+    },
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const view = issuePage(page);
+      const waiting = waitingOf(view);
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+      const read = view.getByRole("link", { name: /Part 7$/ });
+      await expect(read).toBeVisible();
+      await more.focus();
+      const edge = async (part: Locator, side: "bottom" | "top") =>
+        part.evaluate((element, at) => element.getBoundingClientRect()[at], side);
+      const underTitle = async () =>
+        (await edge(more, "bottom")) - ((await identityBlockBottom(page)) ?? Number.NaN);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, Math.ceil(await underTitle()) + 4);
+      await expect.poll(underTitle, "the title hides the button").toBeLessThanOrEqual(0);
+      await afterPress(page);
+      await expect(more, "the button stands in the window, behind the title").toBeInViewport();
+      const before = await edge(read, "top");
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      const moved = Math.abs((await edge(read, "top")) - before);
+      expect(moved, "pixels that the page moved under the reader").toBeLessThan(2);
     }
   );
 });
@@ -1330,8 +1426,8 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
   }
 });
 
-// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then three loads of each of two views.
-test("on a narrow phone the buttons that show more rows break their words and stay inside their places, also in a font of 32 px", async ({
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then three loads of Dashboard and four of Threads.
+test("on a narrow phone the buttons that show more rows and New thread break their words and stay inside their places, also in a font of 32 px", async ({
   browser,
 }) => {
   await phase(browser, seedEveryLongList, async (page, key) => {
@@ -1352,37 +1448,45 @@ test("on a narrow phone the buttons that show more rows break their words and st
         },
         await control.elementHandle()
       );
-    const readIn = async (width: number, font: number) => {
+    const open = async (path: string, width: number, font: number) => {
       await page.setViewportSize({ height: 800, width });
-      const content = `html { font-size: ${font}px; }`;
-      await gotoIssue(page, presetPath(key, "dashboard"));
-      await page.addStyleTag({ content });
+      await gotoIssue(page, path);
+      await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    };
+    const readDashboard = async (width: number, font: number) => {
+      await open(presetPath(key, "dashboard"), width, font);
       const waiting = waitingOf(view);
       const tile = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
       await tile.click();
-      const pastDashboard = {
+      return {
         tile: await pastPlace(
           view.getByRole("button", { name: SHOW_NEXT_NAME }),
           tile.locator("..")
         ),
         waiting: await pastPlace(nextFive(waiting), waiting),
       };
-      await gotoIssue(page, threadsPath(key));
-      await page.addStyleTag({ content });
+    };
+    const readThreads = async (width: number, font: number) => {
+      await open(threadsPath(key), width, font);
       const more = showNextControl(page);
       const list = more.locator("xpath=ancestor::*[@data-thread-list]");
-      return { ...pastDashboard, threads: await pastPlace(more, list) };
+      const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+      return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
     };
+    const outAt = (width: number, font: number) =>
+      `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`;
     for (const [width, font] of [
       [360, 16],
       [360, 32],
       [280, 32],
     ] as const) {
-      expect(
-        await readIn(width, font),
-        `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`
-      ).toEqual({ threads: 0, tile: 0, waiting: 0 });
+      expect(await readDashboard(width, font), outAt(width, font)).toEqual({ tile: 0, waiting: 0 });
+      expect(await readThreads(width, font), outAt(width, font)).toEqual({
+        newThread: 0,
+        threads: 0,
+      });
     }
+    expect(await readThreads(240, 32), outAt(240, 32)).toEqual({ newThread: 0, threads: 0 });
   });
 });
 

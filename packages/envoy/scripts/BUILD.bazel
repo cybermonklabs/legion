@@ -554,6 +554,23 @@ with_tools_test(
 
 # keep
 tool_harness_test(
+    name = "sign_in_files_test",
+    size = "small",
+    src = "sign-in-files.test.sh",
+    data = [
+        "airlock-check.sh",
+        "airlock/k7-consumers.sh",
+        "lib/dispatch-export.sh",
+        "listener-deploy-probe.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
     name = "go_test_report_test",
     size = "small",
     src = "go-test-report.test.sh",
@@ -996,7 +1013,9 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",

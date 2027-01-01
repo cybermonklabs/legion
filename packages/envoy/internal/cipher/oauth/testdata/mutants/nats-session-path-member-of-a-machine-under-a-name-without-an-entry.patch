@@ -1,22 +1,24 @@
-# nats-session-path-member-of-a-machine-under-a-name-without-an-entry: a machine that writes under the name of a machine whose entry is gone is full, and no sign-in compares it.
+# nats-session-path-member-of-a-machine-under-a-name-without-an-entry: a machine that writes under the name of a machine whose entry is gone is full, though nobody can tell whom that one acts for.
 # package: ./internal/cipher/oauth/
 # must fail: TestABoxUnderAMachineOfNoPersonAsksNothingOfDispatch/no-entry-any-more
+# must fail: TestTheRightsSayWhoIsLimited/machine-under-the-name-of-a-machine-that-is-listed-no-more
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -15,7 +15,6 @@
- 
+@@ -18,7 +18,6 @@
  func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
  	values, asked := form[oauthwire.FormMember]
+ 	person := cmp.Or(decided.Person, decided.HeldFor)
 -	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
  	switch {
  	case !asked:
  		return "", nil
-@@ -23,7 +22,7 @@
- 		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
+@@ -27,9 +26,6 @@
  	case decided.BindingID != "":
+ 		logNoWord(ctx, decided.Session, "it is an actor's token, whose renewal cannot ask for the word")
  		return "", nil
--	case decided.HeldFor != "" || keyHolder != "" && !listed:
-+	case decided.HeldFor != "":
- 		return "", nil
- 	case decided.Person == "":
+-	case person == "" && keyHolder != "" && !listed:
+-		logNoWord(ctx, decided.Session, "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for")
+-		return "", nil
+ 	case person == "":
  		return string(rights.MemberFull), nil
+ 	case p.exchange.Member == nil:

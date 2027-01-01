@@ -8,8 +8,15 @@ import {
   useState,
 } from "react";
 
-import { focusNoScroll } from "../components/focus-place";
+import { causedByReader, focusNoScroll, ownStopOf } from "../components/focus-place";
 import { focusIsLoose, watchFocusLeaving } from "../features/shell/roving";
+
+export function stopUnlessPressed(
+  left: HTMLElement,
+  place: HTMLElement | null | undefined
+): HTMLElement | undefined {
+  return place == null || causedByReader(left) ? undefined : ownStopOf(place);
+}
 
 export function useFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined,

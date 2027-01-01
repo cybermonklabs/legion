@@ -8,8 +8,8 @@ type Change = Exclude<ListRequest, { readonly end: true }>;
 
 /** @internal The earliest and the latest time at which each topic goes again that the service could not judge. Of two waits the newer one
  * is the earliest time, and the longer one the latest. A topic waits until a later try of it is `stored` or refused, since
- * `changed` settles no topic, or until a save tells its removal and ends its follow. The wait `isOver` then, and what the host
- * asks for after that may wait out the time or go at once. */
+ * `changed` settles no topic, or until a save tells its removal and ends its follow. The wait `isOver` then, as it is once a whole
+ * list with the topic is stored, and what the host asks for after that may wait out the time or go at once. */
 export type Deferred = ReadonlyMap<
   string,
   { readonly from: number; readonly until: number; readonly isOver: boolean }
@@ -38,12 +38,17 @@ export const endedWith = (
 
 export function deferredAfter(
   deferred: Deferred,
-  { add, remove }: Change,
+  { add, remove, whole }: Change,
   later: SessionTopicsLater | undefined,
   now: number
 ): Deferred {
   const tried = new Set([...add, ...remove]);
-  const next = new Map([...deferred].filter(([topic]) => !tried.has(topic)));
+  const next = new Map(
+    [...deferred].flatMap(([topic, one]) => {
+      if (!tried.has(topic)) return [[topic, one] as const];
+      return whole ? [[topic, { ...one, isOver: true }] as const] : [];
+    })
+  );
   for (const topic of later?.topics ?? []) {
     const wait = { at: now, ms: later?.retry_after_ms ?? 0 };
     const before = isDeferred(deferred, topic) ? deferred.get(topic)?.until : undefined;

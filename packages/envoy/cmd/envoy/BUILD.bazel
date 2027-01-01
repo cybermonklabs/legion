@@ -311,7 +311,6 @@ go_test_part(
         anchored(_STRACE),
     ],
     tags = [
-        "requires-ptrace",
         "x86_64",
     ],
     tools = ["prepush_strace"],

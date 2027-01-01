@@ -35,8 +35,10 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session and its role sends,
 // and without Label a connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
-// (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
+// NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
+// authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
+// without either, without an authority that can be read, and where the hub's layout step places sessions
+// in natslayout.ClientsAccount. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
 // without it no service is asked about. Member is asked for the kind of a
 // person whose token's rights say full, and without it such a session is refused. It gets no time that
@@ -50,7 +52,7 @@ type Deps struct {
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects func(account, issuer string) ([]string, bool)
 	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
-	NativeGrant    func(session string) (natsgrant.Permissions, error)
+	NativeGrant    func(session, contextID string) (natsgrant.Permissions, error)
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Member         sessionpath.MemberOf
 	Label          func() (label func(kind, id string) string, unread ReadResult)
@@ -207,21 +209,15 @@ func credentialKind(req Request) string {
 
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
-	case config.NATSDispatch:
-		return dispatchGrant(entry.MachineID)
-	case config.NATSListener:
-		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID, natslayout.StoreAccountWords()))
-	case config.NATSWebhookListener:
-		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()))
+	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
+		grant, _ := natsgrant.ListenerEntry(string(entry.Kind), entry.MachineID, natslayout.StoreAccountWords(), entry.AllProjects, entry.Projects)
+		return grant
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
 	case config.NATSBrokerWake:
 		return natsgrant.BrokerWake()
-	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
-		return grant
 	case config.NATSDaemon:
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
@@ -270,23 +266,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	return natsgrant.Permissions{}
 }
 
-func dispatchGrant(machineID string) natsgrant.Permissions {
-	grant := withPublish(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite())
-	sends, err := natsgrant.RoleDispatch(machineID)
-	if err != nil {
-		return grant
-	}
-	return joined(grant, sends)
-}
-
-func publishListenerGrant(entry config.NATSService, static natsgrant.Permissions) natsgrant.Permissions {
-	grant := withPublish(static, natsgrant.PrivateProjectsRead())
-	if entry.AllProjects {
-		grant = joined(grant, natsgrant.RolePassListener())
-	}
-	return grant
-}
-
 func joined(grant, added natsgrant.Permissions) natsgrant.Permissions {
 	return natsgrant.Permissions{
 		Publish:       slices.Concat(grant.Publish, added.Publish),
@@ -302,7 +281,7 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.SessionListenerOwner(entry.MachineID)
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListenerOwner(entry.MachineID)
-	case config.NATSEdgeListener:
+	case config.NATSEdgeListener, config.NATSDispatchListener:
 		return natsgrant.ListenerPairOwner(entry.MachineID)
 	case config.NATSDispatch:
 		return natsgrant.DispatchOwner(entry.MachineID)
@@ -323,8 +302,20 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 
 func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 	switch kind {
-	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+	case config.NATSDispatch:
+		return natsgrant.FamilyGrantDispatch
+	case config.NATSDispatchListener:
+		return natsgrant.FamilyGrantDispatchListener
+	case config.NATSEdgeListener:
+		return natsgrant.FamilyGrantEdge
+	case config.NATSListener, config.NATSWebhookListener:
 		return natsgrant.FamilyGrantListener
+	case config.NATSRoleStorage:
+		return natsgrant.FamilyGrantRoleStorage
+	case config.NATSCatchupStore:
+		return natsgrant.FamilyGrantCatchupStore
+	case config.NATSSessionMove:
+		return natsgrant.FamilyGrantSessionMove
 	default:
 		return natsgrant.FamilyGrantNone
 	}
@@ -634,10 +625,8 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, err
 	}
-	var member string
 	stated, err := statedRights(answer.Authority)
 	if stated != nil {
-		member = stated.Member
 		decision.Grant, err = withRoleSends(decision.Grant, caller.Session, stated)
 	}
 	decision.UnreadAuthority = err
@@ -645,7 +634,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, sessionRefusal(err)
 	}
-	valid := answerDeadline{answer: answer, at: sent.Add(validFor), member: member}
+	valid := answerDeadline{answer: answer, at: sent.Add(validFor), stated: stated, unread: decision.UnreadAuthority}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
 		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
@@ -698,7 +687,10 @@ func sessionRefusal(err error) *Refusal {
 type answerDeadline struct {
 	answer oauthwire.Introspection
 	at     time.Time
-	member string
+	// stated is what the answer says of the token's rights. It is nil where the answer says nothing of
+	// them, and where unread is why they cannot be read.
+	stated *native.TokenAnswer
+	unread error
 }
 
 // refusal is nil while now is before the deadline, and otherwise the refusal of an answer that

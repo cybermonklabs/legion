@@ -7,6 +7,7 @@ import {
   type Cleanup,
   deleteRelayCapturingStreams,
   messageStream,
+  natsConnection,
   ompRoot,
   type Request,
   type Rpc,
@@ -41,7 +42,7 @@ export function createSurfaceFixture() {
   const caseCleanup: Cleanup = [];
   beforeAll(async () => {
     if (skip) return;
-    const probe = await connect({ servers: setup().nats });
+    const probe = await natsConnection(connect, setup().nats, "the check that NATS is real");
     try {
       if (typeof probe.getServer !== "function") {
         throw new Error("NATS is mocked; run the surface tests with `bun run test:delivery-omp`");
@@ -91,7 +92,7 @@ export function conversation(request: Request): string {
 interface Turn {
   readonly request: Request;
   readonly index: number;
-  reply(blocks: readonly Block[], inputTokens?: number): void;
+  reply(blocks: readonly Block[], inputTokens?: number, outputTokens?: number): void;
 }
 
 export const RpcStateSchema = z.object({
@@ -186,16 +187,18 @@ async function startSession(
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
+  const clients: AbortSignal[] = [];
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(teardown, async (url, body) => {
+  const { requests, base } = serveStandin(teardown, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
+      clients.push(request.signal);
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
+        reply: (blocks, inputTokens, outputTokens) =>
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens)),
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -289,7 +292,7 @@ async function startSession(
     },
     closed
   );
-  const connection: NatsConnection = await connect({ servers: nats });
+  const connection: NatsConnection = await natsConnection(connect, nats, "the session's frames");
   teardown.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
@@ -336,7 +339,14 @@ async function startSession(
     frames,
     requests,
     async nextTurn(what) {
-      const turn = await until(what, () => turns[taken], closed);
+      const turn = await until(
+        what,
+        () => {
+          while (clients[taken]?.aborted) taken += 1;
+          return turns[taken];
+        },
+        closed
+      );
       taken += 1;
       return turn;
     },

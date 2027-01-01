@@ -5,7 +5,9 @@ They never search `PATH` and never skip for a missing recorder.
 Parser-only tests and pushes with recording disabled need no recorder.
 Under Bazel, only the `leakguard_prepush_record_*` targets of `//packages/daemon/internal/leakguard` and `//packages/envoy/cmd/envoy:envoy_strace_test` get this variable.
 `envoy_strace_test` fails when the recorder it names cannot trace; outside Bazel, without the variable, its test takes `strace` from `PATH` and skips where none can trace.
-Those targets are tagged `requires-ptrace`, so Bazel runs them on its own machine: an executor's seccomp filter can refuse `ptrace`, and strace then fails with `PTRACE_TRACEME: Operation not permitted`.
+Those targets trace the processes they start, so the machine that runs them must allow `ptrace`.
+With `--config=remote` that is an executor (`bazel/remote/README.md`, "The capability contracts"); without it, the machine that runs Bazel.
+Where a seccomp filter refuses `ptrace`, strace fails with `PTRACE_TRACEME: Operation not permitted`.
 
 ## Install locally
 
