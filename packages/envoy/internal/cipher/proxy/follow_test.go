@@ -375,10 +375,20 @@ func TestAReadThatGetsNoValuesDecidesNoOpenCall(t *testing.T) {
 func TestASwitchReadsEachOpenGrantOnce(t *testing.T) {
 	r, watched, registry := newCarriedRig(t, testRules())
 	r.addGrant(sharedPlaceholder, sharedGrantID, sharedEnrollment, workerName, sharedValue)
+	// Open both clients before starting the held calls so spare HTTP/2 dials cannot add
+	// CONNECT reads to the count of reads made by the policy switch.
+	holders := []string{workerPlaceholder, sharedPlaceholder}
+	clients := make([]*http.Client, 0, len(holders))
+	for _, holder := range holders {
+		client := r.client(holder)
+		r.getWatchEnded(t, client, "https://"+boundHost+"/v1/ready", "Authorization", "Bearer "+holder)
+		clients = append(clients, client)
+	}
+	sentBefore := len(r.requests())
 	holdCalls(r)
 	var calls []*heldCall
-	for _, holder := range []string{workerPlaceholder, sharedPlaceholder} {
-		client := r.client(holder)
+	for i, holder := range holders {
+		client := clients[i]
 		for range 50 {
 			calls = append(calls, startHeld(r, client, heldPath(len(calls)), "Authorization", "Bearer "+holder))
 			t.Cleanup(calls[len(calls)-1].cancel)
@@ -387,7 +397,7 @@ func TestASwitchReadsEachOpenGrantOnce(t *testing.T) {
 	awaitCalls(t, registry, len(calls))
 	// A call joins the watch before it is sent, and one the switch overtakes there reads its grant anew.
 	testwait.Until(t, "every call to reach the service", func() (int, bool) {
-		sent := len(r.requests())
+		sent := len(r.requests()) - sentBefore
 		return sent, sent == len(calls)
 	})
 	grants := []string{testGrantID, sharedGrantID}
