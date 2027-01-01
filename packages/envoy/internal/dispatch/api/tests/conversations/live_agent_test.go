@@ -417,6 +417,41 @@ func TestAViewThatStillConnectsSaysNothingUntilItKnows(t *testing.T) {
 	next("frame", `{"v":1,"kind":"message","seq":1}`)
 }
 
+type silentDials struct {
+	*agentstream.Memory
+	failed chan struct{}
+}
+
+func (silentDials) Connecting(string) bool { return true }
+
+func (s silentDials) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
+	select {
+	case <-s.failed:
+		return nil, agentstream.ErrNoResponder
+	case <-ctx.Done():
+		return nil, agentstream.ErrConnecting
+	}
+}
+
+func TestAViewWhoseDialsHearNothingIsNotCalledLive(t *testing.T) {
+	t.Parallel()
+	source := silentDials{Memory: agentstream.NewMemory(), failed: make(chan struct{})}
+	fake := clocktest.New(time.Now())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Clock: fake}, nil)
+	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
+	for range 2 {
+		at := fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
+		fake.AwaitArmedAt(t, "the view's next request", at)
+		fake.Set(at)
+	}
+	fake.AwaitArmedAt(t, "the third request", fake.Now().Add(2*access.AgentStreamReplayTimeoutForTest))
+	close(source.failed)
+	if data := client.AgentFrame(t, "agent", "responder"); data != `{"v":1,"responding":false}` {
+		t.Fatalf("the first word to the page is %s, want that the session does not answer", data)
+	}
+}
+
 func TestARequestPastTheLimitOfOpenViewsSaysThatNothingWasSent(t *testing.T) {
 	t.Parallel()
 	source := &crowdedSource{Memory: agentstream.NewMemory()}

@@ -275,8 +275,12 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 				break
 			}
 			if !firstAsked.IsZero() {
-				s.AgentReplaysUnanswered.Inc()
-				if !reach(AgentStreamReplay{state: replayUnanswered}) {
+				late := AgentStreamReplay{state: replayConnecting}
+				if !source.Connecting(sessionID) {
+					late.state = replayUnanswered
+					s.AgentReplaysUnanswered.Inc()
+				}
+				if !reach(late) {
 					return ""
 				}
 			}
