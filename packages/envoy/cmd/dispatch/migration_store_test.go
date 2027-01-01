@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -28,7 +29,7 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 	for _, shared := range []int{3, 16} {
 		t.Run(strconv.Itoa(shared), func(t *testing.T) {
 			boot := bootConfig{
-				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
+				DatabaseURL: dsn, Roles: rolestest.Of(roles.API, roles.Rooms),
 				PoolSizes: store.PoolSizes{
 					Shared: new(shared), Rooms: new(2), RoomAppends: new(3), Compaction: new(3), EventHorizon: new(3),
 				},
@@ -167,7 +168,7 @@ func TestConfiguredStoreAppliesConditionalBudgetAndIdleSettings(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot := bootConfig{
-				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
+				DatabaseURL: dsn, Roles: rolestest.Of(roles.API, roles.Rooms),
 				PoolSizes:  store.PoolSizes{Shared: new(row.shared), Rooms: new(3)},
 				PoolBudget: row.budget, PoolIdle: row.idle,
 			}
@@ -267,7 +268,7 @@ func TestConfiguredStorePreservesUnsetRolesAndServingLeaseCallers(t *testing.T) 
 func TestConfiguredStoreRefusesASharedPoolBelowItsFloor(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		DatabaseURL: storetest.Empty(t), Roles: roles.Of(roles.API, roles.Rooms),
+		DatabaseURL: storetest.Empty(t), Roles: rolestest.Of(roles.API, roles.Rooms),
 		PoolSizes: store.PoolSizes{Shared: new(1)},
 	}
 	database, err := openConfiguredStore(testwait.Context(t), boot)
@@ -362,7 +363,7 @@ func TestMigrateReleaseReportsItsConfiguredSharedCeiling(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("shared=%d/budget=%d", row.shared, row.budget), func(t *testing.T) {
 			boot := bootConfig{
-				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
+				DatabaseURL: dsn, Roles: rolestest.Of(roles.API, roles.Rooms),
 				PoolSizes: store.PoolSizes{Shared: new(row.shared)}, PoolBudget: row.budget,
 			}
 			var out strings.Builder

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,12 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
-
-// RowSecurityColumn is one stored protection column and its PostgreSQL type.
-type RowSecurityColumn struct {
-	Name string
-	Type string
-}
 
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
 //
@@ -71,27 +67,6 @@ func (v RowSecurityViewer) seesProjects(keys string) string {
 	}
 	return v.whileAllPublic(keys) + "((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest((" + v.Projects + ")::text[]) k) ?& " + keys +
 		" and array_position(" + keys + ", null) is null)"
-}
-
-// RowSecurityColumns describes the stored protection columns from the canonical inventory.
-func RowSecurityColumns(classes RowSecurityList, name string) []RowSecurityColumn {
-	table := classes[name]
-	if len(table.CustomKeyColumns) != 0 {
-		return slices.Clone(table.CustomKeyColumns)
-	}
-	columns := classes.KeyColumns(name)
-	result := make([]RowSecurityColumn, len(columns))
-	for i, name := range columns {
-		kind := "text"
-		if name == table.PartiesColumn() || name == "target_project_keys" || name == "target_parties" {
-			kind = "text[]"
-		}
-		if name == "target_owner_required" || name == "source_rule_required" || name == "words_unread" {
-			kind = "boolean"
-		}
-		result[i] = RowSecurityColumn{Name: name, Type: kind}
-	}
-	return result
 }
 
 // RowSecurityPredicate renders the stored-key rule without parent lookups or per-row functions.
@@ -234,7 +209,7 @@ type rowSecurityStatements struct {
 	Grants  string
 }
 
-func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatements, error) {
+func rowSecuritySQL(classes RowSecurityList, tables []string, stampedLater ...string) (rowSecurityStatements, error) {
 	names := slices.Clone(tables)
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -266,7 +241,7 @@ func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatem
 			}
 			result.Columns[name] = fmt.Sprintf("alter table %s %s;\n", relation, strings.Join(additions, ", "))
 			fmt.Fprintf(&grants, "    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation)
-			if !table.stampedLater && (len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets()) {
+			if !slices.Contains(stampedLater, name) && (len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets()) {
 				stamp, err := classes.stampSQL(name)
 				if err != nil {
 					return result, err
@@ -327,67 +302,4 @@ var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "
 
 func dropStampSQL(name string) string {
 	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)
-}
-
-var contentStampsAlone = tableStage{
-	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
-	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",
-}
-
-// RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
-func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
-	classes := contentSQLRegistry()
-	for _, name := range contentStampedLater {
-		table := classes[name]
-		table.stampedLater = true
-		classes[name] = table
-	}
-	statements, err := rowSecuritySQL(classes, contentSQLTables())
-	if err != nil {
-		return nil, err
-	}
-	goingLocks, err := rowSecurityGoingLocks(classes, false)
-	if err != nil {
-		return nil, err
-	}
-	writerKeys, err := writerKeysSQL(classes)
-	if err != nil {
-		return nil, err
-	}
-	functions, triggers, alone := contentStamps(statements.Stamps + goingLocks)
-	stamps, err := classes.tableMigrations(contentStampsAlone, alone)
-	if err != nil {
-		return nil, err
-	}
-	return append([]RowSecurityMigration{
-		{Name: "20261229080205_content_writer_keys", Up: writerKeys},
-		{Name: "20261229080210_content_row_security_functions", Up: functions},
-		{Name: "20261229080211_content_row_security", Up: triggers},
-	}, stamps...), nil
-}
-
-const (
-	contentFunctionsHeader = "-- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.\n"
-	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
-)
-
-var contentReplacedFunctions = []string{"comment_list_marks_guard", "comment_side_table_watermark", "comment_watermarks_guard", "comments_watermark"}
-
-var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
-}
-
-func contentStamps(sql string) (functions, triggers string, alone map[string]string) {
-	var installed strings.Builder
-	alone = map[string]string{}
-	sql = installedTrigger.ReplaceAllStringFunc(sql, func(trigger string) string {
-		if table := installedTrigger.FindStringSubmatch(trigger)[1]; slices.Contains(contentStampedAlone, table) {
-			alone[table] += trigger
-		} else {
-			installed.WriteString(trigger)
-		}
-		return ""
-	})
-	added, rest := functionsAhead(sql, contentReplacedFunctions)
-	return contentFunctionsHeader + added, triggersAtOnce(contentStampsHeader + rest + installed.String()), alone
 }
