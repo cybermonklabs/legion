@@ -10,6 +10,7 @@ import {
   AnswerNotKeptError,
   ApiError,
   alwaysUnderKey,
+  apiErrorCodeIn,
   busyRetryAfterMs,
   goesUnderKey,
   isKeyCommitted,
@@ -29,6 +30,7 @@ import {
 import { repeatFoundItGone } from "../../api/delete-routes";
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
+import { isConflict } from "./conflicts";
 import {
   EXPIRED_CHANGE_NOTE,
   expiredRetryNote,
@@ -145,7 +147,7 @@ function refusedByItsHandler(ending: Error): boolean {
   return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
 }
 
-const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
+const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "ALREADY_ACTIONED",
   "ASK_ANSWER_CHANGED",
   "ASK_ANSWERED",
@@ -160,7 +162,6 @@ const REFUSED_EVERY_TIME: ReadonlySet<string | undefined> = new Set([
   "INVALID_OP",
   "NOT_ANSWERER",
   "PROJECTS_REQUIRED",
-  "REVIEW_VERSION_MOVED",
   "SNOOZE_INPUT",
   "SPEC_FORM",
   "TOKEN_PROJECTS_INPUT",
@@ -193,7 +194,8 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
 export function retryCanHelp(refusal: unknown): boolean {
   return !(
     isPreconditionFailed(refusal) ||
-    (refusal instanceof ApiError && REFUSED_EVERY_TIME.has(refusal.code))
+    isConflict(refusal) ||
+    apiErrorCodeIn(refusal, REFUSED_EVERY_TIME)
   );
 }
 

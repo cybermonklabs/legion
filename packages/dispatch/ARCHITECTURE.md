@@ -70,7 +70,8 @@ Each concern goes through one module (paths under `web/src/`):
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
   The alert of "Stop turn", the alert of a file's upload, the row of a broadcast, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
   Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
-  A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, and a version that is no longer the current one (`isPreconditionFailed`).
+  A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
+  A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
   So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
   `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
   An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
@@ -110,7 +111,7 @@ Each concern goes through one module (paths under `web/src/`):
   A note, a choice, an open change of an answer, the findings of the version on the page and the words about a newer line stay as they are, whichever place made the Retry.
   So the findings of a line fill the note and the choice only while both stand as that line sent them (`standsAsSent`), and a line about a question that changed gives the notice of it only on a page that still shows the question as it was (`answersThisQuestion`).
   A place that draws the line of one question or one document takes, of several, the one made last (`lastMadeOf`), not the one sent last, since a Retry sends an older one again.
-  A line keeps the time of its first press (`firstPressedAt`), so which one was made last stays the same after a reload.
+  A line keeps the time of its first press (`firstPressedAt`), also when a Retry on the page takes its place, so which one was made last stays the same after a Retry and after a reload (`byFirstPress`).
   A list whose rows share one line, Unfollow on a question and Unsubscribe on an issue (`useListedWrite`), takes the one sent last.
   A Retry that lands changes the page as any answer does.
 

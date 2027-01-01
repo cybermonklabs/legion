@@ -558,7 +558,8 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
-    const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
+    const replaced =
+      spec.takesPlaceOf === undefined ? undefined : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
@@ -582,7 +583,7 @@ export class Writes {
       refreshesUnanswered: spec.refreshesUnanswered,
       refused: spec.refused,
       rereads: spec.rereads,
-      replaces,
+      replaces: replaced?.keys ?? [],
       request: request ?? null,
       stop: new AbortController(),
       stored: spec.stored,
@@ -592,6 +593,7 @@ export class Writes {
       write: {
         about: spec.about,
         detail: spec.detail,
+        firstPressedAt: replaced?.firstPressedAt,
         id: this.#nextId(),
         issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
@@ -760,15 +762,21 @@ export class Writes {
     return true;
   }
 
-  #handOver(id: number, key: string): readonly string[] {
+  #handOver(
+    id: number,
+    key: string
+  ): { readonly firstPressedAt: number; readonly keys: readonly string[] } | undefined {
     const entry = this.#entries.get(id);
-    if (entry?.write.status !== "refused") return [];
+    if (entry?.write.status !== "refused") return undefined;
     clearTimeout(entry.expiry);
     this.#entries.delete(id);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
     this.#publish([entry]);
     const kept = [entry.write.key, entry.takenUpFrom?.key, ...entry.replaces];
-    return kept.filter((name): name is string => name !== undefined && name !== key);
+    return {
+      firstPressedAt: firstPress(entry.write),
+      keys: kept.filter((name): name is string => name !== undefined && name !== key),
+    };
   }
 
   claim(id: number): boolean {

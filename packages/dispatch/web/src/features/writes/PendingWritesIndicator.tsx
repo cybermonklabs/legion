@@ -34,7 +34,7 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
-import { conflictWords, isConflict } from "./conflicts";
+import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
@@ -265,7 +265,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               : refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {!isConflict(row.refusal) && !notHeld && retryCanHelp(row.refusal) ? (
+          {!notHeld && retryCanHelp(row.refusal) ? (
             <Button
               onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"

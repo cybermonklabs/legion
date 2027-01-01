@@ -1487,6 +1487,41 @@ test("a Retry that takes the place of a row keeps the doubt that a Retry in Pend
   }
 });
 
+test.each(["the page", "Pending changes"] as const)(
+  "a Retry in %s keeps the time of the first press with the write",
+  async (place) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockImplementation(() =>
+      Promise.reject(refusedBeforeKey())
+    );
+    const { hook, writes } = renderRequestWrite();
+
+    try {
+      act(() => hook.result.current.mutate("Ship"));
+      await tick(0);
+      const [row] = writes.rows();
+      const firstPressedAt = row?.pressedAt ?? 0;
+      for (const presses of [2, 3]) {
+        await tick(1_000);
+        act(() =>
+          place === "the page"
+            ? hook.result.current.retry()
+            : writes.retry(writes.rows()[0]?.id ?? 0)
+        );
+        await tick(0);
+        expect(answerAsk).toHaveBeenCalledTimes(presses);
+        expect(writes.rows()).toMatchObject([{ firstPressedAt, status: "refused" }]);
+        expect(writes.rows()[0]?.pressedAt).toBeGreaterThan(firstPressedAt);
+      }
+    } finally {
+      hook.unmount();
+      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
 test("a final refusal of a Retry in Pending changes is the page's answer too, and the page's Retry takes that row's place", async () => {
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers()

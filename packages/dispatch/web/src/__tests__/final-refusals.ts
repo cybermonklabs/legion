@@ -10,7 +10,9 @@ export const FINAL_REFUSALS: readonly {
 }[] = [
   ...(
     [
+      [409, "ADVANCES_REVISION"],
       [409, "ALREADY_ACTIONED"],
+      [409, "ANSWER_NOT_CURRENT"],
       [409, "ASK_ANSWER_CHANGED"],
       [409, "ASK_ANSWERED"],
       [409, "ASK_APPROVAL_REVIEW"],
@@ -24,7 +26,10 @@ export const FINAL_REFUSALS: readonly {
       [400, "INVALID_OP"],
       [403, "NOT_ANSWERER"],
       [409, "PRECONDITION_FAILED"],
+      [409, "PRIORITY_CHANGED"],
+      [409, "PRIORITY_EXISTS"],
       [400, "PROJECTS_REQUIRED"],
+      [409, "REVIEW_VERSION_MOVED"],
       [400, "SNOOZE_INPUT"],
       [400, "TOKEN_PROJECTS_INPUT"],
     ] as const
