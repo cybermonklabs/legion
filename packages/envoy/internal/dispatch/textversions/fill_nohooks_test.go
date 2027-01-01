@@ -4,7 +4,6 @@ package textversions
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 

@@ -79,7 +79,7 @@ func oweVersion(t *testing.T, tx pgx.Tx, document string, number int, cut cutTex
 	return writeVersion(t, tx, document, number, cut, func(b *store.WriteBatch) {
 		OweExcerpts(b, document, number)
 		if byRow {
-			olderBuildClearExcerpts(b, document)
+			mainClearExcerpts(b, document)
 		}
 	})
 }

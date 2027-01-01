@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -251,8 +250,8 @@ func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 	}
 	requireFactTables(t, database.Pool, gone.ID, "after its readmission", true, nil)
 
-	processestest.AgeHeartbeat(t, database, pruned.ID, PruneAge+time.Second)
-	processestest.AgeHeartbeat(t, database, kept.ID, PruneAge-time.Minute)
+	ageHeartbeat(t, database, pruned.ID, PruneAge+time.Second)
+	ageHeartbeat(t, database, kept.ID, PruneAge-time.Minute)
 	if count, err := prune(ctx, database.Pool); err != nil || count != 1 {
 		t.Fatalf("prune = %d, %v; want the one process silent past PruneAge", count, err)
 	}
@@ -287,7 +286,7 @@ func TestEachBuildRemovesEveryFactRowOfAProcessOfTheOther(t *testing.T) {
 	if refusal, err := mine.renew(ctx); refusal != nil || err != nil {
 		t.Fatalf("admit this build's process again: refusal=%v err=%v", refusal, err)
 	}
-	processestest.AgeHeartbeat(t, database, mine.ID, PruneAge+time.Second)
+	ageHeartbeat(t, database, mine.ID, PruneAge+time.Second)
 	var pruned int
 	if err := database.Pool.QueryRow(ctx, olderPrune, PruneAge.Seconds()).Scan(&pruned); err != nil || pruned != 1 {
 		t.Fatalf("v69.0.0's prune = %d, %v; want this build's one lapsed process", pruned, err)
@@ -297,7 +296,7 @@ func TestEachBuildRemovesEveryFactRowOfAProcessOfTheOther(t *testing.T) {
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, older) })
 	requireFactTables(t, database.Pool, older, "after this build's deregistration of it", false, nil)
 	registerOlder(t, database, older, &second)
-	processestest.AgeHeartbeat(t, database, older, PruneAge+time.Second)
+	ageHeartbeat(t, database, older, PruneAge+time.Second)
 	if count, err := prune(ctx, database.Pool); err != nil || count != 1 {
 		t.Fatalf("prune = %d, %v; want the older build's one lapsed process", count, err)
 	}
