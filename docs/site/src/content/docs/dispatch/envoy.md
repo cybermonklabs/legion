@@ -102,17 +102,18 @@ envelope the stream holds for the delivery, with the same `event_id`, `trace_id`
 when GitHub sent the delivery again, and the whole projection as `github_body`. The whole
 projection keeps every field the event's decoder reads, push commit entries intact, and the fields
 ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`, `url`,
-author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A ruleset's
-readiness envelope gets no copy. A reader that needs the whole body reads that subject. The copy
-is the whole projection, or the `github_body_omitted` marker where the copy does not fit within the
-hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's own envelope went
-as the marker. The omission is shared across a delivery's own envelopes: once one goes as the
-marker, each one after it takes the same marker, even where its own cut would fit (a mentioning
-review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the ones before
-it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`) with the
-delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy. A copy
-write that fails for any other cause than its size fails the delivery (HTTP 503), so a redelivery
-can store the copy. An attempt whose copy the hub refuses
+author `id` and `type` and assignees' `login`, a review author's `id` and `type`, and of an
+edited pull request's `changes` the `title` and `body` it names, each as `{}`, without the old
+text. A ruleset's readiness envelope gets no copy. A reader that needs the whole body reads that
+subject. The copy is the whole projection, or the `github_body_omitted` marker where the copy does
+not fit within the hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's
+own envelope went as the marker. The omission is shared across a delivery's own envelopes: once one
+goes as the marker, each one after it takes the same marker, even where its own cut would fit (a
+mentioning review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the
+ones before it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`)
+with the delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy.
+A copy write that fails for any other cause than its size fails the delivery (HTTP 503), so a
+redelivery can store the copy. An attempt whose copy the hub refuses
 even as the marker (its limit fell since the delivery's own envelope was stored) adds no copy, and
 the delivery still goes; a copy an earlier attempt stored stays. After the delivery's required
 work, the merge-state record included, and only with the time that work left, the listener then
@@ -129,8 +130,9 @@ reads to build the delivery's record, and no others, so ctx-memory reads none of
 from GitHub:
 
 - every kind: the action, the repository's `id` and `full_name`, and the installation's `id`
-- an issue: its `number`, `title`, `body`, `html_url`, `state`, `updated_at`, author `login`, `id`
-  and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- an issue: its `number`, `title`, `body`, `html_url`, `state`, `created_at`, `updated_at`, author
+  `login`, `id` and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- an edited issue: the `title` and `body` its `changes` name, each as `{}`, without the old text
 - a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
   `created_at`, `updated_at` and author `login`, `id` and `type`
 
@@ -141,7 +143,8 @@ Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an 
 stays `null`.
 
 ctx-memory requires all of these fields but the repository's `full_name` and `id`, the
-installation's `id` and `pull_request`. A body that lacks a required field goes as
+installation's `id`, an issue's `created_at` and `changes`, and `pull_request`. ctx-memory reads an
+issue whose body lacks `created_at` from GitHub. A body that lacks a required field goes as
 `github_body_omitted` on each envelope. Its `body_omitted` names the field, and its `number` and
 `object_id` name the item (the issue's or comment's `id`). These kinds get no `body` copy, because
 their own envelopes carry the whole projection.

@@ -76,6 +76,23 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
       ...(raw.action === undefined ? {} : { action: raw.action }),
     });
     expect(projected.repository).not.toHaveProperty("url");
+    // ctx-memory v0.5.7 reads an issue's created_at, and of an edit which of the title and the
+    // body it changed, without the old text: an issue's own envelope and a pull request's body copy
+    // carry them.
+    if (delivery.event === "issues") {
+      expect(projected.issue.created_at, `${subject}'s issue.created_at`).toBe(
+        raw.issue.created_at
+      );
+    }
+    const readsChanges =
+      delivery.event === "issues" ||
+      (delivery.event === "pull_request" && subject.endsWith(".body"));
+    if (raw.changes !== undefined && readsChanges) {
+      const named = Object.keys(raw.changes).filter((key) => key === "title" || key === "body");
+      expect(projected.changes, `${subject}'s changes`).toEqual(
+        Object.fromEntries(named.map((key) => [key, {}]))
+      );
+    }
     expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
     expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
   } else {
