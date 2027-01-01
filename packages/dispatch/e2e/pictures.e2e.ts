@@ -221,13 +221,14 @@ test("a picture written into a spec draws in the editor and in a past version, w
       .getByRole("textbox", { name: "Comment" });
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const answer = (await (await expectSucceeded(uploaded)).json()) as ArtifactUploadResponse;
     await expect(field).toHaveValue(syntax);
     const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
     await expectSucceeded(sent);
 
     const latestSyntax = `![latest shot](dispatch://${issue.key}/artifact/shot-png)`;
+    const latestSrc = `/api/v2/artifacts/${answer.artifact.id}/versions/1`;
     await editArtifact(
       issue.primary_artifact_id,
       {
@@ -252,7 +253,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
 
     await openSpec(page, issue.key, "Below the picture.");
     await expectDrawn(documentEditor(page).getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), src);
+    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), latestSrc);
 
     await documentEditor(page).getByRole("img", { name: "shot.png" }).click();
     const lightbox = await expectFullSize(page, "shot.png", src);
@@ -269,7 +270,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     await pickVersion(page, pictured);
     const versionView = page.getByTestId("version-view");
     await expectDrawn(versionView.getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), src);
+    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), latestSrc);
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
       "contenteditable",
       "false"
