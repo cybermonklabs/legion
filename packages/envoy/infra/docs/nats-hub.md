@@ -1648,7 +1648,7 @@ The waiting-items grants affect only dedicated cluster listener users: the hub's
 Changing their rendered permissions changes a VM hub's cloud-config and replaces that VM.
 A host's `machineId`, an edge user and a `dispatchMachineId` user gain no grant on the waiting items ([Envoy's invariants](../../ARCHITECTURE.md#invariants) say who can reach an item all the same).
 A `dispatchMachineId` user alone gains the key write and the replies of `session_use_floor`, which changes its rendered permissions and so replaces that VM too.
-On a clustered hub the permission additions reload ([A reload, not a replacement](#a-reload-not-a-replacement)), while adding or changing the metadata collector rolls the pods.
+On a clustered hub without accounts the permission additions reload ([A reload, not a replacement](#a-reload-not-a-replacement)), while adding or changing the metadata collector rolls the pods.
 The release that lets Dispatch publish the private form of a project's Legion records adds the
 publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the
 rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
@@ -1816,7 +1816,7 @@ Where the hub's pin moved first, run a rollout restart of the hub's pods once th
 `envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, that level or a higher one in the hub's own `auth.conf`, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
-They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
+They are allows with no deny beside them, so they change no deny digest: a clustered hub without accounts takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
 A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
 
 The way back.
