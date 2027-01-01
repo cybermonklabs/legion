@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -165,6 +166,39 @@ func TestARenamedWritersRecordReplacesAHeldAnswer(t *testing.T) {
 		if !until.Equal(row.want) {
 			t.Errorf("%s: the row holds the pair until %s, want until %s", row.what, until, row.want)
 		}
+	}
+}
+
+func TestADiscoveryWriteIsRefusedWithItsLegionFence(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Date(2026, 12, 19, 7, 15, 8, 0, time.UTC)
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "ended", now, now, false); err != nil {
+		t.Fatal(err)
+	}
+	raised := errors.New("the epoch was raised")
+	fenced := store.WithFenceStep(ctx, func(context.Context, pgx.Tx) error { return raised })
+	for _, write := range []struct {
+		what string
+		err  error
+	}{
+		{"the record of an answer", RecordCommitPullAnswered(fenced, pool, "acme/widgets", "answered", now.Add(CommitPullSettledFor), now, false)},
+		{"the sweep of the ended holds", SweepCommitPullReads(fenced, pool, now)},
+	} {
+		if !errors.Is(write.err, raised) {
+			t.Errorf("%s under a raised epoch answered %v, want %v", write.what, write.err, raised)
+		}
+	}
+	rows, err := pool.Query(ctx, `select sha from commit_pull_reads order by sha`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(held, []string{"ended"}) {
+		t.Errorf("the refused writes left the rows %v, want the one from before the raise", held)
 	}
 }
 
@@ -423,7 +457,10 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 		keyed := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
 			return fmt.Errorf("discovery transaction ran the request's commit hook")
 		})
-		done <- RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
+		done <- errors.Join(
+			RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false),
+			SweepCommitPullReads(keyed, pool, now),
+		)
 	}()
 	type outcome struct {
 		answered bool

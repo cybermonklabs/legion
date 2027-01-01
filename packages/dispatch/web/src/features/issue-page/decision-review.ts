@@ -1,4 +1,4 @@
-import type { Comment, DecisionEntry, IssueDecisions } from "../../api/types";
+import type { Comment, DecisionEntry, IssueDecisions } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   type DecisionDocuments,

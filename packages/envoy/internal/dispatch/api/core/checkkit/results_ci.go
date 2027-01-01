@@ -1264,22 +1264,32 @@ func (l ciListings) lists(head CiHeadKey, repo string) bool {
 }
 
 func ciHeadsOf(subjects []headSubject) ([]delivery.NewestHead, ciListings) {
-	heads := make([]delivery.NewestHead, 0, len(subjects))
+	named := make([]delivery.NewestHead, 0, len(subjects))
 	listings := make(ciListings, len(subjects))
 	for _, subject := range subjects {
 		head := delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit}
-		heads = withCIHead(heads, head)
+		named = append(named, head)
 		// A row main did not hold reads the record Dispatch stored, as no listing of main's (ciListings).
 		if !subject.outsideMain {
 			listings.add(head, cmp.Or(subject.listing, subject.repo))
 		}
 	}
-	sortCIHeads(heads)
-	return heads, listings
+	return distinctCIHeads(named), listings
+}
+
+func distinctCIHeads(named []delivery.NewestHead) []delivery.NewestHead {
+	sortCIHeads(named)
+	heads := make([]delivery.NewestHead, 0, len(named))
+	for _, head := range named {
+		heads = withCIHead(heads, head)
+	}
+	return heads
 }
 
 func sortCIHeads(heads []delivery.NewestHead) {
-	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+	slices.SortFunc(heads, func(a, b delivery.NewestHead) int {
+		return cmp.Or(b.Number-a.Number, strings.Compare(a.Repo, b.Repo))
+	})
 }
 
 type ciHeadSet struct {
@@ -1365,10 +1375,13 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 				continue
 			}
 		}
-		for _, head := range attributed {
-			if head.Open {
-				set.add(head)
-			}
+		// Main takes the first open row at each commit after it sorts them (distinctCIHeads).
+		open := slices.DeleteFunc(slices.Clone(attributed), func(head delivery.AttributedHead) bool { return !head.Open })
+		slices.SortFunc(open, func(a, b delivery.AttributedHead) int {
+			return cmp.Or(b.Number-a.Number, strings.Compare(a.Repo, b.Repo))
+		})
+		for _, head := range open {
+			set.add(head)
 		}
 		if len(set.heads) > 0 {
 			sortCIHeads(set.heads)
