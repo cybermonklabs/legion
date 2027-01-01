@@ -3,12 +3,12 @@
 # must fail: TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -226,7 +226,7 @@
+@@ -179,7 +179,7 @@
  		step.Disposition = "noted_fanout_gap"
  		return true
  	}
--	if slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == entry.Seq }) {
-+	if b.own && slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == entry.Seq }) {
+-	if b.hasRefused(entry.Seq) {
++	if b.own && b.hasRefused(entry.Seq) {
  		step.Disposition = "hidden"
  		return true
  	}
