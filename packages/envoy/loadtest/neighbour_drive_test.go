@@ -373,6 +373,56 @@ func TestAWriteTakesOtherRowsThanAnotherInFlight(t *testing.T) {
 	}
 }
 
+// TestACallOnAnUpsertedTableWritesItsOneRow: a table that production upserts takes its own calls of one row,
+// and the operation's other tables share the rest. Each call updates the row of its key and inserts none, as
+// Postgres counts production's.
+func TestACallOnAnUpsertedTableWritesItsOneRow(t *testing.T) {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, shapeTestAdmin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `drop schema if exists neighbour_upserts_test cascade; create schema neighbour_upserts_test;
+		create table neighbour_upserts_test.events (id bigint primary key, note text);
+		create table neighbour_upserts_test.positions (consumer text primary key, seq bigint not null, twice bigint generated always as (seq * 2) stored);
+		insert into neighbour_upserts_test.positions values ('one', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Exec(ctx, "drop schema neighbour_upserts_test cascade")
+	statements, notRun, err := neighbourWriteStatements(ctx, conn, neighbourDatabase{Distribution: neighbourDefaultDistribution,
+		Writes: &neighbourWrites{Operations: []neighbourWriteOp{{Operation: "INSERT", Statements: neighbourMinutes{0: 100}, Tuples: neighbourMinutes{0: 130},
+			Tables: []neighbourTableShare{{Table: "neighbour_upserts_test.events", Share: 1}, {Table: "neighbour_upserts_test.positions", Upserts: &neighbourMinutes{0: 60}}}}}}}, 1)
+	if err != nil || len(notRun) != 0 || len(statements) != 2 {
+		t.Fatalf("the writes are %d statements with %+v not run (%v), want both tables'", len(statements), notRun, err)
+	}
+	events, positions := statements[0], statements[1]
+	if events.calls[0] != 40 || events.run.ProductionTuples[0] != 70 || positions.calls[0] != 60 || positions.run.ProductionTuples[0] != 60 {
+		t.Errorf("minute 0 gives the inserted table %g calls of %g tuples and the upserted %g of %g, want 40 of 70 and 60 of 60",
+			events.calls[0], events.run.ProductionTuples[0], positions.calls[0], positions.run.ProductionTuples[0])
+	}
+	args, asked := positions.write.args(mrand.New(mrand.NewPCG(7, 0)), true, 0)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	counted := func() (inserted, updated int64) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, "select n_tup_ins, n_tup_upd from pg_stat_xact_user_tables where relid = 'neighbour_upserts_test.positions'::regclass").Scan(&inserted, &updated); err != nil {
+			t.Fatal(err)
+		}
+		return inserted, updated
+	}
+	wasInserted, wasUpdated := counted()
+	if tag, err := tx.Exec(ctx, positions.s.Text, args...); err != nil || asked != 1 || tag.RowsAffected() != 1 {
+		t.Fatalf("a call asks for %d rows and writes %d (%v), want 1 of 1", asked, tag.RowsAffected(), err)
+	}
+	if inserted, updated := counted(); inserted != wasInserted || updated != wasUpdated+1 {
+		t.Errorf("Postgres counts %d rows inserted and %d updated by a call, want 0 and 1", inserted-wasInserted, updated-wasUpdated)
+	}
+}
+
 // TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTable: an operation's
 // tuples in a minute with no measured statement are written whole, one statement on each table
 // their shares give tuples, a table of no share none, and a single tuple goes to one table in its
