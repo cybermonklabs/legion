@@ -631,29 +631,35 @@ const directCommandThread = `exists (
 
 func issueOwnerJoin(post string, atCut bool) string {
 	key := post + ".issue_key"
-	join := "\n\tleft join issues i on i.key = " + key
-	if atCut {
-		// The issue's project does not change. If no state event supplies an issue at the cut,
-		// read only its project from the current row, not the issue's present title.
-		join += `
+	if !atCut {
+		return ownerOf("issues", "i", "key", key)
+	}
+	// The issue's project does not change. If no state event supplies an issue at the cut,
+	// read only its project from the current row, not the issue's present title.
+	return "\n\tleft join issues i on i.key = " + key + `
 	left join lateral (
 		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0
 	) current_issue on true`
-	}
-	return join
+}
+
+// ownerOf joins to each post the row of table whose key column holds id, as one lookup for each post by the same offset as
+// commentOf, and for its reason.
+func ownerOf(table, alias, column, id string) string {
+	return `
+	left join lateral (select * from ` + table + ` where ` + table + `.` + column + ` = ` + id + ` offset 0) ` + alias + ` on true`
 }
 
 func postOwnerJoins(post, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
-	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
+	artifact := ownerOf("artifacts", "ar", "id", id)
 	if atCut {
-		join += `
+		artifact = "\n\tleft join artifacts ar on ar.id = " + id + `
 	left join lateral (
 		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
 	) current_artifact on true`
 	}
 	project, session := postOwner(atCut)
-	return join + outOfSightJoin(project, session, viewer)
+	return issueOwnerJoin(post, atCut) + artifact + outOfSightJoin(project, session, viewer)
 }
 
 func outOfSightJoin(project, session, viewer string) string {
