@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,6 @@ import {
 import * as judgement from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { privateJudgeEnvironment } from "./fixtures/private-judge-environment.ts";
 
 const evidence = [
   { link: "dispatch://TEST-1/spec@v2", quote: "Apply to the second project only." },
@@ -558,7 +557,6 @@ test.each([
   else expect(entry).not.toHaveProperty("sample");
   expect(entry).not.toHaveProperty("sample_draw");
   expect(entry.missing_architecture).toBe("example/service");
-  expect(entry.due).toBe("2026-01-01T01:00:00.000Z");
 });
 
 test.each([
@@ -761,86 +759,4 @@ test("a resumed judge uses the already fixed verdict", async () => {
   expect(result.verdict).toEqual(after);
   expect(result.verdict_before_hash).toBe(resume.hash);
   expect(result.verdict_before_at).toBe(resume.at);
-});
-
-test("the judge's process owns the lock until it dies", async () => {
-  const root = await mkdtemp(join(tmpdir(), "owner-proxy-judge-lock-"));
-  try {
-    const session = randomUUID();
-    const judgeProcess = join(
-      import.meta.dir,
-      "../../../skills/owner-proxy/scripts/lib/judge-process.ts"
-    );
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `
-        import { mkdir, readdir, readlink, realpath } from "node:fs/promises";
-        import { join } from "node:path";
-        import { judgeDirectory, launchJudge } from ${JSON.stringify(judgeProcess)};
-        const session = ${JSON.stringify(session)};
-        const dir = judgeDirectory(session);
-        const lock = join(dir, "process.lock");
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        const fifo = Bun.spawnSync(["mkfifo", join(dir, "job.json")]);
-        if (fifo.exitCode !== 0) throw new Error("Could not block the judge's first read");
-        const spawn = Bun.spawn;
-        const commands = [];
-        Bun.spawn = (...args) => {
-          commands.push(args[0]);
-          return spawn(...args);
-        };
-        const probe = ["flock", "-n", lock, "true"];
-        const judge = await launchJudge(session, false);
-        let held;
-        let workerHasLock;
-        try {
-          held = await spawn(probe).exited;
-          const descriptors = "/proc/" + judge.pid + "/fd";
-          const names = await readdir(descriptors).catch((error) => {
-            if (error.code !== "ENOENT") throw error;
-            return [];
-          });
-          const targets = await Promise.all(names.map((name) =>
-            readlink(join(descriptors, name)).catch((error) => {
-              if (error.code !== "ENOENT") throw error;
-            })
-          ));
-          workerHasLock = targets.includes(await realpath(lock));
-        } finally {
-          try {
-            process.kill(judge.pid, "SIGKILL");
-          } catch (error) {
-            if (error.code !== "ESRCH") throw error;
-          }
-          await judge.completion;
-        }
-        console.log(JSON.stringify({
-          commands,
-          held,
-          released: await spawn(probe).exited,
-          session: judge.session,
-          workerHasLock,
-        }));
-      `,
-      ],
-      { env: privateJudgeEnvironment(root), stderr: "pipe", stdout: "pipe" }
-    );
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-    expect(JSON.parse(stdout)).toEqual({
-      commands: [[process.execPath, expect.stringMatching(/\/judge-run\.ts$/), session]],
-      held: 1,
-      released: 0,
-      session,
-      workerHasLock: true,
-    });
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });

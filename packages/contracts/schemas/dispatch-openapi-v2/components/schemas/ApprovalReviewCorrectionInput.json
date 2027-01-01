@@ -1,7 +1,14 @@
 {
   "properties": {
     "actor": {
-      "$ref": "#/components/schemas/Actor"
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "documents": {
       "items": {
@@ -43,8 +50,7 @@
     "expected_answer_at",
     "expected_edited_at",
     "documents",
-    "state",
-    "actor"
+    "state"
   ],
   "type": "object"
 }
