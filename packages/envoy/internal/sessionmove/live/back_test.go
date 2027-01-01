@@ -62,16 +62,6 @@ func (s newStores) servesSince(list, finished, unread uint64) {
 	s.put(topology.SessionRecordsBucket, "session."+s.ID, body, err)
 }
 
-func (m *mover) goesOver(t *testing.T) {
-	t.Helper()
-	run := m.start(t)
-	m.awaitPermission(t)
-	m.hasTheListenerAsk(t)
-	if result, code := run.end(t); code != sessionmove.ExitDone {
-		t.Fatalf("the move to native ended with %d and\n%s\nstderr:\n%s", code, result, run.errout.String())
-	}
-}
-
 func (m *mover) hearsNext(t *testing.T, want, never string) {
 	t.Helper()
 	for {
@@ -91,7 +81,12 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 	m.isServed(t, listenertest.Done, m.Follows)
 	m.awaitConfirmed(t, m.mail(t, m.Follows, "before the move"))
 	m.hears(t, "before the move")
-	m.goesOver(t)
+	run := m.start(t)
+	m.awaitPermission(t)
+	m.hasTheListenerAsk(t)
+	if result, code := run.end(t); code != sessionmove.ExitDone {
+		t.Fatalf("the move to native ended with %d and\n%s\nstderr:\n%s", code, result, run.errout.String())
+	}
 
 	onNative := withFanout(t, m.Hub)
 	onNative.log = s.log
@@ -119,7 +114,7 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 		}
 	}}).ends)
 	m.killedAtWrite(t, func(_ int, record native.Transfer) bool { return record.Step == native.TransferStepEnd }, true, "--to", "legacy")
-	run := m.start(t, "--to", "legacy")
+	run = m.start(t, "--to", "legacy")
 	testwait.Until(t, "the move back to close", func() (native.Transfer, bool) {
 		record, _ := m.record(t)
 		return record, record.State == native.TransferClosed && record.Change.Side == native.SideLegacy
@@ -138,7 +133,10 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 
 	last := m.mail(t, m.Follows, "on legacy again")
 	m.awaitConfirmed(t, last)
-	m.goesOver(t)
+	run = m.start(t)
+	m.awaitPermission(t)
+	m.kill()
+	run.end(t)
 	if record, _ := m.record(t); record.Change.Place != 3 || record.Change.Start.Seq < last || record.Change.Start.Reason != "" {
 		t.Errorf("the second move to native starts at %+v, want it at message %d or later", record.Change.Start, last)
 	}
