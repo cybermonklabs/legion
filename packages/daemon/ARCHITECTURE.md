@@ -665,7 +665,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   When its own build ends in any way, the warm-up removes that build's locks, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
   The record of the last build (`.codegraph/legion-warm.build`) also names the process ID of the build and, for a role that the launcher runs, the name of the agent's run; it is written once more with the process ID when the build runs.
   A record that still says `running` adds one failure to those it already counts where it names the very run that asks, a run of an earlier launcher, or no run (`warmBuild.failures`).
-  One more build runs after a first failure, and a second failure in a row holds every later warm-up of that workspace, each of which runs `status` alone.
+  One more build runs after a first failure, and a second failure in a row holds the later warm-ups of that workspace under the same CodeGraph version and memory cap, each of which runs `status` alone; another version or cap allows a new attempt.
   Where the record names another run under the launcher that runs now, it adds no failure and keeps the failures it already counts.
   A stop of that run's agent, at which the launcher ends the build of a task's working copy, can explain such a record, but the record cannot tell that stop from the death of a build of another role that still runs, so that build is made once more and does not count.
   CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
