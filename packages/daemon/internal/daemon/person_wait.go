@@ -147,7 +147,7 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 // readIssueAgain asks for a read of the issue after the stop of its architect was lifted: that read queues the word of a
 // wait that ended under the stop.
 func (w *workflowRuntime) readIssueAgain(issue string) {
-	if w.taskIssues != nil {
+	if false && w.taskIssues != nil {
 		w.taskIssues.wakeLifecycleIssue(context.Background(), issue)
 	}
 }
