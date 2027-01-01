@@ -2431,6 +2431,7 @@ What the record owed before that start, which the start's front notice can take 
 The front's notice keeps what the answer did not tell of it and takes in nothing else, so a loss that the registration finds is told by a notice of its own.
 Where the session confirmed that front before the start reported it again, the report goes, and what it covered beside the gap is told by a notice of its own (`KnownExpiry.ConfirmBeside`).
 While the server still makes the session's consumer, a registration judges nothing and sends no request for it (`sessionDelivery.inFlight`).
+A registration that is served by a consumer that another call made since judges as any other does, also while this listener's own create has brought no answer (`listenerDeps.tellExpiry`).
 The server answers a read of that consumer only once the create has ended, so the read would hold back the answer for its whole second.
 What the session is owed stays on the record, and the relay's start after the create judges it.
 Where the create fails, passes its limit or outlives the listener, the session's next registration does.
