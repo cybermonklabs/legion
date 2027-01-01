@@ -420,6 +420,14 @@ def compare_main(runner, base, work, labels, pending):
                               'hide a test that the pull request changed, so the label cannot pass')
 
 
+def drop_output_base(bazel, checkout):
+    """Delete the squash's Bazel output base, so the main replay, which builds in a new one, has its disk."""
+    code = subprocess.run([str(bazel), 'clean', '--expunge'], cwd=checkout, stdout=sys.stderr, timeout=1800).returncode
+    if code:
+        print(f'Bazel could not delete the squash output base (exit {code}); the main replay builds beside it',
+              file=sys.stderr)
+
+
 def examine(record, work):
     base, head = record['main_base'], record['head']
     require_clean_checkout(base)
@@ -471,6 +479,8 @@ def examine(record, work):
                 pending.append((label, row, is_go, failed))
             except INVALID_EVIDENCE as error:
                 row.update(reason=f'cannot read the squash test verdict: {error}')
+        if pending:
+            drop_output_base(output / 'bazel', checkout)
     finally:
         git('worktree', 'remove', '--force', str(checkout))
 

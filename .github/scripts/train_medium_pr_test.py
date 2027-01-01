@@ -33,6 +33,18 @@ head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 replay = mode == '--replay'
 variant = os.environ['FIXTURE']
 tagged_go = variant not in ('wrong-class', 'untagged-junit', 'untagged-regression', 'untagged-renumbered')
+calls = Path(os.environ['RUNNER_TEMP'], 'bazel-calls')
+with calls.open('a') as log:
+    log.write(json.dumps(['runner', mode, os.getcwd()]) + chr(10))
+fake_bazel = output / 'bazel'
+fake_bazel.write_text(chr(10).join([
+    '#!/usr/bin/env python3',
+    'import json, os, sys',
+    f'with open({str(calls)!r}, "a") as log:',
+    '    log.write(json.dumps(["bazel", os.getcwd(), *sys.argv[1:]]) + chr(10))',
+    'sys.exit(os.environ["FIXTURE"] == "expunge-fails")',
+]) + chr(10))
+fake_bazel.chmod(0o755)
 if replay:
     assert head == base, (head, base)
     if variant not in ('isolation-failure', 'unrelated-replay-label', 'dealt-rows'):
@@ -487,6 +499,24 @@ class TrainMediumPRTest(unittest.TestCase):
         row, = self.run_pr('untagged-regression', 'BLOCK', 1)['labels']
         self.assertEqual(len(row['passing_on_main']), 1)
 
+    def bazel_calls(self, variant, verdict, code):
+        calls = Path(self.env['RUNNER_TEMP'], 'bazel-calls')
+        calls.unlink(missing_ok=True)
+        self.run_pr(variant, verdict, code)
+        return [json.loads(line) for line in calls.read_text().splitlines()]
+
+    def test_the_squash_output_base_is_removed_before_the_main_replay(self):
+        for variant in ('regression', 'expunge-fails'):
+            with self.subTest(variant=variant):
+                record, expunge, replay = self.bazel_calls(variant, 'BLOCK', 1)
+                self.assertEqual(record[:2], ['runner', '--record'])
+                self.assertEqual(expunge, ['bazel', record[2], 'clean', '--expunge'])
+                self.assertEqual(replay[:2], ['runner', '--replay'])
+                self.assertNotEqual(replay[2], record[2])
+
+    def test_a_squash_that_needs_no_replay_keeps_its_output_base(self):
+        self.assertEqual([call[:2] for call in self.bazel_calls('passed-label', 'PASS', 0)], [['runner', '--record']])
+
 
 SHELL = Path(__file__).with_name('train-medium.sh').resolve()
 NPM_CACHE = '/work/bin/rt-npm-cache'
@@ -573,7 +603,7 @@ class TrainMediumShellTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         commands = [next(index for index, argument in enumerate(call) if not argument.startswith('-')) for call in calls]
-        return [(tuple(call[:index]), call[index]) for call, index in zip(calls, commands)]
+        return [(tuple(call[:index]), call[index], call[index + 1:]) for call, index in zip(calls, commands)]
 
     def test_each_bazel_command_gives_the_same_larger_heap(self):
         for args, commands in ((('--record', 'WORK'), ['query', 'query', 'info', 'test']),
@@ -581,14 +611,21 @@ class TrainMediumShellTest(unittest.TestCase):
                                ((), ['query', 'test'])):
             with self.subTest(mode=args[:1]):
                 calls = self.bazel_calls(*args)
-                self.assertEqual([command for _, command in calls], commands)
-                startups = {startup for startup, _ in calls}
+                self.assertEqual([command for _, command, _ in calls], commands)
+                startups = {startup for startup, _, _ in calls}
                 self.assertEqual(len(startups), 1, startups)
                 heaps = [option.removeprefix('--host_jvm_args=-Xmx') for option in startups.pop()
                          if option.startswith('--host_jvm_args=-Xmx')]
                 self.assertEqual(len(heaps), 1, heaps)
                 self.assertRegex(heaps[0], r'^[0-9]+g$')
                 self.assertGreater(int(heaps[0][:-1]), 1)
+
+    def test_no_bazel_command_keeps_a_second_copy_of_its_outputs(self):
+        for args in (('--record', 'WORK'), ('--replay', 'WORK', LABEL), ()):
+            with self.subTest(mode=args[:1]):
+                for _, command, arguments in self.bazel_calls(*args):
+                    self.assertEqual([argument for argument in arguments if argument.startswith('--disk_cache')], [],
+                                     command)
 
 
 
