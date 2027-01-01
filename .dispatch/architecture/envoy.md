@@ -18,7 +18,7 @@ depends_on:
   dispatch-events: runtime
   dispatch-github: build
   dispatch-graph: build
-  dispatch-lib: runtime
+  dispatch-lib: build
   dispatch-loadtest: runtime
   dispatch-model: runtime
   dispatch-platform: build
