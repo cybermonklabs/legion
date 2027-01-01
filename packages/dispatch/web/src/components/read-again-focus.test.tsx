@@ -244,10 +244,12 @@ function Landing({
   again,
   controls,
   land,
+  places,
 }: {
   again: boolean;
   controls: readonly string[];
   land?: (element: HTMLElement) => void;
+  places?: (row: HTMLElement) => readonly HTMLElement[];
 }): ReactNode {
   const holder = useRef<HTMLHeadingElement>(null);
   const rows = useRef<HTMLUListElement>(null);
@@ -257,6 +259,7 @@ function Landing({
     readingAgain: again,
     rows,
     ...(land === undefined ? {} : { land }),
+    ...(places === undefined ? {} : { places }),
   });
   return (
     <div>
@@ -323,6 +326,23 @@ test("the caller's landing gives the focus back to the row read again", async ()
     await settle();
     expect(landed).toEqual(["Open b"]);
     expect(focused()).toBe("Open b");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a caller that counts the row itself among its places gives the focus back to the row, not to its first control", async () => {
+  const places = (row: HTMLElement) => [row, ...row.querySelectorAll<HTMLElement>("button")];
+  const view = render(<Landing again={false} controls={["Open b"]} places={places} />);
+  try {
+    act(() => document.querySelector<HTMLElement>('[data-row="b"]')?.focus());
+    expect(document.activeElement?.getAttribute("data-row")).toBe("b");
+    view.rerender(<Landing again controls={[]} places={places} />);
+    await settle();
+    expect(focused()).toBe("Rows");
+    view.rerender(<Landing again={false} controls={["Open b"]} places={places} />);
+    await settle();
+    expect(document.activeElement?.getAttribute("data-row")).toBe("b");
   } finally {
     view.unmount();
   }

@@ -16,9 +16,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
+import { accessSensitiveReads } from "../../../api/event-refresh";
 import { issueTimelineQuery } from "../../../api/queries";
+import { refreshQueries } from "../../../api/query-refresh";
 import type { IssueTimeline } from "../../../api/types";
 import { PAGE_COLORS, pageGanttLink, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -642,6 +644,167 @@ test("a refused read says so with a Retry that reads the timeline again", async 
   } finally {
     view.unmount();
     read.mockRestore();
+  }
+});
+
+function timelineSection(view: RenderResult): HTMLElement {
+  const section = view.container.querySelector<HTMLElement>("section[data-timeline]");
+  if (section === null) throw new Error("the page draws no timeline");
+  return section;
+}
+
+function pageSays(view: RenderResult): string {
+  const named = [...view.container.querySelectorAll("[title], [aria-label]")].flatMap((part) => [
+    part.getAttribute("title") ?? "",
+    part.getAttribute("aria-label") ?? "",
+  ]);
+  return [view.container.textContent ?? "", ...named].join("\n");
+}
+
+function freshClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+}
+
+const READ_AGAIN = timelineRead([
+  timelineTask("a", {
+    label: "Write the parser.",
+    outputs: [pullRequest(4)],
+    runs: [timelineRun("implement", -3, -1)],
+  }),
+  ...["b", "c", "d", "e", "f", "g"].map((key) => timelineTask(key, { estimate_minutes: null })),
+  timelineTask("z", { label: "Ship it.", needs: ["a", "b"] }),
+]);
+
+test("after the connection is lost the timeline draws nothing of the answer read before, says it loads and keeps its height, and then gives back the focused row, the open folds and the open details", async () => {
+  const user = userEvent.setup();
+  const again = Promise.withResolvers<IssueTimeline>();
+  const client = freshClient();
+  const view = renderTimeline(READ_AGAIN, {}, client);
+  const fetched = spyOn(api, "getIssueTimeline").mockReturnValue(again.promise);
+  const measured = spyOn(timelineSection(view), "getBoundingClientRect").mockReturnValue(
+    DOMRect.fromRect({ height: 480, width: 900 })
+  );
+  try {
+    await user.click(rowOf(view, "+b"));
+    const track = rowOf(view, "a").querySelector("[data-timeline-track]");
+    if (track === null) throw new Error("row a draws no track");
+    await user.click(track);
+    expect([focusedRow(), shutOf(view, "a")]).toEqual(["a", false]);
+    expect(rowOf(view, "a").querySelector("a[href]"), "row a holds no link").not.toBeNull();
+    const rows = [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+      row.getAttribute("data-timeline-task")
+    );
+    expect(rows).toEqual(["a", "+b", "b", "c", "d", "e", "f", "g", "z"]);
+    const before = ["Write the parser", "Implement", TIMELINE_WORDS.agents, "Change 4"];
+    expect(before.filter((words) => !pageSays(view).includes(words))).toEqual([]);
+    expect(view.container.querySelectorAll("[data-timeline-run]").length).toBeGreaterThan(0);
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+    const reading = timelineSection(view);
+    expect(
+      before.filter((words) => pageSays(view).includes(words)),
+      "the page still draws the answer read before"
+    ).toEqual([]);
+    expect(
+      view.container.querySelectorAll(
+        "[data-timeline-task], [data-timeline-run], [data-timeline-agents]"
+      )
+    ).toHaveLength(0);
+    expect(view.getByRole("status").textContent).toBe(TIMELINE_WORDS.loading);
+    expect(view.getByRole("tree", { name: TIMELINE_WORDS.tasks }).getAttribute("aria-busy")).toBe(
+      "true"
+    );
+    expect(reading.style.minHeight).toBe("480px");
+    expect(document.activeElement, "the focus did not move to the timeline").toBe(reading);
+
+    await act(async () => again.resolve(READ_AGAIN));
+    await waitFor(() => expect(focusedRow()).toBe("a"));
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      ),
+      "the fold the reader opened is shut"
+    ).toEqual(rows);
+    expect(shutOf(view, "a"), "the details the reader opened are shut").toBe(false);
+    expect(timelineSection(view)).toBe(reading);
+    expect(reading.style.minHeight).toBe("");
+    expect(view.queryByRole("status")).toBeNull();
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+    measured.mockRestore();
+  }
+});
+
+test("a timeline read again without the row that held the focus leaves the focus on the timeline", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const view = renderTimeline(READ_AGAIN, {}, client);
+  const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue(
+    timelineRead(READ_AGAIN.tasks.filter((task) => task.key !== "z"))
+  );
+  try {
+    await user.click(rowOf(view, "z"));
+    expect(focusedRow()).toBe("z");
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-timeline-task="a"]')).not.toBeNull()
+    );
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('[data-timeline-task="z"]')).toBeNull();
+    expect(document.activeElement, "the focus left the timeline").toBe(timelineSection(view));
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+  }
+});
+
+test("a timeline read again does not land again on the row the page asked for", async () => {
+  const client = freshClient();
+  const landed: string[] = [];
+  const view = renderTimeline(
+    READ_AGAIN,
+    { land: "a", onLand: (_row, key) => landed.push(key) },
+    client
+  );
+  const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue(READ_AGAIN);
+  try {
+    expect(landed).toEqual(["a"]);
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(view.queryByRole("status")).not.toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-timeline-task="a"]')).not.toBeNull()
+    );
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(landed).toEqual(["a"]);
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
+  }
+});
+
+test("a timeline read again that is refused draws no row of the answer before, only the failed line and its Retry", async () => {
+  const user = userEvent.setup();
+  const client = freshClient();
+  const view = renderTimeline(READ_AGAIN, {}, client);
+  const fetched = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  try {
+    await user.click(rowOf(view, "z"));
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(view.container.textContent).toContain(TIMELINE_WORDS.unreadable));
+    expect(view.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      view.container.querySelectorAll("[data-timeline-task], [data-timeline-run]")
+    ).toHaveLength(0);
+    expect(pageSays(view)).not.toContain("Write the parser");
+  } finally {
+    view.unmount();
+    fetched.mockRestore();
   }
 });
 

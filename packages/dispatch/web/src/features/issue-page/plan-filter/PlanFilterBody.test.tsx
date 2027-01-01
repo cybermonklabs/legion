@@ -1881,7 +1881,7 @@ function runsDrawn(view: RenderResult): number {
   return view.container.querySelectorAll("[data-plan-actual], [data-plan-task]").length;
 }
 
-test.each(["chart", "tasks"] as const)(
+test.each(["tasks"] as const)(
   "after the connection is lost, the Plan view's %s keeps its rows, its switch and the focused row while Legion's runs are read again, says that they load, and draws nothing of the runs read before",
   async (shown) => {
     setViewport(1440);
@@ -1940,6 +1940,7 @@ test("after the connection is lost, a steps read that is refused says so with it
   const view = renderSlot(client, issueRead());
   try {
     await settled();
+    await showSteps(view);
     expect(runsDrawn(view)).toBeGreaterThan(0);
     act(() => rowOf(view, "t2").focus());
 
@@ -1960,6 +1961,88 @@ test("after the connection is lost, a steps read that is refused says so with it
   } finally {
     view.unmount();
     listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("after the connection is lost, the Plan view's timeline draws none of the rows read before while it is read again, the focus waits on the timeline and goes back to its row, and the switch stays", async () => {
+  setViewport(1440);
+  const steps = Promise.withResolvers<IssueSteps>();
+  const timeline = Promise.withResolvers<IssueTimeline>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const reads = spyOn(api, "getIssueTimeline").mockReturnValue(timeline.promise);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps(), timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
+    expect(focusedTimelineRow()).toBe("t2");
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    await settled();
+    expect(
+      timelineRows(view.container),
+      "a row read before the connection was lost is drawn"
+    ).toEqual([]);
+    expect(document.activeElement, "the focus does not wait on the timeline").toBe(
+      view.container.querySelector("[data-timeline]")
+    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
+    expect(view.getByText(TIMELINE_WORDS.loading)).toHaveAttribute("role", "status");
+
+    await act(async () => {
+      steps.resolve(runningSteps());
+      timeline.resolve(TWO_TASKS);
+    });
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    expect(focusedTimelineRow(), "the focus did not go back to its row").toBe("t2");
+    expect(view.container.textContent).not.toContain(TIMELINE_WORDS.loading);
+    expect(listSteps).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    reads.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("after the connection is lost, a steps read that is refused says so with its Retry over the timeline, whose read again gives back its rows and the focus", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  const reads = spyOn(api, "getIssueTimeline").mockResolvedValue(TWO_TASKS);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps(), timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
+      if (found === null) throw new Error("the view says nothing of the refused steps read");
+      return found;
+    });
+    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
+      STATE_LINES.steps_unreadable,
+      CONTROL_LABELS.retry,
+    ]);
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(focusedTimelineRow(), "the focus did not go back to its row").toBe("t2");
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    reads.mockRestore();
     blocks.mockRestore();
     names.mockRestore();
   }

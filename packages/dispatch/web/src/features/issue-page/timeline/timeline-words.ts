@@ -120,6 +120,7 @@ export const TIMELINE_WORDS = {
           ]),
     ].join(", and ")}.`,
   key: "Key",
+  loading: "Loading the timeline…",
   makes_late: (hours: string) => `Still expected, ${hours}, makes the issue late`,
   makes_late_key: "Makes the issue late",
   merged_key: "Merged",

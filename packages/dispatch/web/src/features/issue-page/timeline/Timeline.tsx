@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,9 +19,12 @@ import type {
   TimelineOutput,
   TimelineTask,
 } from "../../../api/types";
+import { LoadingLine } from "../../../components/LoadingLine";
+import { useReadAgainFocus } from "../../../components/read-again-focus";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned, pageTimelineArrow } from "../../../theme/classes";
 import { statusText } from "../../project/board-model";
+import { ENTRY_CONTROLS } from "../../shell/roving";
 import { pageChrome } from "../page-marks";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useDispatchMinute } from "./minute-clock";
@@ -109,9 +113,73 @@ export interface TimelineProps {
   readonly pageKeys?: boolean;
 }
 
+interface ChartPlace {
+  readonly detailed: string | undefined;
+  readonly finishOpen: boolean;
+  readonly focused: string | undefined;
+  readonly height: number;
+  readonly issueKey: string;
+  readonly keyOpen: boolean;
+  readonly land: string | undefined;
+  readonly opened: ReadonlySet<string>;
+  readonly shut: ReadonlySet<string>;
+  readonly since: Since;
+  readonly zoom: Zoom;
+}
+
+function rowPlaces(row: HTMLElement): readonly HTMLElement[] {
+  return [row, ...row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS)];
+}
+
 export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const read = useQuery(issueTimelineQuery(issueKey));
-  if (read.data !== undefined) return <TimelineChart read={read.data} {...shown} />;
+  const readingAgain = read.data === undefined && read.isFetched && !read.isError;
+  const section = useRef<HTMLElement | null>(null);
+  const place = useRef<ChartPlace | undefined>(undefined);
+  const placing = useRef(false);
+  const focus = useReadAgainFocus({
+    attribute: "data-timeline-task",
+    holder: section,
+    land: (row) => {
+      placing.current = true;
+      row.focus({ preventScroll: true });
+      placing.current = false;
+    },
+    places: rowPlaces,
+    readingAgain,
+    rows: section,
+  });
+  if (read.data !== undefined || readingAgain) {
+    const held = place.current?.issueKey === issueKey ? place.current.height : undefined;
+    return (
+      <section
+        aria-label={TIMELINE_WORDS.chart}
+        className="min-w-0 text-page-ink outline-none"
+        data-timeline=""
+        ref={section}
+        style={read.data === undefined && held !== undefined ? { minHeight: held } : undefined}
+        tabIndex={-1}
+        {...focus}
+      >
+        {read.data === undefined ? (
+          <>
+            <div aria-busy="true" aria-label={TIMELINE_WORDS.tasks} role="tree" tabIndex={-1} />
+            <LoadingLine className="text-sm" {...pageChrome}>
+              {TIMELINE_WORDS.loading}
+            </LoadingLine>
+          </>
+        ) : (
+          <TimelineChart
+            place={place}
+            placing={placing}
+            read={read.data}
+            section={section}
+            {...shown}
+          />
+        )}
+      </section>
+    );
+  }
   return read.isError ? (
     <FailedReadLine
       failure={read.errorUpdateCount}
@@ -351,18 +419,31 @@ function TimelineChart({
   only,
   order,
   pageKeys = true,
+  place,
+  placing,
   read,
-}: Omit<TimelineProps, "issueKey"> & { readonly read: IssueTimeline }): ReactNode {
+  section,
+}: Omit<TimelineProps, "issueKey"> & {
+  readonly place: RefObject<ChartPlace | undefined>;
+  readonly placing: RefObject<boolean>;
+  readonly read: IssueTimeline;
+  readonly section: RefObject<HTMLElement | null>;
+}): ReactNode {
+  const [kept] = useState(() =>
+    place.current?.issueKey === read.issue_key ? place.current : undefined
+  );
   const ratio = read.estimate_ratio ?? null;
   const closed = instant(read.closed_at);
   const dispatchMinute = useDispatchMinute(closed === undefined);
   const now = closed ?? dispatchMinute ?? instant(read.as_of) ?? 0;
-  const [zoom, setZoom] = useState<Zoom>(() => firstZoom(read.tasks, read.outputs, now));
-  const [since, setSince] = useState<Since>("off");
-  const [keyOpen, setKeyOpen] = useState(false);
+  const [zoom, setZoom] = useState<Zoom>(
+    () => kept?.zoom ?? firstZoom(read.tasks, read.outputs, now)
+  );
+  const [since, setSince] = useState<Since>(kept?.since ?? "off");
+  const [keyOpen, setKeyOpen] = useState(kept?.keyOpen ?? false);
   const keyId = `timeline-key-${read.issue_key}`;
   const [room, setRoom] = useState(MOST_TICKS * TICK_ROOM);
-  const [finishOpen, setFinishOpen] = useState(false);
+  const [finishOpen, setFinishOpen] = useState(kept?.finishOpen ?? false);
   const finishId = `timeline-finish-${read.issue_key}`;
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   const clock = useMemo(() => wallClock(timeZone), [timeZone]);
@@ -542,13 +623,28 @@ function TimelineChart({
   const box = useRef<HTMLDivElement | null>(null);
   const head = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
-  const [focused, setFocused] = useState<string | undefined>(undefined);
-  const [detailed, setDetailed] = useState<string | undefined>(undefined);
+  const [focused, setFocused] = useState<string | undefined>(kept?.focused);
+  const [detailed, setDetailed] = useState<string | undefined>(kept?.detailed);
   const keyed = useRef(false);
   const pressed = useRef<string | null | undefined>(undefined);
-  const placing = useRef(false);
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
-  const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => kept?.opened ?? new Set());
+  const [shut, setShut] = useState<ReadonlySet<string>>(() => kept?.shut ?? new Set());
+  const relanding = useRef(kept?.land);
+  useLayoutEffect(() => {
+    place.current = {
+      detailed,
+      finishOpen,
+      focused,
+      height: section.current?.getBoundingClientRect().height ?? 0,
+      issueKey: read.issue_key,
+      keyOpen,
+      land,
+      opened,
+      shut,
+      since,
+      zoom,
+    };
+  });
   const [reveal, setReveal] = useState<string | undefined>(undefined);
   const folds = useMemo(() => foldRuns(own, now), [now, own]);
   const landFold =
@@ -617,10 +713,10 @@ function TimelineChart({
     };
   }, []);
   const focusIn = (event: FocusEvent<HTMLDivElement>) => {
-    if (pressed.current !== undefined) return;
+    if (pressed.current !== undefined || placing.current) return;
     const row =
       event.target instanceof Element ? event.target.closest<HTMLElement>(TIMELINE_ROW) : null;
-    setDetailed(keyed.current && !placing.current ? row?.dataset.timelineTask : undefined);
+    setDetailed(keyed.current ? row?.dataset.timelineTask : undefined);
   };
   const focusOut = (event: FocusEvent<HTMLDivElement>) => {
     if (pressed.current !== undefined) return;
@@ -661,7 +757,7 @@ function TimelineChart({
       ?.querySelector<HTMLElement>(`[data-timeline-task="${CSS.escape(reveal)}"]`)
       ?.focus({ preventScroll: true });
     placing.current = false;
-  }, [reveal]);
+  }, [placing, reveal]);
   const [paths, setPaths] = useState("");
   useLayoutEffect(() => {
     const element = head.current;
@@ -716,7 +812,9 @@ function TimelineChart({
     setPaths((held) => (held === next ? held : next));
   });
   useLayoutEffect(() => {
-    if (land === undefined) return;
+    const again = relanding.current === land;
+    relanding.current = undefined;
+    if (land === undefined || again) return;
     const row = box.current?.querySelector<HTMLElement>(
       `[data-timeline-task="${CSS.escape(land)}"]`
     );
@@ -797,7 +895,7 @@ function TimelineChart({
   );
   if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
   return (
-    <section aria-label={TIMELINE_WORDS.chart} className="min-w-0 text-page-ink" data-timeline="">
+    <>
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
         <SegmentedControl
           label={TIMELINE_WORDS.zoom}
@@ -1052,6 +1150,6 @@ function TimelineChart({
         </svg>
       </div>
       <TaskNameReads issue={read.issue_key} noteName={noteName} tasks={all} />
-    </section>
+    </>
   );
 }

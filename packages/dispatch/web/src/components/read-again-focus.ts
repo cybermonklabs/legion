@@ -7,6 +7,10 @@ function focusInPlace(element: HTMLElement): void {
   element.focus({ preventScroll: true });
 }
 
+function entryControls(row: HTMLElement): readonly HTMLElement[] {
+  return [...row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS)];
+}
+
 interface FocusPlace {
   readonly control: number;
   readonly row: string | undefined;
@@ -28,6 +32,7 @@ export interface ReadAgainPlaces {
   readonly rows?: RefObject<HTMLElement | null>;
   readonly attribute?: string;
   readonly land?: (element: HTMLElement) => void;
+  readonly places?: (row: HTMLElement) => readonly HTMLElement[];
 }
 
 function untilTheReaderActs(holder: HTMLElement): AbortController {
@@ -52,6 +57,7 @@ export function useReadAgainFocus({
   rows,
   attribute,
   land = focusInPlace,
+  places = entryControls,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
@@ -77,8 +83,8 @@ export function useReadAgainFocus({
     if (document.activeElement !== holder.current) return;
     const row = rows?.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
     if (row == null) return;
-    const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
-    land(controls.item(control) ?? controls.item(0) ?? row);
+    const found = places(row);
+    land(found[control] ?? found[0] ?? row);
   });
   return {
     onBlur: ({ currentTarget, relatedTarget, target }) => {
@@ -91,12 +97,12 @@ export function useReadAgainFocus({
       }
     },
     onFocus: ({ target }) => {
-      const row = attribute === undefined ? null : target.closest(`[${attribute}]`);
+      const row = attribute === undefined ? null : target.closest<HTMLElement>(`[${attribute}]`);
       const id = attribute === undefined ? null : row?.getAttribute(attribute);
       focused.current =
         row == null || id == null
           ? { control: -1, row: undefined }
-          : { control: [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target), row: id };
+          : { control: places(row).indexOf(target), row: id };
     },
   };
 }
