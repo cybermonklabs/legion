@@ -248,9 +248,8 @@ const owedWork = `
 
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
-	wakeTwoBuildBlockIndex(t, database)
 	ctx := context.Background()
-	testwait.Until(t, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
+	wakeTwoBuildBlockIndexUntil(t, database, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [9]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
 			&counts[5], &counts[6], &counts[7], &counts[8]); err != nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,11 +102,16 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			by := r.token(tc.left.role())
 			if tc.left.failed {
 				by = r.startedOnceByANewWorker(tc.left.role(), 0)
+				r.resumedStep("the first resumed step of " + r.key)
 			} else {
 				r.meet(tc.left.role())
 				r.resumedInItsSession(tc.left.role())
+				_, step := r.nextStep("the first resumed step of " + r.key)
+				if tc.left.role() == claim.RoleReviewer &&
+					(strings.Contains(step.text, "Assigned pull request:") || strings.Contains(step.text, "#0")) {
+					t.Fatalf("the review run of %s recorded no pull request, but its resumed brief names one: %q", r.key, step.text)
+				}
 			}
-			r.resumedStep("the first resumed step of " + r.key)
 			r.wentOnFromItsStep(by)
 			if tc.left.failed {
 				r.startedOnceByANewWorker(tc.left.role(), stepStartsQuiet)

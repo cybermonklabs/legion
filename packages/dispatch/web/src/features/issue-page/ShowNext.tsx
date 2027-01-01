@@ -6,7 +6,7 @@ import { authorText, pressLine } from "./page-structure";
 import { DASHBOARD_WORDS } from "./page-words";
 
 export function ShowNext({
-  busy = false,
+  busy,
   error,
   label,
   left,
@@ -14,12 +14,12 @@ export function ShowNext({
   ref,
   variant,
 }: {
-  readonly busy?: boolean;
+  readonly busy: boolean;
   readonly error?: unknown;
   readonly label: string;
   readonly left: number;
   readonly onShow: () => void;
-  readonly ref?: Ref<HTMLButtonElement>;
+  readonly ref: Ref<HTMLButtonElement>;
   readonly variant: "secondary" | "secondary-small";
 }): ReactNode {
   const next = useReadButton({

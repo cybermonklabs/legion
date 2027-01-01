@@ -17,6 +17,7 @@ import type {
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { installCountingStorage } from "./counting-storage";
 import { frameAndTasks } from "./frames";
 import { noAnswer, refusal } from "./kept-page";
 import { prioritiesAnswer } from "./priorities-answer";
@@ -693,6 +694,39 @@ test.each([
     }
   }
 );
+
+test("a Pinned list whose fold could not be stored is open again after it was empty", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+  const refetch = () =>
+    act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+  try {
+    await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+    const storage = installCountingStorage();
+    railSpies.push({ mockRestore: storage.restore });
+    window.localStorage.setItem = () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    };
+    await userEvent.setup().click(screen.getByRole("button", { name: "Hide pinned" }));
+    expect(screen.queryByRole("link", { name: "CORE-1 Pinned work 1" })).toBeNull();
+
+    sidebar.listIssues.mockResolvedValue([]);
+    await refetch();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+    sidebar.listIssues.mockResolvedValue([issue()]);
+    await refetch();
+    expect(await screen.findByRole("link", { name: "CORE-1 Pinned work 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide pinned" })).toBeInTheDocument();
+  } finally {
+    sidebar.view.unmount();
+  }
+});
 
 test("a first read of Projects that fails stands in place of the list", async () => {
   const sidebar = renderSidebar();

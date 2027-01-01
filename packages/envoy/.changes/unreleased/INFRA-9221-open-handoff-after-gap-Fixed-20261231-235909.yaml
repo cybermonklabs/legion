@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the page loses its connection to Dispatch for a moment, or a person's access groups change, the text of an open handoff is read again. It stays until Dispatch answers. When the person may no longer read it, its text and its author go at once, and the pane says that the thread is not on this issue. A handoff card in Conversation opened after such a change shows the text read again.
+time: 2026-12-31T23:59:09Z
+custom:
+  Issue: INFRA-9221

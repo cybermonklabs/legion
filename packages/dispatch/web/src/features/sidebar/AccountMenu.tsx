@@ -19,8 +19,19 @@ import { buildPersonPath } from "../refs/page-routes";
 import type AccountActions from "./AccountActions";
 import type { OpeningKey } from "./AccountActions";
 import { importAccountActions } from "./account-actions-loader";
+import { useRefusal } from "./useRefusal";
 
 type AccountActionsComponent = typeof AccountActions;
+
+type AccountState =
+  | { readonly kind: "closed" | "loading" | "links" }
+  | {
+      readonly kind: "menu";
+      readonly Actions: AccountActionsComponent;
+      readonly replay: OpeningKey | undefined;
+    };
+
+const CLOSED: AccountState = { kind: "closed" };
 
 function AccountFallback({
   handOn,
@@ -94,46 +105,34 @@ export function AccountMenu({
   const identity = useId();
   const area = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const opening = useRef(false);
-  const [loading, setLoading] = useState(false);
-  const [opened, setOpened] = useState<{
-    Actions: AccountActionsComponent | undefined;
-    replay: OpeningKey | undefined;
-  }>();
+  const [account, setAccount] = useState(CLOSED);
   const handOn = useFocusHandOff(() => trigger.current);
   const takeLostFocus = useCallback(() => {
     trigger.current?.focus({ preventScroll: true });
     return trigger.current !== null && document.activeElement === trigger.current;
   }, []);
   useFocusLossOwner(area, takeLostFocus);
-  const closeFallback = useCallback(() => setOpened(undefined), []);
-  const [shownRefusal, setShownRefusal] = useState(refusal);
-  if (shownRefusal !== refusal) {
-    setShownRefusal(refusal);
-    if (refusal !== undefined && opened?.Actions === undefined) closeFallback();
-  }
-
-  function leaveOpening() {
-    opening.current = false;
-    setLoading(false);
-  }
+  const closeFrom = useCallback(
+    (kind: AccountState["kind"]) => setAccount((now) => (now.kind === kind ? CLOSED : now)),
+    []
+  );
+  const closeLinks = useCallback(() => closeFrom("links"), [closeFrom]);
+  useRefusal(refusal, closeLinks);
 
   async function openAccount(opener: HTMLButtonElement, replay: OpeningKey | undefined) {
     opener.focus({ preventScroll: true });
-    opening.current = true;
-    setLoading(true);
+    const attempt: AccountState = { kind: "loading" };
+    setAccount(attempt);
     const Actions = await importAccountActions().then(
       (module) => module.default,
       () => undefined
     );
-    if (
-      opening.current &&
-      trigger.current === opener &&
-      opener.ownerDocument.activeElement === opener
-    ) {
-      setOpened({ Actions, replay });
-    }
-    setLoading(false);
+    const waits = opener.ownerDocument.activeElement === opener;
+    setAccount((now) => {
+      if (now !== attempt) return now;
+      if (!waits) return CLOSED;
+      return Actions === undefined ? { kind: "links" } : { kind: "menu", Actions, replay };
+    });
   }
 
   return (
@@ -144,18 +143,18 @@ export function AccountMenu({
         <span className="sr-only" id={identity}>
           Signed in as {login}
         </span>
-        {opened && opened.Actions === undefined ? (
+        {account.kind === "links" ? (
           <AccountFallback
             handOn={handOn}
             login={login}
             onClose={onClose}
-            onLeave={closeFallback}
+            onLeave={closeLinks}
             onSignOut={onSignOut}
             pending={pending}
             trigger={trigger}
           />
-        ) : opened?.Actions ? (
-          <opened.Actions
+        ) : account.kind === "menu" ? (
+          <account.Actions
             container={compact ? area : undefined}
             identity={identity}
             login={login}
@@ -163,7 +162,7 @@ export function AccountMenu({
             onSignOut={onSignOut}
             pending={pending}
             refusal={refusal}
-            replay={opened.replay}
+            replay={account.replay}
             trigger={trigger}
           />
         ) : (
@@ -172,15 +171,15 @@ export function AccountMenu({
             aria-expanded={false}
             aria-haspopup="menu"
             icon="chevron-down"
-            onBlur={leaveOpening}
+            onBlur={() => closeFrom("loading")}
             onClick={(event) =>
               openAccount(event.currentTarget, event.detail === 0 ? "Enter" : undefined)
             }
             onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing) leaveOpening();
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) closeFrom("loading");
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
-                if (!loading) {
+                if (account.kind !== "loading") {
                   void openAccount(
                     event.currentTarget,
                     event.key === "ArrowUp" ? "ArrowUp" : "Enter"
@@ -188,7 +187,7 @@ export function AccountMenu({
                 }
               }
             }}
-            pending={loading}
+            pending={account.kind === "loading"}
             ref={trigger}
             variant="plain"
           >
