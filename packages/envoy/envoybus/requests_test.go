@@ -575,7 +575,9 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 				unanswered <- request.body
 				return refused + besideIt + "PONG\r\n", false
 			}
-			refusal = refused
+			if withheld || answer == "" {
+				refusal = refused
+			}
 		}
 		pongs := strings.Repeat("PONG\r\n", pings)
 		pings, withheld = 0, false
