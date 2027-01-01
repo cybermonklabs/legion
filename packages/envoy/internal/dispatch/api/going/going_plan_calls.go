@@ -533,8 +533,6 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case code == apicode.SigninUnavailable:
 		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
-	case code == apicode.OAuthScopeRequired:
-		return retry(apicode.AgentGrantEnded, goingRouteWords(answer))
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
 		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
