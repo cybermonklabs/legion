@@ -3489,7 +3489,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
 				return err
 			}
-			return endsStopped(payload, token)
+			return nil
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
