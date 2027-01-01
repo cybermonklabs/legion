@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -106,14 +107,11 @@ func previousReleaseWriteOf(ctx context.Context, pool *store.Pool, repo string, 
 		if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 			return err
 		}
-		stored, err := readStoredCredit(ctx, tx, repo, number, 0)
+		stored, err := storedHeadSpelling(ctx, tx, repo, number)
 		if err != nil {
 			return err
 		}
-		if stored.repo == "" {
-			stored.repo = repo
-		}
-		_, err = tx.Exec(ctx, previousReleaseHeadWrite, stored.repo, number, formerH1, at)
+		_, err = tx.Exec(ctx, previousReleaseHeadWrite, cmp.Or(stored, repo), number, formerH1, at)
 		return err
 	})
 }

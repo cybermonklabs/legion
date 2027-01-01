@@ -832,6 +832,18 @@ func headIssueChanged(repo string, number int) error {
 	return fmt.Errorf("the issue of %s#%d changed while the write waited for its issues' owner locks", repo, number)
 }
 
+// storedHeadSpelling answers "" where the pull request has no row.
+func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
+	var stored string
+	err := tx.QueryRow(ctx, `
+		select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
+	`, repo, number).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read the spelling %s#%d is stored under: %w", repo, number, err)
+	}
+	return stored, nil
+}
+
 func unreadMarksMade(ctx context.Context, db store.Queryer) (int64, error) {
 	var made int64
 	if err := db.QueryRow(ctx, `select case when is_called then last_value else 0 end from pull_request_unread_marks`).Scan(&made); err != nil {
@@ -3391,20 +3403,66 @@ type CommitPulls struct {
 // A request's rows are attributed as the tables' owner too: with its caller's rights the link of a
 // hidden issue is not found, so an issue that the title only mentions would get the pull request.
 //
-// messages is the results read's memo, as RefreshPullRequestHead's.
+// messages is the results read's memo of the commit-message reads its attributions make, which a
+// read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
+// commits once (CommitMessageReads); the record-time read-through passes nil.
+//
+// Each request the read sends with an installation token takes one permit of that installation's
+// commit-pulls budget: each page, each retry, the read of a fork's parent and the reads of a
+// parent's pull request on the parent's token. Where the client holds repoFull's installation in
+// memory (githubapp.Client.KnownInstallation), the read asks that installation's budget before it
+// sends anything, its token mint included (startCommitPulls), which takes the permit of its first
+// request. A budget that is spent or cannot be read refuses the read: it sends nothing, and answers
+// no pull request and an error that wraps ErrCommitPullPaced. Each request of a read the budget did
+// not refuse takes its permit before it goes, a send the transport makes again included, whatever
+// the budget holds (countCommitPullRead), so a read that started answers all it read;
+// CommitPullReadsPerHour bounds what the budget can hold then. Where the client holds none, the
+// read is not asked and sends what exact main sends: before a request of the client resolves
+// repoFull's installation, again once the client's entry for it ends, 10 minutes after the request
+// that fetched it, and again once the client forgets it, at a failed mint of repoFull's
+// installation token or a mint of a token scoped to repoFull that GitHub refuses; and at every read
+// by a repository reader. Each send begins under a minute after the take that counts it read the
+// database's clock (CommitPullReadsPerHour), and one whose permit cannot be counted goes uncounted.
+// A request a held rate limit stops, or one answered from a cache, takes no permit. A read gives
+// its first permit back at its end where its first request went nowhere before it was charged,
+// also where its caller left, and before that request is counted where it went on another
+// installation, so the read holds two only where that give-back fails; a first request asked past
+// commitPullPrepaidSpan moves the read's permit to the minute of its own count. The App's own
+// requests (an installation lookup, a token mint) are on the App's budget and take none.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
-	return a.readCommitPulls(ctx, pool, client, messages, repoFull, sha, now, false)
+	return a.pacedCommitPulls(ctx, pool, client, messages, repoFull, sha, now, false)
 }
 
 // ReadCommitPullsForWrite is ReadCommitPulls for a caller that stores the rows: before it
 // attributes them, it records GitHub's id of repoFull from the answer (recordAnsweredRepositoryID),
-// so a project that has not recorded it yet credits the rows at this first read.
+// so a project that has not recorded it yet credits the rows at this first read. It asks the
+// commit-pulls budget as ReadCommitPulls does.
 func (a *Attributor) ReadCommitPullsForWrite(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
-	return a.readCommitPulls(ctx, pool, client, messages, repoFull, sha, now, true)
+	return a.pacedCommitPulls(ctx, pool, client, messages, repoFull, sha, now, true)
+}
+
+// pacedCommitPulls is ReadCommitPulls and ReadCommitPullsForWrite: it asks the budget of the
+// installation the client holds for repoFull before readCommitPulls sends anything, and counts
+// each request of a read the budget let start (ReadCommitPulls).
+func (a *Attributor) pacedCommitPulls(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
+	recordRepositoryID bool,
+) (CommitPulls, error) {
+	owner, repo, err := refs.SplitGitHubRepo(repoFull)
+	if err != nil {
+		return CommitPulls{}, err
+	}
+	installation, _ := client.KnownInstallation(owner, repo)
+	pacing, err := startCommitPulls(ctx, pool, installation)
+	if err != nil {
+		return CommitPulls{}, fmt.Errorf("%w for %s at %s", err, repoFull, sha)
+	}
+	defer pacing.settle(ctx)
+	return a.readCommitPulls(githubapp.WithRESTInstallationPermit(ctx, pacing.permit), pool, client, messages, repoFull, sha, now, recordRepositoryID)
 }
 
 func (a *Attributor) readCommitPulls(

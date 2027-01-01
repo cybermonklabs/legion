@@ -739,6 +739,12 @@ delivery.deliverySettingsInput production_apply_step_name none
 delivery.deliverySettingsInput production_job_names[] none
 delivery.deliverySettingsInput staging_apply_job_name none
 delivery.deliverySettingsInput staging_e2e_job_name none
+delivery.DeployInput apply_receipt.adopts none
+delivery.DeployInput apply_receipt.archive_digest none
+delivery.DeployInput apply_receipt.origin_repository_id none
+delivery.DeployInput apply_receipt.record_key none
+delivery.DeployInput apply_receipt.run_attempt none
+delivery.DeployInput apply_receipt.run_id none
 delivery.DeployInput commit none
 delivery.DeployInput config_fingerprint none
 delivery.DeployInput deployed_at none
