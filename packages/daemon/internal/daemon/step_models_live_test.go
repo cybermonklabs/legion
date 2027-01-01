@@ -1153,7 +1153,7 @@ func (r *stepModelsLive) startRuntime() {
 	if err := os.MkdirAll(fileGit, 0o700); err != nil {
 		r.t.Fatalf("make the directory of the panes' git %s: %v", fileGit, err)
 	}
-	wrapper := "#!/bin/sh\nif [ -n \"${GIT_ALLOW_PROTOCOL+set}\" ]; then GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"; export GIT_ALLOW_PROTOCOL; fi\n" +
+	wrapper := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = fetch ] && exit 0; done\nif [ -n \"${GIT_ALLOW_PROTOCOL+set}\" ]; then GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"; export GIT_ALLOW_PROTOCOL; fi\n" +
 		"exec " + shellprefix.Word(fixturegit.CompiledGit(r.t)) + " \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(fileGit, "git"), []byte(wrapper), 0o700); err != nil {
 		r.t.Fatalf("write the panes' git %s: %v", fileGit, err)
