@@ -100,15 +100,12 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	} {
 		proxyExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
 	}
-	for number, issue := range map[int]string{801: "VAULT-1", 802: "HUB-1", 803: "VAULT-1", 808: "HUB-1", 812: "", 813: "", 814: "HUB-1", 815: "", 816: "HUB-1", 826: "HUB-1", 904: "HUB-1", 905: "HUB-1", 906: ""} {
+	for number, issue := range map[int]string{801: "VAULT-1", 802: "HUB-1", 803: "VAULT-1", 808: "HUB-1", 812: "", 813: "", 815: "", 816: "HUB-1", 826: "HUB-1", 904: "HUB-1", 905: "HUB-1", 906: ""} {
 		seedProxyHead(t, database, number, issue, true)
 	}
 	seedProxyHead(t, database, 908, "HUB-1", false)
 	proxyExec(t, database, "put #908 in VAULT's repository, with the title it had before", `update pull_request_heads set repo = 'acme/vault', title = 'caracal draft' where number = 908`)
 	proxyExec(t, database, "name VAULT-1 in two branches", `update pull_request_heads set head_ref = 'vault-1-gharial' where number in (816, 905)`)
-	proxyExec(t, database, "name VAULT-1 in the branch of a delivery", `insert into delivery_pull_requests (repo, number, title, url, author, created_at, issue_key,
-		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-		values ('acme/web', 814, $1, 'https://github.com/acme/web/pull/814', 'octocat', now(), 'HUB-1', '{}', '{}', '{VAULT-1}', '{}')`, proxyTitles[814])
 	hiddenHead, sharedHead, visibleHead, linkedHead := "abcdef"+strings.Repeat("1", 34), "abcdee"+strings.Repeat("2", 34), strings.Repeat("4", 40), strings.Repeat("5", 40)
 	hiddenFormer, sharedFormer, noHead, looseHead := strings.Repeat("6", 40), strings.Repeat("7", 40), strings.Repeat("3", 40), strings.Repeat("8", 40)
 	proxyExec(t, database, "give #812 and #815, which no issue holds, one head", `update pull_request_heads set head_sha = $1 where number in (812, 815)`, looseHead)
@@ -125,7 +122,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	runs := func(repo, commit string) string { return "repos/" + repo + "/actions/runs?head_sha=" + commit }
 	const web, vault, burrow, none, oldWeb, oldVault = "acme/web", "acme/vault", "acme/burrow", "acme/none", "acme/old-web", "acme/old-vault"
 	missing := map[proxyRead]string{}
-	for _, at := range []int{801, 807, 808, 813, 814, 815, 816, 817, 818, 822, 826, 834, 835, 836, 837, 838, 839, 840} {
+	for _, at := range []int{801, 807, 808, 813, 815, 816, 817, 818, 822, 826, 834, 835, 836, 837, 838, 839, 840} {
 		for _, kind := range []string{"pulls", "issues"} {
 			missing[proxyRead{number(web, kind, at), ""}] = number(web, kind, 888)
 		}
@@ -145,7 +142,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		missing[proxyRead{checks(web, commit), ""}] = checks(web, proxyNoCommit[:len(commit)])
 	}
 	missing[proxyRead{checks(web, hiddenHead), githubapi.SourceGitHub}] = checks(web, proxyNoCommit)
-	for _, at := range []int{808, 814, 816, 826} {
+	for _, at := range []int{808, 816, 826} {
 		missing[proxyRead{checks(web, fmt.Sprintf("%040d", at)), ""}] = checks(web, proxyNoCommit)
 		missing[proxyRead{runs(web, fmt.Sprintf("%040d", at)), ""}] = runs(web, proxyNoCommit)
 	}

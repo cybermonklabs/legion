@@ -165,7 +165,11 @@ func TestLeaseK4TheSameHolderIsNamedAgainAfterTheWord(t *testing.T) {
 	if !h.isWishOpen() || h.lease.heard.kind != heardNothing {
 		t.Fatalf("a read from before the word ends the wish: %+v", h.lease.heard)
 	}
-	h.answered(h.goesAt(36.25, "read"), leaseOf(leaseB, 1), scriptTime(36.5))
+	claim := h.goesAt(36.25, "claim")
+	if call := h.tried(claim).call; call.mode != "soft" {
+		t.Errorf("behind the wait %+v goes", call)
+	}
+	h.answered(claim, refusalBy(leaseB), scriptTime(36.5))
 	h.heardLast(heardLost, leaseB)
 	h.noClaimFrom(36.5)
 }
@@ -409,8 +413,7 @@ func TestLeaseK13TwentyFirstALookFromBeforeTheWordEndsNoWishByForce(t *testing.T
 	if !h.isWishOpen() || h.lease.heard.kind != heardNothing {
 		t.Fatalf("the look ends the wish: %+v", h.lease.heard)
 	}
-	h.answered(h.goesAt(36.5, "read"), leaseOf(leaseHolder{}, 1), scriptTime(36.75))
-	h.answered(h.goesAt(36.75, "claim"), leaseHeldAnswer(2), scriptTime(37))
+	h.answered(h.goesAt(36.5, "claim"), leaseHeldAnswer(2), scriptTime(36.75))
 	h.heardLast(heardHeld, leaseHolder{})
 }
 

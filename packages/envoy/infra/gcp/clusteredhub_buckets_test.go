@@ -88,13 +88,15 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
-			_, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err, "the operating mode is valid by itself")
+			if args.AccountLayout == "" {
+				_, err := gcp.ResolveClusteredNatsHub(args)
+				require.NoError(t, err, "the operating mode is valid by itself")
+			}
 			args.BucketProvisioning = &gcp.BucketProvisioningArgs{
 				SeedSecretName: pulumi.String("bucket-operator"),
 				SeedSecretKey:  "nats-seed",
 			}
-			_, err = gcp.ResolveClusteredNatsHub(args)
+			_, err := gcp.ResolveClusteredNatsHub(args)
 			if len(row.refusal) == 0 {
 				require.NoError(t, err)
 				return

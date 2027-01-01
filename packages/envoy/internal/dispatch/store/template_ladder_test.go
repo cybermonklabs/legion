@@ -140,10 +140,12 @@ func TestAStepForwardAppliesOnlyTheMigrationsThatADatabaseLacks(t *testing.T) {
 	database := openEmptyTestStore(t)
 	forward := func() (applied []int) {
 		t.Helper()
-		applyAboveWith(t, database, migrations, 0, 3, func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
+		if err := applyAboveWith(context.Background(), database, migrations, 0, 3, func(s *Store, ctx context.Context, all []pgmigrate.Migration, migration pgmigrate.Migration) error {
 			applied = append(applied, migration.Version)
 			return s.applyMigration(ctx, all, migration)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		return applied
 	}
 	if got := forward(); !slices.Equal(got, []int{1, 2, 3}) {

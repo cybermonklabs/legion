@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/apiform"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
@@ -192,19 +193,15 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Withdrawn = &withdrawn
 	}
-	s.answerStop(ctx, w, r, sessionID, func() { core.WriteJSON(w, http.StatusOK, response) })
+	s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
-	ctx, _, err := s.ViewerAfterWait(ctx)
-	var seen bool
-	if err == nil {
-		seen, err = s.SeesAgent(ctx, w, sessionID)
-	}
+	seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
-	case !seen:
+	case !seen[sessionID]:
 		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
 	default:
 		answer()

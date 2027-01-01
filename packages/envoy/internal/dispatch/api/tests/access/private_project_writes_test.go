@@ -869,7 +869,7 @@ func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *test
 
 func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{TestHooks: true})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	above := rig.Issue(t, apitest.PrivateTestProject, "Set above a public issue", nil)
 	key := rig.Issue(t, apitest.BrokerTestProject, "Moved below a private issue", nil)
@@ -886,9 +886,13 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	go func() {
 		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil}, apitest.UnlistedPerson)
 	}()
-	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the clear", answered); ended {
-		t.Fatalf("the clear answered %d %s while its issue was held", early.Code, early.Body)
-	}
+	testwait.UntilBeforeAnswer(t, "the clear's own transaction to wait for its issue's owner lock", "the clear", answered, func() (int, bool) {
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
 	if _, err := holder.Exec(t.Context(), `update issues set parent_key = $2 where key = $1`, key, above); err != nil {
 		t.Fatal(err)
 	}

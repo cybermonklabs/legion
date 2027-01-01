@@ -77,6 +77,17 @@ type poolLink struct {
 	// ready is closed once an adoption's provision has succeeded and its answer was written
 	// (markReady), after which issue and workspace never change.
 	ready chan struct{}
+
+	actor    bool
+	tokens   func(ctx context.Context, fresh bool) (string, error)
+	connects int
+	roles    []string
+
+	linkMu      sync.Mutex
+	writer      *shimwire.Writer
+	conn        io.Closer
+	actorFrames bool
+	drain       *shimwire.LauncherDrain
 }
 
 // newPoolLink reads the pod's pool token, which the pod projects from its own pool Secret: a warm
@@ -96,6 +107,20 @@ func newPoolLink(cfg Config, guard *pidGuard) (*poolLink, error) {
 	}, nil
 }
 
+func newActorLink(cfg Config, guard *pidGuard) *poolLink {
+	return &poolLink{
+		cfg: cfg, actor: true, tokens: cfg.actorTokens.get, launcherID: randomID(), guard: guard,
+		stderr: redact.Writer(cfg.Stderr), ready: make(chan struct{}), provisionBound: workspace.ProvisionBound,
+	}
+}
+
+func (p *poolLink) kind() string {
+	if p.actor {
+		return "actor"
+	}
+	return "pool"
+}
+
 // logf writes one line of the pool launcher's own to the container's log.
 func (p *poolLink) logf(format string, args ...any) {
 	if p.stderr != nil {
@@ -108,6 +133,12 @@ func (p *poolLink) adopted() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.workspace
+}
+
+func (p *poolLink) adoptedRoles() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.roles)
 }
 
 // run serves the pool connection on a goroutine of its own until ctx ends, redialling between
@@ -133,9 +164,9 @@ func (p *poolLink) run(ctx context.Context, address string, dial transport.Dial)
 			}
 			switch failed.Failed(clk.Now(), err) {
 			case redial.Failure:
-				p.logf("launcher: pool connection: %v; reconnecting", err)
+				p.logf("launcher: %s connection: %v; reconnecting", p.kind(), err)
 			case redial.Still:
-				p.logf("launcher: pool connection: %v; still failing, %d failures since %s; reconnecting",
+				p.logf("launcher: %s connection: %v; still failing, %d failures since %s; reconnecting", p.kind(),
 					err, failed.Failures(), failed.Since().UTC().Format(time.RFC3339))
 			}
 			select {
@@ -149,6 +180,14 @@ func (p *poolLink) run(ctx context.Context, address string, dial transport.Dial)
 }
 
 func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	if p.tokens != nil {
+		token, err := p.tokens(ctx, p.connects > 0)
+		if err != nil {
+			return false, err
+		}
+		p.token = token
+		p.connects++
+	}
 	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
@@ -161,7 +200,7 @@ func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dia
 
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
-	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: true}
+	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
@@ -170,14 +209,27 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	if err != nil {
 		return false, fmt.Errorf("hello acknowledgement: %w", err)
 	}
-	if _, ok := frame.(shimwire.LauncherHelloAck); !ok {
+	ack, ok := frame.(shimwire.LauncherHelloAck)
+	if !ok {
 		return false, fmt.Errorf("hello acknowledgement: got %T, want launcher_hello_ack", frame)
 	}
-	p.logf("launcher: connected to the daemon at %s as the pool launcher %s (sandbox %s, pod %s)", address, p.launcherID, p.cfg.Sandbox, p.cfg.PodUID)
+	p.logf("launcher: connected to the daemon at %s as the %s launcher %s (sandbox %s, pod %s)", address, p.kind(), p.launcherID, p.cfg.Sandbox, p.cfg.PodUID)
+	if p.actor {
+		p.attach(writer, conn, ack.ActorFrames)
+		defer p.detach(writer)
+	}
 	for {
 		frame, err := readFrame(reader)
 		if err != nil {
 			return true, fmt.Errorf("read command: %w", err)
+		}
+		if list, ok := frame.(shimwire.LauncherSavedList); ok && p.actor {
+			result := savedListResult(list.ID, p.cfg.roleStateHomes())
+			p.logf("launcher: launcher_saved_list %s: %d holds, %d unread files", list.ID, len(result.Holds), len(result.Unread))
+			if err := writer.WriteFrame(result); err != nil {
+				return true, fmt.Errorf("answer launcher_saved_list: %w", err)
+			}
+			continue
 		}
 		adopt, ok := frame.(shimwire.LauncherAdopt)
 		if !ok {
@@ -216,6 +268,10 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 		return refuse(err)
 	}
 	switch {
+	case f.Actor && !p.actor:
+		return refuse(errors.New("launcher: an actor's adoption reached a warm pod's launcher; nothing was written"))
+	case !f.Actor && p.actor:
+		return refuse(errors.New("launcher: a warm pod's adoption reached an actor's launcher; nothing was written"))
 	case p.issue != "" && p.issue != f.Issue:
 		return refuse(fmt.Errorf("launcher: this pod is adopted for %s and serves no other issue; nothing was written", p.issue))
 	case p.workspace != "" && p.workspace != f.Workspace:
@@ -227,17 +283,35 @@ func (p *poolLink) adopt(ctx context.Context, f shimwire.LauncherAdopt) shimwire
 	}
 	slices.Sort(named)
 	served := slices.Sorted(slices.Values(p.cfg.Roles))
+	if p.actor {
+		served = p.roles
+		if served == nil {
+			served = named
+		}
+	}
 	if !slices.Equal(named, served) {
 		return refuse(fmt.Errorf("launcher: the adoption names the roles %s, and this pod runs %s; nothing was written",
 			strings.Join(named, ", "), strings.Join(served, ", ")))
+	}
+	if p.actor && p.roles == nil {
+		slots := p.cfg
+		slots.Roles = named
+		if err := prepareRoleFiles(slots, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
+			return refuse(err)
+		}
 	}
 	if err := p.writeAdoption(f); err != nil {
 		return refuse(err)
 	}
 	p.issue, p.workspace = f.Issue, f.Workspace
+	if p.actor {
+		p.roles = named
+	}
 	if !p.provisioned {
-		if err := p.provision(ctx, f); err != nil {
-			return refuse(err)
+		if len(f.InitArgv) != 0 {
+			if err := p.provision(ctx, f); err != nil {
+				return refuse(err)
+			}
 		}
 		p.provisioned = true
 	}
@@ -265,13 +339,25 @@ func (p *poolLink) markReady() {
 // whole (writeAdopted), so a reader sees the last adoption's file or the one before it.
 func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 	store := filepath.Join(p.cfg.RolesDir, StoreTokenDirName)
+	if p.actor && len(f.Provision) != 0 {
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			return fmt.Errorf("launcher: make the store-token directory: %w", err)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(f.Provision)) {
 		if err := writeAdopted(store, name, f.Provision[name]); err != nil {
 			return fmt.Errorf("launcher: write %s of the store-token directory: %w", name, err)
 		}
 	}
 	for _, role := range slices.Sorted(maps.Keys(f.Roles)) {
-		if err := writeRoleFiles(filepath.Join(p.cfg.RolesDir, role), f.Roles[role]); err != nil {
+		slot := filepath.Join(p.cfg.RolesDir, role)
+		var err error
+		if p.actor {
+			err = writeGitHubFiles(filepath.Join(slot, RoleGHDir), f.Roles[role].GH)
+		} else {
+			err = writeRoleFiles(slot, f.Roles[role])
+		}
+		if err != nil {
 			return fmt.Errorf("launcher: write role %s's credentials: %w", role, err)
 		}
 	}
@@ -313,7 +399,7 @@ func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
 		defer source.Close()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("launcher: open role credentials: %w", err)
-	} else if !cfg.Pool {
+	} else if !cfg.Pool && !cfg.Actor {
 		return nil
 	}
 
@@ -433,23 +519,77 @@ func writeAdopted(dir, name, content string) error {
 	return nil
 }
 
-// errPoolNotReady is servePool's answer where ctx ended before any adoption's provision succeeded.
-var errPoolNotReady = errors.New("launcher: the container stopped before the daemon adopted this warm pod")
+var (
+	errPoolNotReady  = errors.New("launcher: the container stopped before the daemon adopted this warm pod")
+	errActorNotReady = errors.New("launcher: the actor stopped before the daemon adopted it")
+)
 
-// servePool is Run's first step in a warm pod (Config.Pool): it serves the pool connection until
-// ctx ends and waits until an adoption's provision has succeeded, answering the workspace that
-// adoption named and a channel closed once the connection's goroutine has returned.
-func servePool(ctx context.Context, cfg Config, address string, dial transport.Dial, guard *pidGuard) (workspace string, served <-chan struct{}, err error) {
-	link, err := newPoolLink(cfg, guard)
-	if err != nil {
-		return "", nil, err
-	}
-	served = link.run(ctx, address, dial)
+func (p *poolLink) serveUntilReady(ctx context.Context, address string, dial transport.Dial) (workspace string, served <-chan struct{}, err error) {
+	served = p.run(ctx, address, dial)
 	select {
-	case <-link.ready:
-		return link.adopted(), served, nil
+	case <-p.ready:
+		return p.adopted(), served, nil
 	case <-ctx.Done():
 		<-served
+		if p.actor {
+			return "", served, errActorNotReady
+		}
 		return "", served, errPoolNotReady
+	}
+}
+
+func (p *poolLink) attach(writer *shimwire.Writer, conn io.Closer, actorFrames bool) {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	p.writer, p.conn, p.actorFrames = writer, conn, actorFrames
+	if p.drain == nil || !actorFrames {
+		return
+	}
+	if err := writeBounded(conn, writer, *p.drain); err != nil {
+		p.logf("launcher: the kept launcher_drain could not be sent: %v; it is sent at the next actor connection", err)
+		return
+	}
+	p.logf("launcher: sent the kept launcher_drain (reason %s, %d active turns)", p.drain.Reason, p.drain.ActiveTurns)
+	p.drain = nil
+}
+
+func (p *poolLink) detach(writer *shimwire.Writer) {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	if p.writer == writer {
+		p.writer, p.conn, p.actorFrames = nil, nil, false
+	}
+}
+
+func (p *poolLink) sendDrain(drain shimwire.LauncherDrain) (sent bool, err error) {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	if p.writer == nil || !p.actorFrames {
+		p.drain = &drain
+		return false, nil
+	}
+	if err := writeBounded(p.conn, p.writer, drain); err != nil {
+		p.drain = &drain
+		return false, err
+	}
+	p.drain = nil
+	return true, nil
+}
+
+const actorWriteBound = 10 * time.Second
+
+func writeBounded(conn io.Closer, writer *shimwire.Writer, frame shimwire.Frame) error {
+	ctx, cancel := context.WithTimeout(context.Background(), actorWriteBound)
+	defer cancel()
+	wrote := make(chan error, 1)
+	go func() { wrote <- writer.WriteFrameContext(ctx, frame) }()
+	select {
+	case err := <-wrote:
+		return err
+	case <-ctx.Done():
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return fmt.Errorf("the %s frame was not written within %s, so its connection is closed", frame.FrameType(), actorWriteBound)
 	}
 }

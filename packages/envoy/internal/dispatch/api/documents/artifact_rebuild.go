@@ -34,7 +34,7 @@ func (s *Server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

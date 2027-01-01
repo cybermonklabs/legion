@@ -22,6 +22,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch(t *testing.T) {
@@ -158,7 +159,7 @@ func observeBacklogLaunchConfirmations(t *testing.T, r *tasksRig) func(path, bin
 	var mu sync.Mutex
 	accepted := map[confirmation]bool{}
 	prefix := "/api/v2/issues/" + r.key + "/runs/"
-	proxy.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	proxy.Transport = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPut || !strings.HasPrefix(req.URL.Path, prefix) ||
 			req.URL.Query().Get("report_write_route") != "reports" {
 			return http.DefaultTransport.RoundTrip(req)

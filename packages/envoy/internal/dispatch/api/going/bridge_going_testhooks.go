@@ -25,8 +25,6 @@ const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
-type GoingContextInputForTest = goingContextInput
-
 const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
@@ -154,3 +152,5 @@ func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnsw
 }
 
 var PlanBackendAskForTest = (*PlanBackend).ask
+
+var ServerKeepUnchangedGoingUndoForTest = (*Server).keepUnchangedGoingUndo

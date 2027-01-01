@@ -18,6 +18,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/httpanswer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
@@ -215,6 +216,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseBusy(w, r, room, unreadCharge)
 		return
 	}
+	httpanswer.DeclareReadBound(w, loadWait+admissionBound)
 	charge, fits, err := s.reserveRoom(r.Context(), room)
 	if !fits {
 		s.releaseConnection()
@@ -225,6 +227,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseBusy(w, r, room, charge)
 		return
 	}
+	httpanswer.DeclareReadBound(w, admissionBound)
 	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)

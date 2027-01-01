@@ -44,5 +44,5 @@ func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+	core.WriteTreesJSON(w, r, core.ScopedEventPage(events))
 }

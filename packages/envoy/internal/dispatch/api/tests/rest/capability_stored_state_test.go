@@ -76,6 +76,8 @@ func leaveNoPrivateProject(t *testing.T, rig testserver.CapabilityRig) {
 	t.Helper()
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 		apitest.SeedExec(t, twin.Database, "leave no private project", `update projects set visibility = 'public'`)
+		apitest.SeedExec(t, twin.Database, "and no switch to private that stands", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			select project_key, max(revision) + 1, 'cancelled', 'alice', now() from project_privacy_preparations group by project_key`)
 	}
 }
 

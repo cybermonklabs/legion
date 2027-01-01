@@ -41,8 +41,8 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		"state": "answered", "text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
 	}, "alice")
 
-	tag, err := db.Pool.Exec(ctx, `update events set published_destinations = array[$2::text]
-		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID, contracts.LegacyAgentSubject(apitest.AsOfAgentSession))
+	tag, err := db.Pool.Exec(ctx, `update event_delivery_state set published_destinations = array[$2::text]
+		where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)`, ask.ID, contracts.LegacyAgentSubject(apitest.AsOfAgentSession))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}

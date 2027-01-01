@@ -143,7 +143,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	cl, _ := intakeSeedConnection(t, server.URL(), controlListenerSeed)
 	cd, _ := intakeSeedConnection(t, server.URL(), controlDaemonSeed)
 	const wake = "notifications.legion.infra.wake"
-	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "legion-go-INFRA-github", "delivery-events", "dispatch-ci", "listener-host%2Eexample"}
+	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "legion-go-INFRA-github", "delivery-events", "dispatch-ci", "listener-host%2Eexample", natsgrant.SessionWatchDurable}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			config := protectedServerConfig(name, wake)

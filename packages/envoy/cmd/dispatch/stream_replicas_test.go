@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -52,8 +50,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	database := storetest.Open(t)
 
 	var stdout logtest.Buffer
-	var stderr bytes.Buffer
-	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+	code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(map[string]string{
 		"NATS_URLS":                cluster.URL(),
 		"DATABASE_URL":             database.Pool.Config().ConnString(),
 		"XDG_CONFIG_HOME":          t.TempDir(),
@@ -61,9 +58,9 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 		"DISPATCH_APP_PEM_B64":     pemText,
 		"DISPATCH_GITHUB_API_BASE": github.URL(),
 		"ENVOY_NATS_REPLICAS":      "3",
-	}), &stdout, &stderr)
+	}), &stdout, envoybustest.Logger(t))
 	if code != 0 {
-		t.Fatalf("redeliver-webhooks --dry-run: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+		t.Fatalf("redeliver-webhooks --dry-run: exit %d, output %q", code, stdout.String())
 	}
 	if info := testnats.AwaitSettledStream(t, js, stream); info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
 		t.Fatalf("the redelivery bucket has replicas %d with %d copies, want 3", info.Config.Replicas, testnats.Copies(info.Cluster))

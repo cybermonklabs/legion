@@ -38,10 +38,19 @@ func CutAfterSettling(t *testing.T, database *store.Store, settle func()) asof.C
 	return cut
 }
 
+// SharedBlocks returns the blocks of the statement's second run on one connection, and its plan. A
+// connection's first call of an SQL function plans the function's statement, and the catalog blocks which
+// that planning reads count in the node that calls it.
 func SharedBlocks(t testing.TB, database *store.Store, statement string, arguments ...any) (float64, json.RawMessage) {
 	t.Helper()
-	explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
-	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
+	ctx := context.Background()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection to read a plan on: %v", err)
+	}
+	defer connection.Release()
+	explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, arguments...)
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, arguments...)
 	top := explaintest.Nodes(t, plan)[0]
 	return top.SharedHitBlocks + top.SharedReadBlocks, plan
 }

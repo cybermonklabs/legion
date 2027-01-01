@@ -24,14 +24,12 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -844,10 +842,9 @@ func TestAMemberWhoBecameLimitedReachesNoServicesMachineLogin(t *testing.T) {
 	}
 
 	stand.SetMemberKind(bob, projectaccess.MemberRestricted)
-	loss := wire.AccessLoss{ID: uuid.NewString(), RecordedAt: time.Now(), Person: bob, Limited: true}
-	if err := oauthstore.New(ts.Store.Pool).EndLost(t.Context(), []wire.AccessLoss{loss}); err != nil {
-		t.Fatalf("EndLost at the other copy: %v", err)
-	}
+	loss := newLoss(bob, "")
+	loss.Limited = true
+	ts.loses(t, loss)
 	denies := func(person string) (int, []byte) {
 		return ts.ui(t, http.MethodPost, "/v1/credential-requests/"+pending+"/deny", map[string]any{"approver": person, "code": "WXYZ-ABCD"})
 	}

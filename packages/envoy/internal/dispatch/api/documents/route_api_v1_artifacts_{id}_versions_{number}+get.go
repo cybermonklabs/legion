@@ -2,7 +2,6 @@ package documents
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -59,5 +58,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
 	AbsentFields: []asof.AbsentField{},
-	Deadline:     100 * time.Second,
+	Deadline:     artifactVersionReadBound,
 })

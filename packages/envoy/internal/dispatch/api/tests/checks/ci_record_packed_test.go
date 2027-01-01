@@ -154,7 +154,7 @@ func ciPackedStart(base time.Time, i int) time.Time {
 	return base.Add(time.Duration((i+1)*10) * time.Minute)
 }
 
-func (h *ciPackedHead) dispatchedPastTheBound(dispatches int, base time.Time) {
+func (h *ciPackedHead) withPackedDispatchHistory(dispatches int, base time.Time) {
 	h.t.Helper()
 	last := dispatches - 1
 	h.list(func() {
@@ -322,7 +322,7 @@ func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T
 	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
 
 	const dispatches = 36
-	h.dispatchedPastTheBound(dispatches, base)
+	h.withPackedDispatchHistory(dispatches, base)
 	_, before := h.recorded()
 	head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
 	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciPackedPlatform}}
@@ -410,7 +410,11 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 				h.rerunFailed(lateRerun, dispatches-1, ciPackedStart(base, lateRerun), start.Add(9*time.Minute))
 			}
 		})
-		held, all = h.compare(fmt.Sprintf("after workflow run %d", i))
+		step := fmt.Sprintf("after workflow run %d", i)
+		if i < listed {
+			step = fmt.Sprintf("after the rerun of listed workflow run %d", i)
+		}
+		held, all = h.compare(step)
 		if i == listed {
 			h.wantPacked()
 		}
@@ -444,7 +448,7 @@ func TestAPackedRecordKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *tes
 			h.observe(newer)
 
 			const dispatches = 36
-			h.dispatchedPastTheBound(dispatches, base)
+			h.withPackedDispatchHistory(dispatches, base)
 			h.compare("with the newer deploy run queued")
 
 			end := ciPackedStart(base, dispatches)

@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
     ],
 )
 
@@ -26,5 +27,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
     ],
 )

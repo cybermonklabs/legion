@@ -11,6 +11,7 @@ import (
 	apidocuments "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/usecases/asking"
 )
@@ -51,6 +52,9 @@ func (s *Server) judgeApprovalRequest(ctx context.Context, q core.Queryer, calle
 		return nil, err
 	}
 	if err := apidocuments.RefuseLongSummary(documents, summary); err != nil {
+		return nil, err
+	}
+	if _, err := apidocuments.LoadArtifactHeads(ctx, q, []*model.Artifact{&artifact}); err != nil {
 		return nil, err
 	}
 	settled, err := apidocuments.ApprovalRequestSettled(ctx, q, documents, artifact)

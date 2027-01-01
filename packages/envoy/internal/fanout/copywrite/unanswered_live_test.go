@@ -49,7 +49,7 @@ func TestACopyWaitsForAsLongAsNoServerAnswers(t *testing.T) {
 	}}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	w.reads = checkedReads{reads, func() error {
+	w.mail.reads = checkedReads{reads, func() error {
 		switch lookups.Add(1) {
 		case 1, 2, 3:
 			return nats.ErrNoResponders
@@ -84,7 +84,7 @@ func TestEachReadBehindACopyHasItsOwnLimit(t *testing.T) {
 	const limit = time.Second
 	w := New(js, Config{MailboxID: "mailbox", RequestTimeout: limit})
 	defer closeWriter(t, w)
-	w.reads = checkedReads{reads, func() error { time.Sleep(limit * 2 / 5); return nil }}
+	w.mail.reads = checkedReads{reads, func() error { time.Sleep(limit * 2 / 5); return nil }}
 	c, m := copyFor("session", strings.Repeat("a", 64), 5)
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Before != 4 {
 		t.Fatalf("a copy behind four that are each read in under half the limit: %+v, want it stored after them", got)

@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  A delivery view shows a committed event within a second while another issue's write is still open, and a slow delivery view no longer holds back the others: a process reads up to three views at once.
-  Neither a delivery view nor the start of a server waits any more for a write of a pull request or a CI run that holds the delivery change log's lock. `envoy_dispatch_delivery_changes_waiting_oldest_seconds` on `/metrics` is how long the oldest change has waited for its move into that log.
+  A live view of Legion's work shows a committed event within a second while another issue's write is still open, and a slow view no longer holds back the others: a process reads up to three views at once.
+  Neither a live view nor the start of a server waits any more for a write of a pull request or a CI run that holds the delivery change log's lock. `envoy_dispatch_delivery_changes_waiting_oldest_seconds` on `/metrics` is how long the oldest change has waited for its move into that log.
   Each Dispatch process reads the newest event id every 125 ms, and the search queue every 500 ms, on a connection of its own (`dispatch-event-wakes`), and wakes its readers of the event log by them. A reader therefore starts within a quarter of a second of a commit, or within half a second for a search item with no event, for as long as these reads succeed and answer at once. `envoy_dispatch_event_wake_read_failures_total` on `/metrics` counts the reads that failed.
   The delivery live hub no longer holds a `LISTEN` connection of its own (`dispatch-delivery-hub`), and open views add none.
   Before deploying this release, allow one more connection for each process that runs `rooms` alone. No other process opens more than before.

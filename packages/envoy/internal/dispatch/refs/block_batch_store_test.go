@@ -621,10 +621,9 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	addresses := map[string]bool{}
 	for _, id := range moved {
 		addresses[document.address(id)] = true
-		at := slices.IndexFunc(two.parts, func(block part) bool { return block.id == id })
-		if row, stored := rows[id]; !stored || row.position < 0 || row.position == at {
-			t.Fatalf("block %s is stored: %t, at position %d, and version 2 has it at %d: this test proves nothing", id, stored, row.position, at)
-		}
+	}
+	if want := []string{"m1", "m2", "listed", "m3", "m4", "m5", "drop1", "drop2", "drop3"}; !slices.Equal(inOrder(t, rows), want) {
+		t.Fatalf("version 1 stands in the order %v, want %v: this test proves nothing", inOrder(t, rows), want)
 	}
 	if len(links) != len(moved) {
 		t.Fatalf("version 1 stored the links %v, want one of each block that moves", slices.Sorted(maps.Keys(links)))
@@ -649,11 +648,11 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	two.lastBatch(t, two.prepare(t))
 
 	now := document.storedRows(t)
-	for position, block := range two.parts {
-		row, stored := now[block.id]
-		if !stored || row.position != position {
-			t.Errorf("block %s is stored: %t, at position %d, want %d: %s", block.id, stored, row.position, position, rule)
-		}
+	if want := partIDs(two.parts); !slices.Equal(inOrder(t, now), want) {
+		t.Errorf("the blocks stand in the order %v, want %v: %s", inOrder(t, now), want, rule)
+	}
+	for _, block := range two.parts {
+		row := now[block.id]
 		if !slices.Contains(moved, block.id) {
 			continue
 		}
@@ -1087,13 +1086,6 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 		t.Fatalf("store the references: %v", err)
 	}
 
-	recorder := &statementRecorder{Queryer: database.Pool}
-	if _, err := unheldTypedNodes(ctx, recorder, document.artifact, IndexedVersion{RefKey: document.refKey}, time.Now(), versionNodes{refKey: document.refKey}, nil); err != nil {
-		t.Fatalf("read the typed nodes: %v", err)
-	}
-	if len(recorder.statements) != 1 {
-		t.Fatalf("the read of the typed nodes sent %d statements, want one", len(recorder.statements))
-	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection: %v", err)
@@ -1113,19 +1105,13 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 	if len(dropped) != 1 {
 		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
 	}
-	artifact, refKey := "'"+document.artifact+"'", "'"+document.refKey+"'"
+	artifact := "'" + document.artifact + "'"
 	targetAlone := [2]string{isNamedTarget, "r.to_kind = p.to_kind and r.to_id = p.to_id"}
 	for _, statement := range []struct {
 		name, sql            string
 		parameters, literals []string
 		equalities           [][2]string
 	}{
-		{
-			"the typed nodes", recorder.statements[0].sql,
-			[]string{"uuid", "text", "text", "text[]", "text", "text", "text", "text"},
-			[]string{artifact, refKey, "'block'", "'{decision,reading}'", "'gone'", "'decision'", "'ask'", "'reading'"},
-			[][2]string{{"(d.node_kind || '') = $3", "d.node_kind = $3"}},
-		},
 		{
 			"the excerpts", queueRecordExcerptsStatement,
 			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]"},

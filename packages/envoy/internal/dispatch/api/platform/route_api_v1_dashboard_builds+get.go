@@ -31,8 +31,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"instead. A reload preserves writes and composer drafts that the tab has already stored. With two " +
 		"builds still live, a manual reload can open the old build again. The next unknown event can show the " +
 		"notice again.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getDashboardBuilds(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getDashboardBuilds(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/dashboard-builds"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

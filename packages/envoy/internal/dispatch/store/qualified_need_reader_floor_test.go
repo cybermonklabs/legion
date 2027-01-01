@@ -132,7 +132,7 @@ func requireFloorRefusal(t *testing.T, err error, schemaVersion int) {
 var planWriter = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
 
 // taskPlanWith is the task plan of issue that Dispatch's plan route stores for one task, api, whose
-// needs name reference, which resolves to need (api's preparePlanDependencies keeps the reference
+// needs name reference, which resolves to need (api's PreparePlanDependencies keeps the reference
 // among the task's needs and appends what it resolves to its qualified needs), beside a task web.
 func taskPlanWith(issue, reference string, need workflowstore.TaskNeed) workflowstore.PlanWrite {
 	return workflowstore.PlanWrite{

@@ -46,17 +46,19 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 	return in, checkCatchupStorage(in)
 }
 
-func catchupResponseType(call string) (topology.ResponseType, error) {
+func catchupResponseType(call string) (ResponseType, error) {
 	operation := strings.TrimPrefix(call, jsAPI)
 	switch {
+	case strings.HasPrefix(operation, "CONSUMER.INFO."), strings.HasPrefix(operation, "CONSUMER.RESET."), strings.HasPrefix(operation, "CONSUMER.LEADER.STEPDOWN."):
+		return ResponseSingleton, nil
 	case !strings.HasPrefix(call, jsSubjects):
-		return topology.ResponseSingleton, nil
+		return ResponseSingleton, nil
 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
-		return topology.ResponseStream, nil
+		return ResponseStream, nil
 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
-		return topology.ResponseSingleton, nil
+		return ResponseSingleton, nil
 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
-		return topology.ResponseSingleton, nil
+		return ResponseSingleton, nil
 	}
 	return 0, fmt.Errorf("natslayout: catch-up's storage grant permits %s, and the layout does not know whether it answers once or more", call)
 }
@@ -79,7 +81,7 @@ func capturingStream(captures map[string][]string, subject string) (string, erro
 func catchupTargets() map[string]string {
 	targets := map[string]string{}
 	for _, stream := range []string{
-		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
+		native.MailboxStream, bus.Stream,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
 		kvStream + native.FanoutBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
@@ -157,7 +159,7 @@ func checkCatchupStorage(in Inputs) error {
 			return fmt.Errorf("natslayout: a catch-up storage row of %s names no call", c.Target)
 		case !ok:
 			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores", c.Call, c.Target)
-		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:
+		case c.Response != ResponseSingleton && c.Response != ResponseStream:
 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s names no response type", c.Call, c.Target)
 		}
 		if get := jsAPI + "DIRECT.GET." + topology.ControlStream; natsgrant.SubjectsOverlap(c.Call, get) || natsgrant.SubjectsOverlap(c.Call, get+".>") {
@@ -213,7 +215,7 @@ func jsNames(subject string) (stream, consumer string) {
 }
 
 func catchupResponse(c CatchupStorageCall) Response {
-	if c.Response == topology.ResponseStream {
+	if c.Response == ResponseStream {
 		return streamedResponse
 	}
 	return Response{}

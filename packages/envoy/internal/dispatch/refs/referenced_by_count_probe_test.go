@@ -42,7 +42,6 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 		t.Fatalf("ReferencedByCount sent %d statements, want its one", len(recorder.statements))
 	}
 	statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
-	probesBlock := func(alias string) bool { return projectedAlias.MatchString(alias) }
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		var probes, astray []string
@@ -52,17 +51,17 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 			described := fmt.Sprintf("%s for the block_refs scan %s (alias %s), %.0f loops of %.0f rows, under `%s`", index, scan.Type, scan.Alias, index.Loops, perLoop, index.IndexCond)
 			probes = append(probes, described)
 			ran = ran || index.Loops > 0
-			if index.Index != "block_refs_node_address" || !strings.Contains(index.IndexCond, "node_address") || perLoop > 1+probeOtherLinks {
+			if !probesByBlockNode(index) || perLoop > 1+probeOtherLinks {
 				astray = append(astray, described)
 			}
 		}
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "block_refs" && probesBlock(node.Alias) && node.Type != "Bitmap Heap Scan" {
+			if node.Relation == "block_refs" && projectedAlias.MatchString(node.Alias) && node.Type != "Bitmap Heap Scan" {
 				read(node, node)
 			}
 		}
 		for _, scan := range explaintest.BitmapHeapScans(t, plan, "block_refs") {
-			if !probesBlock(scan.Scan.Alias) {
+			if !projectedAlias.MatchString(scan.Scan.Alias) {
 				continue
 			}
 			for _, index := range scan.BitmapIndexScans {

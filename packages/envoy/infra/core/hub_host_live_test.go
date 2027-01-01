@@ -19,7 +19,7 @@ const subscribeBody = `{"session_id":"` + liveSession + `","topics":[],"self_sub
 
 func TestHubListenerServesItsTailnetName(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	own := core.TailnetHostName(liveMachineID, hubTailnetDNSName)
 	seed, _, uri := startSplitServer(t)
 	held := cmdtest.HoldPort(t)

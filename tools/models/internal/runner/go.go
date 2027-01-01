@@ -278,7 +278,7 @@ func (d *declaredGoTest) faultsError(m manifest.Model) error {
 		}
 		executable := filepath.Clean(d.Faults[name])
 		if other, taken := executables[executable]; taken {
-			return fmt.Errorf("%s maps the faults %q and %q to one test executable, %s, which is built from the patch of one of them at most", goTestDeclarationKey, other, name, executable)
+			return fmt.Errorf("%s maps the faults %q and %q to one test executable, %q, which is built from the patch of one of them at most", goTestDeclarationKey, other, name, executable)
 		}
 		executables[executable] = name
 	}

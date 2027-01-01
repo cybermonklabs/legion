@@ -418,7 +418,8 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			  and a.attname <> all($1::text[])) end
 		from pg_tables t
 		where t.schemaname = 'public'
-		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
 	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

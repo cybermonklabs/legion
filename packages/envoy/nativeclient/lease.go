@@ -117,8 +117,9 @@ type leaseWord struct {
 	isLost bool
 	lost   leaseLoss
 
-	isGranted bool
-	returned  moment
+	isGranted  bool
+	foundNoOne bool
+	returned   moment
 }
 
 type leaseLoss struct {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
@@ -74,7 +75,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 			w := &world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods},
 				hostAnswers: map[string][]string{"box-1": {clean(150), clean(150)}, here: {clean(150), clean(150)}}}
 			var sent []string
-			client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				sent = append(sent, request.Method+" "+request.URL.String())
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: request,
 					Body: io.NopCloser(strings.NewReader(`{"total":0,"offset":0,"connections":[]}`))}, nil

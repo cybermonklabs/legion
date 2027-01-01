@@ -378,6 +378,23 @@ func TestAHolderThatMayNotEmbedFreesTheHold(t *testing.T) {
 	}
 }
 
+func TestAFirstQuestionThatHangsDoesNotKeepTheQueueFromItsHold(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	activateTestQueue(t, db)
+	reads, c := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}, newQueueClock(t, db)
+	reads.hangs.Store(true)
+	started := c.Now()
+	runQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Leases: reads, Clock: c})
+	testwait.Eventually(t, "the first question to hang", func() bool { return reads.hung.Load() != 0 })
+	c.AwaitArmedAt(t, "the first question to end", started.Add(holdTTL))
+	reads.hangs.Store(false)
+	c.Advance(holdTTL)
+	c.AwaitArmedAt(t, "the next question", started.Add(holdTTL+gateInterval))
+	c.Advance(gateInterval)
+	testwait.Eventually(t, "the hold to be taken", func() bool { return queueHolder(t, db) != uuid.Nil })
+}
+
 func TestAHangingGateReadDoesNotHideALostHold(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -607,12 +624,91 @@ func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 	}
 }
 
+// Where the write of a failure stood and its answer was lost, the next scan can read the row from before that write.
+func TestAFailureIsNotCountedAgainFromARowReadBeforeItsWrite(t *testing.T) {
+	t.Parallel()
+	for name, permanent := range map[string]bool{"a retry": false, "a confirmed failure": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			activateTestQueue(t, db)
+			queueTestWindow(t, db, "failed#1", "A text whose call fails")
+			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: &fakeEmbedder{}})
+			rows, _, err := scanPending(t.Context(), deps, nil, scanStart)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("the scan read %d rows, %v; want the one text", len(rows), err)
+			}
+			for range 2 {
+				if _, failed := retryRows(t.Context(), deps, rows, permanent); failed {
+					t.Fatal("the failure was not written")
+				}
+			}
+			var attempts int
+			if err := db.Pool.QueryRow(t.Context(), `select attempt_count from embedding_queue`).Scan(&attempts); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 1 {
+				t.Errorf("one failure counts as %d attempts, want 1", attempts)
+			}
+		})
+	}
+}
+
+// A text that leaves the queue and comes back during its own call is a new one, with no failures yet.
+func TestAFailureIsNotChargedToATextQueuedAgainDuringItsCall(t *testing.T) {
+	t.Parallel()
+	for name, failure := range map[string]error{
+		"throttled":       embedtest.FakeThrottleError{Code: "ThrottlingException"},
+		"unusable vector": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			activateTestQueue(t, db)
+			queueTestWindow(t, db, "again#1", "A text queued twice")
+			model := &contextEmbedder{call: func(context.Context) ([][]float32, error) {
+				mustExec(t, db.Pool, `delete from embedding_queue`)
+				queueTestWindow(t, db, "again#1", "A text queued twice")
+				vectors := fakeVectors(1)
+				vectors[0][0] = float32(math.NaN())
+				return vectors, failure
+			}}
+			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model, Clock: newQueueClock(t, db)})
+			if _, _, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || blocked {
+				t.Fatalf("the pass: blocked %t, %v", blocked, err)
+			}
+			var attempts, confirmed int
+			if err := db.Pool.QueryRow(t.Context(), `select attempt_count, confirmed_failures from embedding_queue`).Scan(&attempts, &confirmed); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 0 || confirmed != 0 {
+				t.Errorf("the text queued again has %d attempts and %d confirmed failures, want none", attempts, confirmed)
+			}
+		})
+	}
+}
+
+func TestAKeptFailureOfADeletedItemIsForgotten(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	activateTestQueue(t, db)
+	deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Clock: newQueueClock(t, db)})
+	deps.unrecorded.keep([]pendingRow{{kind: "document_block", id: "gone#1", contentHash: "gone"}}, true)
+	if _, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(deps.unrecorded.kept) != 0 {
+		t.Errorf("the holder still keeps %v", deps.unrecorded.kept)
+	}
+}
+
 // Two texts of one item can be at the model at once. When the older text fails last, the newer text's failure must stay
-// kept, or the newer text goes to the model again with no record.
+// kept, or the newer text goes to the model again with no record. The newer text can name the earlier time, since a text
+// is queued at the time at which its writer's transaction began.
 func TestALateFailureOfAnOlderTextLeavesTheNewerTextsFailureKept(t *testing.T) {
 	t.Parallel()
-	older := pendingRow{kind: "issue", id: "KEEP-1", contentHash: "older", pendingSince: time.Unix(1, 0)}
-	newer := pendingRow{kind: "issue", id: "KEEP-1", contentHash: "newer", pendingSince: time.Unix(2, 0)}
+	older := pendingRow{kind: "issue", id: "KEEP-1", contentHash: "older", pendingSince: time.Unix(2, 0)}
+	newer := pendingRow{kind: "issue", id: "KEEP-1", contentHash: "newer", pendingSince: time.Unix(1, 0)}
 	for name, failures := range map[string][]pendingRow{
 		"the older text fails last": {newer, older},
 		"the newer text fails last": {older, newer},

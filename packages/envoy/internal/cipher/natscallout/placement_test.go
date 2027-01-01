@@ -3,7 +3,6 @@
 package natscallout
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -620,7 +619,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 	pingWildcard.Publish = []string{"$SYS.REQ.SERVER.PING.*", natsgrant.HoldCensusKick}
 	withoutJsz := census
 	withoutJsz.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.*.KICK"}
-	topology := natsgrant.Topology()
 	cut := natsgrant.ConnectionCut()
 	cutWithoutKick := cut
 	cutWithoutKick.Publish = []string{"$SYS.REQ.SERVER.PING.CONNZ"}
@@ -633,12 +631,6 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		grant    natsgrant.Permissions
 		admitted bool
 	}{
-		{"topology-in-callout-account", "", topology, true},
-		{"topology-in-clients", "CLIENTS", topology, true},
-		{"topology-with-its-denies", "", natsgrant.FamilyDeny(topology, natsgrant.FamilyGrantListener), true},
-		{"topology-in-sys", "$SYS", topology, false},
-		{"topology-with-another-system-request", "", with(topology, []string{"$SYS.REQ.USER.AUTH"}, nil), false},
-		{"topology-with-a-system-subscribe", "", with(topology, nil, []string{"$SYS.REQ.USER.AUTH"}), false},
 		{"census-in-sys", "$SYS", census, true},
 		{"census-in-callout-account", "", census, false},
 		{"census-in-clients", "CLIENTS", census, false},
@@ -680,7 +672,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 			if row.admitted {
 				require.Nil(t, refused, "the guard refused %q in %q", row.grant, row.account)
-				require.Equal(t, cmp.Or(row.account, config.GlobalNATSAccount), user.Audience)
+				require.Equal(t, row.account, user.Audience)
 				return
 			}
 			require.NotNil(t, refused, "the guard admitted %q into %s", row.grant, audience(user))
@@ -762,7 +754,7 @@ func crossings(layout natslayout.Layout, account, subject string) []natslayout.S
 		return nil
 	}
 	return slices.DeleteFunc(importing.ServiceImports, func(imported natslayout.ServiceImport) bool {
-		return !server.SubjectMatchesFilter(subject, imported.LocalSubject())
+		return !server.SubjectMatchesFilter(subject, imported.Subject)
 	})
 }
 

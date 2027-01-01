@@ -69,6 +69,8 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	private, public := messageTo(t, "PRIV-7", target, words), messageTo(t, "INFRA-7", target, words)
 	direct, unread := messageTo(t, "", target, words), messageTo(t, "", "ses_another", words)
 	namesTwo := commentTo(t, target, words)
+	asksLogin := payloadOf(t, protectedBy(t, personsSend(t, target, target, "INFRA-7", words, "", "m-1:steer"), `["login:INFRA"]`))
+	asksUnreadably := payloadOf(t, protectedBy(t, personsSend(t, target, target, "INFRA-7", words, "", "m-1:steer"), `["login:infra"]`))
 	listed := func(projects ...string) *privateProjects {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
@@ -103,6 +105,10 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"an item whose project cannot be read, on a listener with no list", "dispatch", unread, nil, true, false},
 		{"an item that names a project, the list unread", "dispatch", public, unlisted, false, true},
 		{"an item whose project cannot be read, the list unread", "dispatch", unread, unlisted, false, true},
+		{"a public item that asks for a login while no project is private", "dispatch", asksLogin, listed(), false, false},
+		{"a public item that asks for a login on a listener with no list", "dispatch", asksLogin, nil, false, false},
+		{"a public item that asks for a login while the list is unread", "dispatch", asksLogin, unlisted, false, false},
+		{"a public item that asks for a login which cannot be read, on a listener with no list", "dispatch", asksUnreadably, nil, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

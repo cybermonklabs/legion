@@ -109,6 +109,8 @@ var refusalCodes = map[refusal.Cause]string{
 	refusal.EdgeBusUnavailable:        listenerwire.CodeBusUnanswered,
 	refusal.PrivateProjectsUnknown:    listenerwire.CodePrivateProjectsUnknown,
 	refusal.RegistrationRepairFailed:  listenerwire.CodeRegistrationRepairFailed,
+	refusal.PathElsewhere:             listenerwire.CodePathElsewhere,
+	refusal.PathUnknown:               listenerwire.CodePathUnknown,
 }
 
 func (rows *refusalRows) on(t *testing.T, read func(t *testing.T) string) {
@@ -608,6 +610,32 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := registerOn(t, "ses_refused_bound_other", dpop(t, caller, listenerBrokerOrigin, live("ses_refused_bound", nil)))
 		requireAnswer(t, "a registration of another session than the token's", status, body, http.StatusForbidden, "so it may not act as ses_refused_bound_other")
 		return oneRefusal(refusal.SessionNotBound)
+	})
+	rows.row(t, refusal.PathTooOld, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID, install = "ses_refused_too_old", "install the plugin 9.9.9 or later"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath, answer.PathInstall = "native", install
+		})))
+		requireAnswer(t, "a registration of a program that knows the old path alone", status, body, http.StatusConflict, install)
+		return oneRefusal(refusal.PathTooOld)
+	})
+	rows.row(t, refusal.PathElsewhere, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID = "ses_refused_elsewhere"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath, answer.StoredPathPlace = "native", new(int64(0))
+		})))
+		requireAnswer(t, "a registration of a session that another path serves", status, body, http.StatusServiceUnavailable, "moves to another path, or is on one")
+		rows.requireCode(t, "a registration of a session that another path serves", body)
+		return oneRefusal(refusal.PathElsewhere)
+	})
+	rows.row(t, refusal.PathUnknown, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID = "ses_refused_unknown_path"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.StoredPath = "unknown"
+		})))
+		requireAnswer(t, "a registration whose path the broker cannot tell", status, body, http.StatusServiceUnavailable, "makes nothing new for "+sessionID)
+		rows.requireCode(t, "a registration whose path the broker cannot tell", body)
+		return oneRefusal(refusal.PathUnknown)
 	})
 	rows.row(t, refusal.RegistrationNotProven, func(t *testing.T) map[refusal.Cause]int {
 		const sessionID = "ses_refused_unproven"

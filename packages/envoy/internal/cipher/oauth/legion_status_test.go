@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 const (
@@ -130,8 +131,14 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 			if answer.Scope != c.scope {
 				t.Errorf("the broker's introspection answered the scope %q, want %q", answer.Scope, c.scope)
 			}
+			authority, err := native.DecodeTokenAnswer(answer.Authority)
+			if err != nil {
+				t.Fatalf("the introspection's authority %s: %v", answer.Authority, err)
+			}
+			c.caller.Authority = &authority
 			broker.Says(token, answer)
 			caller := liveCaller(t, verifier, token)
+			c.caller.Authority = caller.Authority
 			switch {
 			case caller.LegionStatus != c.caller.LegionStatus:
 				t.Errorf("Dispatch's verifier read LegionStatus %t from %+v, want %t", caller.LegionStatus, answer, c.caller.LegionStatus)

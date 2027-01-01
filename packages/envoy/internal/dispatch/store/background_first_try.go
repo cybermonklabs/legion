@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -164,14 +165,42 @@ func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
 	return nil
 }
 
-func recordMeaningGraphFirstTry(ctx context.Context, tx pgx.Tx, project, partition, graph string) (recorded bool, err error) {
+const meaningGraphFirstTryWait = time.Second
+
+var errFirstTryNoConnection = errors.New("no connection of the shared pool came for the first try of a meaning graph")
+
+func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
+	var opened bool
+	err = s.Pool.InBackground(ctx, BackgroundStep{
+		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			opened = true
+			if project == "" {
+				return nil
+			}
+			return LockOwner(ctx, tx, ProjectOwner(project))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			recorded, err = recordMeaningGraphFirstTryInTx(ctx, tx, project, partition, graph)
+			return err
+		},
+	})
+	switch {
+	case errors.Is(err, ErrStepWaited) && !opened:
+		return false, errFirstTryNoConnection
+	case errors.Is(err, ErrStepWaited):
+		return false, errMeaningVectorProjectBusy
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+		return false, errMeaningVectorPartitionsBusy
+	}
+	return recorded, err
+}
+
+func recordMeaningGraphFirstTryInTx(ctx context.Context, tx pgx.Tx, project, partition, graph string) (recorded bool, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
 		return false, err
 	}
 	if project != "" {
-		if err := LockOwner(ctx, tx, ProjectOwner(project)); err != nil {
-			return false, err
-		}
 		part, err := readMeaningVectorPartition(ctx, tx, project)
 		if err != nil || part.hidden || !part.attached {
 			return false, err

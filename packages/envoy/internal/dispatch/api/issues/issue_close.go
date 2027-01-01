@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 type issueCloseRefusalBody struct {
@@ -53,7 +54,7 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 		w = wrapped.Unwrap()
 	}
 	if record.Code == nil {
-		core.WriteJSON(w, http.StatusOK, record)
+		routing.WriteJSON(w, http.StatusOK, record)
 		return
 	}
 	code, _ := apicode.ByName(*record.Code)

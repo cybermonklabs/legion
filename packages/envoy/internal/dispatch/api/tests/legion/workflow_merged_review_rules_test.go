@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
@@ -97,7 +98,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 	assertDecision("after the ruleset edit, check running", report.TaskWaiting)
 
 	rollupReads := 0
-	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: apitest.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, "/graphql") {
 			return http.DefaultTransport.RoundTrip(req)
 		}

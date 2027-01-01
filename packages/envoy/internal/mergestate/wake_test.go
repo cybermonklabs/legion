@@ -565,6 +565,9 @@ func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("observe the base push while the watch is detached: %v", err)
 	}
+	if err := listener.WorkPushes(ctx); err != nil {
+		t.Fatalf("work off the base push while the watch is detached: %v", err)
+	}
 	if rec, err := readOne(bucket, testPR); err != nil || !rec.Owed || rec.OwedSeq != 2 {
 		t.Fatalf("missed delivery must leave its owed read in NATS: %+v, %v", rec, err)
 	}

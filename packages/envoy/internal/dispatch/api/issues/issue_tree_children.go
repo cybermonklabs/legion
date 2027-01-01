@@ -15,6 +15,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuetree"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
@@ -69,7 +70,7 @@ func (s *Server) WriteIssueChildBranch(w http.ResponseWriter, r *http.Request, w
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, asked TreeQuery) (displaymodel.IssueTreeRead, error) {

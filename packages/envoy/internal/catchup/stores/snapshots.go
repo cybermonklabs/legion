@@ -16,13 +16,17 @@ const (
 )
 
 type storeSnapshots struct {
-	last     bus.StreamInfo
-	known    bool
+	last  bus.StreamInfo
+	known bool
+	asks  bus.LeaderAsks
+	kinds [kindCount]kindSnapshots
+}
+
+type kindSnapshots struct {
 	current  *snapshotFlight
 	next     *snapshotFlight
 	running  bool
 	requests chan struct{}
-	asks     bus.LeaderAsks
 }
 
 type snapshotFlight struct {
@@ -36,9 +40,7 @@ type snapshotFlight struct {
 	waiters    int
 }
 
-func (f *snapshotFlight) sharesLimitsWith(s *Store) bool {
-	return f.store.conn == s.conn && f.store.kind == s.kind
-}
+func (f *snapshotFlight) sharesConnectionWith(s *Store) bool { return f.store.conns == s.conns }
 
 func (p *Places) snapshotsFor(stream string) *storeSnapshots {
 	if p.snapshots == nil {
@@ -46,7 +48,10 @@ func (p *Places) snapshotsFor(stream string) *storeSnapshots {
 	}
 	state := p.snapshots[stream]
 	if state == nil {
-		state = &storeSnapshots{requests: make(chan struct{}, 1)}
+		state = new(storeSnapshots)
+		for kind := range state.kinds {
+			state.kinds[kind].requests = make(chan struct{}, 1)
+		}
 		p.snapshots[stream] = state
 	}
 	return state
@@ -74,7 +79,7 @@ func (s *Store) beforeInfo(ctx context.Context, stream string) (bus.StreamInfo, 
 			p.snapshotMu.Unlock()
 			return info, nil
 		}
-		flight := state.current
+		flight := state.kinds[s.kind].current
 		if flight == nil {
 			flight = s.queueSnapshot(ctx, stream, state, wait)
 		} else {
@@ -86,7 +91,7 @@ func (s *Store) beforeInfo(ctx context.Context, stream string) (bus.StreamInfo, 
 		case err == nil || ctx.Err() != nil:
 			return info, err
 		case flight.unanswered:
-		case flight.sharesLimitsWith(s):
+		case flight.sharesConnectionWith(s):
 			return info, err
 		default:
 			return s.afterInfo(ctx, stream)
@@ -107,34 +112,35 @@ func (s *Store) afterInfo(ctx context.Context, stream string) (bus.StreamInfo, e
 		flight := s.queueSnapshot(ctx, stream, state, wait)
 		p.snapshotMu.Unlock()
 		info, err := s.awaitSnapshot(ctx, flight)
-		if err == nil || ctx.Err() != nil || (!flight.unanswered && flight.sharesLimitsWith(s)) {
+		if err == nil || ctx.Err() != nil || (!flight.unanswered && flight.sharesConnectionWith(s)) {
 			return info, err
 		}
 	}
 }
 
 func (s *Store) queueSnapshot(ctx context.Context, stream string, state *storeSnapshots, wait time.Duration) *snapshotFlight {
-	if state.next == nil {
-		state.next = &snapshotFlight{done: make(chan struct{}), store: s, ctx: context.WithoutCancel(ctx)}
-		if !state.running {
-			state.running = true
-			go s.places.runSnapshots(stream, state)
+	of := &state.kinds[s.kind]
+	if of.next == nil {
+		of.next = &snapshotFlight{done: make(chan struct{}), store: s, ctx: context.WithoutCancel(ctx)}
+		if !of.running {
+			of.running = true
+			go s.places.runSnapshots(stream, state, of)
 		}
 	}
-	state.next.wait = max(state.next.wait, wait)
-	state.next.waiters++
-	return state.next
+	of.next.wait = max(of.next.wait, wait)
+	of.next.waiters++
+	return of.next
 }
 
-func (p *Places) runSnapshots(stream string, state *storeSnapshots) {
+func (p *Places) runSnapshots(stream string, state *storeSnapshots, of *kindSnapshots) {
 	p.snapshotMu.Lock()
-	for state.next != nil {
-		flight := state.next
-		state.next, state.current = nil, flight
+	for of.next != nil {
+		flight := of.next
+		of.next, of.current = nil, flight
 		if flight.waiters == 0 {
 			flight.err = context.Canceled
 			close(flight.done)
-			state.current = nil
+			of.current = nil
 			continue
 		}
 		p.snapshotMu.Unlock()
@@ -149,9 +155,9 @@ func (p *Places) runSnapshots(stream string, state *storeSnapshots) {
 			state.last, state.known = info, true
 		}
 		close(flight.done)
-		state.current = nil
+		of.current = nil
 	}
-	state.running = false
+	of.running = false
 	p.snapshotMu.Unlock()
 }
 
@@ -174,24 +180,28 @@ type infoRequests struct {
 }
 
 func (r infoRequests) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	conn, err := r.store.conns.toStreamOf(subject)
+	if err != nil {
+		return nil, err
+	}
 	place, err := r.store.places.Take(ctx, r.store.kind)
 	if err != nil {
 		return nil, err
 	}
 	defer place.Release()
-	return r.store.requestInfo(ctx, subject, body)
+	return r.store.requestInfo(ctx, conn, subject, body)
 }
 
 const infoRequest = ".STREAM.INFO."
 
-func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+func (s *Store) request(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
 	if !strings.Contains(subject, infoRequest) {
 		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
-			return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+			return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
 		})
 	}
 	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
-		return s.requestInfo(question, subject, body)
+		return s.requestInfo(question, conn, subject, body)
 	})
 }
 
@@ -213,19 +223,20 @@ func silent(err error, deadline time.Time) bool {
 	return err != nil && !time.Now().Before(deadline)
 }
 
-func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+func (s *Store) requestInfo(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
 	_, stream, _ := strings.Cut(subject, infoRequest)
 	s.places.snapshotMu.Lock()
 	state := s.places.snapshotsFor(stream)
 	s.places.snapshotMu.Unlock()
+	requests := state.kinds[s.kind].requests
 	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
 		select {
-		case state.requests <- struct{}{}:
-			defer func() { <-state.requests }()
+		case requests <- struct{}{}:
+			defer func() { <-requests }()
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
 	})
 	if err == nil {
 		state.asks.LeaderAnswered()

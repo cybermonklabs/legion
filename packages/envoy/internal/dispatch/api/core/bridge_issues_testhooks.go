@@ -59,10 +59,6 @@ func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *Clo
 
 const ControllerRoleNameForTest = ControllerRoleName
 
-var DeliveryComponentKeyForTest = deliveryComponentKey
-
-func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.components }
-
 var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON

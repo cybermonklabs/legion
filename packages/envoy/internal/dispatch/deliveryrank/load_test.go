@@ -331,6 +331,13 @@ func TestLoadEach(t *testing.T) {
 			t.Fatalf("QQ-3's reason = %q, want the cycle", got)
 		}
 	})
+	t.Run("a finished issue lends its blocker no rank", func(t *testing.T) {
+		each, err := LoadEach(t.Context(), snapshot(t, db), []string{"QQ-2", "PP-3"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireRanks(t, each, map[string]string{"QQ-2": "QQ-2", "PP-3": "HH-1"}, nil)
+	})
 	t.Run("a covered private issue is read", func(t *testing.T) {
 		each, err := LoadEach(t.Context(), snapshot(t, db), []string{"HH-1"}, func(project string, private bool) bool { return project == "HH" })
 		if err != nil {

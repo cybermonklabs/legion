@@ -15,6 +15,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue(t *testing.T) {
@@ -521,10 +522,6 @@ func (r observedStopRegistrar) KeepPodSession(ctx context.Context, s PodSession)
 	}, err
 }
 
-type seamTransport func(*http.Request) (*http.Response, error)
-
-func (f seamTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
 type heldRevokeEnroller struct {
 	Enroller
 	release <-chan struct{}
@@ -555,7 +552,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 			_ = r.h.ctx.Done()
 			synctest.Test(t, func(t *testing.T) {
 				defer r.h.shutdown()
-				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
+				r.client.HTTP = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 					rec := httptest.NewRecorder()
 					r.broker.ServeHTTP(rec, req)
 					return rec.Result(), nil

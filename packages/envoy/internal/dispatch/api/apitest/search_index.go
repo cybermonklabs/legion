@@ -298,11 +298,18 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
+// ReportedPlans keeps the plans that auto_explain reports for the statement Sent, or for every
+// statement where Sent is nil.
 type ReportedPlans struct {
-	Sent   SentText
-	mu     sync.Mutex
-	plans  []json.RawMessage
-	faults []string
+	Sent       SentText
+	mu         sync.Mutex
+	statements []ReportedStatement
+	faults     []string
+}
+
+type ReportedStatement struct {
+	Text string          `json:"Query Text"`
+	Plan json.RawMessage `json:"Plan"`
 }
 
 var StatementParameter = regexp.MustCompile(`\$[0-9]+`)
@@ -332,31 +339,59 @@ func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
 		return
 	}
-	var explained struct {
-		Text string          `json:"Query Text"`
-		Plan json.RawMessage `json:"Plan"`
-	}
+	var explained ReportedStatement
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
 		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	if p.Sent.Is(explained.Text) {
-		p.plans = append(p.plans, explained.Plan)
+	if p.Sent == nil || p.Sent.Is(explained.Text) {
+		p.statements = append(p.statements, explained)
 	}
 }
 
 func (p *ReportedPlans) Take(t *testing.T) []json.RawMessage {
+	t.Helper()
+	var plans []json.RawMessage
+	for _, statement := range p.TakeStatements(t) {
+		plans = append(plans, statement.Plan)
+	}
+	return plans
+}
+
+func (p *ReportedPlans) TakeStatements(t *testing.T) []ReportedStatement {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.faults) > 0 {
 		t.Fatalf("auto_explain sent plans the test could not read: %q", p.faults)
 	}
-	plans := p.plans
-	p.plans = nil
-	return plans
+	statements := p.statements
+	p.statements = nil
+	return statements
+}
+
+var autoExplainSettings = []string{
+	"auto_explain.log_min_duration = 0",
+	"auto_explain.log_analyze = on",
+	"auto_explain.log_timing = off",
+	"auto_explain.log_format = json",
+	"auto_explain.log_level = notice",
+}
+
+// ExplainedSessions opens a second pool on database's database whose every session sends notice the
+// plan of each statement that it runs, those of its triggers and functions included.
+func ExplainedSessions(t *testing.T, database *store.Store, notice pgconn.NoticeHandler) *store.Store {
+	t.Helper()
+	name := pgx.Identifier{database.Pool.Config().ConnConfig.Database}.Sanitize()
+	for _, setting := range append([]string{
+		"session_preload_libraries = 'auto_explain'",
+		"auto_explain.log_nested_statements = on",
+	}, autoExplainSettings...) {
+		SeedExec(t, database, setting, "alter database "+name+" set "+setting)
+	}
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.OnNotice = notice })
 }
 
 func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
@@ -371,14 +406,11 @@ func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, no
 					return err
 				}
 			}
-			for _, statement := range append([]string{
-				"load 'auto_explain'",
-				"set auto_explain.log_min_duration = 0",
-				"set auto_explain.log_analyze = on",
-				"set auto_explain.log_timing = off",
-				"set auto_explain.log_format = json",
-				"set auto_explain.log_level = notice",
-			}, settings...) {
+			statements := []string{"load 'auto_explain'"}
+			for _, setting := range autoExplainSettings {
+				statements = append(statements, "set "+setting)
+			}
+			for _, statement := range append(statements, settings...) {
 				if _, err := conn.Exec(ctx, statement); err != nil {
 					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
 				}

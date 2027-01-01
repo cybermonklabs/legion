@@ -26,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
@@ -520,7 +521,7 @@ func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
 	took := time.Since(started)
 	api.ServerDetachedForTest(w.served).Wait()
-	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
+	timedOut := response.Code == http.StatusServiceUnavailable && apitest.GateRefusalOf(response).Code == apicode.SearchTimeout.V1Name()
 	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
 	if !timedOut && !fellBack {
 		t.Errorf("with its helper ended at the bound the search answered %d %.200s, want the keyword fallback or 503 SEARCH_TIMEOUT",

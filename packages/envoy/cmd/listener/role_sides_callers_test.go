@@ -513,17 +513,8 @@ func TestADaemonsSendThatIsNotKeptIsPassedOnAsTheDaemonsOwn(t *testing.T) {
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	calls := rig.watchCalls(t)
 	once := map[string]any{"keep": false}
-	refusal := func(what string, answer *httptest.ResponseRecorder) listenerwire.RoleRefusal {
-		t.Helper()
-		requireStatus(t, answer, http.StatusNotFound, what)
-		var refused listenerwire.RoleRefusal
-		if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil {
-			t.Fatal(err)
-		}
-		return refused
-	}
 
-	if refused := refusal("a daemon's send to a role that nobody holds", rig.daemonSends(t, sidesRole, once)); refused.Reason != roles.Unclaimed || refused.Holder != "" {
+	if refused := roleRefusalOf(t, "a daemon's send to a role that nobody holds", rig.daemonSends(t, sidesRole, once)); refused.Reason != roles.Unclaimed || refused.Holder != "" {
 		t.Errorf("a daemon's send to a role that nobody holds is refused with %+v, want %s", refused, roles.Unclaimed)
 	}
 	call := testwait.Receive(t, "the daemon's send at the service", calls)
@@ -540,17 +531,107 @@ func TestADaemonsSendThatIsNotKeptIsPassedOnAsTheDaemonsOwn(t *testing.T) {
 	}
 
 	later(6 * time.Minute)
-	refused := refusal("a daemon's send to a silent holder", rig.daemonSends(t, sidesRole, once))
-	if refused.Reason != roles.Lapsed || refused.Holder != sidesHolder || string(refused.HolderState) != string(native.HolderUnresponsive) || refused.HolderEpoch != epoch {
-		t.Errorf("a daemon's send to a silent holder is refused with %+v, want %s with the holder %s, unresponsive, at epoch %d", refused, roles.Lapsed, sidesHolder, epoch)
-	}
+	requireSilentHolder(t, "a daemon's send to a silent holder", rig.daemonSends(t, sidesRole, once), epoch)
+	requireSilentHolder(t, "a daemon's send to a silent holder that names no session", rig.daemonSends(t, sidesRole, map[string]any{"keep": false, "source_session": ""}), epoch)
 	if copies := rig.mailOf(t, sidesRole); copies != 1 {
 		t.Errorf("after the refused sends the mailbox holds %d copies, want the one that was delivered", copies)
 	}
-	requireFieldRefusal(t, rig.daemonSends(t, sidesRole, map[string]any{"keep": false, "source_session": ""}), http.StatusBadRequest, "keep")
 	if t.Failed() {
 		t.Logf("the role service: %s", rig.serviceLogs)
 	}
+}
+
+func roleRefusalOf(t *testing.T, what string, answer *httptest.ResponseRecorder) (refused listenerwire.RoleRefusal) {
+	t.Helper()
+	requireStatus(t, answer, http.StatusNotFound, what)
+	if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil {
+		t.Fatal(err)
+	}
+	return refused
+}
+
+func requireSilentHolder(t *testing.T, what string, answer *httptest.ResponseRecorder, epoch uint64) {
+	t.Helper()
+	refused := roleRefusalOf(t, what, answer)
+	if refused.Reason != roles.Lapsed || refused.Holder != sidesHolder || string(refused.HolderState) != string(native.HolderUnresponsive) || refused.HolderEpoch != epoch {
+		t.Errorf("%s is refused with %+v, want %s with the holder %s, unresponsive, at epoch %d", what, refused, roles.Lapsed, sidesHolder, epoch)
+	}
+}
+
+func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	later := rig.serviceOnAClock(t)
+	token := rig.registerAs(t, sidesHolder, "outside@example.com", "", "INFRA", "PRIV")
+	sendsTo := func(role, key, session string, keep bool) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.callShared(t, http.MethodPost, publishRoute, jsonOf(t, map[string]any{
+			"topic": contracts.RoleTopicPrefix + role, "message": "from nobody", "dedupe_key": key, "source_session": session, "keep": keep,
+		}))
+	}
+	sends := func(key, session string, keep bool) *httptest.ResponseRecorder {
+		t.Helper()
+		return sendsTo(sidesRole, key, session, keep)
+	}
+	requirePrivate := func(what string) {
+		t.Helper()
+		answer := sendsTo(sidesPrivate, what, "", false)
+		requireStatus(t, answer, http.StatusForbidden, what)
+		if said := answer.Body.String(); strings.Contains(said, "no holder") || strings.Contains(said, sidesHolder) {
+			t.Errorf("%s answered %s, want nothing said about a holder", what, said)
+		}
+	}
+	rig.makePrivate(t, "PRIV")
+	requirePrivate("a send to a private project's role that nobody holds")
+	rig.takes(t, token, sidesHolder, sidesPrivate)
+	requirePrivate("a send to a private project's role with a live holder")
+
+	unheld := sends("unheld", "", false)
+	if refused := roleRefusalOf(t, "a send to a role that nobody holds", unheld); refused.Reason != roles.Unclaimed || refused.Holder != "" || strings.Contains(refused.Error, "nothing was kept") {
+		t.Errorf("a send to a role that nobody holds is refused with %+v, want %s alone", refused, roles.Unclaimed)
+	}
+	requireFieldRefusal(t, sends("named", "ses_registered_nowhere", false), http.StatusBadRequest, "keep")
+
+	epoch := rig.takes(t, token, sidesHolder, sidesRole)
+	requireSilentHolder(t, "a repeat of the refused send, once a session holds the role", sends("unheld", "", false), epoch)
+	taken := sends("held", "", false)
+	requireStatus(t, taken, http.StatusOK, "a send to a live holder")
+	if !strings.Contains(taken.Body.String(), fmt.Sprintf(`"holder":%q`, sidesHolder)) {
+		t.Errorf("a send to a live holder answered %s, want the holder %s", taken.Body, sidesHolder)
+	}
+
+	later(6 * time.Minute)
+	requireSilentHolder(t, "a send to a silent holder", sends("silent", "", false), epoch)
+	requireSilentHolder(t, "a send to a silent holder that may be kept", sends("silent-kept", "", true), epoch)
+	if copies := rig.mailOf(t, sidesRole); copies != 1 {
+		t.Errorf("the mailbox holds %d copies, want the one that was delivered", copies)
+	}
+
+	rig.atCall(2, func() { rig.stopService(t) })
+	requireTryAgain(t, sends("unasked", "", false), "a send whose holder the service no longer names", listenerwire.CodeNotSent, notSentPrefix, "no role service took the call")
+	if t.Failed() {
+		t.Logf("the role service: %s", rig.serviceLogs)
+	}
+}
+
+func TestAnAnswerWhoseReadOfTheServicesHolderFailedNamesTheRoleAlone(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	later := rig.serviceOnAClock(t)
+	reader := rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.claimsDirectly(t, sidesHolder, sidesRole)
+	later(6 * time.Minute)
+	faultSessionReads(t, rig.deps.consumers, rig.harness.sessions, func(key string) error {
+		if key == sidesHolder {
+			return errors.New("the session bucket's read did not answer")
+		}
+		return nil
+	})
+	const text = busUnansweredPrefix + ": read the holder session of role " + sidesRole
+	requireRoleNamedAlone(t, rig.call(t, http.MethodGet, reader, "/v1/roles/"+sidesRole, ""), http.StatusServiceUnavailable, text, sidesHolder)
+	requireRoleNamedAlone(t, rig.callShared(t, http.MethodPost, publishRoute, jsonOf(t, map[string]any{
+		"topic": contracts.RoleTopicPrefix + sidesRole, "message": "from nobody", "dedupe_key": "unread", "keep": false,
+	})), http.StatusServiceUnavailable, text, sidesHolder)
 }
 
 func TestAKeepTimeIsRefusedByItsNameForARoleOfTheService(t *testing.T) {

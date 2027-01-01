@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
@@ -448,7 +449,8 @@ func pinnedThroughProxy(t *testing.T, options ...ConnectOption) (*window, *testn
 	t.Cleanup(owner.Close)
 	setStreamAllowsBatches(t, owner.Conn, true)
 	proxy := testnats.StartProxy(t, url)
-	client, err := Connect([]string{proxy.URL()}, options...)
+	noAnswerTimesOut := WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	client, err := Connect([]string{proxy.URL()}, append([]ConnectOption{noAnswerTimesOut}, options...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

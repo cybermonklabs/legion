@@ -85,7 +85,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, annotation)
 }
 
-func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	var kept displaymodel.CheckResultSupersession
 	err := json.Unmarshal(stored, &kept)
 	if err == nil {
@@ -97,7 +97,7 @@ func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
-	return err == nil
+	return stored, err == nil
 }
 
 func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {

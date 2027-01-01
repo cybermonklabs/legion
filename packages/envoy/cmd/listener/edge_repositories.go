@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
@@ -71,7 +72,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 		brokerURL: strings.TrimSuffix(brokerURL, "/"),
 		account:   account,
 		projects:  projects,
-		client:    &http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)},
+		client:    redirects.Refused(&http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)}),
 		now:       time.Now,
 		withheld:  withheld,
 		logger:    logger,

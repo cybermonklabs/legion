@@ -81,14 +81,14 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 		ask("the address of the daemon", put, v+key+"/legion/daemon", at+"/legion/daemon", map[string]any{"state_url": sightHiddenDaemon(w.t)})
 		ask("the daemon removed", remove, v+key+"/legion/daemon", at+"/legion/daemon", nil)
 
-		w.try(writer, "", sightWrite{step: "a deploy", method: post, pattern: v + "/deploys", path: v + "/deploys",
-			body: map[string]any{"repo": "acme/visible", "program": "sight-" + uuid.NewString()[:8], "commit": apitest.TourDeployCommit}})
-
 		run, on := uuid.NewString(), v+"/issues/"+visible
 		ask("a plan of the visible issue", put, v+"/issues/{key}/plans/{id}", on+"/plans/"+run, apitest.TourDefaultPlan())
 		ask("a step of the visible issue", put, v+"/issues/{key}/steps/{id}", on+"/steps/"+run, apitest.TourStepStart())
 		ask("the commits of that step", put, v+"/issues/{key}/steps/{id}/commit-set", on+"/steps/"+run+"/commit-set", apitest.TourCommits())
 	}
+	const deploys = "/api/v2/deploys"
+	w.try(writer, "", sightWrite{step: "a deploy", method: post, pattern: deploys, path: deploys,
+		body: map[string]any{"repo": "acme/visible", "program": "sight-" + uuid.NewString()[:8], "commit": apitest.TourDeployCommit}})
 	const setting = "/api/v2/settings/new-issue"
 	set := w.send(w.member, sightWrite{step: "the session for new issues", method: put, path: setting, body: map[string]any{"label": "sight", "session": hidden}})
 	if set.Code != http.StatusOK {

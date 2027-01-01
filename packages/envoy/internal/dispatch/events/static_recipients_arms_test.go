@@ -46,6 +46,22 @@ func TestAPayloadIDBindsItsCanonicalFormAndANonUUIDAddsNoArm(t *testing.T) {
 	}
 }
 
+func TestAMovedQuestionOrPostNamesNoNodeAuthor(t *testing.T) {
+	t.Parallel()
+	payload, err := recipients.DecodePayload([]byte(`{"by_person":true,"nodes":[
+		{"kind":"ask","act":"moved","author":{"kind":"session","id":"asker"}},
+		{"kind":"requirement","act":"moved","author":{"kind":"session","id":"proposer"}},
+		{"kind":"comment","act":"moved","author":{"kind":"user","id":"alice","act":{"session":"poster"}}},
+		{"kind":"check","act":"edited","author":{"kind":"user","id":"alice","act":{"session":"writer"}}}
+	]}`))
+	if err != nil {
+		t.Fatalf("decode the payload of a write that moves posts and changes a requirement: %v", err)
+	}
+	if want := []string{"proposer", "writer"}; !slices.Equal(payload.NodeAuthors, want) {
+		t.Errorf("the node authors are %q, want %q: the author of a moved post is told of no move", payload.NodeAuthors, want)
+	}
+}
+
 // Rules that leave a rule out would build a statement that records no row, or the wrong rows,
 // with no error, so Arms and Statement refuse them.
 func TestArmsAndStatementRefuseRulesThatLeaveARuleOut(t *testing.T) {
@@ -63,7 +79,7 @@ func TestArmsAndStatementRefuseRulesThatLeaveARuleOut(t *testing.T) {
 		leave func(*recipients.Rules)
 	}{
 		{"MentionSession", func(r *recipients.Rules) { r.MentionSession = nil }},
-		{"MentionAbandoned", func(r *recipients.Rules) { r.MentionAbandoned = nil }},
+		{"MentionTaken", func(r *recipients.Rules) { r.MentionTaken = nil }},
 		{"RoleRoutePattern", func(r *recipients.Rules) { r.RoleRoutePattern = "" }},
 		{"SessionRoutePattern", func(r *recipients.Rules) { r.SessionRoutePattern = "" }},
 		{"PersonWords", func(r *recipients.Rules) { r.PersonWords = nil }},
@@ -87,7 +103,8 @@ func TestNoPayloadGivesAnArmToAnEventMayAdmitArmTurnsAway(t *testing.T) {
 	const id = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	full := recipients.Payload{
 		ID: id, AskID: id, ReplyTo: id, InReplyTo: id, SessionID: "probe-session", ArtifactID: id,
-		AnchorArtifactID: id, NamedTargets: []string{"session:probe-party", "role:probe-role"},
+		PreviousSessionID: "probe-previous-session",
+		AnchorArtifactID:  id, NamedTargets: []string{"session:probe-party", "role:probe-role"},
 		PreviousClaimant: "probe-previous", Mentions: true, Under: "dispatch://PP-1", NodeAuthors: []string{"probe-node-author"},
 	}
 	for _, eventType := range contracts.DispatchEventTypes {

@@ -1453,13 +1453,19 @@ func TestARefusedWriteNamesTheRevisionItsNodeKeeps(t *testing.T) {
 	proposed := rig.requirement(nodeOperationsAgent, source)
 	read := rig.write("alice rewords the proposal", "alice", nodeOp("text", proposed, "text", "Writes keep the order a person named."))[0]
 
-	refused := rig.send(nodeOperationsAgent,
-		map[string]any{"op": "move", "node": read.Address, "under": other},
-		map[string]any{"op": "text", "node": read.Address, "text": "Writes keep their order."})
-	apitest.WantStatus(t, "an agent moves a node and rewords a person's words unseen", refused, http.StatusConflict)
-	if !strings.Contains(refused.Body.String(), read.Revision) {
-		t.Fatalf("the refusal is %s, want the revision %s the node keeps once the write rolls back", refused.Body.String(), read.Revision)
+	refuse := func(when string) {
+		t.Helper()
+		refused := rig.send(nodeOperationsAgent,
+			map[string]any{"op": "move", "node": read.Address, "under": other},
+			map[string]any{"op": "text", "node": read.Address, "text": "Writes keep their order."})
+		apitest.WantStatus(t, "an agent moves a node and rewords a person's words unseen, "+when, refused, http.StatusConflict)
+		if !strings.Contains(refused.Body.String(), read.Revision) {
+			t.Fatalf("the refusal %s is %s, want the revision %s the node keeps once the write rolls back", when, refused.Body.String(), read.Revision)
+		}
 	}
+	refuse("with each writer in its tuple")
+	storetest.LeaveWritersToEvents(t, rig.database, graphstore.AttributeText)
+	refuse("with each writer in its event alone")
 	rig.write("the agent sends the words again at that revision", nodeOperationsAgent,
 		nodeOp("text", read, "text", "Writes keep their order."))
 }

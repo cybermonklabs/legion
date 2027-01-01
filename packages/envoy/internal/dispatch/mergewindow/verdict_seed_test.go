@@ -85,7 +85,7 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, attribution_rule, title, url, checked_at, facts_at, attribution_complete,
 			pull_repository_id, pull_request_id, base_sha_ref, base_sha_head, verified_repository_head_sha)
-		select p.repo, n, head, 'b' || n, 'main', 'open', issue, '', 20, 'feat: pull request ' || n, pulls.url,
+		select p.repo, n, head, 'b' || n, 'main', 'open', issue, '', p.attribution_rule, 'feat: pull request ' || n, pulls.url,
 			p.checked_at + shift, p.facts_at + shift, true, p.pull_repository_id,
 			p.pull_repository_id * 1000000000 + n, 'main', head, head
 		from pulls cross join pull_request_heads p where p.repo = $3 and p.number = $2 order by n`,

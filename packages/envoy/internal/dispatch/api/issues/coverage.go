@@ -3,10 +3,9 @@ package issues
 import (
 	"net/http"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
-
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
 
@@ -27,5 +26,5 @@ func (s *Server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, coverage)
+	routing.WriteJSON(w, http.StatusOK, coverage)
 }

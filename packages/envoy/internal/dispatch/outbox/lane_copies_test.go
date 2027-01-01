@@ -605,7 +605,7 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 // sent alone is a delivery whoever holds it.
 func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	events := make([]model.Event, 5)
 	comments := make([]string, len(events))

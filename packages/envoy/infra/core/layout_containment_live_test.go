@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
@@ -25,6 +27,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	"github.com/cybermonklabs/legion/packages/envoy/natscensus"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
@@ -782,6 +785,30 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			beforeRecords := streamMsgs(t, streams[kvStream(topology.SessionRecordsBucket)])
 			requireNoRespondersTo(t, client.Conn, record, []byte("not a session record"))
 			require.Equal(t, beforeRecords, streamMsgs(t, streams[kvStream(topology.SessionRecordsBucket)]), "a CLIENTS write entered the session-record store")
+			requireReadsOldMail(t, side(native.MailboxStream), c.Conn, samples[native.MailboxStream])
 		})
+	}
+}
+
+func requireReadsOldMail(t *testing.T, admin, store *natsgo.Conn, subject string) {
+	t.Helper()
+	config := topology.CatchupOldMail().Config
+	config.Replicas = 1
+	js, err := admin.JetStream()
+	require.NoError(t, err)
+	_, err = js.AddConsumer(native.MailboxStream, &config)
+	require.NoError(t, err)
+	storeOn(t, admin, subject, "a second copy")
+	const reader = native.MailboxStream + "." + topology.CatchupOldMailDurable
+	require.Contains(t, answerOf(t, store, "$JS.API.CONSUMER.INFO."+reader, nil), `"name":"`+topology.CatchupOldMailDurable+`"`)
+	require.Contains(t, answerOf(t, store, "$JS.API.CONSUMER.LEADER.STEPDOWN."+reader, []byte(`{"placement":{"preferred":"another"}}`)), "consumer_leader_stepdown_response")
+	own := natsconn.NewOwnDeliveries(native.MailboxStream, topology.CatchupOldMailDurable, slog.New(slog.DiscardHandler), clock.Real())
+	for range 2 {
+		require.NotContains(t, answerOf(t, store, "$JS.API.CONSUMER.RESET."+reader, []byte(`{"seq":1}`)), `"error"`)
+		var numbers [][2]uint64
+		require.NoError(t, bus.PullOwn(t.Context(), store, clock.Real(), own, 2, testwait.UntilGiveUp(t), func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) {
+			numbers = append(numbers, [2]uint64{meta.Sequence.Stream, meta.Sequence.Consumer})
+		}))
+		require.Equal(t, [][2]uint64{{1, 1}, {2, 2}}, numbers)
 	}
 }

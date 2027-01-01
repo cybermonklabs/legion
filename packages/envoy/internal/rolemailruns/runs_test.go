@@ -139,6 +139,30 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 		text   string
 	}{
 		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "the host asks twice while a claim waits, and another session has the role", Steps: []rolemailruns.Step{{Do: "take", Role: "b"}, {At: 1, Do: "start"}, {At: 29.9, Do: "claims_wait", For: 400}, {At: 30, Do: "host_claim", Role: "b"}, {At: 35, Do: "host_claim", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, beside},
+			[]string{"claim b: unavailable", "read b: lease", "host is told: b lost"},
+			"says nothing of a holder that it finds while its claim waits", "only what it has to hear: an answer about role * calls for the word lost, and * later the host has not heard it: the last one is *",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "a claim waits, the host asks by force, nobody has the role, and then another session takes it", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}, {At: 29.85, Do: "lose_leases"}, {At: 29.9, Do: "claims_wait", For: 120}, {At: 30, Do: "host_claim", Role: "b"}, {At: 35, Do: "host_claim", Role: "b", ByForce: true}, {At: 40, Do: "take", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, beside},
+			[]string{"claim b: unavailable", "read b: no_lease", "read b: lease", "host is told: b lost"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Script: rolemailruns.Script{Name: "nobody has the role, the host asks by force, and another session takes it before the claim arrives", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}, {At: 29.85, Do: "lose_leases"}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}, {At: 30.12, Do: "take", Role: "b"}, {At: 600, Do: "let_go", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b: refused", "host is told: b lost"},
+			"takes a refused role by force", "epoch: a claim of * goes out by force, and the host has not asked for that",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_late")}, Script: rolemailruns.Script{Name: "nobody has the role, the host asks by force, and another session takes it while the claim is on its way", Steps: []rolemailruns.Step{{At: 1, Do: "start"}, {At: 10, Do: "host_release", Role: "b"}, {At: 20, Do: "lose_leases"}, {At: 30, Do: "host_claim", Role: "b", ByForce: true}, {At: 33, Do: "take", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b: no_lease", "claim b soft", "claim b: refused", "host is told: b lost"},
+			"claims by force without an epoch where its look finds nobody", "epoch: a claim of * goes out by force without an epoch",
+		},
+		{
 			rolemailruns.Run{Stuck: "read b", Script: rolemailruns.Script{Name: "a role is given up behind a look", Steps: []rolemailruns.Step{begins, {At: 100, Do: "host_release", Role: "b"}}}},
 			[]string{"", quick, slow, beside},
 			[]string{"release b epoch"},
@@ -460,8 +484,8 @@ var brokenClients = []struct{ how, run, text string }{
 	{"says lost after the host gave the role up", "a release of a lost role/as it stands", "only what it has to hear: the host has given role * up, and is told that it is *"},
 	{"reads on after the host gave the role up", "the host gives a role up/as it stands", "the end: a read of *'s mail goes out after the host has given the role up"},
 	{"reads on after not_allowed", "the rights shrink/claim b 2, request_lost", "only what it may get: a read of *'s mail goes out after a not_allowed for the present rights"},
-	{"leaves the epoch out of a claim by force", "the holder changes/read b 2, request_lost", "epoch: a repeated claim by force takes role * from a holder that came after the host's word"},
-	{"repeats a claim by force without an epoch", "the holder changes/claim b 4, connection_breaks", "epoch: a repeated claim by force takes role * from a holder that came after the host's word"},
+	{"leaves the epoch out of a claim by force", "the holder changes/read b 2, request_lost", "epoch: a claim of * goes out by force without an epoch"},
+	{"repeats a claim by force without an epoch", "the holder changes/claim b 4, connection_breaks", "epoch: a claim of * goes out by force without an epoch"},
 	{"forgets a refusal at a reconnect", "start with waiting mail/receipt a 1, connection_breaks", "again at once: a * of * had no answer when the connection broke, and has not gone again * after it stands"},
 	{"forgets its receipts at a reconnect", "gaps/receipt a 2, answer_unavailable", "again at once: a * of * had no answer when the connection broke, and has not gone again * after it stands"},
 	{"waits out its pauses after a reconnect", "a gap alone/claim a, never answered", "again at once: nothing asks for role * after the connection stands, and a * had no answer when it broke"},

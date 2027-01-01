@@ -62,8 +62,11 @@ type line struct {
 	} `json:"_meta"`
 }
 
+// stops is the agent behind the hub. With a refusal it refuses each message with it, as the runner does while
+// turn admission is closed.
 type stops struct {
-	end chan struct{}
+	end     chan struct{}
+	refusal *acp.RequestError
 
 	mu       sync.Mutex
 	turns    []string
@@ -79,12 +82,17 @@ func (s *stops) Stop(turn string) {
 func (s *stops) Steer(_ context.Context, m acphub.Message) (legionacp.SteeringResult, *acp.RequestError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refusal != nil {
+		return legionacp.SteeringResult{}, s.refusal
+	}
 	s.messages = append(s.messages, m)
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 }
 
 func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
-	_, _ = s.Steer(ctx, m)
+	if _, refusal := s.Steer(ctx, m); refusal != nil {
+		return "", refusal
+	}
 	select {
 	case <-s.end:
 		return acp.StopReasonCancelled, nil

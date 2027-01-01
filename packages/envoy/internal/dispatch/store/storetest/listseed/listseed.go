@@ -477,24 +477,28 @@ const threadAsksStatement = `
 	        'Which way for the document?', $4::timestamptz)`
 
 const askOpenedEventsStatement = `
-	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
-	select a.issue_key, a.artifact_id,
-	       row_number() over (partition by a.issue_key, a.artifact_id order by a.created_at, a.id),
-	       'ask.opened', a.author,
-	       jsonb_build_object(
-	           'id', a.id::text, 'issue_key', a.issue_key, 'artifact_id', a.artifact_id::text,
-	           'block_id', a.block_id, 'author', a.author, 'kind', a.kind, 'question', a.question,
-	           'options', a.options, 'multiple', a.multiple, 'urgency', a.urgency, 'anchor', a.anchor,
-	           'state', 'open', 'answer', null,
-	           'created_at', to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
-	                         || rtrim(rtrim(to_char(a.created_at at time zone 'UTC', '.US'), '0'), '.') || 'Z',
-	           'edited_at', null, 'asked_of', null, 'asked_of_by', null, 'asked_of_at', null,
-	           'thread_logins', (select coalesce(array_agg(t.login order by t.login), '{}')
-	                             from user_threads t where t.thread_id = a.id)),
-	       false, a.created_at, a.created_at
-	from asks a
-	where a.id = any($1::uuid[])
-	order by a.created_at, a.id`
+	with written as (
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+		select a.issue_key, a.artifact_id,
+		       row_number() over (partition by a.issue_key, a.artifact_id order by a.created_at, a.id),
+		       'ask.opened', a.author,
+		       jsonb_build_object(
+		           'id', a.id::text, 'issue_key', a.issue_key, 'artifact_id', a.artifact_id::text,
+		           'block_id', a.block_id, 'author', a.author, 'kind', a.kind, 'question', a.question,
+		           'options', a.options, 'multiple', a.multiple, 'urgency', a.urgency, 'anchor', a.anchor,
+		           'state', 'open', 'answer', null,
+		           'created_at', to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS')
+		                         || rtrim(rtrim(to_char(a.created_at at time zone 'UTC', '.US'), '0'), '.') || 'Z',
+		           'edited_at', null, 'asked_of', null, 'asked_of_by', null, 'asked_of_at', null,
+		           'thread_logins', (select coalesce(array_agg(t.login order by t.login), '{}')
+		                             from user_threads t where t.thread_id = a.id)),
+		       false, a.created_at
+		from asks a
+		where a.id = any($1::uuid[])
+		order by a.created_at, a.id
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 const askOpenedIdentityStatement = `
 	update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
@@ -528,22 +532,29 @@ const (
 const eventTypes = `array['child.added', 'child.status', 'comment.resolved', 'message.accepted', 'artifact.version.created']`
 
 const issueEventsStatement = `
-	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-	select '` + BigIssue + `', earlier.top + s, (` + eventTypes + `)[(s - 1) % 5 + 1],
-	       case when (s - 1) % 5 < 3 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[s % cardinality($1::text[]) + 1])
-	            else '{"kind":"user","id":"` + Author + `"}'::jsonb end,
-	       '{"seeded":true}', false, $2::timestamptz + s * interval '1 second', $2::timestamptz + s * interval '1 second'
-	from (select coalesce(max(seq), 0) as top from events where issue_key = '` + BigIssue + `') earlier,
-	     generate_series(1, $3::int) s`
+	with written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select '` + BigIssue + `', earlier.top + s, (` + eventTypes + `)[(s - 1) % 5 + 1],
+		       case when (s - 1) % 5 < 3 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[s % cardinality($1::text[]) + 1])
+		            else '{"kind":"user","id":"` + Author + `"}'::jsonb end,
+		       '{"seeded":true}', false, $2::timestamptz + s * interval '1 second'
+		from (select coalesce(max(seq), 0) as top from events where issue_key = '` + BigIssue + `') earlier,
+		     generate_series(1, $3::int) s
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 const sessionEventsStatement = `
-	insert into events (project_key, seq, type, actor, payload, notify, published_at, created_at)
-	select '` + SecondProject + `', j + 1, (` + eventTypes + `)[j % 3 + 1],
-	       jsonb_build_object('kind', 'session', 'id', ($1::text[])[(j * 3) % cardinality($1::text[]) + 1]),
-	       '{"seeded":true}', false,
-	       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second',
-	       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second'
-	from generate_series(0, $3::int - 1) j`
+	with written as (
+		insert into events (project_key, seq, type, actor, payload, notify, created_at)
+		select '` + SecondProject + `', j + 1, (` + eventTypes + `)[j % 3 + 1],
+		       jsonb_build_object('kind', 'session', 'id', ($1::text[])[(j * 3) % cardinality($1::text[]) + 1]),
+		       '{"seeded":true}', false,
+		       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second'
+		from generate_series(0, $3::int - 1) j
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 const settleCountersStatement = `
 	with issue_top as (

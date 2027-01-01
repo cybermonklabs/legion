@@ -44,13 +44,15 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
-	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold,
+	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold, nobodyWaits,
 		func(_ context.Context, msg notify.Message) error {
 			rig.sent = append(rig.sent, msg)
 			return nil
 		}, "S1", func() time.Time { return rig.at }, quietLogger())
 	return rig
 }
+
+func nobodyWaits(context.Context, []store.SavedTaskLaunch) (bool, error) { return false, nil }
 
 func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 	t.Helper()

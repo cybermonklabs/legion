@@ -98,7 +98,7 @@ index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313c
  		}
  		switch event.Action {
 diff --git a/packages/daemon/cmd/migration-rollback-check/rollback_test.go b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
-index d7416312914cb0fbd4c3a427a332048c7bac8a8b..77b2f87cb3e96edd069c512b7edc8502ab9d6fb9 100644
+index b7fb2f68834d27c17aaca0d98568e8df29d3ddb5..c730c02e1f252f8cf50c348050bf252d72866709 100644
 --- a/packages/daemon/cmd/migration-rollback-check/rollback_test.go
 +++ b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
 @@ -369,8 +369,8 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
@@ -336,19 +336,6 @@ index 7303f19e64e93aaf3a3219420e73a823c5fbbab2..e8f9836324d7ac62fc7718849a407eb6
  // internal rule closes to this module. `issueEventTypes` spells its types the same way, and the
  // two are kept equal by the composed proof that drives a real Dispatch, not by the compiler.
  const StopReachedEventType = "issue.stopped"
-diff --git a/packages/daemon/internal/leakguard/prepush_kit_test.go b/packages/daemon/internal/leakguard/prepush_kit_test.go
-index 8e23504bb1ad2b07f62225f4428ae810c9556c37..b8d34402c488f324cc9b3fa568ac8433dd4b85b9 100644
---- a/packages/daemon/internal/leakguard/prepush_kit_test.go
-+++ b/packages/daemon/internal/leakguard/prepush_kit_test.go
-@@ -264,7 +264,7 @@ func prepushFixture(t *testing.T) string {
- 		}
- 		prepushExecutable.path = filepath.Join(leakguard.PrepushHarnessDir, "legion")
- 		command := exec.CommandContext(t.Context(), "go", "build", "-tags", "legion_prepush_fixture",
--			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
-+			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/cybermonklabs/legion/packages/daemon/cmd/legion")
- 		command.Dir = testcheckout.Dir(t)
- 		if _, err := testgo.Output(command); err != nil {
- 			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w", err)
 diff --git a/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go b/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
 index c6581642e551a41cf53355e492835e49d04e5b00..e8a8193a3a42f66968f8aecfbf5fec91d452c9fe 100644
 --- a/packages/daemon/internal/platform/pg/gatewalk/gatewalk_test.go
@@ -796,17 +783,19 @@ index 0e302f9ee636952eda72ffdb0a37f9ee0da0603f..7a4d50785bbca821cafede7cb72b7162
  	list.Dir = testcheckout.Dir(t)
  	out, err := list.Output()
 diff --git a/packages/envoy/githubrate/untagged.go b/packages/envoy/githubrate/untagged.go
-index 04a48770a3ad04e568ca3dacb181e7f78cab672e..fe3cb1f5463f525e9eb29500f4240c74d92b8ab7 100644
+index ae3d2a10f08f3886ccec1d1ba662d5fd6fcdd16f..330006df0571d2bf0132ffc0e49bfe0fff0ea5b2 100644
 --- a/packages/envoy/githubrate/untagged.go
 +++ b/packages/envoy/githubrate/untagged.go
-@@ -72,14 +72,17 @@ func callerSource() string {
+@@ -72,15 +72,18 @@ func callerSource() string {
  		frame, more = frames.Next()
  		name := frame.Function
  		if strings.HasSuffix(frame.File, "_test.go") ||
 -			strings.HasPrefix(name, "github.com/sjawhar/envoy/githubrate.") ||
+-			strings.HasPrefix(name, "github.com/sjawhar/envoy/roundtrip.") ||
 -			strings.HasPrefix(name, "github.com/sjawhar/envoy/internal/dispatch/githubapp.") ||
 -			strings.HasPrefix(name, "github.com/sjawhar/legion/daemon/internal/githubrest.") {
 +			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/githubrate.") ||
++			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/roundtrip.") ||
 +			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp.") ||
 +			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/daemon/internal/githubrest.") {
  			continue
@@ -824,10 +813,10 @@ index 04a48770a3ad04e568ca3dacb181e7f78cab672e..fe3cb1f5463f525e9eb29500f4240c74
  	}
  	return ""
 diff --git a/packages/envoy/githubrate/untagged_test.go b/packages/envoy/githubrate/untagged_test.go
-index bb0ba3bb4e48c3905081aa156f74ea4f9d59e6d3..ac49e23a0cf4aceeb7749b691200706de60e5e3a 100644
+index 42ba813f84b12398788d55db98f78cad34c96d07..caa0626464a50e85b1c65e410d71824517394e6f 100644
 --- a/packages/envoy/githubrate/untagged_test.go
 +++ b/packages/envoy/githubrate/untagged_test.go
-@@ -129,7 +129,7 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
+@@ -127,7 +127,7 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
  	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
  	stack, _ := got[0]["stack"].([]any)
  	first, _ := stack[0].(string)
@@ -850,10 +839,10 @@ index aa0ef4d5c00a47d42ed61956003d8bc2e2c4f8f1..9c1514688ddbd7611b50e988f2d7881e
  	require.Equal(t, versions[awsSDKModule], pins.PulumiAWS.Tag, "the build's pulumi-aws tag is the release of the aws SDK go.mod requires")
  	base, own, found := strings.Cut(pins.Version, "-")
 diff --git a/packages/envoy/infra/buckets/create_test.go b/packages/envoy/infra/buckets/create_test.go
-index 1a91942b679e4feb7376d9e3a0adddd8e2f6743f..4cdc0758fc7743d6bb885662e12f51783a3b9416 100644
+index fd13586d62b9b3f4d32747cdcc2f0a713b62cc4e..4e61792a2d20eab9d6ba7dc198d889973ea2b75a 100644
 --- a/packages/envoy/infra/buckets/create_test.go
 +++ b/packages/envoy/infra/buckets/create_test.go
-@@ -861,7 +861,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
+@@ -858,7 +858,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
  	return run
  }
  
@@ -974,10 +963,10 @@ index 34944cfc640a1c73081e984372260502f43133bb..b43e97ea134f99e36c16c9d756055fd7
  
  // ParseNoSessionConsumerGrant reads NoSessionConsumerGrantEnvVar exactly: unset, empty or false is
 diff --git a/packages/envoy/internal/catchup/rig_test.go b/packages/envoy/internal/catchup/rig_test.go
-index a1ed76e4922cc544400f3640757a2e5f88f292b1..23867dd10ae6fa36360e643d3f27520cac50e049 100644
+index f70820ae180ac233aab81577d6aa569025eb509a..d3b639adda7949b6e91124bf0f1ca79e0754d215 100644
 --- a/packages/envoy/internal/catchup/rig_test.go
 +++ b/packages/envoy/internal/catchup/rig_test.go
-@@ -393,7 +393,7 @@ func awaitInWave(t *testing.T, heartbeats int) {
+@@ -419,7 +419,7 @@ func awaitInWave(t *testing.T, heartbeats int) {
  	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (waiting int, all bool) {
  		for _, trace := range goroutinetest.Traces() {
  			header, frames, _ := strings.Cut(trace, "\n")
@@ -986,7 +975,7 @@ index a1ed76e4922cc544400f3640757a2e5f88f292b1..23867dd10ae6fa36360e643d3f27520c
  				waiting++
  			}
  		}
-@@ -408,7 +408,7 @@ func awaitIdle(t *testing.T) {
+@@ -434,7 +434,7 @@ func awaitIdle(t *testing.T) {
  	testwait.Until(t, "each goroutine of the replicas to wait for an event", func() (busy []string, none bool) {
  		for _, trace := range goroutinetest.Traces() {
  			header, frames, _ := strings.Cut(trace, "\n")
@@ -996,10 +985,10 @@ index a1ed76e4922cc544400f3640757a2e5f88f292b1..23867dd10ae6fa36360e643d3f27520c
  			}
  		}
 diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/envoy/internal/cipher/natscallout/decide.go
-index cb8bc27192bb89508f8c2f25f07e1c14c92cfeca..cfaba97146482fa76c20bf8c7722905a649f52c2 100644
+index b925f73344a1e48b9175d99078f9839149522dab..fbac7c011e5e1e7a6b2b33742c0ddbe8529ec5ef 100644
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -544,7 +544,7 @@ func parseSessionLife(value string) time.Duration {
+@@ -550,7 +550,7 @@ func parseSessionLife(value string) time.Duration {
  	}
  	life, err := time.ParseDuration(value)
  	if err != nil || life <= 0 {
@@ -1082,10 +1071,10 @@ index 4442e9633aa045ff250faad3d8dfa9cb71163eb4..18b5d07f43ad81a309eb0995d1dea790
  	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
  		args = append(args, "-overlay", overlay)
 diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
-index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e77d37610 100644
+index 3a88f66c824a96af51b86a622bdbae1774ff9697..a0a1580ce5683b49805c4adae9247a6b4520b46e 100644
 --- a/packages/envoy/internal/contracts/generated.go
 +++ b/packages/envoy/internal/contracts/generated.go
-@@ -601,7 +601,7 @@ const DispatchWithheldEvent = "event.withheld"
+@@ -608,7 +608,7 @@ const DispatchWithheldEvent = "event.withheld"
  // which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
  // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
  // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
@@ -1094,7 +1083,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  // a case is of.
  const CheckCICaseJobRecorded = "job_recorded"
  
-@@ -675,7 +675,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
+@@ -682,7 +682,7 @@ const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
  // counted as Unicode code points, the rating's reason holds. Generated from
  // LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST and LEGION_PLAN_REASON_MAX in
  // packages/contracts, so Dispatch's record of the retro and the Legion daemon's completion route,
@@ -1103,7 +1092,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  // and the plugins' tools hold one scale.
  const PlanRatingLeast = 1
  const PlanRatingMost = 5
-@@ -696,7 +696,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
+@@ -703,7 +703,7 @@ const HandoffPhasePattern = "^[a-z][a-z0-9-]{0,31}$"
  // and the merge, which no plan names, at the place 0. The results of a run that ended. The codes of
  // the step write's refusals that no retry changes. Generated from STEP_KINDS, STEP_RESULTS and the
  // STEP_*_CODE constants in packages/contracts: Dispatch's store and route use them, and the Legion
@@ -1112,7 +1101,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  const (
  	StepKindStep       = "step"
  	StepKindRetro      = "retro"
-@@ -729,7 +729,7 @@ const (
+@@ -736,7 +736,7 @@ const (
  // whose plan is the plan of another issue (a writer that is not the daemon's session is refused
  // StepWriterCode). Generated from PLAN_INPUT_CODE and PLAN_OTHER_ISSUE_CODE in packages/contracts:
  // Dispatch's plan route answers them, and the Legion daemon reads them through
@@ -1121,7 +1110,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  const (
  	PlanInputCode      = "PLAN_INPUT"
  	PlanOtherIssueCode = "PLAN_OTHER_ISSUE"
-@@ -738,7 +738,7 @@ const (
+@@ -745,7 +745,7 @@ const (
  // StepAgentTextPattern is the form of the agent, the session and the model a step record names:
  // printable ASCII with no space, from 1 to 128 characters. Generated from STEP_AGENT_TEXT_PATTERN in
  // packages/contracts: Dispatch's step write refuses text outside it, and the Legion daemon, through
@@ -1130,7 +1119,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  const StepAgentTextPattern = "^[!-~]{1,128}$"
  
  // StepAgentTextRule says StepAgentTextPattern's rule in words, which Dispatch's refusal gives.
-@@ -747,7 +747,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
+@@ -754,7 +754,7 @@ const StepAgentTextRule = "printable ASCII with no space, from 1 to 128 characte
  
  // StepAnswersMax is the most models a step record's answers names, each with its count of calls.
  // Generated from STEP_ANSWERS_MAX in packages/contracts: Dispatch's step write refuses more, and the
@@ -1139,7 +1128,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  const StepAnswersMax = 16
  
  // StepTaskPattern is the form of the id of a task a step record names, which is also the id of a
-@@ -755,7 +755,7 @@ const StepAnswersMax = 16
+@@ -762,7 +762,7 @@ const StepAnswersMax = 16
  // a digit, at most StepTaskMax bytes. StepTaskRule says it in words, which the refusal of either
  // side gives. Generated from STEP_TASK_PATTERN, STEP_TASK_MAX and STEP_TASK_RULE_WORDS in
  // packages/contracts: Dispatch's step write and plan write refuse a task outside it, and the
@@ -1149,7 +1138,7 @@ index c302d088843f988be58c1f81b1054352d424b06c..2bf1963a29a64663bc4edb1580132d4e
  const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
  const StepTaskMax = 64
 diff --git a/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go b/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
-index 3f089bc093e1487ae2e9800dd4f1f53809d1f629..9299427073e4070508449a47d2e4d5929ad5bc90 100644
+index e5111c236f41ecd72205e32fadf62d441f70d69f..a1f0cd822b55a379eecb6e3ab71169ee29aa5ccb 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
 +++ b/packages/envoy/internal/dispatch/api/apitest/read_class_drive_rig.go
 @@ -151,7 +151,7 @@ func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
@@ -1190,7 +1179,7 @@ index 804a1565c76f800feeac3dace8dac6894481ffca..c115733d8a55764a461bcaf948335e99
  
  func refusalFrames(stack string) []string {
 diff --git a/packages/envoy/internal/dispatch/cievents/repair_budget_test.go b/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
-index 1b6c276efbca87ecbf09f292e5d57e0de41fbed8..fed3ab710e23b476a3af53f27243d6358f5f3bfc 100644
+index d0c41fa0a26f093691aabe4519fc02efcb7984ac..48685b5e4e764c1aa965b5a4bb17c908100ddaee 100644
 --- a/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
 +++ b/packages/envoy/internal/dispatch/cievents/repair_budget_test.go
 @@ -1,4 +1,4 @@
@@ -1367,6 +1356,48 @@ index 2f287986d2e55f88b1feae1e0fa9341b067f2577..be8a09cd6093ec38f7d6828133bbbc97
  	"github.com/jackc/",
  }
  
+diff --git a/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go b/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go
+index c0acd88b751c61be59cfa50446ea4ca347f84783..02ed7a88d9576079ef698242e17815d9d7dccf37 100644
+--- a/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go
++++ b/packages/envoy/internal/dispatch/store/storetest/request_indexes_test.go
+@@ -1277,15 +1277,15 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
+ 		function, file string
+ 		want           bool
+ 	}{
+-		{"test file in api", "github.com/sjawhar/envoy/internal/dispatch/api.TestFoo", "foo_test.go", true},
+-		{"helper in external test file", "github.com/sjawhar/envoy/internal/dispatch/store_test.seedRow", "seed_test.go", true},
+-		{"test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.sendControl", "request_indexes_test.go", true},
+-		{"non-test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.Open", "storetest.go", true},
+-		{"subpackage of storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep.Run", "lockstep.go", true},
+-		{"explain helper of the tests", "github.com/sjawhar/envoy/internal/explaintest.analyzedPlan", "explaintest.go", true},
+-		{"production store test helper", "github.com/sjawhar/envoy/internal/dispatch/store.SendRequestStatementForTest", "testhooks.go", false},
+-		{"production function with Test prefix", "github.com/sjawhar/envoy/internal/dispatch/api.TestPrefixHelper", "issues.go", false},
+-		{"production refs reader", "github.com/sjawhar/envoy/internal/dispatch/refs.heldBlockParentDifferences", "held_document_blocks.go", false},
++		{"test file in api", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api.TestFoo", "foo_test.go", true},
++		{"helper in external test file", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store_test.seedRow", "seed_test.go", true},
++		{"test file in storetest", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest.sendControl", "request_indexes_test.go", true},
++		{"non-test file in storetest", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest.Open", "storetest.go", true},
++		{"subpackage of storetest", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep.Run", "lockstep.go", true},
++		{"explain helper of the tests", "github.com/cybermonklabs/legion/packages/envoy/internal/explaintest.analyzedPlan", "explaintest.go", true},
++		{"production store test helper", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store.SendRequestStatementForTest", "testhooks.go", false},
++		{"production function with Test prefix", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api.TestPrefixHelper", "issues.go", false},
++		{"production refs reader", "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs.heldBlockParentDifferences", "held_document_blocks.go", false},
+ 		{"unknown frame fails closed", "", "", false},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+diff --git a/packages/envoy/internal/dispatch/store/storetest/request_statements.go b/packages/envoy/internal/dispatch/store/storetest/request_statements.go
+index 903b371731c0200dd8a02c8ee2eb232da9f693c1..c22551bd87ad746ede070864d47408d4a443dcbb 100644
+--- a/packages/envoy/internal/dispatch/store/storetest/request_statements.go
++++ b/packages/envoy/internal/dispatch/store/storetest/request_statements.go
+@@ -158,7 +158,7 @@ func (s *RequestStatements) serverStatements() (server []requestStatement, tests
+ }
+ 
+ const (
+-	modulePrefix       = "github.com/sjawhar/envoy/"
++	modulePrefix       = "github.com/cybermonklabs/legion/packages/envoy/"
+ 	storePackage       = modulePrefix + "internal/dispatch/store"
+ 	storetestPackage   = storePackage + "/storetest"
+ 	explaintestPackage = modulePrefix + "internal/explaintest"
 diff --git a/packages/envoy/internal/dispatch/store/turn_watch.go b/packages/envoy/internal/dispatch/store/turn_watch.go
 index cbea0f48c919379d3933f5619b8ccaf8d6236cb2..adcd1ca74f0829c9380fbfeb32b9f34410735e4d 100644
 --- a/packages/envoy/internal/dispatch/store/turn_watch.go
@@ -1381,7 +1412,7 @@ index cbea0f48c919379d3933f5619b8ccaf8d6236cb2..adcd1ca74f0829c9380fbfeb32b9f344
  		if test := turnTestCode.MatchString(frame.File); test || ours && !passed.MatchString(name) {
  			return name, test
 diff --git a/packages/envoy/internal/dispatch/workflowstore/write.go b/packages/envoy/internal/dispatch/workflowstore/write.go
-index c326928d353d2e07855b0e3ac7c2c299748bb319..27de108dd973352039b78b9c9fafef0b48f9a806 100644
+index 3e51c44a0ff4c71da3b49b3f316147d743e02d22..f591fd96e50a76f2c9e2ed4b22e37a435b5fac99 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/write.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/write.go
 @@ -25,7 +25,7 @@ import (
@@ -1436,10 +1467,10 @@ index 8bef0c1ce585909f7d528059b914ebdb5d34bf95..fcc501a4904894f6e72f61510b428771
  
  func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {
 diff --git a/packages/envoy/internal/lastseqfault/case.go b/packages/envoy/internal/lastseqfault/case.go
-index d538390b7ac92def9cd8cb629b62c971297b350f..f53549bc0553bca439c11a1d839adfe8d4814ea3 100644
+index f8e18f9e8e298889cb0cb4c873d4fc5d3d8ab19f..708a6b25a8032f37df000815f9e3e6e66f7d15e5 100644
 --- a/packages/envoy/internal/lastseqfault/case.go
 +++ b/packages/envoy/internal/lastseqfault/case.go
-@@ -437,7 +437,7 @@ type Outcome struct {
+@@ -436,7 +436,7 @@ type Outcome struct {
  	Reads   []string `json:"reads"`
  	// NATSServer is the release the run's servers announce, the hooked copy's VERSION, and
  	// HeadRelease the release the head's files link (window.Head.Release): the cut's VERSION under
@@ -1449,7 +1480,7 @@ index d538390b7ac92def9cd8cb629b62c971297b350f..f53549bc0553bca439c11a1d839adfe8
  	HeadRelease string `json:"head_release"`
  	// NATSVersion is the module version the run's build links, as forced-order.sh names it
 diff --git a/packages/envoy/internal/lastseqfault/head_test.go b/packages/envoy/internal/lastseqfault/head_test.go
-index 44bf8705da487c980e59e0839b32fdb5ce850bca..67731d713a0f3eb01a997b74bb5be69354174983 100644
+index 8069143120448d36624ebed75b3652b8f93d660d..d7ca19d6bb475a9654bba64d0a617635af0a1d67 100644
 --- a/packages/envoy/internal/lastseqfault/head_test.go
 +++ b/packages/envoy/internal/lastseqfault/head_test.go
 @@ -15,7 +15,7 @@ import (
@@ -1625,7 +1656,7 @@ index 44bf8705da487c980e59e0839b32fdb5ce850bca..67731d713a0f3eb01a997b74bb5be693
  			p.hub = natsversion.HubRule{Minimum: "2.15.5"}
  			p.placement = "FAULT_CASE_PACKAGES = [\"./cmd/listener/\", \"./internal/lastseqfault/\"]\n"
 diff --git a/packages/envoy/internal/lastseqfault/judge_test.go b/packages/envoy/internal/lastseqfault/judge_test.go
-index 7381dddd19ddf9056b0fc024f8a83fe2adce4090..2aad74fb05341b90d7736e2513d67781bc653563 100644
+index 3d737dff31fc3395f621b858e2203e157ebbba4e..033ea7bd7ee3c7f74f22a46a84d94575a8f70ca8 100644
 --- a/packages/envoy/internal/lastseqfault/judge_test.go
 +++ b/packages/envoy/internal/lastseqfault/judge_test.go
 @@ -831,8 +831,8 @@ func TestTheControlsShowTheirKinds(t *testing.T) {
@@ -2957,7 +2988,7 @@ index 08a7105133fd2a4921e7ad06707d07d5a5fbc0f7..a347d3de0e8986c04550edd87c2fe177
  	read, err := goFiles([]string{"../dispatch", "../../cmd/dispatch"}, false, func(at string, file *ast.File, _ *token.FileSet) {
  		names := importNames(file, accessImport)
 diff --git a/packages/envoy/loadtest/codepaths.go b/packages/envoy/loadtest/codepaths.go
-index 341229809c63706a86ad5715dba55e7df8e30509..06b05938c5e618d2a802045b50b03b28b701f0e6 100644
+index 68fe018be6b282565eef96a710ccc9bf7da83708..b490e9cd9eef2b0926c1ec2f438f1a51d6e9bf57 100644
 --- a/packages/envoy/loadtest/codepaths.go
 +++ b/packages/envoy/loadtest/codepaths.go
 @@ -31,7 +31,7 @@ var defaultOutageBucketsText string
@@ -2967,8 +2998,8 @@ index 341229809c63706a86ad5715dba55e7df8e30509..06b05938c5e618d2a802045b50b03b28
 -	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
 +	dispatchPkg     = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/"
  	apiPkg          = dispatchPkg + "api."
- 	apiCorePkg      = dispatchPkg + "api/core."
  	docsPkg         = dispatchPkg + "docs."
+ 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."
 diff --git a/packages/envoy/loadtest/tables.go b/packages/envoy/loadtest/tables.go
 index 5f98dbddcb34cd933bb8fd815d4c1d2b1a0f371d..7972482a13ee7f1093a8c4079a187a14339caf70 100644
 --- a/packages/envoy/loadtest/tables.go

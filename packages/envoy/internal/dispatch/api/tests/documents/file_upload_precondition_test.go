@@ -188,7 +188,6 @@ func TestAFileVersionStoredWithNoHashCarriesNoToken(t *testing.T) {
 
 func TestADocumentVersionCarriesNoFileToken(t *testing.T) {
 	t.Parallel()
-	// The document service runs on a fake clock nothing moves, so no settlement runs beside the test.
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now())})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	artifactID := testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
@@ -280,9 +279,6 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	}
 	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedFileReplacementsMetricForTest), documents.UnguardedFileReplacementsMetricForTest+" 1"; sample != want {
 		t.Fatalf("the file counter reads %q, want %q: the one replacement naming no token", sample, want)
-	}
-	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 0"; sample != want {
-		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
 	logged := logs.Lines(documents.UnguardedFileReplacementMessageForTest)
 	if strings.Count(logged, "\n") != 1 || !strings.Contains(logged, "artifact="+artifactID) || strings.Contains(logged, "notes-txt") {

@@ -134,7 +134,7 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 }
 
 func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, published func() visible.Copy) (bool, error) {
-	if cfg.private == nil {
+	if cfg.private == nil && published().Login == "" {
 		return true, nil
 	}
 	entry, _ := cfg.sessions.Lookup(sessionID)

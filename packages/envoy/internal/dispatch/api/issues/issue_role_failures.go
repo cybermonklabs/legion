@@ -18,6 +18,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 )
@@ -150,7 +151,7 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if found {
-		core.WriteJSON(w, http.StatusOK, stored)
+		routing.WriteJSON(w, http.StatusOK, stored)
 		return
 	}
 	event, err := s.AppendEvent(r.Context(), tx, model.IssueRoleFailed.New(
@@ -164,7 +165,7 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusCreated, roleFailureRecorded{
+	routing.WriteJSON(w, http.StatusCreated, roleFailureRecorded{
 		Issue: issue, EventID: event.ID, Seq: event.Seq, CreatedAt: event.CreatedAt, Failure: failure,
 	})
 }

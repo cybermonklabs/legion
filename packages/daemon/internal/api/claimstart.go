@@ -20,6 +20,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/report"
 )
 
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
@@ -150,7 +151,7 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 	}
 	for _, wait := range snapshot.TaskWaits() {
 		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
-			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, saved.TaskWaitProof()); err != nil {
+			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof()}); err != nil {
 				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
 			}
 		}

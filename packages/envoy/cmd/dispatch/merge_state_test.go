@@ -281,7 +281,7 @@ type mergeStateRig struct {
 func newMergeStateRig(t *testing.T, github appMergeStates, pulls ...mergestate.PullRequest) *mergeStateRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect to NATS: %v", err)
 	}

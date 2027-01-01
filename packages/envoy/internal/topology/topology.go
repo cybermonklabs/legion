@@ -175,27 +175,6 @@ func readConfig(ctx context.Context, conn Requester, subject string, missing uin
 	return answer, true, code, nil
 }
 
-const ownLoginSubject = "$SYS.REQ.USER.INFO"
-
-// OwnAccount asks the server that conn is on for the account conn's login is in.
-func OwnAccount(ctx context.Context, conn Requester) (string, error) {
-	bounded, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	var answer struct {
-		Data struct {
-			Account string `json:"account"`
-		} `json:"data"`
-	}
-	err := request(bounded, conn, ownLoginSubject, nil, &answer)
-	if err == nil && answer.Data.Account == "" {
-		err = errors.New("the answer names no account")
-	}
-	if err != nil {
-		return "", fmt.Errorf("ask %s for this login's own account: %w", ownLoginSubject, err)
-	}
-	return answer.Data.Account, nil
-}
-
 func legacyConfig[C any](held rawConfig) (C, error) {
 	var config C
 	data, err := json.Marshal(held)

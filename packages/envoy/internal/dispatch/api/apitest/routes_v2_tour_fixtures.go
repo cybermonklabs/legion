@@ -37,8 +37,6 @@ type TourIssue struct {
 	Document string `json:"primary_artifact_id"`
 }
 
-const TourSourceMap = "index-tour.js.map"
-
 const TourSession = "session-tour-0123456789"
 
 const TourRecipient = "session-tour-recipient"

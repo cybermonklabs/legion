@@ -536,6 +536,16 @@ func TestTheHelpRunSeesOnlyPathHomeAndTmpdir(t *testing.T) {
 	}
 }
 
+func holdUntilEnd(t *testing.T) string {
+	t.Helper()
+	held := filepath.Join(t.TempDir(), "held")
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(held) })
+	return "while [ -e " + shQuote(held) + " ] && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null; do sleep 0.1; done"
+}
+
 func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

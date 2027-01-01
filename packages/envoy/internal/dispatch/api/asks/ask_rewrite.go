@@ -44,9 +44,9 @@ var (
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-func (s *Server) recordRewriteRequest(person model.Actor, project, route string) {
+func (s *Server) recordRewriteRequest(person model.Actor, project, method, route string) {
 	event := store.WritingCheckEvent{
-		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
+		Route: route, Method: method, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
 	}
 	if person.Act != nil {

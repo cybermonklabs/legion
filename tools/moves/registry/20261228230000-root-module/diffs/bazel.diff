@@ -1,8 +1,8 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
-index 9d71b5faa44dc525b708b44c36f50b5b7c761df9..cc244a1425656ec4397d1dd2a551ef5c699c173c 100644
+index c36c2c97b69b2733f700a6bf0e6dc6dc75125ec6..a406b69d39c7afdfacd74d9ab8c8c0ff9653c1cd 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -400,6 +400,39 @@ tool_harness_test(
+@@ -434,6 +434,39 @@ tool_harness_test(
      tools = ["git"],
  )
  
@@ -42,7 +42,7 @@ index 9d71b5faa44dc525b708b44c36f50b5b7c761df9..cc244a1425656ec4397d1dd2a551ef5c
  # keep
  harness_test(
      name = "bazel_cache_reuse_test",
-@@ -881,6 +914,11 @@ workspace_sources(
+@@ -932,6 +965,11 @@ workspace_sources(
      kind = "gazelle",
  )
  
@@ -54,7 +54,7 @@ index 9d71b5faa44dc525b708b44c36f50b5b7c761df9..cc244a1425656ec4397d1dd2a551ef5c
  filegroup(
      name = "bazel_pins",
      srcs = [".bazelversion"],
-@@ -941,19 +979,8 @@ genrule(
+@@ -992,19 +1030,8 @@ genrule(
  filegroup(
      name = "go_work",
      srcs = [
@@ -77,7 +77,7 @@ index 9d71b5faa44dc525b708b44c36f50b5b7c761df9..cc244a1425656ec4397d1dd2a551ef5c
      visibility = ["//visibility:public"],
  )
 diff --git a/MODULE.bazel b/MODULE.bazel
-index 33189db72378d60866b151cd729e923c206c81e8..06db30254ff4404cde2b37fb8ff4b3b9071868b5 100644
+index 3537fd9b23355907b7499b272c525688b25838f0..0b156629f04d0be14773ad29ef4e1cf15cc88d9e 100644
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
 @@ -6,6 +6,7 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
@@ -214,7 +214,7 @@ index 33189db72378d60866b151cd729e923c206c81e8..06db30254ff4404cde2b37fb8ff4b3b9
  include("//bazel/moto:moto.MODULE.bazel")
  
  wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
-@@ -552,6 +531,8 @@ change_base(
+@@ -553,6 +532,8 @@ change_base(
      name = "pmdoc_base",
      archive = True,
      paths = [
@@ -223,7 +223,7 @@ index 33189db72378d60866b151cd729e923c206c81e8..06db30254ff4404cde2b37fb8ff4b3b9
          "packages/envoy/checknames/",
          "packages/envoy/cievidence/",
          "packages/envoy/clock/",
-@@ -586,6 +567,8 @@ change_base(
+@@ -587,6 +568,8 @@ change_base(
  change_base(
      name = "pmdoc_base_modules",
      paths = [
@@ -232,8 +232,8 @@ index 33189db72378d60866b151cd729e923c206c81e8..06db30254ff4404cde2b37fb8ff4b3b9
          "packages/envoy/go.mod",
          "packages/envoy/go.sum",
      ],
-@@ -705,8 +688,8 @@ use_repo(
-     "dispatch_previous_release_source",
+@@ -711,8 +694,8 @@ use_repo(
+     "dispatch_recipient_order_previous_source",
      "dispatch_release_recipes",
      "dispatch_rollback_floor_release_source",
 -    "dispatch_upgrade_older_writer_source",
@@ -243,7 +243,7 @@ index 33189db72378d60866b151cd729e923c206c81e8..06db30254ff4404cde2b37fb8ff4b3b9
  )
  
 diff --git a/bazel/casecap/BUILD.bazel b/bazel/casecap/BUILD.bazel
-index 711da532144661d69c002925ba890fb85d395ccc..111c1fd1dcda73feda3c92f6e732bcea7151f308 100644
+index 59bf43785b103e79b567f79cbebaa37560230d05..ecf960d6eb18289c1f65bc3512ae5214a2792ba1 100644
 --- a/bazel/casecap/BUILD.bazel
 +++ b/bazel/casecap/BUILD.bazel
 @@ -23,7 +23,7 @@ exports_files(
@@ -1696,7 +1696,7 @@ index b22e30c8bce961d19621157670b2771b3a17e12b..00000000000000000000000000000000
 -        **kwargs
 -    )
 diff --git a/bazel/go/vet.bzl b/bazel/go/vet.bzl
-index c7fbb3aeb0c917c31792f8458c9db45eddf1618b..d8cc5be3f5ddc287747c4cccda3b43ade2894440 100644
+index f50497f34a44bb089fc4ccea63221e45d39ad083..2e2cf74108f81b84deafcb0dee169a82e3731c2a 100644
 --- a/bazel/go/vet.bzl
 +++ b/bazel/go/vet.bzl
 @@ -15,10 +15,10 @@ Its vet twins keep the test's build inputs without its runfiles, race flag or ta
@@ -1712,7 +1712,7 @@ index c7fbb3aeb0c917c31792f8458c9db45eddf1618b..d8cc5be3f5ddc287747c4cccda3b43ad
  C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the package of a vetted
  target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
  where rules_go compiles without cgo.
-@@ -29,6 +29,7 @@ on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds
+@@ -29,6 +29,7 @@ on a binary, such as the daemon's move fixture, are vetted when Bazel builds tha
  load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
  load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
  load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -2312,10 +2312,10 @@ index 5a47fb11d78c4acc53e39e41015a9383794258ff..df99a8eba7a73fd31fae392ac48f68e9
  packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
  packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
 diff --git a/bazel/tools/BUILD.bazel b/bazel/tools/BUILD.bazel
-index 2ffcae3d609cb6ddd999d6ca47947cc0acbaf4b9..e8d59c59ce2a13f2ec771ee663e15d39bd6ff665 100644
+index 019726cd227ef07afa2ccd4e644592ddcfab9212..a5e5d0f6c0a94bd5b310ef180a01df3724353ff1 100644
 --- a/bazel/tools/BUILD.bazel
 +++ b/bazel/tools/BUILD.bazel
-@@ -103,27 +103,27 @@ go_sdk_command(
+@@ -101,27 +101,27 @@ go_sdk_command(
  
  go_module_command(
      name = "nats_server_config_reloader",
@@ -2350,10 +2350,10 @@ index 2ffcae3d609cb6ddd999d6ca47947cc0acbaf4b9..e8d59c59ce2a13f2ec771ee663e15d39
  )
  
 diff --git a/bazel/tools/defs.bzl b/bazel/tools/defs.bzl
-index f8388526457d6fcf5349147dc9510895280b943c..f85722b1d3c9181abb047bc3964365cbafdf8ea5 100644
+index e1ca09d166e6399bc0dc9b22c07aec3948e97f93..c1057d289645a346e46365470c47161e261324ce 100644
 --- a/bazel/tools/defs.bzl
 +++ b/bazel/tools/defs.bzl
-@@ -526,6 +526,6 @@ def _go_sdk_tool_impl(ctx):
+@@ -525,6 +525,6 @@ def _go_sdk_tool_impl(ctx):
  go_sdk_tool = rule(
      implementation = _go_sdk_tool_impl,
      toolchains = ["@rules_go//go:toolchain"],
@@ -2443,7 +2443,7 @@ index 502c2ee7150e2accd29bbd7a9dbecb7c9b0e84e3..b6b8d8e64a6dc86b7e2eb10279dd2fdf
  go_library(
      name = "atefake",
 diff --git a/packages/daemon/BUILD.bazel b/packages/daemon/BUILD.bazel
-index 8603c811a3e4e605b01a4c7182b3d162e68ca582..0e7a0395a00d55519dd37d90c525f0c9816ffe9b 100644
+index 1b98917a63245b31fbd81b09ea8df499163c9ac9..4d6fdfe8b24582ae8a98edb948d4ccf4cf8ced54 100644
 --- a/packages/daemon/BUILD.bazel
 +++ b/packages/daemon/BUILD.bazel
 @@ -25,11 +25,6 @@ workspace_sources(
@@ -2458,7 +2458,7 @@ index 8603c811a3e4e605b01a4c7182b3d162e68ca582..0e7a0395a00d55519dd37d90c525f0c9
  rig_binaries(
      name = "rig_test_binaries",
      testonly = True,
-@@ -280,24 +275,6 @@ filegroup(
+@@ -348,24 +343,6 @@ filegroup(
      visibility = ["//scripts/e2e/lib:__pkg__"],
  )
  
@@ -2606,10 +2606,10 @@ index a3990de62386e865f388bd4d778e0c8fea076e13..c362318eb2b0c83dc071d4a077ba1e3c
  _BUILD = """\
  set -euo pipefail
 diff --git a/packages/envoy/image_targets.bzl b/packages/envoy/image_targets.bzl
-index a7db8813157586d224129fb981de6f46797548a3..727261582332280ba650fdc3518d788da44b6cd9 100644
+index 7da1d3640aa32742047107f69b36e1e957facdda..aa94be18eba68b3c049040eac9f77384dd1087fc 100644
 --- a/packages/envoy/image_targets.bzl
 +++ b/packages/envoy/image_targets.bzl
-@@ -17,7 +17,7 @@ _WEB = "//packages/dispatch:envoy_image_web_dist"
+@@ -18,7 +18,7 @@ _WEB = "//packages/dispatch:envoy_image_web_dist"
  _WEB_NOTICE = "THIRD_PARTY_NOTICES.txt"
  _ASSEMBLE = "//scripts:assemble-third-party-notices.sh"
  _COLLECT = "//scripts:go-third-party-notices.sh"
@@ -2657,10 +2657,10 @@ index 1680a78732c864e5e568199a0afe5ba58e4ca259..6e8d339785675f2ecd69b446ca740d0f
      ],
      deadline = 60,  # keep
 diff --git a/packages/envoy/internal/cipher/natscallout/BUILD.bazel b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
-index 4e520ab781b4957f9dc77977a7c1e5cc73f73a3c..48b42eec893d2a1c6141aaf63ffd5f444578c269 100644
+index 01ae616b6b0fdef7307007650b689dbf28a92437..5de2ec7988ef085033272b608412d74e3e6cf3e0 100644
 --- a/packages/envoy/internal/cipher/natscallout/BUILD.bazel
 +++ b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
-@@ -1032,8 +1032,8 @@ go_tagged_test(
+@@ -1054,8 +1054,8 @@ go_tagged_test(
      of = "natscallout_test",
      data = [
          ":hub_image_nats_server",
@@ -2757,7 +2757,7 @@ index 3b849f24769996b75102bb148159901891437088..eedbe752b9cda749dedd7d739eb4ade7
      },
      toolchains = ["@rules_go//go:toolchain"],
 diff --git a/packages/envoy/internal/testnats/BUILD.bazel b/packages/envoy/internal/testnats/BUILD.bazel
-index 6fb9f93f3758628e8d1ca5fe20568d9c488f9ed5..2d805939b50ef2397adad44d37900a2012e881ed 100644
+index 252becead0a0e6d87608032d89e0c73a899c71e2..7d2043547fd6194b1834ed9a9b1ebed8203df647 100644
 --- a/packages/envoy/internal/testnats/BUILD.bazel
 +++ b/packages/envoy/internal/testnats/BUILD.bazel
 @@ -210,7 +210,6 @@ go_test(
@@ -2768,7 +2768,7 @@ index 6fb9f93f3758628e8d1ca5fe20568d9c488f9ed5..2d805939b50ef2397adad44d37900a20
          "shifted_times_test.go",
          "shutdown_ownership_live_test.go",
          "snapshot_test.go",
-@@ -218,10 +217,8 @@ go_test(
+@@ -219,10 +218,8 @@ go_test(
          "stream_copies_test.go",
      ],
      data = [
@@ -2780,7 +2780,7 @@ index 6fb9f93f3758628e8d1ca5fe20568d9c488f9ed5..2d805939b50ef2397adad44d37900a20
          "//packages/envoy/internal/testnats/cmd/natsd",
      ],  # keep
      embed = [":testnats"],
-@@ -294,10 +291,8 @@ go_test(
+@@ -295,10 +292,8 @@ go_test(
  _HUB_IMAGE = "//bazel/images:ci_nats_hub"
  
  _RELEASE_FILES = [
@@ -2793,7 +2793,7 @@ index 6fb9f93f3758628e8d1ca5fe20568d9c488f9ed5..2d805939b50ef2397adad44d37900a20
  
  # keep
 diff --git a/packages/envoy/natslayout/verify/BUILD.bazel b/packages/envoy/natslayout/verify/BUILD.bazel
-index 4f497411687cb9333de59b8aed21fefe1c1f1e4a..e81a30e1ebca2be7eb17e5ee3e5b8aa3ba4be83b 100644
+index bc88573ec5ae82193f542a99b4be0609a19a0a7b..d0bc72a3af52b6f7ef504ccd147ed2fcb0dd9667 100644
 --- a/packages/envoy/natslayout/verify/BUILD.bazel
 +++ b/packages/envoy/natslayout/verify/BUILD.bazel
 @@ -36,7 +36,7 @@ go_test(
@@ -2830,10 +2830,10 @@ index 44d19147a6a5f809d45a96af90e90f5695447d03..953a81ef79d59e7644b17fa9b4ee1b2f
  def _hooked_test_binaries_resources(_os, _inputs_size):
      return {"cpu": 1, "memory": 3300}
 diff --git a/packages/pi-legion/BUILD.bazel b/packages/pi-legion/BUILD.bazel
-index b668f6f6caeda2be6f944cf96399675760d35e72..2f54e77b03f3cf1c71aceb6b8abac5f64ca4b51f 100644
+index 2d5707441f4317bbf069a32b4e92629db02b7136..3dd014f9588000f1431c0db55bfc5993b998ed2e 100644
 --- a/packages/pi-legion/BUILD.bazel
 +++ b/packages/pi-legion/BUILD.bazel
-@@ -155,8 +155,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES +
+@@ -157,8 +157,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES +
      "//:.omp-pin",
      "//:bun.lock",
      "//:bun_install_inputs",
@@ -2858,10 +2858,10 @@ index ea790c114e7d4aad1ec8528d1e9b14d18e2cab12..7ee11e9f3effd1f0c6c16ea451b1ee0d
  def _daemon_pane_programs_impl(ctx):
      sources = {}
 diff --git a/scripts/BUILD.bazel b/scripts/BUILD.bazel
-index 65005ff3b0717260e4a64b3b272fd1d32c2d2e3f..0709dd750d280544db2e299360a1140c1641817e 100644
+index 515d6f9e13c376dbbb48abde1c0ee2169daa820a..9bac84dd19769725afbb59495f553ff12582ccf3 100644
 --- a/scripts/BUILD.bazel
 +++ b/scripts/BUILD.bazel
-@@ -606,6 +606,35 @@ tool_harness_test(
+@@ -595,6 +595,35 @@ tool_harness_test(
      tools = ["git"],
  )
  
@@ -3001,7 +3001,7 @@ index f7101f6fb1c4fce2ca9c49b147f28fa17835e1f5..55258ca0862dc53582e8210c4aad7042
          "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
          "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
 diff --git a/tools/moves/registry/inputs.bzl b/tools/moves/registry/inputs.bzl
-index 8b52651e629729615330d4ff9716856f0526aa3e..ccd11c7429760ab4babef922978c1b2842dff992 100644
+index 71460c81d852efd21ca2cf9d6a1c3f3c9337d9bf..978562e3bde0f947963a5420a7343feee8ffad0c 100644
 --- a/tools/moves/registry/inputs.bzl
 +++ b/tools/moves/registry/inputs.bzl
 @@ -102,7 +102,7 @@ registry_inputs = repository_rule(

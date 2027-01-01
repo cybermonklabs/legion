@@ -365,7 +365,7 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	backfilled := time.Now()
 	output := r.backfill("backfill-read")
 	lines := strings.Split(strings.TrimSpace(output), "\n")
-	r.note("ran envoy-dispatch ci-backfill --steady-hour %s once; its last line: %s", statesBackfillReading, lines[len(lines)-1])
+	r.note("ran envoy-dispatch ci-backfill once; its last line: %s", lines[len(lines)-1])
 	yes := r.awaitState(issue, head, backfilled, "the backfill", "current-yes", isYes)
 	if yes.ciCase != "success" {
 		r.fail("current-yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)

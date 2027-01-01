@@ -85,14 +85,14 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 	rig := newTestModelRig(t, false)
 	define := map[string]any{"ask_id": rig.ask, "words": []string{"node"}}
 	for _, route := range []struct {
-		target string
-		body   any
+		method, target string
+		body           any
 	}{
-		{"/api/v2/definitions", define},
-		{"/api/v2/asks/" + rig.ask + "/rewrites", nil},
+		{http.MethodPost, "/api/v2/definitions", define},
+		{http.MethodPut, "/api/v2/asks/" + rig.ask + "/rewrite", nil},
 	} {
 		refused := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
-			return testModelRequest(t, rig.handler, http.MethodPost, route.target, route.body, "alice", testModelName)
+			return testModelRequest(t, rig.handler, route.method, route.target, route.body, "alice", testModelName)
 		}, http.StatusBadRequest)
 		apitest.WantCode(t, refused.response, "TEST_MODEL_REFUSED")
 	}

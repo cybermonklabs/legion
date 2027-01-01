@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // the real process must drain within the one-second answer bound plus one second.
 func TestSIGTERMWithBlockedWholeAnswerDrainsBeforeStopGrace(t *testing.T) {
+	testnats.RequireSocketQueues(t)
 	const wholeBound = time.Second
 	database := storetest.Open(t)
 	web := t.TempDir()

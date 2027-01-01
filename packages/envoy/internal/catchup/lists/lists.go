@@ -4,6 +4,7 @@
 package lists
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -27,16 +28,19 @@ const (
 	StoreSettings     Case = "store_settings"
 	ValueTooLarge     Case = "value_too_large"
 	ListOld           Case = "list_old"
+	HandoverOld       Case = "handover_old"
 )
 
 // Did is a write that the service made by itself.
 type Did string
 
 const (
-	Renewed   Did = "renewed"
-	Repaired  Did = "repaired"
-	TakenOver Did = "taken_over"
-	Compared  Did = "compared"
+	Renewed    Did = "renewed"
+	Repaired   Did = "repaired"
+	TakenOver  Did = "taken_over"
+	Compared   Did = "compared"
+	HandedOver Did = "handed_over"
+	NamesKept  Did = "names_kept"
 )
 
 type Settings struct {
@@ -51,24 +55,27 @@ type Settings struct {
 // Keeper holds what the calls and duties of one replica share. It holds no connection and no answer.
 type Keeper struct {
 	settings Settings
-	groups   groups
+	signIns  *logReads
+	others   *logReads
 	missing  *missing
-	last     chan struct{}
 
 	mu     sync.Mutex
 	placed [2]string
 }
 
 func NewKeeper(s Settings) *Keeper {
-	return &Keeper{settings: s, groups: newGroups(), missing: newMissing(s.Clock), last: make(chan struct{}, 1)}
+	read := newReadGroups()
+	return &Keeper{settings: s, signIns: newLogReads(signInGroups, read), others: newLogReads(otherGroups, read), missing: newMissing(s.Clock)}
 }
 
-// TryAgain says that nothing can be decided now. Whatever was written until then is right by itself.
+// TryAgain says that nothing can be decided now. Whatever was written until then is right by itself. Crowded says that
+// others took what the call needed, and Group that it was the wait for a group of the log's numbers that took too long.
 type TryAgain struct {
 	Why      string
 	Err      error
 	GapsFull bool
 	Crowded  bool
+	Group    bool
 }
 
 func (e *TryAgain) Error() string {
@@ -123,8 +130,13 @@ type State struct {
 	Base       *mailrules.LogPosition
 	BaseWrite  string
 	BaseLost   bool
+	// WritingList is the list that is being written, where Copy has one.
+	WritingList listentry.List
 	// Gap is the gap that this call has noted, as the record holds it.
 	Gap *mailrules.Gap
+	// Wrote says that the server has answered yes to the write that made this Record. It is false where nothing had to
+	// be written, and where only the stored bytes show that the write stands: another replica can have written the same.
+	Wrote bool
 
 	ask Ask
 }
@@ -146,6 +158,29 @@ type Next struct {
 	Kind string
 	Why  Why
 	Base *mailrules.LogPosition
+	// TopicsGone leaves the topics out of a handover that is renewed.
+	TopicsGone bool
+}
+
+// Put writes one value of session among the records, in the version of at. ErrChanged says that another writer was
+// first.
+func (k *Keeper) Put(ctx context.Context, store *stores.Store, session string, at stores.Record, body []byte) (stores.Record, error) {
+	return k.put(ctx, &call{store: store}, session, at, body)
+}
+
+// Delete takes one value of session out of the records, in the version of at. ErrChanged says that another writer was
+// first.
+func (k *Keeper) Delete(ctx context.Context, store *stores.Store, session string, at stores.Record) error {
+	got, err := store.DeleteRecord(ctx, stores.WriteTimeout(ctx), at, false)
+	switch {
+	case err != nil:
+		return k.failed(session, "the session's "+at.Key+" was not deleted", err)
+	case got.Operation == stores.Stored:
+		return nil
+	case got.Current.Value.Seq != at.Value.Seq:
+		return ErrChanged
+	}
+	return k.failed(session, "the session's "+at.Key+" was not deleted", got.WriteError)
 }
 
 // Failed is the error of a store that a call reads by itself. It counts what an operator has to hear of.

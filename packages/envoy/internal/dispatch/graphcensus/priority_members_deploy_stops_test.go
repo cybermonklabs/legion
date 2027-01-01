@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -57,7 +56,7 @@ type deployStop struct {
 	triggers map[string]bool
 }
 
-const eventRecipientsMigration = "20261223090100_event_recipients"
+var appendMigrations = []int{20261223090100, 20261229085819}
 
 func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
@@ -66,13 +65,16 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 	if err := storetest.MigrateThrough(ctx, database, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
 	}
-	// The broker needs these tables; their migration changes none of this stop's tables or triggers.
-	recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
-	if err != nil {
-		t.Fatalf("read %s: %v", eventRecipientsMigration, err)
-	}
-	if err := storetest.RunScript(ctx, database.Pool, string(recipientTables)); err != nil {
-		t.Fatalf("apply %s at the stop %d: %v", eventRecipientsMigration, stop, err)
+	// The broker's append writes the recipient tables and the delivery state; the migrations that make them change none
+	// of this stop's tables or constraint triggers.
+	for _, version := range appendMigrations {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.RunScript(ctx, database.Pool, text); err != nil {
+			t.Fatalf("apply %d at the stop %d: %v", version, stop, err)
+		}
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname

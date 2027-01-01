@@ -25,6 +25,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
@@ -68,7 +69,7 @@ func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment) (string, error) {
@@ -131,7 +132,8 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 		}
 		successors, err := s.Deps.Envoy.Successors(r.Context(), *old)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
-			return "", core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+			return "", core.DependencyRefusal(r.Context(), err,
+				core.Errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover"), nil)
 		}
 		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
 			return "", nil

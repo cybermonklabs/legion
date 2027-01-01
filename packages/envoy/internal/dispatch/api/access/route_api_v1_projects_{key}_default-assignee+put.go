@@ -18,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A credential that holds the person scope is recorded as its person; any other credential that " +
 		"proves no session names its session in the session query parameter. To provide the first default " +
 		"assignee during project creation, an agent can use POST /api/v1/projects.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putProjectDefaultAssignee(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putProjectDefaultAssignee(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),

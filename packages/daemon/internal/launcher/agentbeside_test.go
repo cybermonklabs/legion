@@ -167,6 +167,92 @@ func TestBesideOutlivesTheRun(t *testing.T) {
 	}
 }
 
+func TestBesideGivesBackBeforeASuspend(t *testing.T) {
+	t.Parallel()
+	const runs = `while :; do sleep 0.02; done`
+	for name, tc := range map[string]struct {
+		script string
+		limit  time.Duration
+		want   string
+	}{
+		"has given back": {script: `trap 'exit 0' TERM; ` + runs},
+		"could not":      {script: `trap 'exit 4' TERM; ` + runs, want: "ended with exit 4"},
+		"is not ready":   {script: runs, want: "ended on"},
+		"does not end":   {script: `trap '' TERM; ` + runs, limit: 500 * time.Millisecond, want: "context deadline exceeded"},
+		"does not run":   {script: `exit 0`, want: errBesideEnded.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			m.cfg.RolesDir = shortTempDir(t)
+			seen := t.TempDir()
+			command.Agent.Beside = [][]string{{"/bin/sh", "-c", `
+				[ -z "$AGENT_ACP_RESUMED" ] || { echo "$AGENT_ACP_RESUMED" >>"$1/resumed"; exec sleep 600; }
+				echo >>"$1/starts"
+				` + tc.script, "beside", seen}}
+			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
+				process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
+				if err != nil {
+					return err
+				}
+				<-ctx.Done()
+				return process.End(context.Background())
+			}
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
+				t.Fatal(err)
+			}
+			if !untilFile(t, filepath.Join(seen, "starts")) {
+				t.Fatal("the program beside the agent did not start")
+			}
+			time.Sleep(100 * time.Millisecond)
+
+			m.mu.Lock()
+			beside := active.beside
+			m.mu.Unlock()
+			limit := tc.limit
+			if limit == 0 {
+				limit = waitBound(t)
+			}
+			within, stop := context.WithTimeout(t.Context(), limit)
+			defer stop()
+			err := beside.release(within)
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the release: %v, want %q", err, tc.want)
+			}
+			if again := beside.release(within); (again == nil) != (err == nil) {
+				t.Errorf("the same release asked for again: %v, want %v", again, err)
+			}
+			time.Sleep(1500 * time.Millisecond)
+			if starts, err := os.ReadFile(filepath.Join(seen, "starts")); err != nil || len(starts) != 1 {
+				t.Errorf("the program started %d times (%v), want once before the resume", len(starts), err)
+			}
+
+			beside.resume()
+			beside.resume()
+			if !untilFile(t, filepath.Join(seen, "resumed")) {
+				t.Fatal("the program beside the agent did not start again")
+			}
+			time.Sleep(100 * time.Millisecond)
+			if resumed, err := os.ReadFile(filepath.Join(seen, "resumed")); err != nil || string(resumed) != "1\n" {
+				t.Errorf("the starts after the resume say %q (%v), want one that knows of it", resumed, err)
+			}
+			end()
+			<-active.runEnded
+			beside.resume()
+			if err := beside.release(t.Context()); err == nil {
+				t.Error("a release after the end of the agent says that everything is given back")
+			}
+		})
+	}
+	var none *besidePrograms
+	if err := none.release(t.Context()); err != nil {
+		t.Errorf("an agent without such a program: %v", err)
+	}
+	none.resume()
+}
+
 func TestTheFirstAnswerOfEachProgram(t *testing.T) {
 	t.Parallel()
 	for _, program := range agentPrograms {

@@ -58,23 +58,25 @@ func startCensus(t *testing.T, reading census.Reading) census.Result {
 	return result
 }
 
+func oneServerReading(connections ...census.Connection) census.Reading {
+	reading := levelReading()
+	reading.Servers = reading.Servers[:1]
+	server := &reading.Servers[0]
+	server.Name = "hub-2"
+	server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
+	server.Connections, server.Login = connections, nil
+	return reading
+}
+
 func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
-	judged := func(t *testing.T, connection census.Connection, refused bool, needed int) []OldClient {
+	judged := func(t *testing.T, connection census.Connection, needed int) []OldClient {
 		t.Helper()
-		reading := levelReading()
-		reading.Servers = reading.Servers[:1]
-		server := &reading.Servers[0]
-		server.Name = "hub-2"
-		server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
 		connection.CID, connection.Start = "1", "2026-12-23T10:10:00Z"
 		if connection.Class == "" {
 			connection.Class = census.ClassAuthService
 			connection.Kind = strings.Split(connection.AuthorizedUser, "/")[0]
 		}
-		connection.Named = !refused
-		server.Connections = []census.Connection{connection}
-		server.Login = nil
-		return OldClients(*startCensus(t, reading).Reading, needed)
+		return OldClients(*startCensus(t, oneServerReading(connection)).Reading, needed)
 	}
 	for _, row := range []struct {
 		name       string
@@ -105,7 +107,8 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			connection := row.connection
 			connection.AuthorizedUser = cmp.Or(connection.AuthorizedUser, "session/example")
-			old := judged(t, connection, row.refused, 2)
+			connection.Named = !row.refused
+			old := judged(t, connection, 2)
 			require.Equal(t, row.old, len(old) > 0)
 			if row.old {
 				require.Equal(t, "hub-2", old[0].Server)
@@ -116,40 +119,30 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 	}
 	t.Run("an-end-at-the-newest-level-of-this-build", func(t *testing.T) {
 		ended := "2026-12-23T11:55:00Z"
-		old := judged(t, census.Connection{State: "closed", Stop: ended, LoginLevel: new(natslevel.Newest()), AuthorizedUser: "session/example"}, false, natslevel.Newest()+1)
+		old := judged(t, census.Connection{State: "closed", Stop: ended, LoginLevel: new(natslevel.Newest()), AuthorizedUser: "session/example", Named: true}, natslevel.Newest()+1)
 		require.Equal(t, []OldClient{{Server: "hub-2", Kind: "session", Level: new(natslevel.Newest()), EndedAt: ended}}, old)
 	})
 	t.Run("a-refused-client-that-tries-again-all-the-time", func(t *testing.T) {
-		reading := levelReading()
-		reading.Servers = reading.Servers[:1]
-		server := &reading.Servers[0]
-		server.Name = "hub-2"
-		server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
+		var connections []census.Connection
 		for i := range 200 {
-			server.Connections = append(server.Connections, census.Connection{CID: fmt.Sprint(i + 1), State: "closed", AuthorizedUser: "session/refused", Class: census.ClassNoUser,
+			connections = append(connections, census.Connection{CID: fmt.Sprint(i + 1), State: "closed", AuthorizedUser: "session/refused", Class: census.ClassNoUser,
 				Reason: "Authentication Failure", Start: "2026-12-23T11:59:00Z", Stop: "2026-12-23T11:59:30Z"})
 		}
-		server.Connections = append(server.Connections, census.Connection{CID: "201", State: "open", Class: census.ClassNoUser, Start: "2026-12-23T11:59:59Z"})
-		server.Login = nil
-		result := startCensus(t, reading)
+		connections = append(connections, census.Connection{CID: "201", State: "open", Class: census.ClassNoUser, Start: "2026-12-23T11:59:59Z"})
+		result := startCensus(t, oneServerReading(connections...))
 		require.Empty(t, result.Reading.Servers[0].Login.Clients)
 		require.Empty(t, OldClients(*result.Reading, 2))
 	})
 	t.Run("six-thousand-six-hundred-ended-and-two-thousand-two-hundred-open", func(t *testing.T) {
-		reading := levelReading()
-		reading.Servers = reading.Servers[:1]
-		server := &reading.Servers[0]
-		server.Name = "hub-2"
-		server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
-		for i := range 8800 {
+		connections := make([]census.Connection, 0, 8800)
+		for i := range cap(connections) {
 			connection := census.Connection{CID: fmt.Sprint(i + 1), State: "closed", AuthorizedUser: "session/" + rand.Text() + rand.Text() + rand.Text() + rand.Text() + rand.Text(), Class: census.ClassAuthService, Kind: "session", Named: true, Start: "2026-12-23T10:10:00Z", Stop: "2026-12-23T11:50:00Z"}
 			if i < 2200 {
 				connection.State, connection.Stop = "open", ""
 			}
-			server.Connections = append(server.Connections, connection)
+			connections = append(connections, connection)
 		}
-		server.Login = nil
-		result := startCensus(t, reading)
+		result := startCensus(t, oneServerReading(connections...))
 		output, err := census.EncodeEnvelope(census.Provenance{RunID: "1", Attempt: "1", Commit: strings.Repeat("a", 40)}, result)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(output), 450*1024)

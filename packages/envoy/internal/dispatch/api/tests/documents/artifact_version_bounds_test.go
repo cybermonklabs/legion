@@ -25,7 +25,7 @@ func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 		fmt.Sprintf("/api/v1/artifacts/%s/versions/2147483647", artifactID),
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		switch {
 		case response.Code == http.StatusBadRequest && refusal.Code == "INVALID_VERSION":
 		case response.Code == http.StatusNotFound && refusal.Code == "NOT_FOUND":
@@ -52,7 +52,7 @@ func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing.
 		{fmt.Sprintf("/api/v2/artifacts/%s/versions/2147483647", artifactID), http.StatusNotFound, "VERSION_NOT_FOUND"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
-		if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); response.Code != read.status || refusal.Code != read.code {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != read.status || refusal.Code != read.code {
 			t.Errorf("GET %s: status=%d body=%s, want %d %s", read.path, response.Code, response.Body.String(), read.status, read.code)
 		}
 	}

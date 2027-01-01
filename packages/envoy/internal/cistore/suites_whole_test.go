@@ -253,11 +253,10 @@ func TestANoteGoesOntoEveryRecordOfItsCommit(t *testing.T) {
 	}
 }
 
-// suiteGaps counts a run of a re-run suite only where the record places it in that suite's newest
-// attempt: a run placed nowhere counts for no attempt past the first, whatever other runs of the
-// attempt are placed, so the suite stays short and its head held. A record left so by a write of
-// the release before, which drops the attempts it holds, or by a note that gave way at the
-// record's bound, settles no head on a count that guesses.
+func heldGaps(st State) []suiteGap {
+	return membershipGaps(st, observedRuns(st, currentRuns(st)), "")
+}
+
 func TestAnUnplacedRunCountsForNoLaterAttempt(t *testing.T) {
 	t.Parallel()
 	st := State{
@@ -266,17 +265,44 @@ func TestAnUnplacedRunCountsForNoLaterAttempt(t *testing.T) {
 			"a": {Name: "a", CheckRunID: 200, AppID: contracts.GithubActionsAppID, SuiteID: "80001", Status: "completed", Conclusion: "success"},
 			"b": {Name: "b", CheckRunID: 201, AppID: contracts.GithubActionsAppID, SuiteID: "80001", Status: "completed", Conclusion: "success"},
 		},
-		Suites:      map[string]Suite{"80001": {ID: "80001", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", LatestRuns: 2, CompletedAttempt: 2}},
-		SuiteFacts:  map[string]SuiteFacts{"80001": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:30:00Z"}, {Number: 2, StartedAt: "2026-11-19T16:00:00Z"}}}},
+		Suites:      map[string]Suite{"80001": {ID: "80001", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T16:07:00Z", LatestRuns: 2, CompletedAttempt: 2}},
+		SuiteFacts:  map[string]SuiteFacts{"80001": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:30:00Z"}, {Number: 2, StartedAt: "2026-11-19T16:00:00Z", EndedAt: "2026-11-19T16:07:00Z"}}}},
 		JobAttempts: map[checkRunID]int{200: 2},
 	}
-	gaps := suiteGaps(st)
+	gaps := heldGaps(st)
 	if len(gaps) != 1 || gaps[0].suite != "80001" || gaps[0].reason != heldSuiteShort {
 		t.Fatalf("a suite of 2 runs with one placed in attempt 2 gave gaps %+v, want suite 80001 short of its runs", gaps)
 	}
 	st.JobAttempts[201] = 2
-	if gaps := suiteGaps(st); len(gaps) != 0 {
+	if gaps := heldGaps(st); len(gaps) != 0 {
 		t.Fatalf("with both runs placed in attempt 2 the suite gave gaps %+v, want none", gaps)
+	}
+}
+
+// GitHub can send a start with a job that is still queued.
+func TestAStartAfterTheAttemptsEndShowsAnotherAttemptOnlyOnceTheJobRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status string
+		lacks  bool
+	}{
+		{"queued", false},
+		{"in_progress", true},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			st := State{
+				Checks: map[string]Check{
+					"build": {Name: "build", CheckRunID: 101, AppID: contracts.GithubActionsAppID, SuiteID: "501", Status: "completed", Conclusion: "success", StartedAt: "2026-11-19T15:01:00Z"},
+					"test":  {Name: "test", CheckRunID: 102, AppID: contracts.GithubActionsAppID, SuiteID: "501", Status: tc.status, StartedAt: "2026-11-19T15:04:00Z"},
+				},
+				Suites:     map[string]Suite{"501": {ID: "501", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T15:03:00Z", LatestRuns: 2}},
+				SuiteFacts: map[string]SuiteFacts{"501": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:00:00Z", EndedAt: "2026-11-19T15:03:00Z"}}}},
+			}
+			if got := (HeadRecord{state: st}).LacksAnAttempt(""); got != tc.lacks {
+				t.Fatalf("a suite holds the 2 jobs that GitHub counts, one of them %s with a start after the end of the attempt: the record lacks an attempt %t, want %t", tc.status, got, tc.lacks)
+			}
+		})
 	}
 }
 
@@ -311,10 +337,6 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		older := Check{Name: "1a", CheckRunID: 902, SuiteID: "57", AppID: "57789", Status: "in_progress"}
 		st.Runs["1a"] = []Check{check, older}
 	}
-	own := func(st *State) {
-		check := Check{Name: "own", CheckRunID: 903, SuiteID: "78", AppID: app, Status: "completed", Conclusion: "success"}
-		st.Checks["own"], st.Runs["own"] = check, []Check{check}
-	}
 	for _, row := range []struct {
 		name       string
 		webhook    bool
@@ -329,9 +351,9 @@ func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
 		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false, map[string]string{}},
 		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, map[string]string{"1": "91"}},
 		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{"1": "91"}},
+		{"a short re-run beside a run of the verdict App whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, contracts.GithubActionsAppID, true, map[string]string{"1": "91"}},
 		{"a short re-run beside a whole re-run whose end is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 2, 2, 2)}, app, true, map[string]string{"1": "91"}},
 		{"a short re-run beside a suite whose run count is unknown", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 0)}, app, true, map[string]string{"1": "91"}},
-		{"a short re-run beside a run of the verdict App whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), own}, app, true, map[string]string{"1": "91"}},
 		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, map[string]string{"1": "91"}},
 		{"a short re-run beside a running job that a newer one of its name hides", true, []func(*State){suite("1", 2, 1, 2), hidden}, app, false, map[string]string{"1": "91"}},
 		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, map[string]string{"1": "91"}},

@@ -79,6 +79,9 @@ func LastServiceRecord(ctx context.Context, conn *nats.Conn, key string) (Servic
 	if errors.Is(err, nats.ErrNoResponders) {
 		return ServiceRecord{}, &Outage{Op: op, Err: whatTheBucketLacks(ctx, conn, key)}
 	}
+	if err == nil {
+		err = bus.RefuseOutside(keyPrefix+key, message.Subject)
+	}
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return ServiceRecord{}, failure(op, err, conn, before, jetstream.DefaultAPIPrefix+"DIRECT.GET."+presenceStream+"."+keyPrefix+key)
 	}

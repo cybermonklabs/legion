@@ -11,9 +11,9 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/subjectnames"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/roleresolution"
 )
 
 type bootConfig struct {
@@ -30,6 +30,7 @@ type bootConfig struct {
 	NATSCredential           natscred.Credential
 	NATSSeedRead             bool
 	NATSReplicas             int
+	NativeNATSURLs           []string
 	MachineID                string
 	SettleDelay              time.Duration
 	SettlementResumePeriod   time.Duration
@@ -87,7 +88,7 @@ type bootConfig struct {
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
-	RoleHolderWindows        roles.Windows
+	RoleHolderWindows        roleresolution.Windows
 	identityBootConfig
 	projectsBootConfig
 	issuesBootConfig

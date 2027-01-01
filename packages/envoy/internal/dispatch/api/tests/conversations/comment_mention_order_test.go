@@ -110,7 +110,7 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 func eventAttempts(t *testing.T, database *store.Store, id int64) (attempts int, published bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, published_at is not null from events where id = $1
+		select attempt_count, published_at is not null from event_delivery where id = $1
 	`, id).Scan(&attempts, &published); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}

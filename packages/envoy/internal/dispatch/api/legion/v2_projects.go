@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
@@ -30,6 +31,10 @@ func (s *Server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated, Limit: query.Limit, Offset: query.Offset})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if texttrees.Wanted(r) {
+		core.WriteTreesJSON(w, r, core.NewPage(finishedIssueReads(finished.Issues), finished.Total, query.PageQuery))
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.NewPage(finished.Issues, finished.Total, query.PageQuery))

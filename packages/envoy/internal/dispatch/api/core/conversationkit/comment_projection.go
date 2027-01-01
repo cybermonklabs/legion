@@ -100,13 +100,8 @@ func (s *Server) CommentEventPayload(ctx context.Context, q core.Queryer, ledger
 		}
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(comment.Body)
-	if comment.ArtifactID == nil {
-		return payload, nil
-	}
-	if err := q.QueryRow(ctx, `select coalesce(project_key, ''), slug from artifacts where id = $1`, *comment.ArtifactID).Scan(&payload.ProjectKey, &payload.ArtifactSlug); err != nil {
-		return model.CommentEventPayload{}, fmt.Errorf("load artifact comment event owner: %w", err)
-	}
-	return payload, nil
+	_, payload.ProjectKey, payload.ArtifactSlug, err = s.OwnerAddress(ctx, q, core.Owner{ArtifactID: comment.ArtifactID})
+	return payload, err
 }
 
 func replyBlockSourceProjects(ctx context.Context, q core.Queryer, block *model.ReplyBlock) (*[]string, error) {

@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 type testEventInput struct {
@@ -70,5 +71,5 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	core.WriteJSON(w, http.StatusCreated, event)
+	routing.WriteJSON(w, http.StatusCreated, event)
 }

@@ -888,7 +888,7 @@ func TestDispatchCertificateBudgetCachedCertificateSpendsNothing(t *testing.T) {
 	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 3*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
-	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, frontDoorTestFQDN, time.Now().Add(60*24*time.Hour))
+	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, frontDoorTestFQDN, time.Now().Add(30*24*time.Hour))
 	ok, out := p.gate(t, l)
 	require.True(t, ok, out)
 	s := l.state()
@@ -927,7 +927,7 @@ func TestDispatchCertificateBudgetCopiesThePublishedCertificate(t *testing.T) {
 	}{
 		"another name":       {"old-name.example-tailnet.ts.net", 60 * 24 * time.Hour},
 		"this name, 20 days": {frontDoorTestFQDN, 20 * 24 * time.Hour},
-		"this name, 31 days": {frontDoorTestFQDN, 31*24*time.Hour - time.Minute},
+		"this name, 21 days": {frontDoorTestFQDN, dispatchCertNotDueSeconds*time.Second - time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
 			q := newGatePod(t, frontDoorTestPod+"b")

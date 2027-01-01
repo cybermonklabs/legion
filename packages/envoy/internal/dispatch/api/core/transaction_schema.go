@@ -8,6 +8,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apirefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
@@ -37,7 +38,7 @@ func (answer *SchemaAnswer) send() {
 		return
 	}
 	answer.sendHead()
-	WriteJSON(answer.outer, answer.status, answer.json)
+	routing.WriteJSON(answer.outer, answer.status, answer.json)
 }
 
 func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Request, step func(http.ResponseWriter, *http.Request) T) T {

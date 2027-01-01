@@ -93,8 +93,9 @@ const (
 )
 
 // twoReplicaStore starts the store on its two replicas and applies the migrations with wait, or
-// keeps the pair an earlier case migrated (keptLiveMigration). TestNoLoss and TestNoLossControls
-// keep clickHouseDDLWait, so the shipped migration path still runs on two replicas.
+// keeps the pair an earlier case migrated (keptLiveMigration). TestNoLossControls keeps
+// clickHouseDDLWait, so the shipped migration path still runs on two replicas: TestTwoReplicaRig
+// asks for it too, but keeps the pair TestNoLossCICases migrated with storeDDLWait.
 func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetrytest.Store {
 	t.Helper()
 	if state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE"); state != "" {
@@ -596,7 +597,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration, clickHouseDDLWait)
+	store := twoReplicaStore(t, liveMigration, storeDDLWait)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)

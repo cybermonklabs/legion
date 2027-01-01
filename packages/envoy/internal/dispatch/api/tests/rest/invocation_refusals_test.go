@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
+	"github.com/cybermonklabs/legion/packages/envoy/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
@@ -183,7 +184,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	rig.Broker.Says("refusal-other-project", outside)
 	readOnly := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	readOnly.ProjectScope = "read-person"
-	readOnly.Scope = ciphertoken.ScopeRead
+	readOnly.Scope = cipheroauth.ScopeRead
 	rig.Broker.Says("refusal-read-only", readOnly)
 	for _, row := range []struct{ token, code string }{
 		{"refusal-other-project", "PROJECT_SCOPE"},

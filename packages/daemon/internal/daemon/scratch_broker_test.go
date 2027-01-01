@@ -26,6 +26,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/dispatchwire/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func rigSandboxOptions(cfg config.Config, k config.Kubernetes, project string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
@@ -306,17 +307,13 @@ func (b *scratchBroker) daemonTransport(project string, next http.RoundTripper) 
 	if next == nil {
 		next = http.DefaultTransport
 	}
-	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	return roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		r.Header.Set("Authorization", "DPoP "+token)
 		r.Header.Set("DPoP", "a-proof-the-stand-in-does-not-check")
 		return next.RoundTrip(r)
 	})
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

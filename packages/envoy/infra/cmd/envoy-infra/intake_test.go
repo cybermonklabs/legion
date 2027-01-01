@@ -18,7 +18,7 @@ import (
 func TestIntakeResendHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"intake", "resend", "--help"}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("resend --help exited %d, want 0", code)
 	}
 	if stdout.Len() != 0 || stderr.Len() == 0 {
@@ -32,7 +32,7 @@ func TestIntakeResendRequiresQueueSettings(t *testing.T) {
 	t.Setenv("ENVOY_INTAKE_QUEUE_OTHER", "")
 	var stdout, stderr bytes.Buffer
 	args := []string{"intake", "resend"}
-	code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+	code := run(t.Context(), args, &stdout, &stderr, closed(t))
 	if code != 2 || !strings.Contains(stderr.String(), "ENVOY_INTAKE_FAILED is required") {
 		t.Fatalf("resend with missing settings returned %d and stderr %q", code, stderr.String())
 	}

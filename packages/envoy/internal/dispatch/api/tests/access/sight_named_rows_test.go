@@ -131,7 +131,7 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, "dispatch://"+f.Hidden.Issue)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenDocument)
 	apitest.CreateReferenceAPIComment(t, handler, f.Seen.Issue, hiddenFile)
-	testserver.CreateProjectDocument(t, handler, apitest.SightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
+	apitest.UploadDocument(t, handler, "/api/v1/projects/"+apitest.SightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
 	title := f.Lookup(`select title from issues where key = $1`, f.Hidden.Issue)
 	reads := []string{
 		"/api/v1/issues/" + f.Seen.Issue + "/references", "/api/v2/issues/" + f.Seen.Issue + "/references",

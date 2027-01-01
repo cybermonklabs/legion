@@ -44,6 +44,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/journal"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentrun/rows"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 	"github.com/cybermonklabs/legion/packages/envoy/acpclient"
 	"github.com/cybermonklabs/legion/packages/envoy/launcherwire"
@@ -78,6 +79,7 @@ type Codex struct {
 	settings Settings
 	roleText string
 	jobs     jobs
+	disk     rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -91,7 +93,7 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	c := &Codex{settings: settings, roleText: string(text)}
+	c := &Codex{settings: settings, roleText: string(text), disk: rows.Disk{Sync: rows.Sync}}
 	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }

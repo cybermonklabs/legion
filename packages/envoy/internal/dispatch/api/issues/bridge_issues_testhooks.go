@@ -53,6 +53,8 @@ var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
 
+var SeenIssueChildrenStatementForTest = seenIssueChildrenStatement
+
 type IssueCollaboratorsForTest = issueCollaborators
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement
@@ -309,6 +311,8 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 }
 
 var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+
+var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
 
 var ServerTakeIssueListReadForTest = (*Server).takeIssueListRead
 

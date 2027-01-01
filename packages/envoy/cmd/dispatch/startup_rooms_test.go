@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/envoybus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
@@ -30,6 +31,7 @@ func TestOnlyAStartWithoutNATSReadsAnOwnerAsGone(t *testing.T) {
 				env:         bootEnvironment(nil),
 				boot:        bootConfig{NATSDisabled: start.natsDisabled},
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{localNATS}}},
+				natsLog:     envoybustest.Logger(t),
 			}
 			transport := state.connectRooms(auth.SingleSigningKey(multiprocessSigningKey))
 			t.Cleanup(state.closeRooms)

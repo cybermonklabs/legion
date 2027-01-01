@@ -13,7 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrateevents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
@@ -33,7 +33,7 @@ var dispatchGitHubCallers = []string{
 	core.GitHubCaller,
 	githubapi.GitHubProxyCaller,
 	checkkit.ResultsCaller,
-	apiMoveDelivery.CheckStatesGitHubCaller,
+	apidelivery.CheckStatesGitHubCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),
@@ -48,6 +48,7 @@ var dispatchGitHubCallers = []string{
 	mergecancel.GitHubCaller,
 	rateReadingCaller,
 	mergeStateCaller,
+	ciCompareCaller,
 	githubrate.Other,
 }
 

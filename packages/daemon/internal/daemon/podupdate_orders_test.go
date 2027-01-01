@@ -290,6 +290,7 @@ func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 		{endAtALaunch, firstOfVolumeElsewhere, ""},
 	} {
 		t.Run(row.end.String()+": "+row.kind.String(), func(t *testing.T) {
+			t.Parallel()
 			rig := orderedTo(t, row.end, row.kind)
 			wantRoundEnd(t, rig, row.end, row.kind, row.named)
 		})

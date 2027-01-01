@@ -340,7 +340,7 @@ If the line above names a right, an owner, a comment, a default privilege or a t
   - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
 
 The lists are in ` + choicesPath + `.
-The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
+The reasons are in the package doc of ` + commandDir + `/main.go.
 Test your change with the same server:
      DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
 ` + runAgain

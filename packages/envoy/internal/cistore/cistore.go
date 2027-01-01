@@ -48,14 +48,20 @@ import (
 const recordBudget = 2 * time.Second
 const recordBackoffCap = 50 * time.Millisecond
 
-// RecordWait bounds one Record or RecordSuite as a whole: the wait for a write it queues behind and
+// RecordWait bounds the write of one Record or RecordSuite: the wait for a write it queues behind and
 // its own write, two budgets (update). The wait that leaves a record to other writers after a won
 // write (awaitGap) never reaches into the second. A read through nats.go's legacy KV handle takes
 // no context and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is
 // sent under the write's context (write), so each KV call is waited for only until this wait, or
 // the caller's context, ends (kvCall): a silent bus fails the record then rather than holding it,
 // and every caller queued behind it, for the MaxWait. Within that wait a call is still waited for
-// past its write's own budget, so a server that stalls for less and then answers loses nothing.
+// past its write's own budget, so a put that a stalled server takes late still counts. Where the late
+// answer is that another store wrote the record first, the write has no time left for another try. A
+// write that gives up fails only the caller that leads it: the others that it carried go into the next
+// write while their own wait lasts.
+// A write whose create of a record may have landed then has one more such wait, which its caller's
+// end does not cut short, to take in the commit's pending job attempts (takePendingJobs): a message
+// delivered again finds the record, creates nothing and takes in none.
 //
 // It is exported so a test of another package can read this bound, the deadline a record arms on
 // the store's clock, rather than copy it.
@@ -1717,18 +1723,19 @@ const (
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
 	// a held run's App, suite, start, end or attempt, or a held suite's NoPullRequest, LatestRuns or
 	// CompletedAttempt, is written and is a repeat too, as is one whose run in State.Runs loses only
-	// its BeforeCIOKEnd or gains only the link it lacked, and an older copy that gives the check's
-	// own run only its link.
+	// its BeforeCIOKEnd or gains only the link it lacked, an older copy that gives the check's own
+	// run only its link, and a copy that moves only the link or the time of its concluded run.
 	DecisionRepeat Decision = "repeat"
 )
 
-// Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
-// it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// what the record's rules decided (applyCheckRun), or the error of a write that failed, with no
-// decision. The decision is the one of the apply whose record was written, a retry's included,
-// which the outcome of update follows. A write that first marks a run the merge bot's
-// (mergeBotRun) logs mergeBotRunMarked with the head and the run's id, so an operator can see
-// which runs no settlement waits on.
+// Record folds one check observation of a webhook into the per-commit state via CAS, waiting for it
+// no longer than ctx allows (update), but for the pending job attempts of a record that it may have
+// created (RecordWait), and sets the record's webhook mark (marked). It answers what the record's
+// rules decided (applyCheckRun), or the error of a write that failed, with no decision. The
+// decision is the one of the apply whose record was written, a retry's included, which the outcome
+// of update follows. A write that first marks a run the merge bot's (mergeBotRun) logs
+// mergeBotRunMarked with the head and the run's id, so an operator can see which runs no settlement
+// waits on.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	var decision Decision
 	var markedBot bool
@@ -1800,7 +1807,7 @@ const mergeBotRunMarked = "merge bot run marked"
 // stream's leader lists and cannot read, then answers bus.ErrUnreadableSubject before any bound
 // refusal. Any other failed write is the error at once, with the records read before it:
 // the webhook route logs those it changed, answers the delivery as it answers a failed attributed
-// write, and publishes nothing.
+// write, and publishes no envelope. The delivery's CI copy is stored before the write.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
 	apply := s.applyCheckRun
 	if observation.CheckName == "" {
@@ -2049,7 +2056,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			}
 			stored := st.Runs[key][slices.IndexFunc(st.Runs[key], func(row Check) bool { return row.CheckRunID == run.CheckRunID })]
 			older := current.Concluded
-			if !concludes(current) && (older.CheckRunID == stored.CheckRunID || concludes(stored) && concludedMayReplace(stored, older)) {
+			if !concludes(current) && (older.CheckRunID == stored.CheckRunID || concludes(stored) && stored.CheckRunID > older.CheckRunID) {
 				older = st.newestResultBefore(key, current.CheckRunID)
 			}
 			if older == current.Concluded {
@@ -2098,9 +2105,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		}
 		named := current
 		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
-		if next.Concluded.CheckRunID == current.Concluded.CheckRunID && next.Concluded.Conclusion == current.Concluded.Conclusion {
-			named.Concluded = next.Concluded
-		}
+		named.Concluded.URL, named.Concluded.ObservedAt = next.Concluded.URL, next.Concluded.ObservedAt
 		if named == next {
 			st.Checks[key] = next
 			return true, keptDecision
@@ -2281,20 +2286,13 @@ func beforeCIOKEndOrder(a, b CIOKRun) int {
 		strings.Compare(a.StartedAt, b.StartedAt))
 }
 
-func (st *State) newestResultBefore(name string, id checkRunID) (newest ConcludedRun) {
-	for _, run := range st.Runs[name] {
-		if run.CheckRunID < id && concludes(run) && concludedMayReplace(run, newest) {
-			newest = run.concludedRun()
+func (st *State) newestResultBefore(name string, id checkRunID) ConcludedRun {
+	for _, run := range slices.Backward(st.Runs[name]) {
+		if run.CheckRunID < id && concludes(run) {
+			return run.concludedRun()
 		}
 	}
-	return newest
-}
-
-func concludedMayReplace(run Check, kept ConcludedRun) bool {
-	if run.CheckRunID != kept.CheckRunID {
-		return run.CheckRunID > kept.CheckRunID
-	}
-	return observationMayReplace(run.ObservedAt, kept.ObservedAt, run.Status, "completed")
+	return ConcludedRun{}
 }
 
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
@@ -2306,29 +2304,20 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
-// it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// what the record's rules decided (recordSuite), or the error of a write that failed, as Record
-// does.
+// it no longer than ctx allows (update), but for the pending job attempts of a record that it may
+// have created (RecordWait), and sets the record's webhook mark (marked). It answers what the
+// record's rules decided (applySuite), or the error of a write that failed, as Record does.
 func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
-	_, decision, err := s.recordSuite(ctx, observation, byWebhook)
-	return decision, err
-}
-
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, Decision, error) {
-	apply := s.applySuite
-	if source == byRead {
-		apply = s.applyListedSuite
-	}
 	var decision Decision
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(source, func(st *State) bool {
-		applied, decided := apply(st, observation)
+	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
+		applied, decided := s.applySuite(st, observation)
 		decision = decided
 		return applied
 	})))
 	if err != nil {
-		return false, "", err
+		return "", err
 	}
-	return changed, decision, nil
+	return decision, nil
 }
 
 func (s *Store) applyListedSuite(st *State, suite contracts.CIObservation) (bool, Decision) {
@@ -2383,8 +2372,9 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) (bool
 }
 
 // RecordSuiteEvent folds what a workflow_run delivery says of its check suite into the head's
-// record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
-// record's webhook mark (marked). Its decision excludes writes of that mark or repository identity.
+// record (applySuiteEvent), waiting for it no longer than ctx allows (update), but for the pending
+// job attempts of a record that it may have created (RecordWait), and sets the record's webhook
+// mark (marked). Its decision excludes writes of that mark or repository identity.
 func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) (Decision, error) {
 	pending := &pendingMutation{done: make(chan combineOutcome, 1)}
 	pending.mutate = identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
@@ -3222,10 +3212,7 @@ func (s *Store) markSettled(key string, published State, publication settlementP
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
-	window := publication.MergeWindowHash
-	if publication.revision == 0 {
-		window = s.mergeWindowHash(published)
-	}
+	window := s.publishedWindow(published, publication)
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
 			return false, nil
@@ -3246,6 +3233,13 @@ func (s *Store) markSettled(key string, published State, publication settlementP
 		return true, nil
 	})
 	return marked, err
+}
+
+func (s *Store) publishedWindow(published State, publication settlementPublication) string {
+	if publication.revision != 0 {
+		return publication.MergeWindowHash
+	}
+	return s.mergeWindowHash(published)
 }
 
 func (s *Store) mergeRun(run Check) bool {
@@ -3276,8 +3270,8 @@ type windowResult struct {
 	status, conclusion string
 }
 
-func (s *Store) refuseSettlement(key string, published State) error {
-	claim, window := published.Claim, s.mergeWindowHash(published)
+func (s *Store) refuseSettlement(key string, published State, publication settlementPublication) error {
+	claim, window := published.Claim, s.publishedWindow(published, publication)
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt) {
 			return false, nil

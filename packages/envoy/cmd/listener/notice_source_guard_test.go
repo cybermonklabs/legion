@@ -29,10 +29,7 @@ func TestSourceCheckLeavesNoticesOwedUntilTheirLaneStoresThem(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				stored, _, err := readKeptRoleAt(t.Context(), cfg.client, role, kept.sequence)
-				if err != nil {
-					t.Fatal(err)
-				}
+				stored := storedKeptCopy(t, cfg.client, role, kept.sequence)
 				sequence = kept.sequence
 				rig.holdClock(stored.Time.Add(2 * time.Hour))
 				send = func() error { return walkNoticeRole(t, cfg, role, rig.now) }
@@ -115,10 +112,7 @@ func TestSourceCheckSettlesAnUnnameableNoticeAndForwardsTheNextCopy(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	for range 2 {
 		if err := walkNoticeRole(t, cfg, role, rig.now); err != nil {

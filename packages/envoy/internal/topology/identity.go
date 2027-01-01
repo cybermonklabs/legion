@@ -16,6 +16,7 @@ func newStream(store topology.Store) nats.StreamConfig {
 
 func declaredFor(store topology.Store, deployed nats.StreamConfig) nats.StreamConfig {
 	config := store.Config()
+	config.MaxBytes = cappedBytes(config.MaxBytes, store.MaxBytesCap, deployed.MaxBytes)
 	if !store.CarriesStreamID() {
 		return config
 	}
@@ -29,4 +30,11 @@ func declaredFor(store topology.Store, deployed nats.StreamConfig) nats.StreamCo
 		config.Metadata[bus.StreamIDMetadataKey] = id.New()
 	}
 	return config
+}
+
+func cappedBytes(declared, limit, deployed int64) int64 {
+	if limit <= 0 || declared <= limit || deployed < 0 {
+		return declared
+	}
+	return min(declared, max(limit, deployed))
 }

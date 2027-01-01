@@ -54,7 +54,7 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 	defer cancel()
 	b := batch{pending: pending, changed: make([]bool, len(pending)), fitHeadEvidence: true}
 	err := s.write(ctx, State{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, RunsWhole: true}, &b)
-	if b.created {
+	if b.mayHaveCreated {
 		s.takePendingJobs(ctx, head.Owner, head.Repo, head.Number, head.SHA)
 	}
 	return (err == nil || b.written) && slices.Contains(b.changed, true), errors.Join(invalid, err)
@@ -79,7 +79,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 	if err != nil {
 		return boundWrite{}, err
 	}
-	before, generation := s.evidenceOf(st), st.Generation
+	before := s.evidenceOf(st)
 	for i, item := range b.pending {
 		if err := ctx.Err(); err != nil {
 			return boundWrite{}, err
@@ -95,12 +95,11 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if !one.apply(&st, true, existing) {
 			continue
 		}
-		moved := s.rearmChangedReport(&st, before)
-		buf, _, err := sealRecord(key, &st, existing && moved, generation)
+		buf, _, err := s.sealChanged(key, &st, existing, before)
 		if err == nil {
 			result.buf = buf
 			existing = true
-			before, generation = s.evidenceOf(st), st.Generation
+			before = s.evidenceOf(st)
 			continue
 		}
 		if !errors.Is(err, bus.ErrTooLarge) {
@@ -136,7 +135,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if err != nil {
 			return boundWrite{}, err
 		}
-		before, generation = s.evidenceOf(st), st.Generation
+		before = s.evidenceOf(st)
 	}
 	if overflowed {
 		result.buf, err = encodeOverflowed(&st)

@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/redeliver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
@@ -450,10 +451,6 @@ func TestARequestLeavesOnlyUnderAClaimThatStillRuns(t *testing.T) {
 	})
 }
 
-type roundTrips func(*http.Request) (*http.Response, error)
-
-func (f roundTrips) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type cutOffBody struct{ stop func() }
 
 func (b cutOffBody) Read([]byte) (int, error) {
@@ -495,7 +492,7 @@ func TestASweepThatIsStoppedLeavesItsDeliveryToTheNextOne(t *testing.T) {
 		failed := h.due("guid-refused", "push", http.StatusServiceUnavailable, 1, time.Hour)
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
-		answering := roundTrips(func(r *http.Request) (*http.Response, error) {
+		answering := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if r.Method != http.MethodPost {
 				return http.DefaultTransport.RoundTrip(r)
 			}

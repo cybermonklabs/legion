@@ -60,7 +60,10 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	list           listRead
+	// Within, on an issue's "in" read, reads the edges that end inside the issue beside those that
+	// end at it (EdgesWithin).
+	Within bool
+	list   listRead
 }
 
 type inEdgeKey struct {
@@ -82,9 +85,11 @@ type resolvedEdge struct {
 // Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
 // off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
 // and its source together, and the source names the excerpt it was recorded for, so an excerpt
-// written to the embedded field any other way carries no source.
+// written to the embedded field any other way carries no source. At is the node within an issue
+// that the edge ends at, which EdgesWithin alone sets.
 type Edge struct {
 	model.GraphEdge
+	At       *model.GraphNode `json:"-"`
 	source   ExcerptSource
 	sourceOf *model.GraphExcerpt
 }
@@ -361,16 +366,13 @@ func keyedTupleArm(blockKind string) string {
 // other arm (VisibleEnd over AnyKind). The kinds it reads are storeArmPointers out of any node,
 // and storeArmPlacements and authored_by only out of a node of the store's own kinds or a finding.
 func keyedStoreArm(blockKind string) string {
-	finding := `t.from_kind = '` + BlockNodeKind + `' and ` + graphstore.FindingIDSQL(`t.from_id`)
 	pointers := store.QuoteLiterals(storeArmPointers)
-	placements := store.QuoteLiterals(slices.Concat(storeArmPlacements, []string{graphstore.TupleAuthoredBy}))
-	sources := store.QuoteLiterals([]string{graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint})
 	return `select ` + graphstore.AddressKindSQL(`newest.from_kind`, `newest.from_id`) + `,
 				       newest.from_id, newest.kind, newest.to_kind, newest.to_id, newest.at, newest.legacy_source_seq
 				from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.at, t.legacy_source_seq, t.asserted`,
 		`t.to_kind = '`+blockKind+`' and t.to_id = k.node_id
-					and (t.kind in (`+pointers+`) or t.kind in (`+placements+`) and (t.from_kind in (`+sources+`) or `+finding+`))`) + `
+					and (t.kind in (`+pointers+`) or t.kind in (`+storeSourcedKinds+`) and `+storeSourced("t")+`)`) + `
 				) newest
 				where newest.asserted and exists (select 1 from graph_nodes live
 					where live.kind = newest.from_kind and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `')`
@@ -395,6 +397,13 @@ var storeArmPointers = append([]string{graphstore.TupleChangedByRun}, graphstore
 // block's placement are part_of tuples no arm of it renders (TupleKinds, backlink_counts.go).
 // Add any new placement in graphstore's pointerRules to this list too.
 var storeArmPlacements = []string{graphstore.TuplePartOf}
+
+var storeSourcedKinds = store.QuoteLiterals(slices.Concat(storeArmPlacements, []string{graphstore.TupleAuthoredBy}))
+
+func storeSourced(alias string) string {
+	sources := store.QuoteLiterals([]string{graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint})
+	return `(` + alias + `.from_kind in (` + sources + `) or ` + alias + `.from_kind = '` + BlockNodeKind + `' and ` + graphstore.FindingIDSQL(alias+`.from_id`) + `)`
+}
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
 // by the block's node id k.node_id through the replies' partial index on replies_to_block
@@ -508,19 +517,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		if !found {
 			continue
 		}
-		edge := resolvedEdge{
-			Edge: Edge{GraphEdge: model.GraphEdge{
-				Kind:      row.kind,
-				Direction: query.Direction,
-				Node:      node.GraphNode,
-				CreatedAt: row.createdAt,
-				SourceSeq: row.sourceSeq,
-			}},
-			refKey: node.refKey,
-		}
-		if row.dependencyKind != nil {
-			edge.DependencyKind = *row.dependencyKind
-		}
+		edge := edgeOf(row, node, query)
 		if row.atBlock != nil {
 			block, found := nodes[[2]string{atKind, *row.atBlock}]
 			if !found {
@@ -528,12 +525,29 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			}
 			edge.Block = &block.GraphNode
 		}
-		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
-			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
-		}
 		edges = append(edges, edge)
 	}
 	return edges, nil
+}
+
+func edgeOf(row edgeRow, node resolvedNode, query Query) resolvedEdge {
+	edge := resolvedEdge{
+		Edge: Edge{GraphEdge: model.GraphEdge{
+			Kind:      row.kind,
+			Direction: query.Direction,
+			Node:      node.GraphNode,
+			CreatedAt: row.createdAt,
+			SourceSeq: row.sourceSeq,
+		}},
+		refKey: node.refKey,
+	}
+	if row.dependencyKind != nil {
+		edge.DependencyKind = *row.dependencyKind
+	}
+	if excerpt := excerptOf(node, query.Origins); excerpt != nil {
+		edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
+	}
+	return edge
 }
 
 // excerptOf is the excerpt an edge at node shows: its name under origins, the server's
@@ -703,6 +717,8 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 	seen := "$" + strconv.Itoa(len(args)+1)
 	args = append(args, VisibilityArg(who))
 	var arms string
+	edgesOut := `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from graph_edges g where g.from_kind = ` + kind
 	switch {
 	case query.Direction == "in":
 		source := `not ` + heldByABlock("g")
@@ -716,7 +732,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 		from := edgeFrom("g")
 		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
-		if itemBlocks {
+		if itemBlocks && !readsAnswersAlone(query) {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		if len(query.list.keys) > 0 {
@@ -750,12 +766,10 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 		// The document's own edges name it by its uuid, but the one the store states out of it
 		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
 		// that ref_key.
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
+		arms = edgesOut + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
-			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
+			` + edgesOut + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
 			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
@@ -764,8 +778,7 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
+		arms = edgesOut + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
@@ -773,12 +786,12 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			where r.` + tables.item + ` = ` + blocks + `::uuid and ` + itemBlockCurrent +
 			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd("r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
+		arms = edgesOut + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 	default:
 		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
+	arms = edgesByOldNames(query, arms, &args)
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
@@ -848,9 +861,7 @@ func plannedWithValues(args []any) []any {
 const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
-	return query.Kind == "comment" &&
-		(len(query.Kinds) == 0 || slices.Contains(query.Kinds, "replies_to")) &&
-		!slices.Contains(query.ExcludeKinds, "replies_to")
+	return query.Kind == "comment" && listsEdges(query, edgeRepliesTo)
 }
 
 // Node resolves the node a query addresses, for the person or session who the read acts for.
@@ -1380,7 +1391,7 @@ func (r *nodeRead) send(ctx context.Context, q store.Queryer) error {
 		for _, load := range r.loads {
 			args := load.args
 			if load.ownPlan {
-				args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
+				args = plannedWithValues(args)
 			}
 			if err := load.read(q.Query(ctx, load.sql, args...)); err != nil {
 				return err

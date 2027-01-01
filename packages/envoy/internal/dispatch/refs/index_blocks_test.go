@@ -28,3 +28,6 @@ var IndexBlocks func(
 	origins text.Origins,
 	typed TypedFacts,
 ) ([]Target, bool, graphstore.Uncaused, error)
+
+// WriteDocumentWindows is refsindex.WriteDocumentWindows, for the same reason.
+var WriteDocumentWindows func(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset) error

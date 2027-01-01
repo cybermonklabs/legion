@@ -344,7 +344,7 @@ func (s *Session) pauseOfTheEnds(most time.Duration) time.Duration {
 	return min(most, endPause(s.endsBy.Sub(s.clock.Now())))
 }
 
-func (s *Session) farewell(ctx context.Context, share time.Duration) {
+func (s *Session) farewell(ctx context.Context, share time.Duration) (isHeard bool) {
 	s.mu.Lock()
 	now, least := s.clock.Now(), time.Duration(0)
 	pause := endPause(s.endsBy.Sub(s.rolesUntil))
@@ -355,6 +355,10 @@ func (s *Session) farewell(ctx context.Context, share time.Duration) {
 		least = endPauseLeast
 	} else {
 		pause = min(time.Second, s.endsBy.Sub(now)/2)
+	}
+	lingers := s.lingering
+	if lingers {
+		pause = s.times.Repeat
 	}
 	s.mu.Unlock()
 	var tries sync.WaitGroup
@@ -378,9 +382,9 @@ func (s *Session) farewell(ctx context.Context, share time.Duration) {
 		s.mu.Unlock()
 		s.sending.Unlock()
 		if !shown {
-			return
+			return true
 		}
-		if s.mail != nil && l != nil && l != last {
+		if s.mail != nil && !lingers && l != nil && l != last {
 			pause, last = s.pauseOfTheEnds(pause), l
 		}
 		isOut := false
@@ -395,34 +399,37 @@ func (s *Session) farewell(ctx context.Context, share time.Duration) {
 			linked = s.linked
 		}
 		next, soonest := s.clock.NewTimer(pause), s.clock.NewTimer(least)
-		over := s.hearsGoodbye(bound, answers, newest, next.C(), soonest.C(), linked)
+		over, isHeard := s.hearsGoodbye(bound, answers, newest, next.C(), soonest.C(), linked)
 		next.Stop()
 		soonest.Stop()
 		if over {
-			return
+			return isHeard
+		}
+		if lingers {
+			pause = min(2*pause, s.times.RepeatMost)
 		}
 	}
 }
 
-func (s *Session) hearsGoodbye(bound context.Context, answers <-chan goodbye, newest <-chan struct{}, again, soonest <-chan time.Time, linked <-chan struct{}) (over bool) {
+func (s *Session) hearsGoodbye(bound context.Context, answers <-chan goodbye, newest <-chan struct{}, again, soonest <-chan time.Time, linked <-chan struct{}) (over, isHeard bool) {
 	var open <-chan struct{}
 	for {
 		select {
 		case a := <-answers:
 			switch {
 			case a.refused || a.open == nil:
-				return true
+				return true, true
 			case s.mail == nil || a.open == newest:
 				again, linked, open = nil, nil, a.open
 			}
 		case <-open:
 			again, open = soonest, nil
 		case <-again:
-			return false
+			return false, false
 		case <-linked:
-			return false
+			return false, false
 		case <-bound.Done():
-			return true
+			return true, false
 		}
 	}
 }

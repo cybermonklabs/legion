@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
@@ -26,6 +27,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow/workflowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 type closeAsks struct {
@@ -86,18 +88,15 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	live := newRealServiceRigFor(t, project, nil, string(token))
-	session := live.holds(t, string(token))
-	inbox, err := live.admin.SubscribeSync(idleRigDeliverSubjectPrefix + session)
+	session, epoch := live.claims(t, string(token))
+	conn := live.daemon(t, tokenAccount, true)
+	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = inbox.Unsubscribe() })
-	if err := live.admin.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	publisher := notify.New(live.listener.url, live.listener.bearer)
-	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive {
-		t.Fatalf("the architect's live role holder = %+v, %v, want %s", holder, err, session)
+	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive || holder.Epoch != epoch {
+		t.Fatalf("the architect's live role holder = %+v, %v, want %s with epoch %d", holder, err, session, epoch)
 	}
 
 	st := openOutboxStore(t, isolatedOutboxPool(t))
@@ -119,6 +118,8 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 		log: quietLogger(), requestClose: closes.request,
 	}
 	work.outboxWake.Store(runner)
+	held := native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}
+	var after uint64
 
 	receive := func(t *testing.T, label string) []record.Notice {
 		t.Helper()
@@ -129,22 +130,25 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "close-notice-"+label); err != nil || sent.Holder != session {
 			t.Fatalf("send barrier to %s after %s: %+v, %v", session, label, sent, err)
 		}
-		wait, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
+		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held, After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := native.DecodeRoleCatchupAnswer(live.calls(t, session, native.RoleCallVerbCatchup, request))
+		if err != nil || page.Result != native.RoleCatchupResultPage || page.More || page.GapAt != 0 {
+			t.Fatalf("read %s's role mailbox after %s: %+v, %v", session, label, page, err)
+		}
 		var notices []record.Notice
-		for {
-			msg, err := inbox.NextMsgWithContext(wait)
-			if err != nil {
-				t.Fatalf("session %s did not receive the barrier after %s: %v", session, label, err)
-			}
-			if msg.Header.Get(idleRigProbeHeader) == "1" {
-				continue
-			}
+		for i, copy := range page.Copies {
 			var envelope idleRigEnvelope
-			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+			if err := json.Unmarshal([]byte(copy.Body), &envelope); err != nil {
 				t.Fatalf("decode a message to %s: %v", session, err)
 			}
 			if envelope.PayloadSummary == barrier {
+				if i != len(page.Copies)-1 {
+					t.Fatalf("session %s received messages after the barrier for %s: %+v", session, label, page.Copies[i+1:])
+				}
+				after = page.Next
 				return notices
 			}
 			var notice record.Notice
@@ -153,6 +157,8 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 			}
 			notices = append(notices, notice)
 		}
+		t.Fatalf("session %s did not receive the barrier after %s: %+v", session, label, page)
+		return nil
 	}
 
 	var revision int64
@@ -431,9 +437,9 @@ func recordScratchProtectedMerges(t *testing.T, database string, merges ...scrat
 			if _, err := tx.Exec(ctx, `insert into pull_request_heads
 				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
 				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
-				pull_repository_id, pull_request_id)
+				pull_repository_id, pull_request_id, verified_repository_pull_repository_id, verified_repository_pull_request_id)
 				values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true,
-				        'acme/widgets', $2, now(), $6, $7)`,
+				        'acme/widgets', $2, now(), $6, $7, $6, $7)`,
 				number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
 				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
 			}

@@ -15,7 +15,7 @@ follows the loads and refuses one.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test")
+load("//tools/moves/internal/sealedbazel:go_test_action.bzl", "run_go_test", "run_in_scratch")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
@@ -114,10 +114,11 @@ def _registry_gazelle_cache_impl(ctx):
     args = ctx.actions.args()
     args.add_all([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing])
     args.add_all([ctx.file.modules, disk_cache, vendor], expand_directories = False)
-    ctx.actions.run(
-        executable = ctx.executable._fill,
-        arguments = [args],
+    run_in_scratch(
+        ctx,
+        arguments = [ctx.executable._fill.path, args],
         inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
+        tools = [ctx.attr._fill[DefaultInfo].files_to_run],
         outputs = [disk_cache, vendor],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "RegistryGazelleCache",

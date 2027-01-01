@@ -16,7 +16,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
@@ -78,7 +77,7 @@ func TestSearchCountsItsMatchesUpToAThousandOnBothVersionsOnTheOneKeywordList(t 
 	t.Parallel()
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList = true
-		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, core.SearchKeywordListRows)
+		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, searchkit.SearchKeywordListRows)
 	})
 }
 

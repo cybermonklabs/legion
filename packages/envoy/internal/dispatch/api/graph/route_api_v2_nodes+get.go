@@ -30,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "nodes", Kind: core.KindCollectionForAPI, CrossProject: true,
 		Query:    personNodesV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[PersonNode]{}},
+		Deadline: personNodesReadBound,
 		Refusals: core.ListRefusals(core.QueryProjectMalformedRefusal, apicode.Refusal{Condition: apicode.PersonUnnamed, Code: apicode.InvalidQuery}),
 	}
 })

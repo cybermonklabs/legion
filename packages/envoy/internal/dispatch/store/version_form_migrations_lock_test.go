@@ -110,6 +110,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 
 var versionPassLockSet = migrationLockSet{
 	migrations: versionPassMigrations,
+	after:      []string{"20261229080407_content_policy_other.up.sql"},
 	findings:   heldTableAnyLockFindings,
 }
 
@@ -297,6 +298,7 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	withControl := migrationsThrough(t, latestVersion)
 	withControl["migrations/"+name] = &fstest.MapFile{Data: []byte(c.statement)}
 	holders := holdThePreviousReleasesLocks(t, store)
+	store.locking.WatchConn = preOpenedWatchConns(t, store, 2*threeAttemptCount)
 	runCtx, cancel := context.WithCancel(ctx)
 	migrated := make(chan error, 1)
 	done := make(chan struct{})
@@ -353,6 +355,47 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 		t.Errorf("after the runner gave up: %s", problem)
 	}
 	t.Logf("the runner gave up on %s %s after its first wait for the lock began, on the database's clock: %v", name, waited.Round(time.Millisecond), err)
+}
+
+// preOpenedWatchConns gives the runner's lock watches, and the diagnosis each timed-out attempt
+// reads, connections to the store's database that were opened before the run: n of them, then a
+// new dial each once they are used up. n = 2*threeAttemptCount covers the watch and the diagnosis
+// of each attempt. A lock watch dials its connection at its first tick, and that tick comes inside
+// the wait it is to read, which the control's lock_timeout ends after one second on the wall clock.
+// On a loaded machine the dial alone can use most of that second, and Postgres then ends the wait
+// before a reading returns, so the runner's error names no lock ("the lock watch did not see which
+// lock"). pgmigrate's own tests open their watch connections before the run for the same reason
+// (preOpenedWatchConn in its lock_test.go).
+func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context) (*pgx.Conn, func(), error) {
+	t.Helper()
+	config := store.Pool.Config().ConnConfig
+	opened := make(chan *pgx.Conn, n)
+	t.Cleanup(func() {
+		for {
+			select {
+			case conn := <-opened:
+				conn.Close(context.Background())
+			default:
+				return
+			}
+		}
+	})
+	for range n {
+		conn, err := pgx.ConnectConfig(t.Context(), config.Copy())
+		if err != nil {
+			t.Fatalf("open a connection for the runner's lock watch before the run: %v", err)
+		}
+		opened <- conn
+	}
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		select {
+		case conn := <-opened:
+			return conn, nil, nil
+		default:
+		}
+		conn, err := pgx.ConnectConfig(ctx, config.Copy())
+		return conn, nil, err
+	}
 }
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {

@@ -113,6 +113,7 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 		f.exec(namesNoItem, at.Add(time.Second), []string{form})
 		f.send()
 		catchUp(t, f)
+		requireOneRowOfTheEventThatNamesNoItem(t, f)
 		for _, read := range []struct {
 			name string
 			ctx  context.Context
@@ -151,10 +152,25 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 		`, comment.ID, comment.owner.topicStem+"comment.created", form)
 		f.send()
 		catchUp(t, f)
+		requireOneRowOfTheEventThatNamesNoItem(t, f)
 
 		change := f.changesSince(t, answersReader, cursor)
 		f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
 	})
+}
+
+func requireOneRowOfTheEventThatNamesNoItem(t *testing.T, f *answersFixture) {
+	t.Helper()
+	var rows int
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select count(*) from event_recipients r join events e on e.id = r.event_id
+		where e.type = 'comment.created' and e.payload = '{}' and r.addressee_kind = 'session' and r.addressee = $1
+	`, answersReader).Scan(&rows); err != nil {
+		t.Fatalf("read the reader's rows of the event that names no item: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("the event that names no item has %d rows of the reader, want one: without it no read meets the event", rows)
+	}
 }
 
 func TestACommentOnDispatchsFormThatMentionsItsSessionKeepsThatRelation(t *testing.T) {

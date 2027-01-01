@@ -28,6 +28,14 @@ const (
 	raiseIDsBound    = 45 * time.Second
 )
 
+// HighestID answers the highest id in the event log, and 0 where it holds no event.
+func HighestID(ctx context.Context, q store.Queryer) (highest int64, err error) {
+	if err = q.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
+		return 0, fmt.Errorf("read the highest event id: %w", err)
+	}
+	return highest, nil
+}
+
 func pollRaiseLock(ctx context.Context, tx pgx.Tx, lockWait time.Duration) error {
 	end := clock.Real().Now().Add(lockWait)
 	pause := store.KeyPollFirstPause

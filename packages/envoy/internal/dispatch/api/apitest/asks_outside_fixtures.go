@@ -28,7 +28,7 @@ func (caller OutsideCaller) Actor() OutsideActor {
 	return OutsideActor{Kind: "user", ID: caller.person}
 }
 
-func (caller OutsideCaller) Send(t *testing.T, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
+func (caller OutsideCaller) Send(t testing.TB, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	if caller.session == "" {
 		return DispatchRequest(t, handler, method, target, body, caller.person)
@@ -41,7 +41,7 @@ func (caller OutsideCaller) Send(t *testing.T, handler http.Handler, method, tar
 	return SessionRequest(t, handler, method, target, body)
 }
 
-func (caller OutsideCaller) Must(t *testing.T, handler http.Handler, method, target string, body map[string]any, status int) *httptest.ResponseRecorder {
+func (caller OutsideCaller) Must(t testing.TB, handler http.Handler, method, target string, body map[string]any, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	response := caller.Send(t, handler, method, target, body)
 	if response.Code != status {
@@ -50,7 +50,7 @@ func (caller OutsideCaller) Must(t *testing.T, handler http.Handler, method, tar
 	return response
 }
 
-func OutsideRead[T any](t *testing.T, handler http.Handler, target string) T {
+func OutsideRead[T any](t testing.TB, handler http.Handler, target string) T {
 	t.Helper()
 	return DecodeBody[T](t, OutsidePerson("alice").Must(t, handler, http.MethodGet, target, nil, http.StatusOK))
 }
@@ -121,11 +121,16 @@ type OutsideAskPage struct {
 	Total int          `json:"total"`
 }
 
-func OutsideAsksOf(t *testing.T, handler http.Handler, issue, state string) []OutsideAsk {
+func OutsideAsksOf(t testing.TB, handler http.Handler, issue, state string) []OutsideAsk {
 	t.Helper()
 	page := OutsideRead[OutsideAskPage](t, handler, "/api/v2/issues/"+issue+"/asks?limit=20&include=thread&state="+state)
-	if len(page.Items) != page.Total {
+	if page.Items == nil || len(page.Items) != page.Total {
 		t.Fatalf("the %s asks of %s: %d items of a total of %d, want one page", state, issue, len(page.Items), page.Total)
+	}
+	for _, ask := range page.Items {
+		if ask.Thread == nil {
+			t.Fatalf("the %s asks of %s: the ask %s holds no thread", state, issue, ask.ID)
+		}
 	}
 	return page.Items
 }

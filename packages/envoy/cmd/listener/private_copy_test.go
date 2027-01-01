@@ -302,7 +302,7 @@ func TestAListenerWithNoListTakesNoStartingMembersAnswerForAMissingBucket(t *tes
 	const (
 		starting = "test.starting-member"
 		missing  = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
-		leadless = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"num_replicas":3},"state":{"messages":1,"last_seq":1},"cluster":{"name":"hub"}}`
+		leadless = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_` + bus.PrivateProjectsBucket + `","num_replicas":3},"state":{"messages":1,"last_seq":1},"cluster":{"name":"hub"}}`
 	)
 	for _, question := range []struct {
 		name, keys string

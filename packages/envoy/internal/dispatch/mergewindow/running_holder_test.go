@@ -17,7 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/cirecord"
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cievents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
@@ -297,7 +297,7 @@ func (r *holderRig) readResultsInProductionOf(verification string) {
 	}); err != nil {
 		r.t.Fatalf("record ACME-1's owner acceptance at #1's head: %v", err)
 	}
-	gate := apiMoveDelivery.NewGateReader(core.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
+	gate := apidelivery.NewGateReader(core.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
 	r.h.Evaluator.Bot.(mergebot.View).Bot.Results = gate.ResultsAt
 }
 

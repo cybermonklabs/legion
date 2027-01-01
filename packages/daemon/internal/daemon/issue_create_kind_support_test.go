@@ -426,7 +426,10 @@ func serveIssueCreateDispatchFront(t *testing.T, host, target, file string) *iss
 	}
 	t.Cleanup(func() { _ = f.file.Close() })
 	proxy := &httputil.ReverseProxy{
-		Rewrite:       func(request *httputil.ProxyRequest) { request.SetURL(upstream) },
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.SetURL(upstream)
+			request.Out.Header.Del("Accept-Encoding")
+		},
 		FlushInterval: -1,
 		ModifyResponse: func(response *http.Response) error {
 			if !strings.HasPrefix(response.Request.URL.Path, "/api/") {

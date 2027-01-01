@@ -35,8 +35,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"answers as_of answers it as of its cut, GET /api/v2/me also names the cut, the caller-introspection " +
 		"routes answer it with no cut, the reads of several records leave each member's route to answer it, " +
 		"and every other read refuses it with 403 AS_OF_TOKEN_NOT_SERVED.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).Whoami(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).Whoami(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfCallerForAPI},

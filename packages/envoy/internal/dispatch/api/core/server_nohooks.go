@@ -4,6 +4,8 @@ package core
 
 import (
 	"context"
+	"net/http"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/jackc/pgx/v5"
@@ -35,6 +37,8 @@ func (*serverTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
+
+func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 
 func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
 

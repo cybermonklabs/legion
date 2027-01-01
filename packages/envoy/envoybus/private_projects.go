@@ -54,17 +54,22 @@ type ForeignEntry struct {
 // comparison, so the bucket holds each private project: Marked is true for an older mark too. NoProject names
 // the keys that it wrote again, and that are not in Put, because the key's deletion is not Dispatch's and the
 // database does not have the project.
+// Lost names the keys that another process wrote or deleted first, so what they name now is not known.
+// RewritesFailed says, beside an error, that only writes of keys that it writes again as they stood failed, so
+// each key that a switch changes was written, refused or lost.
 type PrivateProjectsSync struct {
-	Compared     bool
-	Overtaken    bool
-	Marked       bool
-	Complete     bool
-	Put, Deleted []string
-	NoProject    []string
-	Foreign      []ForeignEntry
-	Rewritten    []string
-	Refused      []string
-	Unexplained  []UnexplainedProject
+	Compared       bool
+	Overtaken      bool
+	Marked         bool
+	Complete       bool
+	RewritesFailed bool
+	Put, Deleted   []string
+	NoProject      []string
+	Foreign        []ForeignEntry
+	Rewritten      []string
+	Refused        []string
+	Lost           []string
+	Unexplained    []UnexplainedProject
 }
 
 // ConnectPrivateProjects connects in the background. It still tries each server once before it
@@ -122,8 +127,8 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 		return says, nil
 	})
 	result := PrivateProjectsSync{
-		Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Complete: synced.Complete,
-		Put: synced.Put, Deleted: synced.Deleted, NoProject: synced.NoProject, Rewritten: synced.Rewritten, Refused: synced.Refused,
+		Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Complete: synced.Complete, RewritesFailed: synced.RewritesFailed,
+		Put: synced.Put, Deleted: synced.Deleted, NoProject: synced.NoProject, Rewritten: synced.Rewritten, Refused: synced.Refused, Lost: synced.Lost,
 	}
 	for _, entry := range synced.Foreign {
 		result.Foreign = append(result.Foreign, ForeignEntry(entry))

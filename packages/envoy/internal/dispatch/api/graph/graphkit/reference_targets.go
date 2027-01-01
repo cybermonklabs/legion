@@ -88,6 +88,9 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
 				return nil, err
 			}
+			if !answers[index].Gone {
+				continue
+			}
 		}
 		if name, found := names[target]; found {
 			answer := &answers[index]
@@ -135,6 +138,10 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 		return err
 	}
 	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
+	if node.Pin.State == model.BlockPinSaved {
+		answer.Gone = false
+		answer.Name = refs.BlockExcerpt(node.Pin.Text, s.Deps.Origins)
+	}
 	if trees == nil {
 		return nil
 	}

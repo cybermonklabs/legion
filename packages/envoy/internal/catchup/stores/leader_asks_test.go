@@ -111,14 +111,14 @@ func dial(t *testing.T, member besideTheLeader) *nats.Conn {
 
 func newCall(t *testing.T, conn *nats.Conn, places *Places, kind Kind) *Store {
 	t.Helper()
-	store, err := New(conn, places, kind, new(bus.LeaderAsks))
+	store, err := New(oneSet(conn), places, kind, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return store
 }
 
 func TestAStoreWithoutTheLeaderAsksOfItsCallIsRefused(t *testing.T) {
 	t.Parallel()
-	_, err := New(dial(t, playStream(t)), NewPlaces(), List, nil)
+	_, err := New(oneSet(dial(t, playStream(t))), NewPlaces(), SignIn, nil)
 	require.ErrorContains(t, err, "LeaderAsks")
 }
 
@@ -139,7 +139,7 @@ func requireReadsBesideTheMember(t *testing.T, member besideTheLeader) {
 			places := NewPlaces()
 			for n := range 20 {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				record, err := newCall(t, conn, places, List).ReadRecord(ctx, "session.ses_a")
+				record, err := newCall(t, conn, places, SignIn).ReadRecord(ctx, "session.ses_a")
 				cancel()
 				require.NoError(t, err, "read %d", n+1)
 				require.NotZero(t, record.Value.Seq)
@@ -159,7 +159,7 @@ func TestTheLaterReadsOfACallTakeTheFirstAnswer(t *testing.T) {
 	conn, places := dial(t, member), NewPlaces()
 	member.Answers(testnats.AnswersNever, testnats.AnswersAlone)
 	for _, call := range []string{"the first call", "the next call"} {
-		store := newCall(t, conn, places, List)
+		store := newCall(t, conn, places, SignIn)
 		for n := range 3 {
 			_, err := bus.ReadExactValue(testnats.Context(t), store.api, recordsStream, 7)
 			require.ErrorIs(t, err, bus.ErrNoLeaderAnswered)
@@ -181,7 +181,7 @@ func TestAStreamRemembersThatNoLeaderAnswersForItsState(t *testing.T) {
 		return err
 	}
 	index := func() error {
-		_, _, err := bus.ListSubjectsInfo(testnats.Context(t), newCall(t, conn, places, List).api, recordsStream, recordsSubject+">")
+		_, _, err := bus.ListSubjectsInfo(testnats.Context(t), newCall(t, conn, places, SignIn).api, recordsStream, recordsSubject+">")
 		return err
 	}
 	for round := range 2 {
@@ -206,17 +206,17 @@ func TestAQuestionLeavesItsStreamsPlaceFreeWhileItPauses(t *testing.T) {
 	member.Answers(testnats.AnswersAlone, testnats.AnswersNever)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := newCall(t, conn, places, List).afterInfo(testnats.Context(t), recordsStream)
+		_, err := newCall(t, conn, places, SignIn).afterInfo(testnats.Context(t), recordsStream)
 		ended <- err
 	}()
 	testwait.Receive(t, "the second asking of the state", member.second)
 	places.snapshotMu.Lock()
-	place := places.snapshotsFor(recordsStream).requests
+	place := places.snapshotsFor(recordsStream).kinds[SignIn].requests
 	places.snapshotMu.Unlock()
 	began := time.Now()
 	place <- struct{}{}
 	require.Less(t, time.Since(began), 500*time.Millisecond, "the question held its stream's place until its second was over")
-	require.Len(t, places.kinds[List], 1, "the question gave back the place of its kind")
+	require.Len(t, places.kinds[SignIn], 1, "the question gave back the place of its kind")
 	<-place
 	require.ErrorIs(t, testwait.Receive(t, "the state", ended), bus.ErrNoLeaderAnswered)
 }

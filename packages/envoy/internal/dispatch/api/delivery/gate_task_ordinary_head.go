@@ -53,6 +53,7 @@ import (
 // has a non-attesting input (check_states_owe_merge_basis), so the caller leaves a retry mark for
 // a held decision.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (held bool, err error) {
+	ctx = g.S.Deps.WorkflowContext(ctx)
 	type candidate struct {
 		repo, head, base, branch string
 		number                   int

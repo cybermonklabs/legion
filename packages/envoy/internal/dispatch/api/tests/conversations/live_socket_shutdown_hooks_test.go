@@ -151,7 +151,7 @@ func (s heldAgentUnsubscribe) Subscribe(sessionID string, deliver func(agentstre
 func dialShutdownAgentStream(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	emptyEnv := func(string) (string, bool) { return "", false }
-	conn, err := envoybustest.Dial("dispatch-agent-stream", []string{url}, emptyEnv, envoybustest.WithConnectInBackground(), envoybustest.WithSilentCutDetection())
+	conn, err := envoybustest.Dial("dispatch-agent-stream", []string{url}, emptyEnv, envoybustest.WithConnectInBackground(), envoybustest.WithSilentCutDetection(), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 	}

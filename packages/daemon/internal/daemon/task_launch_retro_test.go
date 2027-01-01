@@ -196,7 +196,7 @@ type retroLaunchAuthority struct {
 	workflow  *dispatch.WorkflowSnapshot
 	waits     []report.TaskWait
 	declared  []report.TaskWaitDeclaration
-	ended     []report.TaskWaitProof
+	ended     []report.TaskWaitEnd
 }
 
 func (c *retroLaunchAuthority) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
@@ -248,7 +248,7 @@ func (c *retroLaunchAuthority) DeclareTaskWait(_ context.Context, issue, id stri
 	return wait, nil
 }
 
-func (c *retroLaunchAuthority) EndTaskWait(_ context.Context, issue, id string, proof report.TaskWaitProof) (report.TaskWait, error) {
+func (c *retroLaunchAuthority) EndTaskWait(_ context.Context, issue, id string, end report.TaskWaitEnd) (report.TaskWait, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i := range c.waits {
@@ -256,17 +256,17 @@ func (c *retroLaunchAuthority) EndTaskWait(_ context.Context, issue, id string, 
 		if c.workflow == nil || issue != c.workflow.Issue || wait.ID != id {
 			continue
 		}
-		c.ended = append(c.ended, proof)
+		c.ended = append(c.ended, end)
 		if wait.Current {
 			at := time.Now().UTC().Truncate(time.Microsecond)
-			wait.EndedAt, wait.Current = &at, false
+			wait.EndedAt, wait.EndReason, wait.Current = &at, end.EndReason, false
 		}
 		return *wait, nil
 	}
 	return report.TaskWait{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
-func (c *retroLaunchAuthority) waitWrites() ([]report.TaskWaitDeclaration, []report.TaskWaitProof) {
+func (c *retroLaunchAuthority) waitWrites() ([]report.TaskWaitDeclaration, []report.TaskWaitEnd) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.declared), slices.Clone(c.ended)

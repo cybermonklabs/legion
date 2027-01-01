@@ -4,6 +4,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -23,7 +24,8 @@ import (
 const requestWait = 5 * time.Second
 
 // Hub is the command's connection. Each of its requests names its answer under
-// natsgrant.SessionMoveInbox, and one that the hub refuses fails at once with sessionmove.ErrDenied.
+// natsgrant.SessionMoveInbox, and one that the hub refuses fails at once with sessionmove.ErrDenied. So
+// does each one where the login may not hear the answers, until the hub has admitted the next login.
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
@@ -32,12 +34,13 @@ type Hub struct {
 
 	mu      sync.Mutex
 	waiting map[*request]struct{}
+	deaf    bool
 }
 
 type request struct {
 	subject string
 	cancel  context.CancelFunc
-	denied  bool
+	refused string
 }
 
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
@@ -63,7 +66,8 @@ func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error)
 	conn, err := natsconn.Connect(strings.Join(servers, ","), login,
 		nats.Name("envoy-admin session move"), nats.CustomInboxPrefix(natsgrant.SessionMoveInbox),
 		nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.MaxReconnects(-1), nats.ReconnectBufSize(-1),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { h.refused(err) }))
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { h.refused(err) }),
+		nats.ReconnectHandler(func(*nats.Conn) { h.hears() }))
 	if err != nil {
 		return nil, fmt.Errorf("connect to the hub: %s", natsconn.ConnectionClass(err))
 	}
@@ -81,19 +85,33 @@ func (h *Hub) Close() {
 	h.conn.Close()
 }
 
+const answers = natsgrant.SessionMoveInbox + ".>"
+
 func (h *Hub) refused(err error) {
 	subject, publish := bus.RefusedPublishSubject(err)
-	if !publish {
-		return
-	}
+	deaf := !publish && errors.Is(err, nats.ErrPermissionViolation)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.deaf = h.deaf || deaf
 	for r := range h.waiting {
-		if r.subject == subject {
-			r.denied = true
-			r.cancel()
+		switch {
+		case deaf:
+			r.refuse(answers)
+		case publish && r.subject == subject:
+			r.refuse(subject)
 		}
 	}
+}
+
+func (h *Hub) hears() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.deaf = false
+}
+
+func (r *request) refuse(subject string) {
+	r.refused = subject
+	r.cancel()
 }
 
 func asked[T any](ctx context.Context, h *Hub, subject string, call func(ctx context.Context) (T, error)) (T, error) {
@@ -102,14 +120,17 @@ func asked[T any](ctx context.Context, h *Hub, subject string, call func(ctx con
 	r := &request{subject: subject, cancel: cancel}
 	h.mu.Lock()
 	h.waiting[r] = struct{}{}
+	if h.deaf {
+		r.refuse(answers)
+	}
 	h.mu.Unlock()
 	value, err := call(ctx)
 	h.mu.Lock()
 	delete(h.waiting, r)
-	denied := r.denied
+	refused := r.refused
 	h.mu.Unlock()
-	if err != nil && denied {
-		return value, fmt.Errorf("%w: %s", sessionmove.ErrDenied, subject)
+	if err != nil && refused != "" {
+		return value, fmt.Errorf("%w: %s", sessionmove.ErrDenied, refused)
 	}
 	return value, err
 }

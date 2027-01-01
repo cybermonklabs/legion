@@ -1,17 +1,3 @@
-diff --git a/.bazelrc b/.bazelrc
-index d621ad2cd0a0e4dd78cbfbdbf8a6f520055e88ed..0a92e4c3919a2bc895edbdd982aa50d9708dcb1f 100644
---- a/.bazelrc
-+++ b/.bazelrc
-@@ -59,9 +59,6 @@ build:remote --remote_timeout=120s
- build:remote --remote_retries=3
- build:remote --build_event_publish_all_actions
- build:remote --jobs=256
--# By default, one action for each CPU prepares and uploads its inputs at a time. That work waits for
--# the network, not for the CPU.
--build:remote --noexperimental_throttle_remote_action_building
- 
- build:race --@rules_go//go/config:race
- 
 diff --git a/.gitattributes b/.gitattributes
 index 07baa3ca6c0e99e96233e1d05c458e63f2f229dc..d952c536f3f88bce649f7a595ce91019b064f5ac 100644
 --- a/.gitattributes
@@ -26,7 +12,7 @@ index 07baa3ca6c0e99e96233e1d05c458e63f2f229dc..d952c536f3f88bce649f7a595ce91019
  bazel/tools/served-modules/** quality-class=config
  *.ts           quality-class=typescript
 diff --git a/go.mod b/go.mod
-index 970cad73673d37adc552d62e79410c37ae017942..56ecf69c377f4c84611b6f2f0eb258c1afb42dfe 100644
+index 21f2e9e2885d4c4666cb1cba16cbb7cd9356061a..da575383bef098ab464c2cb8411a3249683bc776 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -547,6 +547,9 @@ require (
@@ -103,7 +89,7 @@ index 970cad73673d37adc552d62e79410c37ae017942..56ecf69c377f4c84611b6f2f0eb258c1
 +// - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
 +//   open document and a reader of its stored state hold each block in the same place
 +//   (packages/envoy/internal/dispatch/docs/block_rest_page_test.go).
- replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
+ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.41
  
  ignore (
 -	./bazel/controltest/fixture/cmd/answer
@@ -125,10 +111,10 @@ index ea3d897c35e11ea73799f755ed6286a74cac8561..027f847f7256b54e0e63a768110e13ad
  build_nats_server "${repo_root}/packages/envoy" "$nats_version" "$nats_bin" >"${workdir}/nats-build.log" 2>&1 ||
    fail "nats-server ${nats_version}, the module packages/envoy links, did not build: $(cat "${workdir}/nats-build.log")"
 diff --git a/packages/contracts/scripts/gen-go-daemon-state.ts b/packages/contracts/scripts/gen-go-daemon-state.ts
-index f300f1872571d20536b6a638b95918fe8b118e6f..7ed8cb75c68173ef2869fbb9f6a0a364b63bbe40 100644
+index 9edd332d6c22d4a6dc202fa4d79d9a046e707a89..7274a09c931d2b7de9d1ecf7e3921250cd058c2e 100644
 --- a/packages/contracts/scripts/gen-go-daemon-state.ts
 +++ b/packages/contracts/scripts/gen-go-daemon-state.ts
-@@ -408,15 +408,7 @@ export async function renderDaemonStateGo(): Promise<string> {
+@@ -404,15 +404,7 @@ export async function renderDaemonStateGo(): Promise<string> {
      const configured = process.env.LEGION_GO_JSONSCHEMA;
      const command =
        configured === undefined
@@ -145,7 +131,7 @@ index f300f1872571d20536b6a638b95918fe8b118e6f..7ed8cb75c68173ef2869fbb9f6a0a364
          : [configured, ...flags, schema];
      const generated = Bun.spawnSync({
        cmd: command,
-@@ -425,7 +417,6 @@ export async function renderDaemonStateGo(): Promise<string> {
+@@ -421,7 +413,6 @@ export async function renderDaemonStateGo(): Promise<string> {
          configured === undefined
            ? {
                ...process.env,
@@ -194,7 +180,7 @@ index c41e4d46db196ebd0b299e1e99988b1abbd2dc4f..1b8fc589193b692998a8056411bb938b
  COPY packages/envoy packages/envoy
  WORKDIR /src/packages/daemon
 diff --git a/packages/daemon/docker/worker.Dockerfile b/packages/daemon/docker/worker.Dockerfile
-index f7c50f84b014ebc328e3db14e07dbc66b483ef00..809da1fbeb5289744f558ed8a8f94d01e06b1c6b 100644
+index d5613d9f26fa3430f6e5caac4ac6ba20f5f65a80..d295a6ca3690f7141f5c2bc2afd6d2a37cd8e40f 100644
 --- a/packages/daemon/docker/worker.Dockerfile
 +++ b/packages/daemon/docker/worker.Dockerfile
 @@ -302,7 +302,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
@@ -484,6 +470,23 @@ index f5c1c8123c6509127be19547bdbadc7539588ffb..fdc37b14c9702e0581f9669e8437bc93
  @@ -87,10 +83,6 @@
   	if err != nil {
   		return noticeHold(withheldNoticeUnread), err
+diff --git a/packages/envoy/cmd/outbox-oldest-sampler/Dockerfile b/packages/envoy/cmd/outbox-oldest-sampler/Dockerfile
+index e00a8056b685ed728d0e5007946c312951b56851..d81b59d79ec4b37c5ee51877b34061658e5fb23f 100644
+--- a/packages/envoy/cmd/outbox-oldest-sampler/Dockerfile
++++ b/packages/envoy/cmd/outbox-oldest-sampler/Dockerfile
+@@ -8,9 +8,10 @@ RUN case "$BUILDARCH:$TARGETARCH" in \
+       amd64:amd64|arm64:arm64) apk add --no-cache git ca-certificates ;; \
+       *) echo "outbox-oldest-sampler requires a native linux/amd64 or linux/arm64 builder" >&2; exit 1 ;; \
+     esac
+-COPY packages/envoy/go.mod packages/envoy/go.sum ./
++COPY go.mod go.sum ./
+ RUN --mount=type=cache,target=/go/pkg/mod go mod download
+-COPY packages/envoy/ ./
++COPY packages/envoy ./packages/envoy
++WORKDIR /src/packages/envoy
+ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+     test "${#LEGION_COMMIT}" -eq 40 \
+     && test -z "$(printf '%s' "$LEGION_COMMIT" | tr -d '0-9a-f')" \
 diff --git a/packages/envoy/deploy/compose/buckets.Dockerfile b/packages/envoy/deploy/compose/buckets.Dockerfile
 index a14a47ef493f90c286a5b73202ead20d34b6b1ce..c558bb4b04d245220cf956a3f65cbdc3b024e5da 100644
 --- a/packages/envoy/deploy/compose/buckets.Dockerfile
@@ -516,7 +519,7 @@ index f55957943e73c8360dc5bc89b9aa3a62230e5018..0c8ff6f2cf1e18d090cadbb2e8d16a68
  !packages/envoy/natslayout/reviewed/*.json
  packages/envoy/**/*_test.go
 diff --git a/packages/envoy/docker/Dockerfile b/packages/envoy/docker/Dockerfile
-index c06f538838bc9aef311cb09ec56340b42db3aed7..c0947fd3df2c636aab5ddbc14fafa1b1322e1a8f 100644
+index 822d8b08ac11f5cc3312e1aaf1b548276dbb7946..ef4051f03a0105edc4be097c53d348e89c787a64 100644
 --- a/packages/envoy/docker/Dockerfile
 +++ b/packages/envoy/docker/Dockerfile
 @@ -62,13 +62,13 @@ ENV GOPROXY=https://proxy.golang.org|direct
@@ -685,6 +688,60 @@ index 3b3d1a81dc6f23e3ed79a5a83f9814ce26d4d8e3..9cc366eaf5718a325fc0df70705e5769
  +metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
   )
   
+diff --git a/packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-list-that-is-being-written-is-not-counted.patch b/packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-list-that-is-being-written-is-not-counted.patch
+index e090370341a1a93bacc9e3d96e051b43859e0b98..f8318ed9bb48b1741cb6583628ce75d978e25fdd 100644
+--- a/packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-list-that-is-being-written-is-not-counted.patch
++++ b/packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-list-that-is-being-written-is-not-counted.patch
+@@ -9,8 +9,8 @@
+  	"context"
+ +	"strings"
+  
+- 	"github.com/sjawhar/envoy/internal/bus"
+- 	"github.com/sjawhar/envoy/internal/catchup/chains"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/chains"
+ @@ -30,7 +31,7 @@
+  			return got, err
+  		}
+diff --git a/packages/envoy/internal/catchup/copies/testdata/mutants/nats-copies-direct-mail-needs-an-open-topic.patch b/packages/envoy/internal/catchup/copies/testdata/mutants/nats-copies-direct-mail-needs-an-open-topic.patch
+index cedc38dbc86c8b5405556e0bc7d4a0735e7f68ad..3fc4d208b4ffa85c25288b7120b9de992694959a 100644
+--- a/packages/envoy/internal/catchup/copies/testdata/mutants/nats-copies-direct-mail-needs-an-open-topic.patch
++++ b/packages/envoy/internal/catchup/copies/testdata/mutants/nats-copies-direct-mail-needs-an-open-topic.patch
+@@ -9,8 +9,8 @@
+  	"slices"
+ +	"strings"
+  
+- 	"github.com/sjawhar/envoy/internal/bus"
+- 	"github.com/sjawhar/envoy/internal/contracts"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+ @@ -98,7 +99,7 @@
+  
+  func (v Viewer) closes(subject string) bool {
+diff --git a/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch b/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch
+index bd873db36d880daaf3e54e61d49b8c3c22a54f35..14d1b5fd1d414f4540158296c78c542ee4ba78d8 100644
+--- a/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch
++++ b/packages/envoy/internal/ciphertoken/testdata/mutants/nats-loss-introspection-redirect-followed.patch
+@@ -5,13 +5,13 @@
+ +++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+ @@ -23,7 +23,6 @@
+  
+- 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+- 	"github.com/sjawhar/envoy/internal/ratelimit"
+--	"github.com/sjawhar/envoy/internal/redirects"
+- 	"github.com/sjawhar/envoy/internal/weborigin"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
++-	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
++ 	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
++ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+  )
+- 
+-@@ -230,7 +229,7 @@
++@@ -240,7 +239,7 @@
+  		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
+  		account:   options.Account,
+  		origins:   origins,
 diff --git a/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh b/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh
 index f5c6a81ac6c4f7be9ae3d8c0975c58b5c5bc8e04..7574d4669994aed32312948a6cdab0a8cf2c8a4a 100755
 --- a/packages/envoy/internal/dispatch/pmdoc/gen/differential-build.sh
@@ -792,10 +849,10 @@ index 229826d650e6b115219d72ab7b98d999f114abec..a52aaf60b25cb7861980fe0b895f3f56
  window 24: the shipped-fix window's first plant: go.mod names NATS's first fixed release, and General or the minimum ends its window	a planner that reads the fixed base before General or the minimum	TestThePlanOfAHead	General closes the window of NATS's first fixed release
  window 24: the shipped-fix window's first plant: go.mod names NATS's first fixed release, and General or the minimum ends its window	a planner that reads the fixed base before General or the minimum	TestThePlanOfAHead	the minimum closes the window of NATS's first fixed release
 diff --git a/packages/envoy/loadtest/job/issue-list-run.sh b/packages/envoy/loadtest/job/issue-list-run.sh
-index 9660b864255edc1373a5293699f924e409c1ad09..66208ac241f56a5834a7b6d5a572497f5f579bd0 100755
+index a16f843e82e6b29d81e11beee2fbefa95b089656..54695a22463144a2bf5e856bbbfb468422d48f20 100755
 --- a/packages/envoy/loadtest/job/issue-list-run.sh
 +++ b/packages/envoy/loadtest/job/issue-list-run.sh
-@@ -949,10 +949,20 @@ fetch_commit() {
+@@ -950,10 +950,20 @@ fetch_commit() {
  }
  
  
@@ -818,7 +875,7 @@ index 9660b864255edc1373a5293699f924e409c1ad09..66208ac241f56a5834a7b6d5a572497f
  
  
 diff --git a/packages/envoy/loadtest/stack.sh b/packages/envoy/loadtest/stack.sh
-index a48c8b622a5c44889eb3f2126a55b6a492379152..df536a8cc23142b6606cd57732b0368b2dbcc6e9 100755
+index 19582723903ebd878b94452e4ac9c3149101d9cf..d5df8ffa5e54a5df8e0feffd322aaf41dded2597 100755
 --- a/packages/envoy/loadtest/stack.sh
 +++ b/packages/envoy/loadtest/stack.sh
 @@ -7,7 +7,7 @@
@@ -852,21 +909,21 @@ index 7ecaecf879ed1492fb1989827f44e2fbd56e7430..69ee0a1678e2a6dc0255d4858eb6f723
  	if ! k47_control_tree "$tree" "$1"; then
  		K47_CONTROL_WHY="the $1 edit left the text it takes out in the copy, so a broker built from it would be the stack's own"
 diff --git a/packages/envoy/scripts/airlock-mutants.sh b/packages/envoy/scripts/airlock-mutants.sh
-index b122bae064719db6a0148fcbaa83da42daabfe3e..5fa8ae2d52a429f3716e5ec8219f7ef097bf0e7d 100755
+index 5178d17c35706d7a98ac991326acb8c207cd7fc9..8d9558b659141bbb5d7472fff2babf3af55dd950 100755
 --- a/packages/envoy/scripts/airlock-mutants.sh
 +++ b/packages/envoy/scripts/airlock-mutants.sh
-@@ -108,8 +108,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
+@@ -110,8 +110,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
  `DEADLINE: <package> <test> <seconds>s`, and the mutant is caught only when every named test
  fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
  package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 -the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
--infra module; the tests of the packages under ./internal/catchup/ are built with the tag natslive
+-infra module; the tests of the packages under ./internal/catchup/ and of ./listenerwire/native/ are
 +the copy must equal the unpatched one again. A package under ./infra/ is built with no
-+build tag; the tests of the packages under ./internal/catchup/ are built with the tag natslive
- beside testhooks; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
++build tag; the tests of the packages under ./internal/catchup/ and of ./listenerwire/native/ are
+ built with the tag natslive beside testhooks, and the latter read this checkout's
+ packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
  ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
- render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
-@@ -519,7 +519,8 @@ trap cleanup EXIT
+@@ -522,7 +522,8 @@ trap cleanup EXIT
  copy_envoy() {
  	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
  	mkdir -p "$dest/packages" "$dest/bazel/go"
@@ -876,7 +933,7 @@ index b122bae064719db6a0148fcbaa83da42daabfe3e..5fa8ae2d52a429f3716e5ec8219f7ef0
  	if [[ "$with_lake" == true ]]; then
  		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
  	else
-@@ -682,8 +683,6 @@ nats_build() {
+@@ -688,8 +689,6 @@ nats_build() {
  		tags=(-tags testhooks,natslive)
  	fi
  	if [[ "$package" == ./infra/* ]]; then
@@ -1738,7 +1795,7 @@ index 0000000000000000000000000000000000000000..e139222e22fb32158edd770a150d1f06
 +
 +summary go-module-commit
 diff --git a/scripts/go-third-party-notices.sh b/scripts/go-third-party-notices.sh
-index c1e5102122bdb18d03f611c6aca48e5097177464..3dab5d1ec62438ba439300e25b94c67aae1f1062 100755
+index d9e4fd323193f2ce8957ebe7063c65bbd99fea25..1889d7c11863e4b9323a5e4cde2a6768a724356d 100755
 --- a/scripts/go-third-party-notices.sh
 +++ b/scripts/go-third-party-notices.sh
 @@ -17,7 +17,7 @@ EOF

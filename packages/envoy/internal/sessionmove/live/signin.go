@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
@@ -189,10 +190,10 @@ func refusal(response *http.Response, raw []byte) error {
 		}
 	}
 	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError {
-		seconds, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+		again, _ := serverwait.Read(response.Header, time.Now())
 		return &sessionmove.Unanswered{
 			Closed: response.StatusCode == http.StatusServiceUnavailable,
-			Again:  min(time.Duration(max(seconds, 0)), 3600) * time.Second,
+			Again:  again,
 			Err:    fmt.Errorf("it answered %s", code),
 		}
 	}

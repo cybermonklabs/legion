@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 type AgentPublishRecorder struct {
@@ -88,7 +89,7 @@ func (s *Server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			Urgency:        envelope.Urgency,
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
+	routing.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }
 
 func NewAgentPublishRecorder() *AgentPublishRecorder {

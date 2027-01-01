@@ -13,7 +13,7 @@ func TestProductionObservationRefusesClockSettingsAndLifecycleSelection(t *testi
 	old := relayLifecycleBuild
 	t.Cleanup(func() { relayLifecycleBuild = old })
 	relayLifecycleBuild = ""
-	for _, setting := range []string{"ENVOY_OBSERVATION_ADDR", "ENVOY_OBSERVATION_HOLD", "ENVOY_OBSERVATION_CLOCK_START"} {
+	for _, setting := range []string{"ENVOY_OBSERVATION_ADDR", "ENVOY_OBSERVATION_HOLD", "ENVOY_OBSERVATION_CLOCK_START", "ENVOY_OBSERVATION_KEPT_WALKS_CLOCK"} {
 		if err := refuseProductionObservation(func(name string) (string, bool) { return "", name == setting }, nil); err == nil {
 			t.Fatalf("the production startup accepted %s even when empty", setting)
 		}

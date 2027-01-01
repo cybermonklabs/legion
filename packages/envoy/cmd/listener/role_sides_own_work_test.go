@@ -216,6 +216,7 @@ func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceWhichItselfRefusesO
 		t.Run(row.binds, func(t *testing.T) {
 			t.Parallel()
 			rig := newSidesRigOn(t, fmt.Sprintf("max_payload: %d\n", row.hub), onListener(sidesSmall), onService())
+			rig.private.stale = time.Hour
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			rig.takes(t, token, sidesHolder, sidesRole)
 			service := rig.deps.sides.service

@@ -963,6 +963,35 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 	})
 }
 
+// TestAnAirlockCheckSendsGitHubNothing: the proxy's check of a github-app grant with no value read
+// (AirlockCheck), which the watch of carried calls runs where the token it holds is spent by its
+// time alone, answers the live policy version and sends GitHub nothing - no installations listing,
+// no token request, no revoke - and writes no grant.used row. AirlockValues, the control, then
+// mints the grant's token: one token request, so this count sees one where a check makes it.
+func TestAnAirlockCheckSendsGitHubNothing(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	pod := r.pod(t)
+	grantID := r.ask(t, pod.Machine, "AUTO_READ")
+	r.release(t, pod.Machine, grantID, "AUTO_READ")
+	before, uses := r.count(), grantUses(t, r.st, grantID)
+	for range 3 {
+		if version, err := pod.AirlockCheck(t.Context(), grantID); err != nil || version != pod.PolicyVersion() {
+			t.Fatalf("AirlockCheck = %q, %v; want the live policy version %q", version, err, pod.PolicyVersion())
+		}
+	}
+	if got := r.count().since(before); got != (mintCount{}) {
+		t.Fatalf("three checks sent GitHub %+v; want nothing", got)
+	}
+	if got := grantUses(t, r.st, grantID); got != uses {
+		t.Fatalf("three checks wrote %d grant.used rows; want none", got-uses)
+	}
+	if _, _, err := pod.AirlockValues(t.Context(), grantID); err != nil {
+		t.Fatalf("AirlockValues: %v", err)
+	}
+	r.requireMints(t, before, 1, 0, "after AirlockValues, the control")
+}
+
 // TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing: a grant whose profile names
 // repositories costs one token of each installation, in either value form, whether its first call
 // comes at once or once the proxy's clock is two minutes past its release. Nothing is minted before

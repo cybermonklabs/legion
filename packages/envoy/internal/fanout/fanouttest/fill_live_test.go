@@ -225,7 +225,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := FanoutBucket()
+	cfg := FanoutBucket("fanout")
 	if cfg.MaxBytes != 1200<<20 {
 		t.Errorf("the bucket's cap is %d bytes, want 1200 MiB", cfg.MaxBytes)
 	}
@@ -239,7 +239,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	}
 	states := state.New(kv)
 	row := native.FanoutRow{LogID: "l", MailboxID: "m", MessageID: filledMessageID, Copy: 1 << 20, StoredAt: 1, LogSeq: 1, LogTime: 1, Change: 1}
-	for i := range stepsMax {
+	for i := range native.FanoutStepsMax {
 		row.Steps = append(row.Steps, uint64(1<<20-1-i))
 	}
 	f := &Filling{}

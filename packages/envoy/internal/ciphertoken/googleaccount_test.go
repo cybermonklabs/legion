@@ -14,6 +14,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 const metadataAudience = "https://broker.test"
@@ -140,7 +141,7 @@ func TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders(t *
 		letGo := sync.OnceFunc(func() { close(release) })
 		defer letGo()
 		var asked atomic.Int64
-		account := mintingAccountOn(testRoundTrip(func(r *http.Request) (*http.Response, error) {
+		account := mintingAccountOn(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			defer r.Body.Close()
 			asked.Add(1)
 			<-release
@@ -238,7 +239,7 @@ func TestGoogleAccountMintIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const bound = 300 * time.Millisecond
 		asked := 0
-		account := mintingAccountOn(testRoundTrip(func(r *http.Request) (*http.Response, error) {
+		account := mintingAccountOn(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			defer r.Body.Close()
 			asked++
 			select {

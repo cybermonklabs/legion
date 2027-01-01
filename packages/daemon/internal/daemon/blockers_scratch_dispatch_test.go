@@ -634,12 +634,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return plannerStarted(awaiting, s)
 	})
 	took := time.Since(closed)
-	var mirroredStatus string
-	if err := pool.QueryRow(t.Context(), `select status from dispatch_issues where key = $1`, outside).Scan(&mirroredStatus); err != nil {
-		t.Fatalf("read the daemon's mirror of %s: %v", outside, err)
-	}
-	t.Logf("%s closed through Dispatch, mirrored %s, and %s was admitted %s after the close:\n%s",
-		outside, mirroredStatus, awaiting, took, body)
+	t.Logf("%s closed through Dispatch, and %s was admitted %s after the close:\n%s",
+		outside, awaiting, took, body)
 	if now := ticks(); now != ticked {
 		t.Fatalf("%d controller ticks were applied between the close of %s and the admission of %s, %s after it: the tick, not "+
 			"the close, may have admitted it\nstate %s", now-ticked, outside, awaiting, took, body)

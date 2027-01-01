@@ -113,7 +113,7 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 	requireNoSessionPastTheBound(t, database)
 	requireOneLeftOutWarning(t, logs, replied, model.RecipientReasonFollower, longFollower)
 	testwait.Until(t, "the outbox to publish the reply's event", func() (published, done bool) {
-		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, replied).Scan(&published); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from event_delivery where id = $1`, replied).Scan(&published); err != nil {
 			t.Fatalf("read whether event %d is published: %v", replied, err)
 		}
 		return published, published
@@ -282,7 +282,7 @@ func (rig *longRoles) Publish(t *testing.T, deps outbox.Deps, events ...int64) {
 	rig.runOutbox(t, deps, fmt.Sprintf("the outbox to publish the events %v", events), func() (string, bool) {
 		var left int
 		if err := rig.database.Pool.QueryRow(context.Background(),
-			`select count(*) from events where id = any($1) and published_at is null`, events).Scan(&left); err != nil {
+			`select count(*) from event_delivery where id = any($1) and published_at is null`, events).Scan(&left); err != nil {
 			t.Fatalf("read the unpublished events: %v", err)
 		}
 		return fmt.Sprintf("%d unpublished", left), left == 0
@@ -322,7 +322,7 @@ func (rig *longRoles) envelope(t *testing.T, stored envoybustest.StoredMessage) 
 func (rig *longRoles) Recorded(t *testing.T, event int64, subject string) (reached, refused bool) {
 	t.Helper()
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select $2 = any(published_destinations), coalesce(refused_destinations ? $2, false) from events where id = $1
+		select $2 = any(published_destinations), coalesce(refused_destinations ? $2, false) from event_delivery where id = $1
 	`, event, subject).Scan(&reached, &refused); err != nil {
 		t.Fatalf("read event %d's record: %v", event, err)
 	}
@@ -358,11 +358,11 @@ func (rig *longRoles) expiries(t *testing.T, event int64) int {
 }
 
 // A route bounds no role's name, so a role's subject can be longer than
-// events_person_words_destinations takes (model.MaxRoleSubjectBytes). Such a role gets its row and its copy, its subject alone stays
-// out of the published_destinations of a person's event, and nothing waits behind it: a repeat of
-// the batch gives the holder no second copy, the owner's next event goes out, and the notice that
-// its kept copy expired is passed over and leaves the next role's notice handled. Such a copy is
-// kept only while a claim of the role stands.
+// model.MaxRecordedSubjectBytes. Such a role gets its row and its copy, its subject alone stays out of
+// the published_destinations of a person's event, and nothing waits behind it: a repeat of the batch
+// gives the holder no second copy, the owner's next event goes out, and the notice that its kept copy
+// expired is passed over and leaves the next role's notice handled. Such a copy is kept only while a
+// claim of the role stands.
 func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	t.Parallel()
 	rig := newLongRoles(t)
@@ -372,8 +372,8 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 		bytes    int
 		recorded bool
 	}{
-		{"a role whose subject is at the bound", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")), true},
-		{"a role whose subject is a byte past it", model.MaxRoleSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1, false},
+		{"a role whose subject is at the bound", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")), true},
+		{"a role whose subject is a byte past it", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1, false},
 		{"a role of 3,000 bytes", 3000, false},
 	} {
 		role := apitest.RandText(tc.bytes)
@@ -405,7 +405,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 		// A process that dies between the stream's answers and its record leaves the event as it was
 		// read, and the next one sends every copy again.
 		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update events set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1
+			update event_delivery_state set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1
 		`, event); err != nil {
 			t.Fatalf("leave the event as a batch that never recorded it: %v", err)
 		}
@@ -473,6 +473,32 @@ func TestAnAnswerNamingTheLongestRoleItsTextCanCiteRecordsItsRow(t *testing.T) {
 	event := boundEventOf(t, database, "ask.answered", ask.ID)
 	if reasons := recordedReasons(t, database, event); !slices.Contains(reasons, model.RecipientReasonAnswerParty) {
 		t.Errorf("the answer's event records rows of the reasons %v, want its party's", reasons)
+	}
+}
+
+// A session's answer in a direct conversation records no recipient, neither the person who asked nor
+// another session that did.
+func TestAnAnswerInADirectConversationRecordsNoRecipient(t *testing.T) {
+	t.Parallel()
+	for name, asker := range map[string]string{
+		"a person asked":        `{"kind": "user", "id": "alice"}`,
+		"another session asked": `{"kind": "session", "id": "s2"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, database, asked, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
+				OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true, RecipientsAtCommit: true,
+			})
+			apitest.SeedExec(t, database, "name who asked", `update messages set author = $2::text::jsonb where id = $1`, asked.ID, asker)
+			answered := reply("It is on the wiki.")
+			if answered.Code != http.StatusCreated {
+				t.Fatalf("the session answers: status=%d body=%s", answered.Code, answered.Body.String())
+			}
+			event := boundEventOf(t, database, "message.answered", apitest.DecodeBody[model.Message](t, answered).ID)
+			if reasons := recordedReasons(t, database, event); len(reasons) != 0 {
+				t.Errorf("the answer records rows of the reasons %v, want none", reasons)
+			}
+		})
 	}
 }
 

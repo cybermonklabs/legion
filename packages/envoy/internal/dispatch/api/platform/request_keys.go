@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	apiMoveCore "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
@@ -30,5 +30,5 @@ func SweepRequestKeys(ctx context.Context, pool *store.Pool) error {
 		delete from request_keys where ctid in (
 			select ctid from request_keys where `+RequestKeyExpired("$1")+` limit $2
 		)
-	`, contracts.IdempotencyKeyTTL.Seconds(), apiMoveCore.MaintenanceSweepBatch)
+	`, contracts.IdempotencyKeyTTL.Seconds(), core.MaintenanceSweepBatch)
 }

@@ -612,6 +612,112 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 	}
 }
 
+func TestALaterRoleStartsInItsStandingPodsFolderWhenOnlyCapitalsDiffer(t *testing.T) {
+	t.Parallel()
+	recorded, placed := ghrepo.MustParse("sjawhar/Legion-Smoke"), ghrepo.MustParse("sjawhar/legion-smoke")
+	renamed := ghrepo.MustParse("sjawhar/legion-renamed")
+	architectOf := func(repo ghrepo.Repository) func(*testing.T, string) runtime.SpawnSpec {
+		return func(t *testing.T, _ string) runtime.SpawnSpec {
+			spec := rootSpec(t)
+			spec.Repository = repo
+			return spec
+		}
+	}
+	taskWorkerOf := func(repo ghrepo.Repository) func(*testing.T, string) runtime.SpawnSpec {
+		return func(t *testing.T, pod string) runtime.SpawnSpec {
+			spec := workerSpec(t)
+			spec.Repository, spec.TaskScope, spec.TaskPodUID = repo, true, pod
+			return spec
+		}
+	}
+	renames := withOptions(func(o *Options) {
+		o.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(placed.String(), renamed.String()))
+	})
+	for _, pod := range []struct {
+		name   string
+		rig    func(*testing.T) *rig
+		folder func(ghrepo.Repository, string) (string, error)
+	}{
+		{"a checkout on the pod's disk", func(t *testing.T) *rig { return newRig(t, nil, renames) }, rolestart.WorkspaceDir},
+		{"a virtual workspace", func(t *testing.T) *rig {
+			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
+			return newRig(t, []k8sruntime.Object{ca}, renames, withOptions(func(o *Options) { o.Sandbox = virtualSandbox(testVirtual()) }))
+		}, VirtualWorkspaceDir},
+		{"an adopted warm pod", func(t *testing.T) *rig {
+			g := newWarmRig(t, 1, renames)
+			g.awaitReadyGuests(1)
+			return g
+		}, VirtualWorkspaceDir},
+	} {
+		for _, order := range []struct {
+			name         string
+			built, works ghrepo.Repository
+			first, later func(*testing.T, string) runtime.SpawnSpec
+		}{
+			{"the architect, then a task's worker", recorded, recorded, architectOf(recorded), taskWorkerOf(placed)},
+			{"a task's worker, then the architect", placed, placed, taskWorkerOf(placed), architectOf(recorded)},
+			{"the old name of a configured rename, then the new one in its own folder", placed, renamed, architectOf(placed), taskWorkerOf(renamed)},
+		} {
+			t.Run(pod.name+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				g := pod.rig(t)
+				first := order.first(t, "")
+				standing := g.spawn(first)
+				later := order.later(t, standing.Sandbox.PodUID)
+				joined := g.spawn(later)
+				if joined.Sandbox.PodUID != standing.Sandbox.PodUID {
+					t.Fatalf("the later role started in pod %s, want the standing pod %s", joined.Sandbox.PodUID, standing.Sandbox.PodUID)
+				}
+				for _, role := range []struct {
+					spec runtime.SpawnSpec
+					repo ghrepo.Repository
+				}{{first, order.built}, {later, order.works}} {
+					want, err := pod.folder(role.repo, first.Issue)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := startEnv(lastStart(t, g, role.spec.Claim))["LEGION_WORKSPACE"]; got != want {
+						t.Errorf("%s, launched for %s, started in %q, want %q", role.spec.Claim, role.spec.Repository, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestALaterRoleOfAnotherRepositoryTakesNoFolderOfItsStandingPod(t *testing.T) {
+	t.Parallel()
+	other := ghrepo.MustParse("acme/source")
+	for _, tc := range []struct {
+		name string
+		kept bool
+	}{{"with no kept issue volume", false}, {"with a kept issue volume", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(scopedCodexOptions))
+			architect, later := rootSpec(t), workerSpec(t)
+			architect.KeepIssueVolume, later.KeepIssueVolume, later.Repository = tc.kept, tc.kept, other
+			standing := g.spawn(architect)
+			if tc.kept {
+				var waiting *runtime.AwaitingPodRound
+				if _, err := g.r.Spawn(g.ctx, later); !errors.As(err, &waiting) || waiting.Pod.Sandbox.PodUID != standing.Sandbox.PodUID {
+					t.Fatalf("Spawn = %v, want a wait for the update round of pod %s", err, standing.Sandbox.PodUID)
+				}
+				return
+			}
+			joined := g.spawn(later)
+			want, err := rolestart.WorkspaceDir(other, later.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := startEnv(lastStart(t, g, later.Claim))["LEGION_WORKSPACE"]; joined.Sandbox.PodUID != standing.Sandbox.PodUID || got != want {
+				t.Errorf("the role of %s started in pod %s and folder %q, want pod %s and its own folder %q",
+					other, joined.Sandbox.PodUID, got, standing.Sandbox.PodUID, want)
+			}
+		})
+	}
+}
+
 func codexWritableRoots(t *testing.T, argv []string) string {
 	t.Helper()
 	for _, arg := range argv {

@@ -110,7 +110,11 @@ func (s *server) endTaskWait(w http.ResponseWriter, r *http.Request, held superv
 		}
 		for _, launch := range launches {
 			if wait.Attempt == launch.Attempt && wait.Task == launch.Task && wait.Launch == launch.Launch && wait.Session == held.Session && wait.Current {
-				ended, err := client.EndTaskWait(ctx, held.Issue, id, launch.TaskWaitProof())
+				reason := report.WaitEndInterrupted
+				if !s.now().Before(wait.WakeAt) {
+					reason = report.WaitEndDeadline
+				}
+				ended, err := client.EndTaskWait(ctx, held.Issue, id, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: reason})
 				if err != nil {
 					s.taskWaitWriteFailed(w, r, held, err)
 					return true

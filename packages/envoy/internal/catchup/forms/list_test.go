@@ -403,13 +403,30 @@ func TestARowIsNamedByItsNumberAndItsID(t *testing.T) {
 			RecordsCurrent: true, AllSlicesPlaced: true, Now: 1798525300000,
 		})
 	}
-	row := native.FanoutRow{Copy: 48213, LogID: logA, LogSeq: 90299, List: &native.FanoutListEntry{LogSeq: 90211, WriteID: ownWrite, FirstSeq: 90180, WriteBefore: beforeWrite, LogID: "log-of-then"}}
+	row := native.FanoutRow{Copy: 48213, LogID: logA, LogSeq: 90299, List: &native.FanoutListEntry{LogSeq: 90211, WriteID: ownWrite, FirstSeq: 90180, WriteBefore: beforeWrite, LogID: logA}}
 	at, id := forms.Row(row)
 	require.Equal(t, mailrules.LogPosition{LogID: logA, LogSeq: 90211}, at)
 	require.Equal(t, ownWrite, id)
 	named := decide(row)
 	require.Equal(t, "take", named.Status)
 	require.False(t, named.Gap)
+
+	earlier := *row.List
+	earlier.LogID = "log-of-then"
+	at, id = forms.Row(native.FanoutRow{Copy: 48214, LogID: logA, LogSeq: 90301, List: &earlier})
+	require.Equal(t, mailrules.LogPosition{LogID: "log-of-then", LogSeq: 90211}, at)
+	require.Equal(t, ownWrite, id)
+	then := finished
+	then.LogID = "log-of-then"
+	kept := mailrules.ReconcileList(mailrules.ReconcileFacts{
+		LogID: logA, RecordLogID: logA, LogLast: 90310, Finished: &then, NewestRead: true, Row: at, RowID: id, RowLogID: logA, RowKnown: true,
+		Fanout: mailrules.LogPosition{LogID: logA, LogSeq: 90310}, RecordsCurrent: true, AllSlicesPlaced: true, Now: 1798525300000,
+	})
+	require.Equal(t, "repair", kept.Status)
+	require.False(t, kept.Gap, "the gap for the new log is told, and the copy has the list")
+	require.Nil(t, kept.WholeWanted)
+	require.Zero(t, kept.Above)
+	require.Zero(t, kept.NotedListLost)
 
 	other := *row.List
 	other.WriteID = newWrite

@@ -114,7 +114,7 @@ func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request,
 			r.stillWantsTask()
 		}
 	case launcherwire.DeclareWaitRequest:
-		r.send(conn, r.declareWait(ctx, request))
+		r.send(conn, r.declareWait(request))
 	}
 }
 
@@ -248,7 +248,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 		return wait(r.waitsForReport())
 	}
 	if _, found := r.untold(); found {
-		return wait("A report that you saved was refused. A message about it comes when this turn has ended, so end your turn now.")
+		return wait("A report or a wait that you saved was refused. A message about it comes when this turn has ended, so end your turn now.")
 	}
 	r.saveQuestion()
 	answer, err := r.daemon.StartTask(ctx)
@@ -274,7 +274,8 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 			Launch:    answer.Launch.Number,
 			BindingID: answer.Launch.BindingID,
 
-			EarlierReport: r.earlierReport(answer.Launch),
+			EarlierReport: r.earlier(answer.Launch, func(s savedRequest) bool { return s.report() && s.countsNot() }),
+			EarlierWait:   r.earlier(answer.Launch, savedRequest.wait),
 		}
 	case answer.Wait != "":
 		return wait(answer.Wait)
@@ -287,7 +288,7 @@ func (r *runner) waitsForReport() string {
 	requests, _ := r.savedRequests()
 	why := "It is on the disk."
 	for _, request := range requests {
-		if request.unsent() && request.failure != nil {
+		if request.report() && request.unsent() && request.failure != nil {
 			why = "The last try: " + request.failure.Error() + "."
 		}
 	}
@@ -301,26 +302,14 @@ func (r *runner) isClosing() bool {
 	return r.closing
 }
 
-func (r *runner) declareWait(ctx context.Context, q launcherwire.DeclareWaitRequest) launcherwire.DeclareWaitAnswer {
-	ctx, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
-	defer done()
-	unknown := launcherwire.WaitAnswered{ID: q.ID, Status: 404, Body: `{"error": "The launcher has no saved wait with this key."}`}
-	if uuid.Validate(q.Key) != nil {
-		return unknown
+func (r *runner) declareWait(q launcherwire.DeclareWaitRequest) launcherwire.DeclareWaitAnswer {
+	saved, err := savedRequest{}, uuid.Validate(q.Key)
+	if err == nil {
+		saved, err = r.savedRequest(q.Key)
 	}
-	saved, err := r.savedRequest(q.Key)
-	if err != nil {
+	if err != nil || !saved.wait() {
 		r.log.Warn("the agent named a wait that is not saved", "key", q.Key, "error", err)
-		return unknown
+		return launcherwire.WaitRefused{ID: q.ID}
 	}
-	if _, wait := saved.request.(launcherwire.SavedWait); !wait {
-		return unknown
-	}
-	answer, err := r.forward(ctx, saved)
-	if err != nil {
-		r.log.Warn("a saved wait has no final answer yet", "key", q.Key, "error", err)
-		r.poke()
-		return launcherwire.WaitSaved{ID: q.ID}
-	}
-	return launcherwire.WaitAnswered{ID: q.ID, Status: answer.Status, Body: answer.Body}
+	return launcherwire.WaitSaved{ID: q.ID}
 }

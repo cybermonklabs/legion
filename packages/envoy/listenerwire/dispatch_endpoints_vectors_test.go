@@ -103,6 +103,25 @@ func TestEachEndpointBodyIsReadAsTheContractsReadIt(t *testing.T) {
 	}
 }
 
+func TestAFieldThatGoWouldReadForAnotherIsRefused(t *testing.T) {
+	t.Parallel()
+	const held = `"successors":{"session_id":"ses_a","principal":"","successors":["ses_b"]}`
+	for body, refused := range map[string]bool{
+		`{"request_id":"req-1","outcome":"successors",` + held + `}`:                     false,
+		`{"request_id":"req-1","outcome":"successors",` + held + `,"predecessors":null}`: false,
+		`{"request_id":"req-1","outcome":"successors",` + held + `,"SUCCESSORS":null}`:   true,
+		`{"request_id":"req-1","outcome":"successors",` + held + `,"Request_ID":"b c"}`:  true,
+	} {
+		answer, err := listenerwire.DecodeSessionsSuccessorsAnswer([]byte(body))
+		if refused {
+			require.Error(t, err, body)
+			continue
+		}
+		require.NoError(t, err, body)
+		require.Equal(t, []string{"ses_b"}, answer.Successors.Successors, body)
+	}
+}
+
 func TestARequestsNamesAreReadWhereTheyRead(t *testing.T) {
 	t.Parallel()
 	type names = listenerwire.DispatchRequestNames
@@ -110,6 +129,8 @@ func TestARequestsNamesAreReadWhereTheyRead(t *testing.T) {
 		`{"request_id":"req-1"}`:                                                {RequestID: "req-1"},
 		`{"request_id":"req-1","session_id":"ses_a","x":[]}`:                    {RequestID: "req-1", SessionID: "ses_a"},
 		`{"request_id":"req-1","session_id":"ses_a","asker":{"kind":"person"}}`: {RequestID: "req-1", SessionID: "ses_a", Asker: "person"},
+		`{"request_id":"req-1","session_id":"ses_a","read_only":false}`:         {RequestID: "req-1", SessionID: "ses_a", Acts: true},
+		`{"request_id":"req-1","session_id":"ses_a","read_only":"send"}`:        {RequestID: "req-1", SessionID: "ses_a"},
 		`{"request_id":"two words","session_id":"ses_a"}`:                       {SessionID: "ses_a"},
 		`{"request_id":7,"session_id":"ses_a"}`:                                 {SessionID: "ses_a"},
 		`{"request_id":"req-1","session_id":7,"asker":"person"}`:                {RequestID: "req-1"},

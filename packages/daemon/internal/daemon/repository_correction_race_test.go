@@ -91,8 +91,8 @@ func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(
 				handlers = []intake.Handler{engine, admit.New(w.records, engine, 3, "LEGION", quietLogger())}
 			}
 			asked := w.followRequested.Load()
-			prepareThenFollow := func(ctx context.Context, fact intake.Handover) (intake.Handover, error) {
-				handover, err := w.prepareHandover(ctx, fact)
+			prepareThenFollow := func(ctx context.Context, fact intake.Handover, stored bool) (intake.Handover, error) {
+				handover, err := w.prepareHandover(ctx, fact, stored)
 				if err != nil {
 					t.Fatalf("prepare the hand-over: %v", err)
 				}

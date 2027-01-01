@@ -122,6 +122,11 @@ type brokerRefused struct{ err error }
 func (e *brokerRefused) Error() string { return e.err.Error() }
 func (e *brokerRefused) Unwrap() error { return e.err }
 
+type commandOutlived struct{ err error }
+
+func (e *commandOutlived) Error() string { return e.err.Error() }
+func (e *commandOutlived) Unwrap() error { return e.err }
+
 func Pending(err error) bool {
 	return errors.Is(err, ErrCommandPending) || errors.Is(err, ErrApprovalPending)
 }
@@ -243,7 +248,7 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		return nil, fmt.Errorf("%s wrote more than %d bytes to stderr", field, releaseLimit)
 	}
 	if ctx.Err() != nil {
-		return nil, &TransientError{Err: fmt.Errorf("%s did not finish within %s: %w", field, tokenCommandLimit, ctx.Err())}
+		return nil, &TransientError{Err: &commandOutlived{err: fmt.Errorf("%s did not finish within %s: %w", field, tokenCommandLimit, ctx.Err())}}
 	}
 	if err != nil {
 		end := procgroup.Ended(err)

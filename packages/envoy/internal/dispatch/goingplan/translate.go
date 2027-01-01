@@ -131,6 +131,7 @@ func fieldArguments(row Row) (goingtools.Tool, goingtools.Arguments, error) {
 	if err != nil {
 		return tool, nil, err
 	}
+	nameIssueFields(args)
 	if err := checkArguments(tool, args); err != nil {
 		return tool, nil, err
 	}

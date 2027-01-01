@@ -48,7 +48,7 @@ func githubRateHub(t *testing.T, duplicates time.Duration) (*envoybustest.Client
 
 func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*envoybustest.Client, natsgo.JetStreamContext) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}

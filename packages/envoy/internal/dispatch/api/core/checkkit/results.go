@@ -19,6 +19,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts/keyshape"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core/documentkit"
 
@@ -481,11 +482,7 @@ func plainWord(word, punctuation string) bool {
 }
 
 func (s *Server) ReadLineWords(ctx context.Context, q core.Queryer) (LineWords, error) {
-	rows, err := q.Query(ctx, `select key from projects`)
-	if err != nil {
-		return LineWords{}, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := access.ProjectKeys(ctx, q)
 	if err != nil {
 		return LineWords{}, err
 	}

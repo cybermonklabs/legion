@@ -25,8 +25,13 @@ func textVersionsTime(t time.Time) string {
 // TextVersions is the keyword table at one time: each item's version of its searchable text that
 // held at Cut (migration 20261120021308, search_text_versions). TextVersionsAt hands it out only
 // for a cut the keyword table's fill has reached, so every version that held then is a row.
+//
+// EndsMissing is whether a row may lack its end (search_text_versions.ended_at, migration
+// 20261230191500): it is set until the fill has written the ends of the versions stored before
+// that migration (search_text_versions_fill.ends_written).
 type TextVersions struct {
-	Cut time.Time
+	Cut         time.Time
+	EndsMissing bool
 }
 
 // TextVersionsRules is the version of the fill's event rules that the relation needs
@@ -42,9 +47,8 @@ const TextVersionsRules = 2
 // vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
 // artifact_versions.search at weight C. The relation answers Whole as such a version's search
 // (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
-// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
-// so the restore writes back exactly the vector the relation answers and the pass proved equal to
-// the one it replaced.
+// Whole byte for byte. Both are made from this one text, so the relation answers exactly the
+// vector that the pass proved equal to the one it replaced.
 type TextVersionParts struct {
 	Head, Spec string
 }
@@ -112,7 +116,10 @@ func (p TextVersionParts) Whole() string {
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
-// version at any time, and none before its first version started. The cut is written into the
+// version at any time, and none before its first version started. The row's ended_at is the
+// earliest start of its later versions, so the relation reads this from the row, and looks a later
+// version up only while EndsMissing. An issue version that no later one has replaced is never
+// narrowed, so with the ends its mark is not read. The cut is written into the
 // text as a literal, cut to the microsecond in UTC, from the time value alone and never from text
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
@@ -120,9 +127,15 @@ func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
+	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", "v.ended_at > "+cut
+	if v.EndsMissing {
+		replaced, holds = "", `not exists (select from public.search_text_versions l
+                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                       and l.started_at <= `+cut+`)`
+	}
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
-        case when v.kind = 'issue'
+        case when v.kind = 'issue'` + replaced + `
                   and (select s.spec_vector from public.search_text_versions_spec s
                         where s.id = v.id and s.event_seq = v.event_seq
                           and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
@@ -138,9 +151,7 @@ func (v TextVersions) SQL() string {
         v.search as match_search
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
-    and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
-                       and l.started_at <= ` + cut + `))`
+    and ` + holds + `)`
 }
 
 type TextVersionsNotReachedError struct {
@@ -155,15 +166,24 @@ func (e *TextVersionsNotReachedError) Error() string {
 	return "the keyword table's fill has reached " + textVersionsTime(e.Reach) + ", before the cut " + textVersionsTime(e.Cut)
 }
 
-const textVersionsCursorQuery = `select event_id, reach from public.search_text_versions_fill where id = 1 and rules >= $1`
+const textVersionsCursorQuery = `select event_id, reach, ends_written from public.search_text_versions_fill where id = 1 and rules >= $1`
 
-func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found bool, err error) {
-	if err := row.Scan(&cursor, &reach); errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, false, nil
+type textVersionsCursor struct {
+	event       int64
+	reach       *time.Time
+	endsWritten bool
+	found       bool
+}
+
+func scanTextVersionsCursor(row pgx.Row) (textVersionsCursor, error) {
+	var cursor textVersionsCursor
+	if err := row.Scan(&cursor.event, &cursor.reach, &cursor.endsWritten); errors.Is(err, pgx.ErrNoRows) {
+		return textVersionsCursor{}, nil
 	} else if err != nil {
-		return 0, nil, false, fmt.Errorf("read the keyword table's fill cursor: %w", err)
+		return textVersionsCursor{}, fmt.Errorf("read the keyword table's fill cursor: %w", err)
 	}
-	return cursor, reach, true, nil
+	cursor.found = true
+	return cursor, nil
 }
 
 // TextVersionsAt answers the keyword table at cut, or *TextVersionsNotReachedError when the fill
@@ -186,29 +206,29 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Duration) (TextVersions, error) {
 	started := time.Now()
 	at := cut.Truncate(time.Microsecond)
-	var stored *time.Time
-	var found bool
+	var cursor textVersionsCursor
 	batch := &pgx.Batch{}
 	QueueBoundedRead(batch, bound)
 	batch.Queue(textVersionsCursorQuery, TextVersionsRules).QueryRow(func(row pgx.Row) (err error) {
-		_, stored, found, err = scanTextVersionsCursor(row)
+		cursor, err = scanTextVersionsCursor(row)
 		return err
 	})
 	if err := s.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return TextVersions{}, err
 	}
-	if !found {
+	if !cursor.found {
 		return TextVersions{}, &TextVersionsNotReachedError{Cut: cut}
 	}
-	if stored != nil && !at.After(*stored) {
-		return TextVersions{Cut: cut}, nil
+	held := TextVersions{Cut: cut, EndsMissing: !cursor.endsWritten}
+	if cursor.reach != nil && !at.After(*cursor.reach) {
+		return held, nil
 	}
 	reach, reached, err := s.TextVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
 	if reached && !at.After(reach) {
-		return TextVersions{Cut: cut}, nil
+		return held, nil
 	}
 	return TextVersions{}, &TextVersionsNotReachedError{Cut: cut, Reach: reach, Reached: reached}
 }
@@ -233,11 +253,11 @@ func (s *Store) TextVersionsReach(ctx context.Context, settings ...string) (reac
 			return time.Time{}, false, fmt.Errorf("bound the keyword table's reach read: %w", err)
 		}
 	}
-	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
-	if err != nil || !found {
+	cursor, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
+	if err != nil || !cursor.found {
 		return time.Time{}, false, err
 	}
-	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor, s.TextVersionsReachMargin)
+	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor.event, s.TextVersionsReachMargin)
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -245,8 +265,8 @@ func (s *Store) TextVersionsReach(ctx context.Context, settings ...string) (reac
 		return time.Time{}, false, fmt.Errorf("end the keyword table's reach read: %w", err)
 	}
 	switch {
-	case stored != nil && (!ok || !computed.After(*stored)):
-		return *stored, true, nil
+	case cursor.reach != nil && (!ok || !computed.After(*cursor.reach)):
+		return *cursor.reach, true, nil
 	case ok:
 		return computed, true, nil
 	default:

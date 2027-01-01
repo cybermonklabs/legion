@@ -108,7 +108,7 @@ func TestAPushThatJoinsASyncRefusedAtItsStartersFenceIsImported(t *testing.T) {
 	}()
 	arrived, _ := installation.channels(t)
 	receiveBeforeTheDeadline(t, "the starter's run to reach its installation lookup", arrived)
-	if err := rig.process.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := handPush(context.Background(), rig.process, archRepo, "main"); err != nil {
 		t.Fatal(err)
 	}
 	testwait.WithinPolling(t, beforeTheDeadline(t), testwait.Poll, "the push to join the starter's run",

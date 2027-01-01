@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/githubreceipts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 )
 
 type nativeAnswerTransport struct {
@@ -266,7 +267,7 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 			counter.SetReceiptStream(stream)
 			var calls RequestCounter
 			read := false
-			transport := restTransport(func(request *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				if !strings.HasSuffix(request.URL.Path, "/repos/acme/widgets/pulls/1") {
 					return http.DefaultTransport.RoundTrip(request)
 				}

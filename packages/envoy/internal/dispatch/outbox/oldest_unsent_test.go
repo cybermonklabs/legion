@@ -259,9 +259,9 @@ func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
 	})
 }
 
-// The gauge leaves out each delivery that a later release sends, however old: one of a post that
-// release wrote or carried, and both intents of an attempt that an intent of each side names. This
-// build's own delivery beside them counts.
+// The gauge, the counts by destination and the oldest owed item leave out each delivery that a later
+// release sends, however old: one of a post that release wrote or carried, and both intents of an
+// attempt that an intent of each side names. This build's own delivery beside them counts.
 func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -294,9 +294,13 @@ func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
 		t.Fatalf("the later release's posts hold the pending intents %v, want some of comments and one of a message", kinds)
 	}
 	requireAge("only the later release's deliveries pending", 0, time.Now())
+	deps := withHeldRoles(Deps{Store: rig.database})
+	requireUnsent(t, deps, "only the later release's deliveries pending", map[string]int64{})
+	requireOldestOwed(t, deps, "only the later release's deliveries pending", nil)
 
 	own := requireCommittedIntents(t, rig.database, rig.directMessage(t, "s-own", "A message of this build."), 1)[0]
 	requireAge("this build's delivery owed for 7 s beside them", 7, own.CreatedAt.Add(7*time.Second))
+	requireUnsent(t, deps, "this build's delivery owed beside them", map[string]int64{sendIntent: 1})
 }
 
 // An event for a role nobody holds is published by its copy on the role's lane. Once that copy's hour
@@ -377,7 +381,7 @@ func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
 			}
 		}
 	}
-	const readWaiting, lockWaiting = "%min(created_at) from events%", "lock table events%"
+	const readWaiting, lockWaiting = "%from event_delivery_outstanding%", "lock table events%"
 
 	began := time.Now()
 	fake := clocktest.New(began)

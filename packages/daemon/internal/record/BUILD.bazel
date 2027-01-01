@@ -168,6 +168,7 @@ go_library(
 )
 
 FENCE_READ_TESTS = [
+    "TestEachActorOwnerMethodRunsInTheFactsTransaction",
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
 ]
 

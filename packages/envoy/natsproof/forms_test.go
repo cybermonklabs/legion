@@ -12,7 +12,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
-	"github.com/cybermonklabs/legion/packages/envoy/natsproof"
 )
 
 func goldensWithAccounts(t *testing.T) map[string]string {
@@ -32,7 +31,7 @@ func goldensWithAccounts(t *testing.T) map[string]string {
 func requireCompared(t *testing.T, text string) {
 	t.Helper()
 	hub, _ := answeringHub(t, named(t, configMap, text), nil)
-	_, err := natsproof.Compare(testwait.Context(t), hub)
+	_, err := compare(testwait.Context(t), hub)
 	require.NoError(t, err)
 }
 

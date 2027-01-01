@@ -44,6 +44,13 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
+// then fetches instead of waiting for its backstop. An empty branch means the repository
+// itself changed: a rename, a transfer or a new default branch.
+type RepositoryCacheNotifier interface {
+	NoteRepositoryChange(repo ghrepo.Repository, branch string)
+}
+
 type MissingCheckout interface {
 	error
 	CheckoutMismatchRevision() string
@@ -300,8 +307,8 @@ type UnsentReportReader interface {
 }
 
 // UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
-// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
-// for five minutes, since a pod does not wait for ever for a launcher that is gone.
+// has one reason for each launcher whose reports are not in Count. It is empty again UnknownReportsBound after the
+// last moment at which a launcher of the pod could still tell.
 type UnsentReports struct {
 	Count   int
 	Unknown []string
@@ -316,6 +323,17 @@ func (u UnsentReports) Keeps(podUID string) string {
 		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
 	}
 	return ""
+}
+
+// UnknownReportsBound is how long a pod stays, or an ended launch stays open, for reports that nobody knows of: where
+// no launcher can tell of them any more, where a start needs another pod, and while the launcher of an ended process
+// is away.
+const UnknownReportsBound = 5 * time.Minute
+
+// UnansweredReportReader reads what the launcher of an ended process said of the reports that the process left
+// and that Dispatch has not answered. known is false while that launcher can still tell and has not.
+type UnansweredReportReader interface {
+	UnansweredReports(loc Locator) (count int, known bool)
 }
 
 type LaunchSessionNamer interface {

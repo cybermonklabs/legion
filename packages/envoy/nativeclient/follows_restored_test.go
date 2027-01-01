@@ -65,7 +65,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 		for _, isWhole := range []bool{true, false} {
 			for _, proof := range []string{"the saved list", "the mark", "the mark of an older wish", "nothing", "the service's own word", "a topic that the host has ended"} {
 				t.Run(fmt.Sprint(name, "/whole ", isWhole, "/", proof), func(t *testing.T) {
-					saved := followRecord{followed{topics: []string{}, at: base.at, cameBy: base.stay}, !isWhole}
+					saved := followRecord{followed: followed{topics: []string{}, at: base.at, cameBy: base.stay}, wasAsked: !isWhole}
 					c := followChange{topic: topicC, number: 40, id: "host-c", wasFollowed: proof == "the mark"}
 					answer := *base.answer
 					isBack := proof == "the mark" || proof == "the mark of an older wish"
@@ -155,7 +155,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 func TestFollows_FO6_OneLossIsToldOnce(t *testing.T) {
 	t.Parallel()
 	base := listIn("l1", 10, 0).SessionListBase
-	f := startsWith(t, followRecord{followed{at: &base, topics: []string{}}, true})
+	f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{}}, wasAsked: true})
 	marked := followChange{topic: topicC, number: 40, id: "host-c", wasFollowed: true}
 	f.hears(native.SessionListStatusChanged, listIn("l2", 20, 0))
 	f.hostList([]followChange{marked}, true, boxStart)
@@ -237,7 +237,7 @@ func TestFollows_FO6_WhatAddsNothingBack(t *testing.T) {
 		}, listIn("l1", 20, 0), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			f := startsWith(t, followRecord{followed{at: &base, topics: []string{topicC}}, run.marked}, own)
+			f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{topicC}}, wasAsked: run.marked}, own)
 			if run.before != nil {
 				run.before(f)
 			}
@@ -266,7 +266,7 @@ func TestFollows_FO4_NotKnownAfterChangedKeepsTheServicesList(t *testing.T) {
 	for _, stay := range []uint64{0, 7} {
 		t.Run(fmt.Sprint("came by ", stay), func(t *testing.T) {
 			base := listIn("l1", 10, 0).SessionListBase
-			f := startsWith(t, followRecord{followed{at: &base, topics: []string{topicA, topicC}}, true})
+			f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{topicA, topicC}}, wasAsked: true})
 			answer := listIn("l2", 20, stay, topicA)
 			if d := f.hears(native.SessionListStatusChanged, answer); !d.asksHost || d.list != nil {
 				t.Fatalf("after another log %+v goes, want the question to the host", d)
@@ -288,7 +288,7 @@ func TestFollows_EN3_TheEndNamesTheListOfALateAnswer(t *testing.T) {
 	for name, answer := range map[string]*native.SessionList{"a lower number": listIn("l1", 20, 0), "another log": listIn("l2", 40, 0), "another stay": listIn("l1", 40, 7)} {
 		t.Run(name, func(t *testing.T) {
 			base := listIn("l1", 30, 0).SessionListBase
-			f := startsWith(t, followRecord{followed{at: &base, topics: []string{topicC}}, true})
+			f := startsWith(t, followRecord{followed: followed{at: &base, topics: []string{topicC}}, wasAsked: true})
 			f.end(boxStart.Add(10*time.Second), endPauseMost)
 			d := f.hears(native.SessionListStatusChanged, answer)
 			if d.asksHost || d.news != nil || d.list == nil || d.list.End != answer.ListID {

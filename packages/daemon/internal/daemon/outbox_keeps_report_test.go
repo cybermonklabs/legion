@@ -310,7 +310,7 @@ func (l *keepsLauncher) start() (stop func()) {
 	return stopped
 }
 
-func (l *keepsLauncher) Send(ctx context.Context, key string, saved launcherwire.SavedReport) (int, string, error) {
+func (l *keepsLauncher) Send(ctx context.Context, key string, saved launcherwire.SavedRequest) (int, string, error) {
 	l.tries.Add(1)
 	if l.away.Load() {
 		return 0, "", errors.New("Dispatch does not answer")

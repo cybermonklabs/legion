@@ -153,6 +153,9 @@ const textTreesRollbackVersionsDelete = "delete from public.schema_migrations wh
 
 const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/migrations"
 
+// TextTreesRecoveryCommand is the command that ends the refusal of [CheckTextTreesPartitioned].
+// A server writes that refusal in the `error` of its log line, and `jq -r .error` prints it with the command as it runs; `migrate` prints it as text.
+// The recovery, with its delete, is only for when a build that stores text_trees in partitions is the deployment's target; a refusal that names the command is no proof of that.
 const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
 
 func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) error {
@@ -354,17 +357,13 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 }
 
 func attachTextTreePartition(ctx context.Context, tx pgx.Tx, name string, from, to int) error {
-	_, err := tx.Exec(ctx, attachTextTreePartitionSQL(name, from, to))
-	return err
-}
-
-func attachTextTreePartitionSQL(name string, from, to int) string {
 	lower := "minvalue"
 	if from != math.MinInt {
 		lower = strconv.Itoa(from)
 	}
-	return fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
-		pgx.Identifier{"public", name}.Sanitize(), lower, to)
+	_, err := tx.Exec(ctx, fmt.Sprintf(`alter table public.text_trees attach partition %s for values from (%s) to (%d)`,
+		pgx.Identifier{"public", name}.Sanitize(), lower, to))
+	return err
 }
 
 func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, name string) error {
@@ -377,26 +376,20 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		}
 		var held bool
 		if err := tx.QueryRow(ctx, `select exists(select from pg_class c join pg_namespace n on n.oid = c.relnamespace
-			where n.nspname = 'public' and c.relname = $1)`, name).Scan(&held); err != nil {
+				where n.nspname = 'public' and c.relname = $1)`, name).Scan(&held); err != nil {
 			return fmt.Errorf("read whether %s exists: %w", name, err)
 		}
 		if held {
 			return errTextTreeNameHeld
 		}
-		batch := &pgx.Batch{}
-		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
-		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
-		results := tx.SendBatch(ctx, batch)
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
+		if _, err := tx.Exec(ctx, `create table `+pgx.Identifier{"public", name}.Sanitize()+` (like public.text_trees including all)`); err != nil {
 			return fmt.Errorf("create %s: %w", name, err)
 		}
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("attach %s: %w", name, err)
+		if err := protectPartition(ctx, tx, "text_trees", name); err != nil {
+			return err
 		}
-		if err := results.Close(); err != nil {
-			return fmt.Errorf("create and attach %s: %w", name, err)
+		if err := attachTextTreePartition(ctx, tx, name, version, version+1); err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
 		}
 		return nil
 	})

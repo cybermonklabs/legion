@@ -117,8 +117,6 @@ var WriteNodeStateForTest = writeNodeState
 
 const AnyAdvancesFilterForTest = AnyAdvancesFilter
 
-const DefaultListLimitForTest = DefaultListLimitForAPI
-
 type IssueListPageV2ForTest = IssueListPageV2
 
 func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueListTextKey {

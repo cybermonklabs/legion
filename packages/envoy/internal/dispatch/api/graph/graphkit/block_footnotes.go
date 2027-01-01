@@ -105,11 +105,11 @@ func (s *Server) DocumentVersionAt(ctx context.Context, artifactID string, versi
 
 func DocumentFootnoteContext[K comparable](ctx context.Context, stored versions.Stored, texts map[K]DrawnText, ranged bool) (map[K]core.BlockTreeSource, map[K]string, error) {
 	if err := stored.Admit(); err != nil {
-		return nil, nil, err
+		return nil, nil, docs.StoredTextError(err)
 	}
 	parse, err := readFootnoteParse(ctx, stored.Text, ranged, true)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, docs.StoredTextError(err)
 	}
 	called, placed := footnoteContext(parse, stored.Text, texts)
 	return called, placed, nil

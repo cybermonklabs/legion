@@ -278,7 +278,7 @@ func (source *taskSourceApproval) approvedRequirements(ctx context.Context, q st
 }
 
 func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact string, pin int) (core.TaskApprovalBasis, error) {
-	if live, err := workflowstore.TaskApprovalDocumentLive(ctx, tx, issue, artifact); err != nil || !live {
+	if live, err := docs.IssueDocumentLive(ctx, tx, issue, artifact); err != nil || !live {
 		return core.TaskApprovalBasis{}, err
 	}
 	if pin > 0 {

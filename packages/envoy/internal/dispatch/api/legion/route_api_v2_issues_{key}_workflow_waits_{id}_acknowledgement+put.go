@@ -16,7 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Description: "The current proven architect acknowledges the first matching answer or deadline. " +
 			"For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. " +
-			"Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch.",
+			"Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch, and say with end_reason how it ended. " +
+			"The first end of a task wait stands with its reason.",
 		Handler: (&Server{Server: s}).putWorkflowWaitAcknowledgement, Resource: "acknowledgement", Kind: core.KindSingletonForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowWaitAcknowledgement{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.WorkflowWait{}},

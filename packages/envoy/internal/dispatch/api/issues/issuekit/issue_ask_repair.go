@@ -41,7 +41,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		var lock store.OwnerLock
 		var closed bool
 		err = s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-			Name: "issue-ask-repair", Subject: issueKey, Hold: -1,
+			Name: "issue-ask-repair", Subject: issueKey,
 			Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 				fenced = docs.FenceTransactionSchema(ctx, tx)
 				lock, err = store.HoldOwnerAndRead(ctx, fenced, store.IssueOwner(issueKey), `

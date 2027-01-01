@@ -378,17 +378,23 @@ func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) e
 }
 
 func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
-	stop := core.AuthTimeOf(ctx).Span()
-	err := goingplan.CheckVisibility(ctx, b.Lookups, *row)
-	stop()
-	if err != nil {
-		var refused goingplan.Refusal
-		if errors.As(err, &refused) {
-			return PlanTargetRefusal()
-		}
+	if err := b.CheckRowTarget(ctx, *row); err != nil {
 		return err
 	}
 	return row.FilterRelationships(ctx, b.VisibleIssues)
+}
+
+// CheckRowTarget refuses a row whose target the backend's person no longer sees, as ReleaseRow does, and leaves what
+// the row shows as it is.
+func (b *PlanBackend) CheckRowTarget(ctx context.Context, row goingplan.Row) error {
+	stop := core.AuthTimeOf(ctx).Span()
+	err := goingplan.CheckVisibility(ctx, b.Lookups, row)
+	stop()
+	var refused goingplan.Refusal
+	if errors.As(err, &refused) {
+		return PlanTargetRefusal()
+	}
+	return err
 }
 
 func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {

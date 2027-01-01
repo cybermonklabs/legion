@@ -376,10 +376,10 @@ func TestPreparedTaskFirstBindingRejectsConflictingPullObservations(t *testing.T
 		{name: "a closed observation refuses without falling back", pulls: []dispatch.WorkflowPull{{Repository: repo, Number: 47, Head: head, State: "closed"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			binding := taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: tc.pulls},
+			binding, err := taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: tc.pulls},
 				attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer")
-			if binding.Repository != repo || binding.PullRequest != 47 || binding.Revision != tc.want {
-				t.Fatalf("the first binding = %+v, want %s#47 at %q", binding, repo, tc.want)
+			if err != nil || binding.Repository != repo || binding.PullRequest != 47 || binding.Revision != tc.want {
+				t.Fatalf("the first binding = %+v (%v), want %s#47 at %q", binding, err, repo, tc.want)
 			}
 		})
 	}

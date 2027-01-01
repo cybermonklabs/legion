@@ -25,6 +25,8 @@ import (
 
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
+var errStillOwesSettlement = errors.New("the document still owes a settlement")
+
 const (
 	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
 	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
@@ -73,6 +75,12 @@ func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
 	return documents, nil
+}
+
+// IssueDocumentLive reports whether artifact is a document of issue that is neither retired nor deleted.
+func IssueDocumentLive(ctx context.Context, q store.Queryer, issue, artifact string) (live bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select `+liveIssueDocuments+notRetired+` and a.id::text = $2)`, issue, artifact).Scan(&live)
+	return live, err
 }
 
 type lifecycleWriteContextKey struct{}
@@ -566,6 +574,9 @@ func IssueOwesSettlement(ctx context.Context, q store.Queryer, issueKey string) 
 	return owes, nil
 }
 
+// SettleIssueDocuments settles each document of the issue that owes a settlement, trying one that
+// stopped short again. The Legion fence's refusal ends it: the fence only rises, so the caller's next
+// settlement would be refused too, and each one reloads a room.
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
@@ -582,7 +593,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
+			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
 				break
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
@@ -591,8 +602,29 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
+		if errors.Is(err, store.ErrFenceRefused) {
+			break
+		}
 	}
 	return errors.Join(failures...)
+}
+
+// SettleDocument runs the settlement that the document owes now, one time, before a write takes
+// text out of it. What it still owes afterwards, because of a failure or an edit made meanwhile,
+// waits for the document's timer. Only a failure is an error.
+func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
+	if ledgerFrom(ctx).inTransaction() {
+		return errSettleJoined
+	}
+	err := s.settleOwedNow(ctx, artifactID, s.clock.Now().Add(s.issueSettleBudget))
+	if err == nil {
+		return nil
+	}
+	s.scheduleSettle(artifactID)
+	if errors.Is(err, errStillOwesSettlement) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
@@ -646,7 +678,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	if owes {
-		return errors.New("the document still owes a settlement")
+		return errStillOwesSettlement
 	}
 	return nil
 }

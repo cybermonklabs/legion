@@ -18,21 +18,26 @@ import (
 const (
 	command      = "accounts-compare"
 	linePrefix   = "envoy-infra " + command + ": "
-	passed       = linePrefix + "passed, the digest of the accounts is "
+	resultPrefix = command + "-digest: "
 	compareBound = 5 * time.Minute
 	monitorPort  = 8222
 )
 
-var passForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(passed) + `([0-9a-f]{64})$`)
+var resultForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(resultPrefix) + `([0-9a-f]{64})$`)
 
-const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefulset <name> --service <name> [--monitor-port <port>] [--timeout <duration>]
-  Compares the accounts that each server of a clustered hub runs with those that the hub's file declares.
+const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefulset <name> --service <name> [--stores <file>] [--monitor-port <port>] [--timeout <duration>]
+  Compares the accounts that each server of a clustered hub runs with those that the hub's file declares,
+  and looks for a reader that delivers to a subject that a store of its account takes. --stores gives it the
+  stores that a deploy makes, as "` + storesList + `"
+  of that deploy's release prints them.
   It runs in a pod of the hub's cluster, whose ServiceAccount needs get on the StatefulSet, on the ConfigMaps
   of the volume that holds the file and on the Endpoints of the Service, and whose pod may reach the servers' monitoring
   port. It signs in nowhere and writes nothing.
-  Exit 0 when every server runs exactly these accounts, 1 when one does not, when a server runs that the
-  StatefulSet does not declare, or when the comparison cannot be made before --timeout, and 2 for a wrong
-  command line. The output names servers, accounts and kinds of difference, and no subject.
+  Exit 0 when every server runs exactly these accounts and no store takes what a reader delivers, 1 when one
+  of these does not hold, when a server runs that the StatefulSet does not declare, or when the comparison
+  cannot be made before --timeout, and 2 for a wrong command line. The output names servers, accounts, stores
+  and kinds of difference, and counts readers. It names no reader and no subject. On exit 0 its last
+  line is "` + resultPrefix + `" and the digest of the accounts.
 `
 
 // Opener opens the cluster that holds the hub.
@@ -46,6 +51,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 	flags.StringVar(&hub.Namespace, "namespace", "", "the hub's namespace")
 	flags.StringVar(&hub.StatefulSet, "statefulset", "", "the hub's StatefulSet")
 	flags.StringVar(&hub.Service, "service", "", "a Service that selects the hub's pods")
+	list := flags.String(storesFlag, "", "a file that lists the stores that the deploy makes")
 	port := flags.Int("monitor-port", monitorPort, "the servers' monitoring port")
 	bound := flags.Duration("timeout", compareBound, "how long to wait for each server to run the hub's file")
 	usage := func(problem string) int {
@@ -73,6 +79,11 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 	case *bound <= 0:
 		return usage("--timeout is more than 0")
 	}
+	stores, err := storesAfterDeploy(*list)
+	if err != nil {
+		write(stderr, err.Error())
+		return 1
+	}
 	client, err := open()
 	if err != nil {
 		write(stderr, err.Error())
@@ -80,12 +91,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 	}
 	bounded, cancel := context.WithTimeout(ctx, *bound)
 	defer cancel()
-	digest, err := hub.compare(bounded, client, *port)
+	digest, err := hub.compare(bounded, client, *port, stores)
 	if err != nil {
 		write(stderr, err.Error())
 		return 1
 	}
-	if _, err := fmt.Fprintln(stdout, passed+digest); err != nil {
+	if _, err := fmt.Fprintf(stdout, "%severy server runs exactly the accounts of the hub's file, and no store takes what a reader delivers\n%s%s\n", linePrefix, resultPrefix, digest); err != nil {
 		write(stderr, "could not print the result")
 		return 1
 	}
@@ -99,8 +110,8 @@ func write(out io.Writer, text string) {
 }
 
 func resultOf(output string) (digest, findings string) {
-	if pass := passForm.FindStringSubmatch(output); pass != nil {
-		return pass[1], ""
+	if result := resultForm.FindStringSubmatch(output); result != nil {
+		return result[1], ""
 	}
 	var lines []string
 	for line := range strings.Lines(output) {

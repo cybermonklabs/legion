@@ -11,7 +11,6 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
@@ -113,7 +112,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	event, other := addFeed("TT"), addFeed("OTHER")
 	deps := rig.deps()
 	deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-		return roles.WatchControllerClaims(ctx, rig.client, wake)
+		return roleresolution.WatchControllerClaims(ctx, rig.client, wake)
 	}
 	var releaseScan func()
 	if replacing {

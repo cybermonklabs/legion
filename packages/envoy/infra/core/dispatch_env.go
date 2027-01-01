@@ -11,6 +11,9 @@ const (
 	EnvDispatchProjectOwnerFallback = "DISPATCH_PROJECT_OWNER_FALLBACK"
 	// EnvNATSURLs supplies the comma-separated addresses of the NATS servers.
 	EnvNATSURLs = "NATS_URLS"
+	// EnvDispatchNativeNATSURLs supplies the addresses of the second set of NATS servers, which Dispatch's live
+	// view reads beside those of EnvNATSURLs.
+	EnvDispatchNativeNATSURLs = "DISPATCH_NATIVE_NATS_URLS"
 )
 
 // RefuseDispatchProjectOwnerFallback checks the optional project owner's login.

@@ -72,6 +72,56 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	}
 }
 
+// TestEvidenceOfAnUnknownItemIsReadByNobody: a run can have read an item that is no longer found. Its rows stay hidden from
+// a full member beside a private project, also after the key fill and after a write of an older server.
+func TestEvidenceOfAnUnknownItemIsReadByNobody(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	plant(t, database, "projects", map[string]any{"key": "HIDDEN", "visibility": "private", "owner": "alice"})
+	var run string
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`)
+	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values
+		($1, 'unknown', 'retained-unknown'), ($1, 'document', 'malformed-uuid'), ($1, 'issue', 'MISSING-1')`, run)
+	changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values
+		($1, 1, 'item', '{"kind":"unknown","id":"retained-event"}'),
+		($1, 2, 'item', '{"kind":"document","id":null}')`, run)
+	for _, table := range []string{"going_request_sources", "going_events"} {
+		want := 3
+		if table == "going_events" {
+			want = 2
+		}
+		assert := func() {
+			t.Helper()
+			var marked, visible int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from `+table+` t where request_id=$1
+				and $2 = any(target_project_keys)`, run, NobodyTarget).Scan(&marked); err != nil || marked != want {
+				t.Fatalf("%s holds %d rows that nobody may read (%v), want %d", table, marked, err, want)
+			}
+			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+					return err
+				}
+				if err := SetViewer(ctx, tx, Viewer{Person: "carol", Open: true}); err != nil {
+					return err
+				}
+				return tx.QueryRow(ctx, `select count(*) from `+table+` where request_id=$1`, run).Scan(&visible)
+			})
+			if err != nil || visible != 0 {
+				t.Fatalf("%s unknown identity visible=%d (%v)", table, visible, err)
+			}
+		}
+		assert()
+		if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, []keyFill{{table: table}}); err != nil {
+			t.Fatal(err)
+		}
+		assert()
+		changeRow(t, database, `update `+table+` set request_id=request_id where request_id=$1`, run)
+		assert()
+	}
+}
+
 func TestGoingEvidenceOldWriterAndUnfilledBackfillKeepAllowedRows(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

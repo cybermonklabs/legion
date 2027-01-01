@@ -29,7 +29,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
@@ -256,7 +255,6 @@ func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Cleanup(client.Close)
 	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
 		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
-	r.keyed.outcomes = NewEventOutcomes(metrics.New())
 	startIntake(r.t, r.keyed)
 	return client
 }

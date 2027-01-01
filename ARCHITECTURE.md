@@ -124,7 +124,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - The TypeScript packages are one Bun workspace.
   The Go code is one module, `github.com/cybermonklabs/legion`, whose `go.mod` lies at the root, so Go and Bazel resolve one version of each dependency for the daemon, Envoy, its infrastructure and the tools.
   `packages/atefake` is test-only, and no shipped program links it.
-  But the module requires the Agent Substrate fork for it, so the fork sets the least version of each library that it shares with a shipped program.
+  The module requires the Agent Substrate fork for the Control API stubs, so the fork sets the least version of each library that it shares with a shipped program, as it does for viper, cast and logrus.
   These modules stay apart: `scripts/red-at-base`, whose programs run inside worktrees of older commits; `packages/envoy/infra/frontdoor-tailscale/servetest`, which builds with Tailscale's Go; the pins of released versions under `bazel/tools/nats-server-modules` and `bazel/tools/served-modules`; and the fixtures under `testdata`.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 

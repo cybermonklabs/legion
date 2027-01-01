@@ -7,6 +7,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 )
 
@@ -15,7 +17,7 @@ func MissingResultV2(id string) error {
 }
 
 func (s *Server) RequireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, MissingResultV2(id), ProjectPathResultForAPI)
+	return s.RequireReadV2(w, r, id, MissingResultV2(id), routing.ProjectPathResult)
 }
 
 func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {

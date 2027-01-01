@@ -161,7 +161,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 			return fmt.Errorf("record what the block index stated: %w", err)
 		}
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, document.ID, latest.markdown, latest.blocks); err != nil {
+	if err := refsindex.WriteDocumentWindows(ctx, tx, document.ID, latest.markdown, latest.blocks); err != nil {
 		return fmt.Errorf("write the document's windows: %w", err)
 	}
 	latestAt := versionAt(document.Versions)

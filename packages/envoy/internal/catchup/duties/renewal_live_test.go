@@ -31,11 +31,11 @@ type counted struct {
 	times map[string]int
 }
 
-func (k *counted) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
-	renewed, err := k.renewer.Renew(ctx, store, session, seen)
+func (k *counted) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error) {
+	renewed, err := k.renewer.Renew(ctx, store, session, seen, replaced)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if renewed {
+	if renewed.Did != "" {
 		k.times[session]++
 	}
 	return renewed, err
@@ -198,6 +198,61 @@ func TestASessionStartsAgainWithTheTopicsThatItFollowed(t *testing.T) {
 	}
 }
 
+type renews struct {
+	mu   sync.Mutex
+	does map[string]lists.Outcome
+}
+
+func (k *renews) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Seen, _ bool) (lists.Outcome, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if session == "ses_fails" {
+		return lists.Outcome{LogTook: true}, errors.New("the list was not renewed")
+	}
+	return k.does[session], nil
+}
+
+func (k *renews) rests() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.does = nil
+}
+
+func TestARenewalLooksAtTheNames(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	keeper := &renews{does: map[string]lists.Outcome{
+		"ses_00":       {Did: lists.Renewed, LogTook: true},
+		"ses_list":     {Did: lists.Renewed, LogTook: true},
+		"ses_handover": {Did: lists.HandedOver, LogTook: true},
+		"ses_finished": {LogTook: true},
+		"ses_plain":    {Did: lists.Renewed, LogTook: true},
+		"ses_names":    {Did: lists.NamesKept},
+	}}
+	for n, session := range []string{"ses_00", "ses_list", "ses_handover", "ses_finished", "ses_plain", "ses_names", "ses_rests", "ses_fails"} {
+		hub.copyList(t, session, uint64(n+1), nil)
+	}
+	for _, session := range []string{"ses_00", "ses_list", "ses_names", "ses_rests", "ses_fails"} {
+		hub.put(t, recordsPrefix+"replaced."+session, []byte(`{}`))
+	}
+	only := hub.replica(t, "a")
+	held := only.take(t, "renewal")
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	var names passes
+	only.start(t, "the renewal", func(ctx context.Context) {
+		_ = renewal(only.clock, withNames{keeper, names.goesThrough}, here)(ctx, hub.open, held)
+	})
+	only.passed(t)
+	once := map[string]int{"ses_00": 1, "ses_list": 1, "ses_names": 1, "ses_handover": 1, "ses_finished": 1}
+	require.Equal(t, once, names.gone(), "the names of each renewed list that has some, those that were written alone, each renewed handover, and an entry that another replica had begun")
+	failed := only.logs.Lines("level=WARN")
+	require.Equal(t, 1, strings.Count(failed, "\n"), failed)
+	require.Contains(t, failed, "failed=2")
+	keeper.rests()
+	only.pass(t)
+	require.Equal(t, once, names.gone(), "the names were looked at although nothing was renewed")
+}
+
 func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {
 	t.Parallel()
 	hub := startHub(t)
@@ -207,28 +262,45 @@ func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {
 	}
 	hub.places(t, "1")
 	hub.put(t, recordsPrefix+"replaced.ses_b", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
-	questions := make(chan string, 1024)
-	for _, call := range []string{"INFO", "MSG.GET"} {
-		_, err := hub.admin.Subscribe("$JS.API.STREAM."+call+"."+recordsStream, func(message *nats.Msg) {
-			if _, asked, found := strings.Cut(string(message.Data), recordsPrefix+"replaced."); found {
-				name, _, _ := strings.Cut(asked, `"`)
-				questions <- call + " " + name
-			}
-		})
-		require.NoError(t, err)
-	}
-	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
+	questions := hub.questions(t)
 	only := hub.replica(t, "a")
 	held := only.take(t, "renewal")
 	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
 	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, only.keeper(), here)(ctx, hub.open, held) })
 	only.passed(t)
-	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
 	var asked []string
-	for range len(questions) {
-		asked = append(asked, <-questions)
+	for _, question := range questions() {
+		if strings.Contains(question, " replaced.") {
+			asked = append(asked, question)
+		}
 	}
-	require.ElementsMatch(t, []string{"INFO *", "MSG.GET ses_b"}, asked, "a pass asks once whose names stand, and reads those")
+	require.ElementsMatch(t, []string{"INFO replaced.*", "MSG.GET replaced.ses_b"}, asked, "a pass asks once whose names stand, and reads those")
+}
+
+func (h *hub) questions(t *testing.T) func() []string {
+	t.Helper()
+	watcher := testnats.Connect(t, h.conn.ConnectedUrl())
+	t.Cleanup(watcher.Close)
+	wire := make(chan *nats.Msg, 1024)
+	for _, call := range []string{"INFO", "MSG.GET"} {
+		_, err := watcher.ChanSubscribe("$JS.API.STREAM."+call+"."+recordsStream, wire)
+		require.NoError(t, err)
+	}
+	flush := func(conn *nats.Conn) { require.NoError(t, conn.FlushWithContext(testnats.Context(t))) }
+	flush(watcher)
+	return func() (asked []string) {
+		t.Helper()
+		flush(h.conn)
+		flush(watcher)
+		for len(wire) != 0 {
+			message := <-wire
+			call := strings.TrimSuffix(strings.TrimPrefix(message.Subject, "$JS.API.STREAM."), "."+recordsStream)
+			_, key, _ := strings.Cut(string(message.Data), recordsPrefix)
+			key, _, _ = strings.Cut(key, `"`)
+			asked = append(asked, call+" "+key)
+		}
+		return asked
+	}
 }
 
 func TestAWantedListIsRenewedAfterAMinute(t *testing.T) {
@@ -282,17 +354,17 @@ type stuck struct {
 	holding chan string
 }
 
-func (k *stuck) Renew(ctx context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
+func (k *stuck) Renew(ctx context.Context, _ *stores.Store, session string, _ lists.Seen, _ bool) (lists.Outcome, error) {
 	k.mu.Lock()
 	if k.free || len(k.renewed) < 5 {
 		defer k.mu.Unlock()
 		k.renewed[session]++
-		return true, nil
+		return lists.Outcome{Did: lists.Renewed, LogTook: true}, nil
 	}
 	k.mu.Unlock()
 	k.holding <- session
 	<-ctx.Done()
-	return false, ctx.Err()
+	return lists.Outcome{}, ctx.Err()
 }
 
 func TestAPassGoesOnWithTheNextLogin(t *testing.T) {
@@ -380,14 +452,14 @@ type openLists struct {
 	looks map[string]int
 }
 
-func (k *openLists) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
+func (k *openLists) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Seen, _ bool) (lists.Outcome, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.looks[session]++
 	if k.looks[session] == 1 {
-		return false, lists.ErrBeingWritten
+		return lists.Outcome{}, lists.ErrBeingWritten
 	}
-	return true, nil
+	return lists.Outcome{Did: lists.Renewed, LogTook: true}, nil
 }
 
 func (k *openLists) all() map[string]int {
@@ -420,8 +492,8 @@ func TestAPassWaitsOnceForAllListsThatAreBeingWritten(t *testing.T) {
 
 type answers map[string]error
 
-func (a answers) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
-	return false, a[session]
+func (a answers) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Seen, _ bool) (lists.Outcome, error) {
+	return lists.Outcome{}, a[session]
 }
 
 func TestAPassThatEndsDuringItsWaitTellsItsFailures(t *testing.T) {
@@ -449,10 +521,10 @@ func TestAPassThatEndsDuringItsWaitTellsItsFailures(t *testing.T) {
 	require.Contains(t, warnings, "the log cannot be read")
 }
 
-type script func(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error)
+type script func(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error)
 
-func (s script) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
-	return s(ctx, store, session, seen)
+func (s script) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error) {
+	return s(ctx, store, session, seen, replaced)
 }
 
 func (r *replica) runs() *atomic.Int64 {
@@ -477,9 +549,9 @@ func TestAPassEndsOnceTheLogTakesNothing(t *testing.T) {
 	only.clock.Advance(7 * time.Hour)
 	runs, keeper := only.runs(), only.keeper()
 	var tries atomic.Int64
-	counting := script(func(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
+	counting := script(func(ctx context.Context, store *stores.Store, session string, seen lists.Seen, replaced bool) (lists.Outcome, error) {
 		tries.Add(1)
-		return keeper.Renew(ctx, store, session, seen)
+		return keeper.Renew(ctx, store, session, seen, replaced)
 	})
 	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
 	last := hub.logLast(t)
@@ -518,12 +590,12 @@ func TestAnEntryThatTheLogTakesBeginsTheCountAnew(t *testing.T) {
 	runs := only.runs()
 	var tries atomic.Int64
 	arrived := make(chan struct{})
-	keeper := script(func(ctx context.Context, _ *stores.Store, _ string, _ lists.Attendance) (bool, error) {
+	keeper := script(func(ctx context.Context, _ *stores.Store, _ string, _ lists.Seen, _ bool) (lists.Outcome, error) {
 		switch n := tries.Add(1); {
 		case n == 1:
-			return false, lists.ErrBeingWritten
+			return lists.Outcome{}, lists.ErrBeingWritten
 		case n == taken:
-			return true, nil
+			return lists.Outcome{LogTook: true}, nil
 		case n == taken+atOnce:
 			close(arrived)
 		case n > taken:
@@ -532,7 +604,7 @@ func TestAnEntryThatTheLogTakesBeginsTheCountAnew(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}
-		return false, lists.ErrLogTakesNothing
+		return lists.Outcome{}, lists.ErrLogTakesNothing
 	})
 	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
 	held := only.take(t, "renewal")
@@ -556,13 +628,13 @@ func TestTheCountOfTheLogsRefusalsOutlivesALogin(t *testing.T) {
 	runs := only.runs()
 	var tries atomic.Int64
 	waiting := make(chan struct{}, atOnce)
-	keeper := script(func(ctx context.Context, _ *stores.Store, _ string, _ lists.Attendance) (bool, error) {
+	keeper := script(func(ctx context.Context, _ *stores.Store, _ string, _ lists.Seen, _ bool) (lists.Outcome, error) {
 		if n := tries.Add(1); n > before && n <= before+atOnce {
 			waiting <- struct{}{}
 			<-ctx.Done()
-			return false, ctx.Err()
+			return lists.Outcome{}, ctx.Err()
 		}
-		return false, lists.ErrLogTakesNothing
+		return lists.Outcome{}, lists.ErrLogTakesNothing
 	})
 	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
 	only.start(t, "Keep", func(ctx context.Context) { Keep(ctx, only.settings, "renewal", renewal(only.clock, keeper, here)) })
@@ -629,10 +701,11 @@ func TestAListThatFailsByItselfEndsNoPass(t *testing.T) {
 
 type asking chan error
 
-func (k asking) Renew(ctx context.Context, store *stores.Store, _ string, _ lists.Attendance) (bool, error) {
+func (k asking) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen, _ bool) (lists.Outcome, error) {
+	_, _ = seen(ctx, session)
 	_, _, err := store.ReadDuty(ctx, stores.DutyLists)
 	k <- err
-	return false, nil
+	return lists.Outcome{}, nil
 }
 
 func TestThePassAfterABadSecondAsksForTheLeaderAgain(t *testing.T) {

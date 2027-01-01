@@ -76,7 +76,7 @@ func startSlice(t *testing.T, on func(s *oneSlice, key string, n int, send bucke
 	if err != nil {
 		t.Fatal(err)
 	}
-	bucket := FanoutBucket()
+	bucket := FanoutBucket("fanout")
 	bucket.Replicas = 1
 	if _, err := js.AddStream(&bucket); err != nil {
 		t.Fatal(err)
@@ -516,7 +516,7 @@ func TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bucket := FanoutBucket()
+	bucket := FanoutBucket("fanout")
 	bucket.Replicas = 1
 	log := nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Metadata: map[string]string{bus.StreamIDMetadataKey: "log"}}
 	for _, stream := range []*nats.StreamConfig{&bucket, &log} {

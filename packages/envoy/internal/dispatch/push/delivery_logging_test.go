@@ -13,13 +13,10 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestADeliveryFailureDoesNotDiscloseItsCredentials(t *testing.T) {
 	t.Parallel()
@@ -29,7 +26,7 @@ func TestADeliveryFailureDoesNotDiscloseItsCredentials(t *testing.T) {
 	cfg := f.config()
 	var output bytes.Buffer
 	cfg.Logger = slog.New(slog.NewTextHandler(&output, nil))
-	cfg.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	cfg.Client = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("a transport reported %s with %s", r.URL, r.Header.Get("Authorization"))
 	})}
 	f.sender = NewSender(cfg)

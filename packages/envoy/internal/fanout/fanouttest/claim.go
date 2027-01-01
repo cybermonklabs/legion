@@ -129,6 +129,9 @@ func (s *sliceRun) stand(ctx context.Context, what, session string, write func()
 			if wait.Again(ctx, sent, err) != nil {
 				return context.Cause(ctx)
 			}
+		case errors.Is(err, state.ErrOwnerRenewalNeeded):
+			tries++
+			last = err
 		default:
 			tries++
 			last = err

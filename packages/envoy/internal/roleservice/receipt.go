@@ -1,7 +1,6 @@
 package roleservice
 
 import (
-	"cmp"
 	"context"
 	"errors"
 
@@ -23,8 +22,15 @@ func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.Ro
 func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse, endedByRefusal,
 		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) (bool, error) {
-			return e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, cmp.Or(ask.Reason.Case, "other"))
+			return e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, loggedCase(ask.Reason))
 		})
+}
+
+func loggedCase(reason native.DeadLetterReason) string {
+	if native.KnownRefusalCase(reason.Case) {
+		return reason.Case
+	}
+	return "other"
 }
 
 type endCopy = func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) (bool, error)

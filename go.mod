@@ -621,7 +621,7 @@ replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-202612220914
 // - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
 //   open document and a reader of its stored state hold each block in the same place
 //   (packages/envoy/internal/dispatch/docs/block_rest_page_test.go).
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.37.1
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.41
 
 ignore (
 	./packages/envoy-client/test/fixtures

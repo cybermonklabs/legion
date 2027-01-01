@@ -28,6 +28,11 @@ import (
 
 var codegraphTimeout = 30 * time.Minute
 
+// codegraphLockWait is how long a build of the warm-up in a pod waits for the pod's full-build lock. The build passes
+// it to the worker image's codegraph as CODEGRAPH_BUILD_WAIT, and the build's codegraphTimeout runs from the moment
+// that codegraph holds the lock, so a build that waited for another build gets all of it.
+const codegraphLockWait = 15 * time.Minute
+
 var codegraphStopGrace = 2 * time.Second
 
 var codegraphStopSettle = codegraphStopGrace
@@ -190,14 +195,15 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	if podGuard {
 		// A lock that another CodeGraph holds refuses the build, which then counts as no failure. A lock that
 		// nobody holds any more refuses nothing: such a build counts, or a failure would run at every start.
+		own := running.withChild(dir)
 		lockErr := removeCodegraphLocks(dir, func(written time.Time, pid int) bool {
-			if running.wrote(written, pid) {
+			if own.wrote(written, pid) {
 				return true
 			}
 			refused = refused || codegraphLockHolds(written, pid)
 			return false
 		})
-		if lockErr != nil {
+		if lockErr = errors.Join(lockErr, removeWarmChild(dir)); lockErr != nil {
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the locks of its build: %s\n", dir, lockErr)
 		}
 	}
@@ -232,11 +238,29 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		return
 	case result.timedOut:
 		ended(warmOutcomeTimedOut, 0, 0)
-		fmt.Fprintf(os.Stderr, "[legion] codegraph %s for %s timed out after %s: %s\n", subcommand, dir, codegraphTimeout, strings.TrimSpace(result.stderr))
+		fmt.Fprintf(os.Stderr, "[legion] codegraph %s for %s timed out after %s: %s\n", subcommand, dir, result.bound, strings.TrimSpace(result.stderr))
 		return
 	case result.signal != "":
 		ended(warmOutcomeKilled, 0, 0)
 		fmt.Fprintf(os.Stderr, "[legion] codegraph %s for %s was ended by %s: %s\n", subcommand, dir, result.signal, strings.TrimSpace(result.stderr))
+		return
+	case lockRefused(result, subcommand, dir):
+		// The image's codegraph built nothing: another build held the pod's build lock. That is no exit of a build, so
+		// the record and the repair stay as they were before this warm-up.
+		if podGuard {
+			if recorded {
+				if err := writeWarmBuild(recordFile, record); err != nil {
+					fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not restore its build record: %s\n", dir, err)
+				}
+			} else {
+				removeRecord()
+			}
+		}
+		if subcommand == "index" {
+			forgetRepair(dir, repairer)
+		}
+		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s built nothing: the image's codegraph did not start `codegraph %s` (exit %d; the next warm-up builds once more): %s\n",
+			dir, subcommand, result.exitCode, strings.TrimSpace(result.stderr))
 		return
 	case result.exitCode != 0:
 		if !podGuard {
@@ -281,6 +305,43 @@ func firstRepair(dir, repairer string) bool {
 	}
 	_ = made.Close()
 	return true
+}
+
+// podBuildLockRefused is the exit (EX_TEMPFAIL) of the worker image's codegraph when it starts no build of init or
+// index: another build held the pod's build lock for all its wait, or it could not take that lock
+// (packages/daemon/docker/codegraph/codegraph-build-lock.py).
+const podBuildLockRefused = 75
+
+// lockRefused reports whether the image's codegraph refused subcommand in dir before the CLI ran: it exits 75 and says
+// "codegraph: did not <subcommand> <checkout>: <reason>" on a line of its own, where the checkout is dir as the image's
+// codegraph reads its working directory, without symbolic links.
+func lockRefused(result codegraphResult, subcommand, dir string) bool {
+	if result.exitCode != podBuildLockRefused {
+		return false
+	}
+	checkouts := []string{filepath.Clean(dir)}
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != checkouts[0] {
+		checkouts = append(checkouts, real)
+	}
+	for line := range strings.Lines(result.stderr) {
+		for _, checkout := range checkouts {
+			if strings.HasPrefix(line, "codegraph: did not "+subcommand+" "+checkout+": ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// forgetRepair undoes firstRepair for a repair that made no build, so that a later warm-up makes it.
+func forgetRepair(dir, repairer string) {
+	indexed.Delete(dir)
+	if repairer == "" || strings.ContainsFunc(repairer, func(r rune) bool { return !('A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' || '0' <= r && r <= '9') }) {
+		return
+	}
+	if err := os.Remove(filepath.Join(dir, ".codegraph", repairMarkerPrefix+repairer)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not unmark its repair, so the daemon %s asks for no other: %s\n", dir, repairer, err)
+	}
 }
 
 func warmBuildReason(rec warmBuild) string {
@@ -582,6 +643,9 @@ type codegraphResult struct {
 	exitCode int
 	signal   string
 	timedOut bool
+	// bound is the bound that ended a build that timed out: codegraphTimeout from the moment that the worker image's
+	// codegraph held the pod's build lock, or codegraphLockWait and codegraphTimeout from the start.
+	bound    time.Duration
 	cappedAt uint64
 }
 
@@ -607,19 +671,57 @@ func codegraphEnvironment(podGuard bool) []string {
 	if tmpdir, ok := os.LookupEnv("TMPDIR"); ok {
 		env = append(env, "TMPDIR="+tmpdir)
 	}
+	if lock := codegraphBuildLock(); lock != "" {
+		env = append(env, "CODEGRAPH_BUILD_LOCK="+lock)
+	}
 	return env
 }
 
+// codegraphBuildLock is the full-build lock that @bopstack/pi-codegraph takes in this process's environment, and the
+// image's codegraph too (packages/daemon/docker/codegraph/codegraph-build-lock.py): CODEGRAPH_BUILD_LOCK, else
+// codegraph/build.lock under XDG_STATE_HOME, else under .local/state in HOME; "" when none of them is set. The build
+// gets the path itself rather than XDG_STATE_HOME, so that the warm-up takes the lock of the agents beside it: an issue
+// pod names one lock for all its roles in CODEGRAPH_BUILD_LOCK, since each role has an XDG_STATE_HOME of its own.
+func codegraphBuildLock() string {
+	if lock := os.Getenv("CODEGRAPH_BUILD_LOCK"); lock != "" {
+		return lock
+	}
+	if state := os.Getenv("XDG_STATE_HOME"); state != "" {
+		return filepath.Join(state, "codegraph", "build.lock")
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		return filepath.Join(home, ".local", "state", "codegraph", "build.lock")
+	}
+	return ""
+}
+
+// runCodegraph runs codegraphPath with args in dir. started gets the PID of the process once it runs; the warm-up's
+// build passes it, and a call that builds nothing passes nil. In a pod such a build waits first for the pod's build
+// lock, for up to codegraphLockWait, and its codegraphTimeout runs from the moment that the worker image's codegraph
+// holds the lock, which it tells by writing the PID of CodeGraph's CLI to warmChildName. A file written before the
+// build began tells nothing, and a build that writes no such file gets both in one bound from its start.
 func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, codegraphPath, dir string, started func(pid int), args ...string) (codegraphResult, error) {
-	bounded, cancel := c.WithTimeout(ctx, codegraphTimeout)
+	bound, child := codegraphTimeout, ""
+	if podGuard && started != nil {
+		child = filepath.Join(dir, ".codegraph", warmChildName)
+		bound += codegraphLockWait
+	}
+	bounded, cancel := c.WithTimeout(ctx, bound)
 	defer cancel()
-	cmd := exec.CommandContext(bounded, codegraphPath, args...)
+	building, stopBuilding := context.WithCancel(bounded)
+	defer stopBuilding()
+	cmd := exec.CommandContext(building, codegraphPath, args...)
 	cmd.Dir = dir
 	cmd.Env = codegraphEnvironment(podGuard)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	if podGuard {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return stopCodegraphGroup(cmd.Process.Pid) }
+		if child != "" {
+			// The worker image's codegraph writes there the PID of CodeGraph's CLI once it holds the pod's build lock,
+			// within CODEGRAPH_BUILD_WAIT. The CLI's locks then count as the build's.
+			cmd.Env = append(cmd.Env, "CODEGRAPH_BUILD_CHILD_FILE="+child, "CODEGRAPH_BUILD_WAIT="+strconv.Itoa(int(codegraphLockWait/time.Second)))
+		}
 	}
 	cmd.WaitDelay = codegraphStopGrace
 	killed := procgroup.KilledByContext(cmd)
@@ -630,6 +732,7 @@ func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, p
 	if podGuard {
 		poll = c.NewTimer(codegraphMemoryPoll)
 	}
+	began := time.Now()
 	done, err := start(cmd)
 	if err != nil {
 		if poll != nil {
@@ -637,15 +740,33 @@ func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, p
 		}
 		return codegraphResult{stdout: stdout.String(), stderr: stderr.String()}, err
 	}
+	// locked is the build's codegraphTimeout, armed once the image's codegraph holds the lock. Only the memory watch
+	// sets it, and capped returns after the watch's last poll.
+	var locked clock.Timer
 	capped := func() uint64 { return 0 }
 	if podGuard {
-		capped = watchCodegraphMemory(poll, cmd.Process.Pid)
+		var held func()
+		if child != "" {
+			held = func() {
+				if locked != nil {
+					return
+				}
+				// As withChild reads it: a file from before the build is another build's.
+				if info, err := os.Lstat(child); err == nil && !began.After(info.ModTime().Add(codegraphHolderSlack)) {
+					locked = c.AfterFunc(codegraphTimeout, stopBuilding)
+				}
+			}
+		}
+		capped = watchCodegraphMemory(poll, cmd.Process.Pid, held)
 	}
 	if started != nil {
 		started(cmd.Process.Pid)
 	}
 	err = cmd.Wait()
 	peak := capped()
+	if locked != nil {
+		locked.Stop()
+	}
 	done()
 	result := codegraphResult{stdout: stdout.String(), stderr: stderr.String()}
 	switch end := procgroup.Ended(err); {
@@ -656,6 +777,10 @@ func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, p
 		result.exitCode, result.signal = -1, end.Signal
 		result.timedOut = peak == 0 && killed() && ctx.Err() == nil
 		result.cappedAt = peak
+		result.bound = bound
+		if locked != nil {
+			result.bound = codegraphTimeout
+		}
 	default:
 		return result, err
 	}
@@ -670,7 +795,9 @@ func stopCodegraphGroup(pid int) error {
 	return err
 }
 
-func watchCodegraphMemory(poll clock.Timer, pid int) (stopped func() uint64) {
+// watchCodegraphMemory reads the memory of pid's process group at each poll, and ends the group when it passes
+// codegraphMemoryCap. each, when not nil, runs first at each poll.
+func watchCodegraphMemory(poll clock.Timer, pid int, each func()) (stopped func() uint64) {
 	stop := make(chan struct{})
 	peak := make(chan uint64, 1)
 	go func() {
@@ -683,6 +810,9 @@ func watchCodegraphMemory(poll clock.Timer, pid int) (stopped func() uint64) {
 				peak <- 0
 				return
 			case <-poll.C():
+			}
+			if each != nil {
+				each()
 			}
 			size, _, err := reader.Read(pid)
 			if err != nil || size <= codegraphMemoryCap {

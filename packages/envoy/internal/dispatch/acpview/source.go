@@ -148,8 +148,10 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID string
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
 func (s *Source) Watch(sessionID string) error { return s.others.Watch(sessionID) }
 
-// Disconnected closes when the connection that the plugins' stream uses is lost.
-func (s *Source) Disconnected() <-chan struct{} { return s.others.Disconnected() }
+// Disconnected closes when the connection that the plugins' stream of the session uses is lost.
+func (s *Source) Disconnected(sessionID string) <-chan struct{} {
+	return s.others.Disconnected(sessionID)
+}
 
 // History answers the page before a place, a piece of a picture, or whether there are pages at all.
 func (s *Source) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
