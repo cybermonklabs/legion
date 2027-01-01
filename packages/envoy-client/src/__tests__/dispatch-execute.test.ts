@@ -13466,7 +13466,7 @@ describe("executeDispatchTool", () => {
         }
         const textRead = editTextRead(url);
         if (textRead !== undefined) return textRead;
-        if (target.pathname === "/api/v1/artifacts/artifact-42/edits") {
+        if (target.pathname === "/api/v2/artifacts/artifact-42/edits") {
           edits.push(JSON.parse(init?.body as string).ops);
           return response({ applied: ops.length, version: { number: 5 }, token: "sha256:t" });
         }
@@ -15174,7 +15174,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({ applied: 2, version: null, token: "sha256:after-edit" });
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15227,7 +15227,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({ applied: 1, version: null, token: "sha256:after-edit" });
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15249,7 +15249,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.details).toEqual({ issue: "DSP-42", applied: 1, token: "sha256:after-edit" });
-    expect(requests[1]?.url).toContain("/api/v1/artifacts/artifact-42/edits");
+    expect(requests[1]?.url).toContain("/api/v2/artifacts/artifact-42/edits");
   });
 
   // If this test fails because it is brittle, delete it.
@@ -15267,7 +15267,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({
           applied: 2,
           version: null,
@@ -15327,7 +15327,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({
           applied: 1,
           version: { number: 3 },
@@ -15390,7 +15390,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({
           applied: 1,
           version: { number: 3 },
@@ -15458,7 +15458,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response(body, 409);
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15559,7 +15559,7 @@ describe("executeDispatchTool", () => {
             ],
           });
         }
-        if (path === "/api/v1/artifacts/artifact-42/edits") return response(body);
+        if (path === "/api/v2/artifacts/artifact-42/edits") return response(body);
         throw new Error(`unexpected request: ${path}`);
       };
     };
@@ -15614,7 +15614,7 @@ describe("executeDispatchTool", () => {
     expect(undetermined.details).toMatchObject({ lost_ops: null });
   });
 
-  test("omits the document token when the server returns none", async () => {
+  test("says to read the document again when the server returns no document token", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
@@ -15628,7 +15628,7 @@ describe("executeDispatchTool", () => {
           ],
         });
       }
-      if (path === "/api/v1/artifacts/artifact-42/edits") {
+      if (path === "/api/v2/artifacts/artifact-42/edits") {
         return response({ applied: 1, version: null });
       }
       throw new Error(`unexpected request: ${path}`);
@@ -15650,7 +15650,9 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result.text).not.toContain("Document token:");
+    expect(result.text).toBe(
+      "Applied 1 ops (no new version)\nThis edit did not carry the document's token, so read the document again before a delete."
+    );
     expect(result.details).toEqual({ issue: "DSP-42", applied: 1 });
   });
 
@@ -15908,7 +15910,7 @@ describe("executeDispatchTool", () => {
         artifact: "runbook-md",
         ops: [{ op: "replace", find: "draft", with: "final" }],
       },
-      "/api/v1/artifacts/artifact-42/edits",
+      "/api/v2/artifacts/artifact-42/edits",
       true,
     ],
     [
@@ -15957,7 +15959,7 @@ describe("executeDispatchTool", () => {
         ref: "dispatch://CORE/artifact/runbook-md",
         ops: [{ op: "replace", find: "draft", with: "final" }],
       },
-      "/api/v1/artifacts/artifact-42/edits",
+      "/api/v2/artifacts/artifact-42/edits",
       true,
     ],
   ])("executes %s with a document owner by %s", async (tool, _by, args, expectedPath, writes) => {

@@ -952,7 +952,7 @@ test.skipIf(skip)(
           body: expect.objectContaining({ name: "inline.md", content: captureInline }),
         }),
         expect.objectContaining({
-          path: `/api/v1/artifacts/${inlineId}/edits`,
+          path: `/api/v2/artifacts/${inlineId}/edits`,
           method: "POST",
           status: 200,
           code: null,
