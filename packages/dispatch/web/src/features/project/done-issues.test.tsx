@@ -385,14 +385,15 @@ test("a filter menu whose count could not be read says so, and one retry reads i
   expect(keysShown()[0], "the page that was read stays").toBe("CORE-61");
 
   await user.click(screen.getByRole("button", { name: /Next/ }));
-  await waitFor(() =>
-    expect(screen.queryByRole("table", { name: "Done issues table" })).toBeNull()
-  );
+  expect(await screen.findByText(DONE_OLD)).toBeVisible();
+  expect(screen.getAllByRole("button", { name: /^Retry/ })).toHaveLength(1);
+  expect(keysShown()[0], "the page that was read stays").toBe("CORE-61");
   server.failing = false;
-  await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+  const counts = server.wholes.length;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(keysShown()[0]).toBe("CORE-11"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  expect(server.wholes).toHaveLength(2);
+  expect(server.wholes).toHaveLength(counts + 1);
   await user.click(screen.getByRole("button", { name: "Filter Labels" }));
   expect(await screen.findByRole("option", { name: /^docs/ })).toBeVisible();
 });

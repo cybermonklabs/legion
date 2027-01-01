@@ -429,6 +429,7 @@ interface ChoicePress {
   readonly lands: (page: Page) => Locator;
   readonly name: string;
   readonly opens: string;
+  readonly refused?: (page: Page) => Promise<void>;
   readonly width: number;
 }
 
@@ -454,6 +455,7 @@ const CHOICE_PRESSES: readonly ChoicePress[] = [
     lands: filterTrigger,
     name: "Clear filters in the bar",
     opens: "/?assignee=bob",
+    refused: (page) => expect(page.getByTestId("main-content")).toBeFocused(),
     width: SPLIT_WIDTH,
   },
   {
@@ -520,7 +522,9 @@ for (const press of [...CHOICE_PRESSES, ALL, ALL_THREADS]) {
         release();
         if (status === 403) {
           const failure = page.getByRole("alert").filter({ hasText: INBOX_REFUSED_TEXT });
-          await expectHandedOn(failure);
+          await expect(failure).toBeVisible();
+          await nextFrames(page);
+          await (press.refused?.(page) ?? expectHandedOn(failure));
           continue;
         }
         const failed = page
