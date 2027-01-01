@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,7 +124,7 @@ func TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee(t *testin
 	}
 
 	nobody := page("nobody-at-all", "bob")
-	if listed := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, nobody); nobody.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
+	if listed := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, nobody); nobody.Code != http.StatusOK || listed.Total != 0 || len(listed.Items) != 0 {
 		t.Fatalf("a login nobody holds answers %d %s, want 200 with no row, so the comparison proves nothing", nobody.Code, nobody.Body.String())
 	}
 	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindPerson, "carol"); err != nil || !found {
@@ -166,7 +168,7 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 	if response.Code != http.StatusOK {
 		t.Fatalf("the page of %s answers %d %s, want 200", person, response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, response)
+	read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, response)
 	t.Logf("the page of %s: %+v", person, read)
 	if read.Total != len(want) || len(read.Items) != len(want) {
 		t.Fatalf("the page of %s = %+v, want %d rows", person, read, len(want))
@@ -192,7 +194,7 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, author model.Actor, verdict string) string {
 	t.Helper()
 	id := uuid.NewString()
-	testserver.WriteReasoningAs(t, database, issue, author, *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+	testserver.WriteReasoningAs(t, database, issue, author, *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 		Kind: graphstore.KindLens, Id: id, Visibility: graphstore.VisibilityAuthor,
 		ParentKind: graphstore.KindIssue, ParentID: issue,
 		Attributes: graphstore.LensAttributes{Verdict: verdict},

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -232,13 +233,13 @@ func (h *ciPackedHead) truth() cirecord.State {
 	return st
 }
 
-func (h *ciPackedHead) recorded() (cirecord.State, core.CiRecordedHeadForTest) {
+func (h *ciPackedHead) recorded() (cirecord.State, checkkit.CiRecordedHeadForTest) {
 	h.t.Helper()
 	state, held, err := h.rig.Reader.Head(testnats.Context(h.t), ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA)
 	if err != nil || !held {
 		h.t.Fatalf("read the listener's record: held %t, %v", held, err)
 	}
-	return state, core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: state, Held: true})})
+	return state, checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: state, Held: true})})
 }
 
 func (h *ciPackedHead) wantPacked() {
@@ -270,7 +271,7 @@ func ciPackedAnswer(answer cichecks.Answer) string {
 func (h *ciPackedHead) compare(step string) (held, all int) {
 	h.t.Helper()
 	state, recorded := h.recorded()
-	truth := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: h.truth(), Held: true})})
+	truth := checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: h.truth(), Held: true})})
 	if state.Overflowed || !recorded.RunsWhole || !state.HoldsEverySuite() {
 		h.t.Fatalf("%s: the record is overflowed %t, holds every run %t and the facts of every suite %t, want none overflowed and both",
 			step, state.Overflowed, recorded.RunsWhole, state.HoldsEverySuite())
@@ -278,7 +279,7 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 	if !reflect.DeepEqual(recorded.Suites, truth.Suites) {
 		h.t.Fatalf("%s: the record gives the suites %+v, want %+v", step, recorded.Suites, truth.Suites)
 	}
-	if core.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
+	if checkkit.CiListsUnheldSuiteForTest(truth.Runs, recorded.HeldSuites) {
 		h.t.Fatalf("%s: the record holds the suites %v, short of a suite of GitHub's runs %+v, so each results read asks a whole read", step, recorded.HeldSuites, truth.HeldSuites)
 	}
 	platform := map[string]string{}
@@ -293,8 +294,8 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 		{Workflows: map[string]string{"lint": ciPackedCI, contracts.CIOKJob: ciPackedCI}, Checks: map[string][]string{"verify": {"build", "test", "report"}}},
 	} {
 		for _, current := range []bool{true, false} {
-			got, _ := core.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
-			want, _ := core.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
+			got, _ := checkkit.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
+			want, _ := checkkit.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
 			gotAnswers, wantAnswers := cichecks.Select(got, names), cichecks.Select(want, names)
 			for _, name := range names {
 				if g, w := ciPackedAnswer(gotAnswers[name]), ciPackedAnswer(wantAnswers[name]); g != w {
@@ -325,7 +326,7 @@ func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T
 	_, before := h.recorded()
 	head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
 	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciPackedPlatform}}
-	answers, _ := core.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
+	answers, _ := checkkit.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
 	if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
 		t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
 	}
@@ -336,7 +337,7 @@ func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T
 	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
 	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
 	_, recorded := h.recorded()
-	answers, _ = core.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
+	answers, _ = checkkit.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
 	if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
 		t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
 	}
@@ -355,9 +356,9 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			"suite_facts":{"10":{"path":"`+ciPackedCI+`","event":"push","run_id":"9","attempts":[{"number":1}]}}}`), &st); err != nil {
 				t.Fatal(err)
 			}
-			recorded := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: st, Held: true})})
+			recorded := checkkit.CiRecordedHeadOfForTest([]checkkit.CiRecordReadForTest{*checkkit.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: st, Held: true})})
 			head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
-			answers, _ := core.CiSelectRecordedForTest(recorded, cichecks.Map{}, []string{"test"}, true, head)
+			answers, _ := checkkit.CiSelectRecordedForTest(recorded, cichecks.Map{}, []string{"test"}, true, head)
 			if got := answers["test"]; recorded.RunsWhole || recorded.HeldSuites[10] || got.Case != cichecks.CaseReadFailed {
 				t.Fatalf("a record without the runs an earlier build trimmed reads whole %t, holds suite 10 %t and answers %+v, want no answer until the head is read whole",
 					recorded.RunsWhole, recorded.HeldSuites[10], got)
