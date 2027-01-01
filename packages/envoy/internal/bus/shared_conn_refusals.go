@@ -3,18 +3,14 @@ package bus
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/natsconn"
 )
-
-// This file gives a connection that the bus does not open the bus's rule for a refusal of a publish:
-// a send hears only a refusal of its subject that came in while it was open, such a refusal makes the
-// send uncertain (ErrPublishUncertain), since the server's refusal names the subject alone and can be
-// another send's on the connection, and only a connection of the send's own gives a definite refusal
-// (ErrPublishDenied).
 
 // ErrNoDefiniteAnswer is the outcome of DefiniteOn where its connection answered nothing: it did not
 // open, it was lost, or ctx ended first. The send's earlier outcome stands.
@@ -28,10 +24,11 @@ func HearingPublishRefusals(report nats.ErrHandler) nats.ErrHandler {
 }
 
 // RefusedOn runs send, a call on conn, open to refusals of subjects. conn's error handler must be
-// HearingPublishRefusals. send gives its publishes to nats.go as it starts, and a refusal that came in
-// before that stops nothing. A refusal of one of subjects while the call is open ends send's context at
-// once, and the outcome is ErrPublishUncertain: an answer that came first wins. A call that is safe to
-// send twice gets its definite answer from DefiniteOn.
+// HearingPublishRefusals. The server's refusal names the subject alone, and nats.go reports it after
+// the fact, so a refusal of one of subjects that conn reports while the call is open can be the call's
+// own or that of an earlier send on conn: it ends send's context at once, and the outcome is
+// ErrPublishUncertain, where no answer came first. Only DefiniteOn tells which: a call that is safe to
+// send twice (SendsSafelyTwice) gets its definite answer there.
 func RefusedOn[T any](ctx context.Context, conn *nats.Conn, subjects []string, send func(ctx context.Context) (T, error)) (T, error) {
 	return refusedByContext(nil, ctx, conn, func() []string { return subjects }, func(ctx context.Context) (T, error) {
 		armOpenPublish(ctx)
@@ -41,49 +38,135 @@ func RefusedOn[T any](ctx context.Context, conn *nats.Conn, subjects []string, s
 
 // DefiniteOn runs call on a connection of its own that dial opens, which carries call's publishes
 // alone, so a refusal of a publish on it is call's own: ErrPublishDenied, returned only after the answer
-// to a PING behind the publishes. ctx bounds every wait, and the connection closes when call ends. Where
-// the connection answers nothing, the outcome matches ErrNoDefiniteAnswer.
+// to a PING behind the publishes. ctx bounds every wait, RequestTimeout where ctx has no deadline, and
+// DefiniteOn returns when ctx ends even where call or the connection's close has not. The connection
+// closes when call ends. Where the connection answers nothing, or is lost before call's answer, the
+// outcome matches ErrNoDefiniteAnswer.
 func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if err := ctx.Err(); err != nil {
 		var none T
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		defer cancel()
+	}
 	return definiteOn(ctx, dial, call)
 }
 
-// DialLike is a DefiniteDial of conn's own options: its servers, its login and its dialer. It reads
-// conn's options when it dials; nats.go changes them only in its setters, so conn's owner sets conn's
-// handlers before it hands conn over. A dial ends with ctx, and a connection that opens after that is
-// closed.
-func DialLike(conn *nats.Conn) DefiniteDial {
+// DialWith is a DefiniteDial that opens a connection to urls with options, as natsconn.Connect does,
+// with DefiniteOn's settings last. Each dial builds its connection from urls and options alone, and
+// reads no other connection's state. ctx ends the dial and every wait of the connection: each socket
+// that the dial opened closes when ctx ends, and at once where the dial fails. A nats.CustomDialer
+// among options dials each socket; one with no DialContext method dials beside ctx, and a socket that
+// it gives after ctx ended closes. A refusal of one of the connection's subscriptions fails its
+// NextMsg calls (nats.PermissionErrOnSubscribe), so AskDefinitely returns a refusal of its reply
+// subject.
+func DialWith(urls string, options ...nats.Option) DefiniteDial {
+	options = slices.Clip(slices.Clone(options))
 	return func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
-		if conn == nil {
-			return nil, errNoDefiniteDial
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		opts := conn.Opts
-		opts.Servers = slices.Clone(opts.Servers)
+		sockets := &definiteSockets{ctx: ctx}
+		stop := context.AfterFunc(ctx, sockets.close)
+		nc, err := natsconn.Connect(urls, append(options, settings, sockets.use)...)
+		if err == nil && ctx.Err() != nil {
+			go nc.Close()
+			err = context.Cause(ctx)
+		}
+		if err != nil {
+			stop()
+			sockets.close()
+			return nil, err
+		}
+		return nc, nil
+	}
+}
+
+type definiteSockets struct {
+	ctx     context.Context
+	dial    func(ctx context.Context, network, address string) (net.Conn, error)
+	skipTLS bool
+
+	mu     sync.Mutex
+	open   []net.Conn
+	closed bool
+}
+
+func (s *definiteSockets) use(o *nats.Options) error {
+	switch custom := o.CustomDialer.(type) {
+	case nil:
+		dialer := o.Dialer
+		if dialer == nil {
+			dialer = &net.Dialer{Timeout: o.Timeout}
+		}
+		s.dial = dialer.DialContext
+	case interface {
+		DialContext(ctx context.Context, network, address string) (net.Conn, error)
+	}:
+		s.dial = custom.DialContext
+	default:
+		s.dial = dialBeside(custom)
+	}
+	if own, ok := o.CustomDialer.(interface{ SkipTLSHandshake() bool }); ok {
+		s.skipTLS = own.SkipTLSHandshake()
+	}
+	o.CustomDialer = s
+	o.SkipHostLookup = true
+	o.PermissionErrOnSubscribe = true
+	return nil
+}
+
+func (s *definiteSockets) Dial(network, address string) (net.Conn, error) {
+	conn, err := s.dial(s.ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
+	s.open = append(s.open, conn)
+	return conn, nil
+}
+
+func (s *definiteSockets) SkipTLSHandshake() bool { return s.skipTLS }
+
+func (s *definiteSockets) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for _, conn := range s.open {
+		_ = conn.Close()
+	}
+	s.open = nil
+}
+
+func dialBeside(dialer nats.CustomDialer) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		type dialed struct {
-			nc  *nats.Conn
-			err error
+			conn net.Conn
+			err  error
 		}
 		done := make(chan dialed, 1)
 		go func() {
-			nc, err := natsconn.Connect("", func(o *nats.Options) error {
-				*o = opts
-				return nil
-			}, settings)
-			done <- dialed{nc: nc, err: err}
+			conn, err := dialer.Dial(network, address)
+			done <- dialed{conn: conn, err: err}
 		}()
 		select {
 		case got := <-done:
-			return got.nc, got.err
+			return got.conn, got.err
 		case <-ctx.Done():
 			go func() {
-				if got := <-done; got.nc != nil {
-					got.nc.Close()
+				if got := <-done; got.conn != nil {
+					_ = got.conn.Close()
 				}
 			}()
-			return nil, ctx.Err()
+			return nil, context.Cause(ctx)
 		}
 	}
 }

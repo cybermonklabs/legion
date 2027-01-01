@@ -681,7 +681,33 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	defer nc.Close()
+	type answer struct {
+		value T
+		err   error
+	}
+	settled := make(chan answer, 1)
+	go func() {
+		value, err := definiteVerdict(ctx, nc, refused, call)
+		settled <- answer{value: value, err: err}
+	}()
+	select {
+	case got := <-settled:
+		if ctx.Err() != nil {
+			go nc.Close()
+		} else {
+			nc.Close()
+		}
+		return got.value, got.err
+	case <-ctx.Done():
+		// A call that does not watch ctx, such as a nats.go call whose wait its own options set, ends
+		// when nc closes; the caller does not wait for it.
+		go nc.Close()
+		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
+	}
+}
+
+func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan error, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
+	var none T
 	type answer struct {
 		value T
 		err   error
@@ -699,13 +725,11 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 		if denial := refusalOn(ctx, nc); denial != nil {
 			return none, denial
 		}
-		if ctx.Err() != nil || endedUnanswered(got.err) {
+		if ctx.Err() != nil || endedUnanswered(got.err) || !nc.IsConnected() {
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err
 	case <-ctx.Done():
-		// A call that does not watch ctx, such as a nats.go call whose wait its own options set, ends
-		// when nc closes; the caller does not wait for it.
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	case <-refused:
 		// The call's own verdict, where it gives one (askDefinitely reads the refusal after its own

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,16 +24,19 @@ import (
 const requestWait = 5 * time.Second
 
 // Hub is the command's connection. Each of its requests names its answer under
-// natsgrant.SessionMoveInbox. The server's refusal of a publish names its subject alone, so a refusal
-// of a request's subject while the request is open can be another request's: it makes the request
-// uncertain (bus.ErrPublishUncertain). A request that is safe to send twice then goes out again on a
-// connection of its own, where a refusal is its own and fails it with sessionmove.ErrDenied.
+// natsgrant.SessionMoveInbox. A request that is safe to send twice (bus.SendsSafelyTwice) goes out
+// again on a connection of its own where it went unanswered, or where the hub's connection reported a
+// refusal of its subject while it waited: the server names the refused subject alone, so that refusal
+// can be an earlier request's. On the connection of its own a refusal is the request's own and fails
+// it with sessionmove.ErrDenied, and an answer is the request's answer. Any other request has the
+// outcome of its one send, and a write of a move's record goes out once, on a connection of its own.
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
 	clock   clock.Clock
 	stop    func()
 	dial    bus.DefiniteDial
+	sending func()
 }
 
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
@@ -55,14 +59,15 @@ func Open(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub,
 
 func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error) {
 	h := &Hub{clock: clk, stop: func() {}}
-	conn, err := natsconn.Connect(strings.Join(servers, ","), login,
-		nats.Name("envoy-admin session move"), nats.CustomInboxPrefix(natsgrant.SessionMoveInbox),
-		nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.MaxReconnects(-1), nats.ReconnectBufSize(-1),
-		nats.ErrorHandler(bus.HearingPublishRefusals(nil)))
+	urls := strings.Join(servers, ",")
+	settings := []nats.Option{login, nats.Name("envoy-admin session move"), nats.CustomInboxPrefix(natsgrant.SessionMoveInbox),
+		nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait)}
+	conn, err := natsconn.Connect(urls, append(slices.Clip(settings), nats.MaxReconnects(-1), nats.ReconnectBufSize(-1),
+		nats.ErrorHandler(bus.HearingPublishRefusals(nil)))...)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the hub: %s", natsconn.ConnectionClass(err))
 	}
-	h.conn, h.dial = conn, bus.DialLike(conn)
+	h.conn, h.dial = conn, bus.DialWith(urls, settings...)
 	if h.streams, err = jetstream.New(conn); err != nil {
 		conn.Close()
 		return nil, err
@@ -76,45 +81,48 @@ func (h *Hub) Close() {
 	h.conn.Close()
 }
 
-// asked runs send, a request of the hub's that publishes to subject, within requestWait, open to
-// refusals of subject (bus.RefusedOn). A request that a refusal left uncertain runs again as again,
-// the same request on a connection of its own (bus.DefiniteOn), where again is not nil; where that
-// connection answers nothing, the uncertain outcome stands.
-func asked[T any](ctx context.Context, h *Hub, subject string, send func(ctx context.Context) (T, error), again func(ctx context.Context, conn *nats.Conn) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestWait)
+func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	first, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	value, err := bus.RefusedOn(ctx, h.conn, []string{subject}, send)
-	if again != nil && errors.Is(err, bus.ErrPublishUncertain) {
-		definite, definiteErr := bus.DefiniteOn(ctx, h.dial, again)
-		if !errors.Is(definiteErr, bus.ErrNoDefiniteAnswer) {
-			value, err = definite, definiteErr
+	send := func(ctx context.Context) (*nats.Msg, error) {
+		if h.sending != nil {
+			h.sending()
 		}
+		return h.conn.RequestMsgWithContext(ctx, msg)
 	}
-	if errors.Is(err, bus.ErrPublishDenied) {
-		return value, fmt.Errorf("%w: %s", sessionmove.ErrDenied, subject)
+	if !bus.SendsSafelyTwice(msg) {
+		return send(first)
 	}
-	return value, err
+	reply, err := bus.RefusedOn(first, h.conn, []string{msg.Subject}, send)
+	if ctx.Err() != nil || !errors.Is(err, bus.ErrPublishUncertain) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
+		return reply, err
+	}
+	again, stop := context.WithTimeout(ctx, requestWait)
+	defer stop()
+	definite, definiteErr := bus.DefiniteOn(again, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+		return bus.AskDefinitely(ctx, conn, msg)
+	})
+	switch {
+	case errors.Is(definiteErr, bus.ErrNoDefiniteAnswer):
+		return reply, err
+	case errors.Is(definiteErr, bus.ErrPublishDenied):
+		return nil, fmt.Errorf("%w: %s", sessionmove.ErrDenied, msg.Subject)
+	}
+	return definite, definiteErr
 }
 
-// Request sends msg and gives its answer. A write of a move's record goes out alone on a connection of
-// its own (recordWrite); every other request goes out on the hub's connection (asked).
+// Request sends msg and gives its answer. A write of a move's record goes out once, as the one publish
+// of a connection of its own, so a refusal there is the write's own: sessionmove.ErrDenied. It never
+// goes out twice, since a second copy could meet another grant after the first was stored; where that
+// connection answers nothing, the write may be stored, and the outcome is no denial. Every other
+// request goes out on the hub's connection.
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	if strings.HasPrefix(msg.Subject, recordSubject) {
 		return h.recordWrite(ctx, msg)
 	}
-	var again func(context.Context, *nats.Conn) (*nats.Msg, error)
-	if bus.SendsSafelyTwice(msg) {
-		again = func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-			return bus.AskDefinitely(ctx, conn, msg)
-		}
-	}
-	return asked(ctx, h, msg.Subject, func(ctx context.Context) (*nats.Msg, error) { return h.conn.RequestMsgWithContext(ctx, msg) }, again)
+	return h.asked(ctx, msg)
 }
 
-// recordWrite sends msg, a write of a move's record, once, as the one publish of a connection of its
-// own, so a refusal there is the write's own: sessionmove.ErrDenied. The write never goes out twice: a
-// second copy could meet another grant after the first was stored. Where the connection answers
-// nothing, the write may be stored, and the outcome is no denial, so the move reads the record back.
 func (h *Hub) recordWrite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
@@ -137,19 +145,15 @@ func (h *Hub) api() bus.JetStreamAPI { return bus.JetStreamAPI{Requests: h} }
 type bucketName struct {
 	nats.KeyValue
 	name string
+	hub  *Hub
 }
 
 func (b bucketName) Bucket() string { return b.name }
 
+func (b bucketName) LeaderRequest(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return b.hub.Request(ctx, msg)
+}
+
 func readRow[T any](ctx context.Context, h *Hub, bucket string, read func(ctx context.Context, kv bus.KeyValue) (T, error)) (T, error) {
-	return asked(ctx, h, "$JS.API.STREAM.MSG.GET.KV_"+bucket, func(ctx context.Context) (T, error) {
-		return read(ctx, bus.NewKeyValue(bucketName{name: bucket}, nil, h.streams))
-	}, func(ctx context.Context, conn *nats.Conn) (T, error) {
-		streams, err := jetstream.New(conn)
-		if err != nil {
-			var none T
-			return none, err
-		}
-		return read(ctx, bus.NewKeyValue(bucketName{name: bucket}, nil, streams))
-	})
+	return read(ctx, bus.NewKeyValue(bucketName{name: bucket, hub: h}, nil, h.streams))
 }

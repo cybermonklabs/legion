@@ -310,6 +310,13 @@ func (kv KeyValue) leaderReadError(key string, revision uint64, err error) error
 	return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
 }
 
+// LeaderRequests sends a bucket's leader reads itself: a KeyValue whose bucket has it sends each
+// STREAM.MSG.GET of a read from the leader as one call of LeaderRequest, which gives that request's
+// reply, so a caller that watches its requests sees each one alone.
+type LeaderRequests interface {
+	LeaderRequest(ctx context.Context, msg *nats.Msg) (*nats.Msg, error)
+}
+
 func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64) (*storedAnswer, error) {
 	var asked any = lastStoredMessageRequest{LastFor: subjectsPrefix(kv.Bucket()) + key}
 	if revision != 0 {
@@ -321,7 +328,15 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	if err != nil {
 		return nil, err
 	}
-	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
+	stream := "KV_" + kv.Bucket()
+	if requests, ok := kv.legacy.(LeaderRequests); ok {
+		answer, err := requests.LeaderRequest(ctx, &nats.Msg{Subject: jsAPI("STREAM.MSG.GET", stream), Data: request})
+		if err != nil {
+			return nil, err
+		}
+		return readStoredMessage[storedAnswer](stream, answer.Data)
+	}
+	conn := kv.streams.Conn()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), conn, stream, func(ctx context.Context) (*storedAnswer, error) {
 		return namedRead(namedRequests{conn: conn}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
 			answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
