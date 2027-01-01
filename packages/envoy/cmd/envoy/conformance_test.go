@@ -90,8 +90,16 @@ func TestEnvoyConformance(t *testing.T) {
 		// that connects.
 		DryRunReads: [][]string{{"session", "broadcast"}},
 	})
-	if contacts := recorder.Requests(); len(contacts) != 0 {
-		t.Fatalf("conformance made listener requests: %q", contacts)
+	// Case 8 lets the broadcast preview make its complete read of the listener (spec R15); any
+	// other request fails.
+	var other []string
+	for _, contact := range recorder.Requests() {
+		if !strings.HasPrefix(contact, "GET /v1/sessions?") || strings.Contains(contact, "limit=") || strings.Contains(contact, "page_token=") {
+			other = append(other, contact)
+		}
+	}
+	if len(other) != 0 {
+		t.Fatalf("conformance made listener requests other than the preview's read: %q", other)
 	}
 }
 
