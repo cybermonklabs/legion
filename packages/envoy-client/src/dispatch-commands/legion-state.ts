@@ -13,8 +13,12 @@ export function legionLines(
   if (wait !== undefined) return [`Legion: has not started it: ${startWait(read, wait)}`];
   if (legion === undefined || !legion.configured) return [];
   const handedOver = labels.some((label) => label.toLowerCase() === LEGION_LABEL);
-  if (legion.state === null || !handedOver) return [];
+  if (legion.state === null || !(handedOver || atWork(legion.state))) return [];
   return [`Legion: ${standing(legion.state)}`];
+}
+
+function atWork({ roles, slot, waiting_line: place }: LegionState): boolean {
+  return slot !== null || place !== null || (roles ?? []).some(({ state }) => state !== "retired");
 }
 
 function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"]>): string {

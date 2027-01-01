@@ -112,10 +112,23 @@ describe("the line Legion of an issue's read", () => {
     expect(legionLines({ key: "ACME-2", status: "todo" } as IssueReadV2, LABELED)).toEqual([]);
   });
 
-  test("an issue without the label legion has none, whatever Dispatch kept of an earlier run", () => {
+  test("an issue without the label legion has none for an earlier run", () => {
+    const retired = [{ role: "implementer", state: "retired", in_turn: false }];
     expect(legionLines(read({}, STATE), ["cli"])).toEqual([]);
+    expect(legionLines(read({}, { ...STATE, roles: retired }, {}, "in_progress"), [])).toEqual([]);
     expect(legionLines(read({}, STATE), LABELED)).toHaveLength(1);
     expect(legionLines(read({}, STATE, {}, "in_progress"), [])).toEqual([]);
     expect(legionLines(read({ start_wait: "capacity" }, STATE), [])).toHaveLength(1);
   });
+
+  for (const [name, work] of [
+    ["an agent", { roles: [{ role: "architect", state: "idle", in_turn: false }] }],
+    ["a slot", { slot: 0 }],
+    ["a place in the line", { waiting_line: { place: 1, length: 3 } }],
+  ] as const) {
+    test(`an issue without the label legion has one while Legion keeps ${name} for it`, () => {
+      const state = { ...STATE, ...work, roles: "roles" in work ? [...work.roles] : null };
+      expect(legionLines(read({}, state, {}, "in_progress"), [])).toHaveLength(1);
+    });
+  }
 });
