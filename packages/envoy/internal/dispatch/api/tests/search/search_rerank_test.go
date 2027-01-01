@@ -587,7 +587,7 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 			trace := searchkit.NewSearchTrace()
 			err := searchkit.SearchRerankingFinishPageForTest(ranker, searchkit.WithSearchTrace(ctx, trace), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: len(fused)}), page)
 			if !errors.Is(err, tc.err) {
-				t.Fatalf("finishPage answered %v, want %v", err, tc.err)
+				t.Fatalf("finishRerankPage answered %v, want %v", err, tc.err)
 			}
 			if steps := searchkit.SearchTraceStepsForTest(trace); len(steps) != 1 || steps[0].Name != searchkit.SearchStepRerankForTest || steps[0].Outcome != tc.outcome {
 				t.Fatalf("steps %+v, want one rerank step %q", steps, tc.outcome)

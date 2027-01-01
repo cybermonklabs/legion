@@ -1660,9 +1660,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	if err != nil || !parameters.rerank {
 		return page.SearchResponse, err
 	}
-	reranking := searchReranking(s.Deps.SearchReranking)
+	reranking := s.Deps.SearchReranking
 	reranking.Timeout = min(reranking.Timeout, reads.left()-searchAfterPageBound)
-	if err := reranking.finishPage(ctx, parameters, &page); err != nil {
+	if err := finishRerankPage(ctx, reranking, parameters, &page); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	return page.SearchResponse, nil

@@ -22,9 +22,6 @@ var errSearchRerankOrder = errors.New("the answer is not an order of the page's 
 
 const RerankerHeader = "Dispatch-Reranker"
 
-// searchReranking is core.SearchReranking, which core.SearchDeps holds, with the methods of a search.
-type searchReranking core.SearchReranking
-
 type searchPage struct {
 	displaymodel.SearchResponse
 	inputs     []rerank.Input
@@ -62,7 +59,7 @@ func skipSearchRerank(ctx context.Context) {
 	SearchTraceOf(ctx).start(searchStepRerank).end("skipped")
 }
 
-func (r searchReranking) finishPage(ctx context.Context, params SearchParameters, page *searchPage) error {
+func finishRerankPage(ctx context.Context, r core.SearchReranking, params SearchParameters, page *searchPage) error {
 	if len(page.inputs) == 0 || params.Offset >= len(page.Results) {
 		skipSearchRerank(ctx)
 		page.cut(params)
@@ -106,8 +103,6 @@ func (r searchReranking) finishPage(ctx context.Context, params SearchParameters
 	return nil
 }
 
-// holdsCallersPage says whether the page that the caller asked for holds a hit. A page read for the
-// reranker starts at place 0 and is cut to the caller's page only after the rerank.
 func (p searchPage) holdsCallersPage(params SearchParameters) bool {
 	if params.rerank {
 		return len(p.Results) > params.Offset
@@ -223,9 +218,6 @@ func copyRerankPassage(issue *displaymodel.SearchResult, doc displaymodel.Search
 	issue.SnippetTreeTaskComments = doc.SnippetTreeTaskComments
 }
 
-// searchRerankFailure is what the warning of a rerank that gave no order says: the search, the
-// outcome, the kind of failure, and the HTTP status where the reranker's service answered one. It
-// leaves out the error's text, which can hold words that the service sent.
 func searchRerankFailure(search, outcome string, err error) []any {
 	reason, status := SearchOutcomeFailed, 0
 	var failed *rerank.Error
