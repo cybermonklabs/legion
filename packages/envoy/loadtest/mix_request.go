@@ -56,6 +56,7 @@ type mixDrawer struct {
 	pinArrival bool
 	plannedIDs []string
 	search     *searchDraw
+	phrases    *searchPhraseUse
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
@@ -63,7 +64,7 @@ func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *
 }
 
 func newEntryDrawer(s *mixSetup, oneProject bool, ids []string, nonce int64, marker func() int64) *mixDrawer {
-	d := &mixDrawer{s: s, entries: s.drawnEntries(oneProject), ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker}
+	d := &mixDrawer{s: s, entries: s.drawnEntries(oneProject), ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker, phrases: newSearchPhraseUse(s.pools.search)}
 	for _, e := range d.entries {
 		d.total += e.total
 		d.cum = append(d.cum, d.total)
@@ -498,7 +499,7 @@ func (d *mixDrawer) searchQuery(r *rand.Rand, e *mixEntry) string {
 			scope = "one"
 		}
 		if shape != "none" {
-			drawn := (&searchSampler{input: s.opt.searchProfile, pools: s.pools.search, replaceMissing: s.opt.searchReplaceMissing}).draw(r, scope)
+			drawn := (&searchSampler{input: s.opt.searchProfile, pools: s.pools.search, replaceMissing: s.opt.searchReplaceMissing, phrases: d.phrases}).draw(r, scope)
 			d.search = &drawn
 			return drawn.query(shape == "keyword")
 		}

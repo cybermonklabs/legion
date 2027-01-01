@@ -939,7 +939,8 @@ pg-statements.json fields:
   second the ones that its log's size or a command asked for sooner; null
   where a read failed, which the log names. `+searchRecordsFile+`, beside this file, is one row
   for each row of search_records in the window: `+strings.Join(searchRecordsColumns, ", ")+`,
-  each step as its name, its microseconds and its outcome, with no words, filters or caller, and
+  each step as its name, its microseconds and its outcome, with no words, filters or caller;
+  quoted_parts counts the words' parts in quotes, phrase_parts those of two or more words, and
   the step of a search's parallel helpers with asked=, those it wanted, and opened=, those that
   got a connection.
   With -queue-count-out, the count goes on after the window's end, on the same connection and

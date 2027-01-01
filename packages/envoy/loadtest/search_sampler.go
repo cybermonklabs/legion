@@ -22,6 +22,7 @@ type searchDraw struct {
 	Key          string
 	Parts        int
 	Or           bool
+	phrases      []searchDrawnPhrase
 }
 
 type searchSampler struct {
@@ -33,6 +34,9 @@ type searchSampler struct {
 
 func (s *searchSampler) draw(r *rand.Rand, scope string) searchDraw {
 	p := s.input.Profile
+	if row := p.pickQuoted(r, scope); row != nil {
+		return s.drawQuoted(r, *row)
+	}
 	out := searchDraw{searchCell: searchCell{Scope: scope}}
 	var forms [8]float64
 	for _, row := range p.Mix {
@@ -125,6 +129,9 @@ func (s *searchSampler) fill(r *rand.Rand, out searchDraw, cellSearches float64)
 
 func (s *searchSampler) materialize(r *rand.Rand, out searchDraw, class int, cellSearches float64) searchDraw {
 	out.ActualClass = class
+	if out.Form == searchFormQuotes && out.Words == 0 {
+		return out
+	}
 	used := make([]string, 0, 66)
 	parts := make([]string, 0, 64)
 	var key *searchKey

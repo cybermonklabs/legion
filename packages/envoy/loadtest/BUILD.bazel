@@ -105,6 +105,7 @@ _SEARCH_POOL_CASES = [
     "TestPhrasesAreNeighboursInTheCopysTextsInTheClassOfTheirRows",
     "TestNoSearchHoldsAStandInWordOfTheScrub",
     "TestTheControlPhrasesAreCountedAndNotSent",
+    "TestZZScaleCost",
 ]
 
 _SEED_CASES = [
@@ -3435,6 +3436,7 @@ go_test(
         "search_pool_file_test.go",
         "search_prepare_test.go",
         "search_quotes_test.go",
+        "zz_scale_bench_test.go",
         "search_replacement_test.go",
         "search_replica_test.go",
         "search_words_test.go",
