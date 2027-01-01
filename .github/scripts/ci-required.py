@@ -127,17 +127,13 @@ LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
 # that a route's handler or answer comes from can turn it red, though the change touches no file of the census's package.
 # #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main went red in the first
 # once it landed. The graph selects each, of any size: a medium one runs in the required job, which runs small and medium
-# tests. The parts of api/tests/routes that walk the routes against a database follow its parts.bzl; their 41 targets
-# ran for 851 s in all, about 90 s more of a required run, whose 8 jobs ran 9.7 s of tests each second on #15158.
+# tests. The parts of api/tests/routes that walk the routes against a database are not here: their 41 targets ran for
+# 851 s in all, and no timed required run shows yet what they would add to it.
 ROUTE_CENSUSES = {
     f'//{DISPATCH_API}/tests/issues:no_database_test',  # TestEachTextOfAReadHasATreeOrAReason
     f'//{DISPATCH_API}/tests/access:hidden_targets_test',  # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
     f'//{DISPATCH_API}/tests/access:no_database_test',  # TestEachStepIsARowOfOneWalkOverHiddenTargets
     f'//{DISPATCH_API}/tests/routes:no_database_test',  # TestTheServedV2RoutesAreTheListedOnes and 17 more
-    *(f'//{DISPATCH_API}/tests/routes:{walk}_test' for walk in (
-        *(f'caller_reads_{part}' for part in range(1, 11)), *(f'caller_writes_{part}' for part in range(1, 19)),
-        *(f'second_addresses_{part}' for part in range(1, 7)), *(f'other_project_walk_{part}' for part in range(1, 5)),
-        'route_inventory_1', 'route_inventory_2', 'route_tour')),
 }
 GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
@@ -739,7 +735,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
-        sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
+        sizes = {'required': '^small$', 'required medium': '^medium$', 'larger': '^(medium|large|enormous)$',
+                 'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
@@ -1447,6 +1444,12 @@ def select(base, head, mode='required'):
                 reached = dispatch_readers(graph, dispatch_inputs)
                 print(f'Tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
             compared |= reached
+        elif DISPATCH_WEB in old_tree and dispatch_inputs:
+            # The change selects each package of the graph's tests, so the graph adds no small test, and each test of
+            # GRAPH_TESTS of a larger size still runs.
+            reached = set(GRAPH_TESTS)
+        # A test that the head deleted with its package runs nowhere.
+        reached = {label for label in reached if label_package(label) in new_tree}
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
@@ -1460,10 +1463,10 @@ def select(base, head, mode='required'):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
                           related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
-    # The small query above drops a test of GRAPH_TESTS of a larger size: take each that the graph reached and the
-    # head still has.
-    if larger := {label for label in reached & GRAPH_TESTS if label not in labels}:
-        labels |= larger & query_labels({label_package(label) for label in larger} & new_tree.keys(), 'test rules')
+    # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
+    # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
+    if mode == 'required' and (larger := reached & GRAPH_TESTS - labels):
+        labels |= query_labels(set(), 'required medium', related=larger)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

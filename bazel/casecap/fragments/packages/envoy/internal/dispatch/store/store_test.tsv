@@ -268,7 +268,6 @@
 ["TestMigrationRefusesAComponentWhoseProjectHasNoSource"]	1800
 ["TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot"]	1800
 ["TestMigrationRefusesToDropTheCopyWhereAnObjectDependsOnIt"]	1800
-["TestMigrationSetTakesNumbersThenTimestamps"]	1800
 ["TestMigrationStampsThePullRequestsAlreadyShipped"]	1800
 ["TestMigrationTakesAnXIDBeforeItsFirstWrite"]	1800
 ["TestMigrationTurnsTheProductionJobIntoAList"]	1800
@@ -351,7 +350,6 @@
 ["TestTheDownFileTestFindsAColumnItsDownFileLeaves"]	1800
 ["TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay"]	1800
 ["TestTheEditCheckAcceptsTheRevertsSet"]	1800
-["TestTheEmbeddedMigrationsPassEveryCheckLoadMakes"]	1800
 ["TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements"]	1800
 ["TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce"]	1800
 ["TestTheEventWriteIDsDownMigrationDropsAnEmptyTable"]	1800
@@ -468,7 +466,6 @@
 ["TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts"]	1800
 ["TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation"]	1800
 ["TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle"]	1800
-["TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates"]	1800
 ["TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld"]	1800
 ["TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock"]	1800
 ["TestTwoBootsOnAnEmptyTableRunTheBaselineOnce"]	1800
