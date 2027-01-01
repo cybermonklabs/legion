@@ -1,5 +1,6 @@
 /** @stack real an approval answered in the Inbox keeps its question where the open card drew it:
- *  the same top, height and line breaks, read again in Done */
+ *  the same top, height and line breaks, read again in Done; an approval of one document settles
+ *  to its headline, its version link and both choices with their instructions */
 import {
   createIssue,
   createIssueArtifact,
@@ -123,6 +124,81 @@ for (const [width, key] of [
         .first();
       await expect(settled).toBeVisible();
       expect(await placed(settled)).toEqual(before);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+for (const [width, key] of [
+  [1440, "STOW"],
+  [390, "STON"],
+] as const) {
+  test(`at ${width} px an approval of one document settles to its headline, its version and both choices`, async ({
+    browser,
+  }) => {
+    await createProject({ key, name: "Mirror rollout" });
+    const issue = await createIssue({
+      project: key,
+      spec: "The retry budget is three.",
+      title: "Mirror rollout",
+    });
+    await editArtifact(
+      issue.primary_artifact_id,
+      { ops: [{ find: "three", op: "replace", with: "seven" }], summary: "A longer budget" },
+      session
+    );
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary: SUMMARY }, session)
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+      await page.goto(`/?item=${ask.id}&assignee=everyone`);
+      const card = await askControls(page, ask.id);
+      await card.getByRole("button", { exact: true, name: "Approve" }).click();
+      await expect(inboxRow(page, ask.id)).toHaveCount(0);
+      await page.goto("/?show=done&assignee=everyone");
+      await selectRow(page, ask.id);
+      const settled = page
+        .locator("article[data-ask-card]")
+        .filter({ has: page.locator(`[data-ask-record="${ask.id}"]`) })
+        .first();
+      const result = settled.locator('[data-ask-result="approved"]');
+      const headline = result.locator("[data-ask-result-headline]");
+      await expect(headline).toHaveText("You approved");
+      const link = result.getByRole("link", { name: /^spec\.md\sv2$/ });
+      await expect(link).toHaveCount(1);
+      await expect(link).toHaveAttribute("href", /[?&]v=2(&|$)/);
+      const said = await headline.boundingBox();
+      const version = await link.boundingBox();
+      if (said === null || version === null) throw new Error("the band draws no headline or link");
+      if (width === 1440) {
+        expect(Math.abs(version.y - said.y), "the version stands beside the headline").toBeLessThan(
+          4
+        );
+      } else {
+        expect(version.y, "the version stands under the headline").toBeGreaterThanOrEqual(
+          said.y + said.height - 1
+        );
+      }
+      const options = settled.getByRole("list", { name: "Options" }).getByRole("listitem");
+      await expect(options).toHaveCount(2);
+      await expect(options.locator("[data-ask-option-label]")).toHaveText([
+        "Approve",
+        "Request changes",
+      ]);
+      await expect(options.locator("[data-ask-option-description]")).toHaveText([
+        "Approve this version of the document.",
+        "Say what must change before it can be approved.",
+      ]);
+      for (const description of await options.locator("[data-ask-option-description]").all()) {
+        await expect(description).toBeVisible();
+      }
+      await expect(options.nth(0).getByRole("img", { name: "Selected" })).toHaveCount(1);
+      await expect(options.nth(1).getByRole("img", { name: "Selected" })).toHaveCount(0);
+      await expect(settled.getByRole("button", { name: /other option/i })).toHaveCount(0);
     } finally {
       await alice.close();
     }
