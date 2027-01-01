@@ -1464,7 +1464,7 @@ var hiddenCreditReadsOwed = `
 		on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at
 		returning repo
 	)
-	select pg_notify($3, notified.repo), pg_notify($4, '') from (select distinct repo from written) notified`
+	select pg_notify($3, ''), pg_notify($4, '') from (select distinct repo from written) notified`
 
 // windowHeldID is the repository id an open head row h holds its pull request by, 0 where it
 // stores none (pullIdentity.heldID).
