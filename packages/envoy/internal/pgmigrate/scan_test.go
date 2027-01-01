@@ -77,6 +77,8 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		{"  ;\n-- only a comment\n;", nil},
 		{"Create Or Replace Function f() returns int language sql\nbegin atomic select case when true then 1 end; select 2; end;\nselect 3; commit;",
 			[]string{"Create Or Replace Function f() returns int language sql\nbegin atomic select case when true then 1 end; select 2; end", "select 3", "commit"}},
+		{"create function f(begin int) returns int language sql return 1; select 2; commit;",
+			[]string{"create function f(begin int) returns int language sql return 1", "select 2", "commit"}},
 		{"create procedure p() language sql begin atomic select 1; end; begin; create table function (a text); end;",
 			[]string{"create procedure p() language sql begin atomic select 1; end", "begin", "create table function (a text)", "end"}},
 	} {

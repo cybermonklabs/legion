@@ -167,6 +167,23 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 	}
 }
 
+func TestTheHiddenSessionFunctionStoresTheRuleOfTheClause(t *testing.T) {
+	rule := hiddenSessionSQL("$1", "reader.session", func(keyExpr string) string {
+		return `public.dispatch_project_hidden_private(` + keyExpr + `, reader.sees)`
+	})
+	holdsTheRenderedBody(t, "dispatch_session_hidden", `select reader.blind or not reader.every_row and `+rule+`
+		from (
+			select
+				role.request and nullif(current_setting('dispatch.viewer_open', true), '') is null as blind,
+				not role.request and coalesce(($2->>'all')::boolean, false) as every_row,
+				case when role.request then public.dispatch_viewer_session() else $2->>'session' end as session,
+				case when role.request then string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ',')
+					else array(select jsonb_array_elements_text($2->'sees')) end as sees
+			from (select public.dispatch_request_role() as request offset 0) role
+			offset 0
+		) reader`)
+}
+
 func TestNoticesDoNotWaitForAQuestionThatHangs(t *testing.T) {
 	database := seedAccess(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*outboxQuestionWait)

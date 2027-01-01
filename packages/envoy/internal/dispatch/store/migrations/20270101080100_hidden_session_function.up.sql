@@ -7,6 +7,9 @@
 -- For a request the reader comes from the viewer settings of its transaction, and the argument counts for nothing. A
 -- transaction without those settings gets every session as hidden. For any other login the argument names the reader.
 --
+-- The rule in its body is the text that access.HiddenSessionClause writes into a statement, and
+-- access.TestTheHiddenSessionFunctionStoresTheRuleOfTheClause compares the two.
+--
 -- This makes one function. It neither reads nor locks any table.
 create function public.dispatch_session_hidden(session_id text, viewer jsonb) returns boolean
 language sql stable parallel safe security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp

@@ -14,21 +14,29 @@ package access
 // HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
 // project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
-	hidden := func(keyExpr string) string { return HiddenPrivateProjectClause(keyExpr, viewerParam) }
-	return clause("HiddenSessionClause", `((`+sessionExpr+`) is distinct from (`+viewerParam+`::jsonb->>'session') and (exists (
+	return clause("HiddenSessionClause", `(`+hiddenSessionSQL(sessionExpr, viewerParam+`::jsonb->>'session'`, func(keyExpr string) string {
+		return HiddenPrivateProjectClause(keyExpr, viewerParam)
+	})+`)`)
+}
+
+// hiddenSessionSQL is the one text of that rule. HiddenSessionClause writes it into a statement, and the function
+// dispatch_session_hidden stores it as its body. ownExpr is the reader's own session, and hidden passes a private project that
+// the reader does not see.
+func hiddenSessionSQL(sessionExpr, ownExpr string, hidden func(keyExpr string) string) string {
+	return `(` + sessionExpr + `) is distinct from (` + ownExpr + `) and (exists (
 		select from session_projects placed
-		where placed.session_id = (`+sessionExpr+`) and `+hidden("placed.project_key")+`
+		where placed.session_id = (` + sessionExpr + `) and ` + hidden("placed.project_key") + `
 		offset 0
 	) or exists (
 		select from session_reached_projects reached
-		where reached.session_id = (`+sessionExpr+`) and `+hidden("reached.project_key")+`
+		where reached.session_id = (` + sessionExpr + `) and ` + hidden("reached.project_key") + `
 		offset 0
 	) or exists (
 		select from agent_sessions used
 		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
-		where used.id = (`+sessionExpr+`) and `+hidden("held.project_key")+`
+		where used.id = (` + sessionExpr + `) and ` + hidden("held.project_key") + `
 		offset 0
-	)))`)
+	))`
 }
 
 // HiddenSessionOfRequestClause is HiddenSessionClause for a statement that runs in the request's own

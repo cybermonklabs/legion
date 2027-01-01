@@ -46,6 +46,13 @@ func sessionContentFunctionBody() string {
 }
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
+	holdsTheRenderedBody(t, "session_content_visible", sessionContentFunctionBody())
+}
+
+// holdsTheRenderedBody compares what the database stores for the function public.name(session_id text, viewer jsonb) with the
+// body that Go renders. PostgreSQL stores a standard body as it has read it, so the rendered one is stored too, and read back.
+func holdsTheRenderedBody(t *testing.T, name, body string) {
+	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	tx, err := database.Pool.Begin(ctx)
@@ -58,34 +65,33 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 	var cost float32
 	if err := tx.QueryRow(ctx, `
 		select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost
-		from pg_proc where oid = 'public.session_content_visible(text, jsonb)'::regprocedure`).Scan(&held, &settings, &cost); err != nil {
-		t.Fatalf("read session_content_visible: %v", err)
+		from pg_proc where oid = ('public.' || $1 || '(text, jsonb)')::regprocedure`, name).Scan(&held, &settings, &cost); err != nil {
+		t.Fatalf("read %s: %v", name, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		create function pg_temp.session_content_visible(session_id text, viewer jsonb) returns boolean
+		create function pg_temp.`+name+`(session_id text, viewer jsonb) returns boolean
 		language sql stable cost 0.0001
-		begin atomic `+sessionContentFunctionBody()+`; end`); err != nil {
-		t.Fatalf("create pg_temp.session_content_visible from sessionContentFunctionBody: %v", err)
+		begin atomic `+body+`; end`); err != nil {
+		t.Fatalf("create pg_temp.%s from the rendered body: %v", name, err)
 	}
 	var rendered string
 	if err := tx.QueryRow(ctx, `
-		select pg_get_function_sqlbody('pg_temp.session_content_visible(text, jsonb)'::regprocedure)`).Scan(&rendered); err != nil {
-		t.Fatalf("render pg_temp.session_content_visible: %v", err)
+		select pg_get_function_sqlbody(('pg_temp.' || $1 || '(text, jsonb)')::regprocedure)`, name).Scan(&rendered); err != nil {
+		t.Fatalf("render pg_temp.%s: %v", name, err)
 	}
 	if held != rendered {
 		at := 0
 		for at < len(held) && at < len(rendered) && held[at] == rendered[at] {
 			at++
 		}
-		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
-			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
+		t.Errorf("%s's stored body differs from the one that Go renders, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
+			name, at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
 	}
 	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
-		t.Errorf("session_content_visible runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
+		t.Errorf("%s runs with the settings %q, want %q alone, since it runs as its owner", name, settings, want)
 	}
-
 	if cost != float32(0.0001) {
-		t.Errorf("session_content_visible is declared at cost %v, want 0.0001", cost)
+		t.Errorf("%s is declared at cost %v, want 0.0001", name, cost)
 	}
 }
 

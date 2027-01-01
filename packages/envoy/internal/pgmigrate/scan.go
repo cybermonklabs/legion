@@ -203,7 +203,7 @@ func Statements(text string) []string {
 		}
 	}
 	words, open := 0, 0
-	creates, routine := false, false
+	creates, routine, begin := false, false, false
 	lexSQL(text, true, func(token sqlToken) {
 		switch {
 		case token.kind == sqlWord:
@@ -214,11 +214,12 @@ func Statements(text string) []string {
 			case creates && !routine:
 				routine = word == "function" || word == "procedure"
 				creates = word == "or" || word == "replace"
-			case routine && (word == "begin" || word == "case" && open > 0):
+			case routine && (begin && word == "atomic" || word == "case" && open > 0):
 				open++
 			case routine && word == "end" && open > 0:
 				open--
 			}
+			begin = word == "begin"
 			words++
 		case token.kind == sqlOther && text[token.start:token.end] == ";" && open == 0:
 			cut(token.start)
