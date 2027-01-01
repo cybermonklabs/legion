@@ -43,6 +43,7 @@ const (
 	searchStepPage            = "statement_page"
 	searchStepHelpers         = "statement_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
+	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"

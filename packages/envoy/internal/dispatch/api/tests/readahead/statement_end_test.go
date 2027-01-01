@@ -172,6 +172,7 @@ func (r *lateRelay) until(t *testing.T, what string, holds func() bool) {
 func (r *lateRelay) commit(t *testing.T) int64 {
 	t.Helper()
 	apitest.SeedExec(t, r.database, "an event", `insert into events (seq, type, actor, payload, notify) values (0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false)`)
+	r.Wake()
 	return apitest.EventHead(t, r.database)
 }
 
