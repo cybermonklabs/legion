@@ -837,6 +837,7 @@ jobs:
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
           bazel_flags=(--config=ci --remote_download_minimal
+            '--remote_download_regex=.*testlogs/.*/(test|attempt_[0-9]+)[.]outputs/([^/]+[.][^/]+/)?casecap/go-(cases|[0-9]+)[.]jsonl$'
             --flaky_test_attempts=1
             --package_path=%workspace%
             --nobuild_runfile_links
@@ -1019,6 +1020,7 @@ jobs:
           import hashlib
           import json
           import os
+          import re
           import shutil
           from pathlib import Path
           from concurrent.futures import ThreadPoolExecutor
@@ -1027,6 +1029,7 @@ jobs:
           dest = Path(os.environ['BEP_DIR'])
           outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
           reports = {'test.log', 'test.xml'}
+          go_clock = re.compile(r'test[.]outputs/(?:[^/]+[.][^/]+/)?casecap/go-(?:cases|[0-9]+)[.]jsonl')
 
           def report_key(identity):
               return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
@@ -1077,7 +1080,9 @@ jobs:
               xml = None
               for output in result.get('testActionOutput', []):
                   name = output.get('name')
-                  if name not in reports or (name == 'test.log' and not failed_attempt):
+                  if name == 'test.log' and not failed_attempt:
+                      continue
+                  if name not in reports and not go_clock.fullmatch(name or ''):
                       continue
                   uri = output.get('uri', '')
                   report = root / relative / suffix / name
@@ -1097,7 +1102,7 @@ jobs:
                       xml = (uri, report.relative_to(dest).as_posix())
               return xml
 
-          # Copy independent XML reports concurrently and keep logs for failed attempts.
+          # Keep all case clocks and XML reports, and full logs for failed attempts.
           with ThreadPoolExecutor(max_workers=12) as workers:
               xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
           (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
