@@ -1240,7 +1240,7 @@ test("the loading frame stands where the issue page comes, through both of its w
           };
         })
       );
-    for (const width of hasTouch ? [820, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
+    for (const width of hasTouch ? [820, 764, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
       await page.setViewportSize(viewportAt(width));
       const script = Promise.withResolvers<void>();
       const read = Promise.withResolvers<void>();
