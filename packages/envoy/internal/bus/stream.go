@@ -607,7 +607,7 @@ const (
 // than its frame's; the token is random so that no session can guess the subject of a request
 // made of another, since it is derived from nothing a session can see, and a session's grant
 // reads no other session's relay or control subject. A session's own grant, the one the NATS auth
-// service gives it (natsgrant.Session), publishes SessionReplies in place of every _INBOX.
+// service gives it (natsgrant.Session or natsgrant.NativeSession), publishes SessionReplies in place of every _INBOX.
 // subject, so a session on that grant can neither answer a request made of another session nor
 // guess the subject of one. The relay moves a frame only on a reply whose subject names the
 // session the frame was sent to (sessionRelays.onReply), and logs the first reply that names

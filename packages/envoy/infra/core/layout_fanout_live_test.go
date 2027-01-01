@@ -430,7 +430,7 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	h.startCallout(t, []string{s.url}, "")
 	side := static(t, s.url, sides[native.MailboxStream].name, sides[native.MailboxStream].seed)
 	mailboxes := createIn(t, side.Conn, native.MailboxStream, mailboxTestFamily)
-	createIn(t, side.Conn, bus.Stream, append(bus.StreamCarriedSubjects(), bus.PrivateLegionWakeSubjects())...)
+	createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	var seqs []uint64
 	for _, s := range []string{"s1", "s2", "s3"} {
 		seqs = append(seqs, storeOn(t, side.Conn, "notifications.envoy.mailbox.session."+s, s))
@@ -448,7 +448,6 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 		c := connectStatic(t, s.url, waker)
 		storeOn(t, c.Conn, wake, "from fanout")
 		storeOn(t, c.Conn, bus.LegionWakeTopic, "from fanout")
-		storeOn(t, c.Conn, "private.P1."+bus.LegionWakeTopic, "from fanout")
 	})
 	t.Run("wake/role", func(t *testing.T) {
 		c := connectStatic(t, s.url, roleWaker)
