@@ -21,8 +21,8 @@ claude-envoy is the same design for Claude Code.
 - The session's way to Envoy (`src/session-way.ts`), which is there only for a start that names the native path.
   It opens `@legion/envoy-client`'s session transport over the records of the open session, and the broker decides with each token whether the relay or the library carries the session's mail.
   `src/mail-harness.ts` is what the mail host asks of Oh My Pi, and the shared native registry stands in the place of the listener's client for the topics and roles.
-  A start that names no path has none of this: it asks for no path and takes its mail from the relay.
-  Who names the path also says whether this build asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
+  A start without a server for the native path has none of this and takes its mail from the relay (`relayAlone` in envoy-client's `src/host/transport-path.ts`).
+  The native build that the extension takes (`releasedNative`) also says whether it asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
 
 - The check-in reminders (`extensions/check-in-reminders.ts`): the timer of `@legion/pi-shared/check-in-timer` for the Dispatch check-ins that name the session.
   It runs in the terminal user interface of Oh My Pi.
@@ -39,6 +39,7 @@ claude-envoy is the same design for Claude Code.
 ## Invariants
 
 - On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
+  A person's unsubscribe goes to Envoy there, and Dispatch hears that it is carried out once Envoy has answered.
   The plugin follows neither the session's own address, a task subagent's address nor a role there.
   The list that a move brings over from the relay names the session's own address too, and Envoy refuses only the direct names of other sessions.
   The records do not say who a topic is for, so the entry `envoy-borrowed-follows` in the session file names the topics that are there only for a subagent or a role, and a move to the relay leaves them out of what the session itself follows.
@@ -528,8 +529,10 @@ claude-envoy is the same design for Claude Code.
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
   agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
-- While turn admission is closed (`src/admission-socket.ts`), Envoy starts no turn except by typing again a skill that Oh My Pi gives back, and the relay answers no frame that arrived after the close.
+- While turn admission is closed (`src/admission-socket.ts`), no Envoy code starts a turn, and neither path answers a message that arrived after the close.
   The relay's `ConsumerDelivery` holds those frames without `received`, `done` or `nak`, so the listener's consumer does not move past them; a frame taken before the close may still settle.
+  On the native path envoy-client's mail host holds the messages (`turnAdmission`, "Session mail host" in its `ARCHITECTURE.md`), and Envoy keeps each of them open.
+  A session that moves between the paths meanwhile leaves its held messages to the other path, which holds them too.
   Every other Envoy turn start (a card wake, an ask self-check or reminder, a failure notice, a subagent revival, a hand-back of a card that starts a turn) waits in the gate until `open`, and counts as busy meanwhile.
   Only the top-level session serves the socket; each subagent session's instance reports its own host work to it over one `BroadcastChannel` (`src/actor-work.ts`), and a subagent that does not answer makes the answer an error, never idle.
 

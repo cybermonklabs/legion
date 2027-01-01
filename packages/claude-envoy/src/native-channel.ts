@@ -3,9 +3,10 @@ import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import type { EnvoyPresence } from "@legion/contracts/envoy-native"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { PathServers } from "@legion/envoy-client/envoy-settings"
-import { LoggableError, messageFor } from "@legion/envoy-client/errors"
+import { type LoggableError, messageFor } from "@legion/envoy-client/errors"
 import { keptByName } from "@legion/envoy-client/host/followed-topics"
 import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
+import type { NativeBuild } from "@legion/envoy-client/host/native-build"
 import {
   createNativeRegistry,
   type NativeRegistry,
@@ -27,14 +28,14 @@ import {
 import { createToldSilences } from "@legion/envoy-client/host/session-outage"
 import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
 import type {
-  NativePath,
+  NativeRemovalHost,
   NativeSession,
   RelayStart,
   Replacement,
   SessionTransportSetup,
   TopicChange,
 } from "@legion/envoy-client/host/session-transport"
-import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
+import { type DeliveryModes, noPathYet } from "@legion/envoy-client/host/transport-path"
 import type { NativeClock } from "@legion/envoy-client/native/clock"
 import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
@@ -49,16 +50,10 @@ import type { StopQueueMark } from "./claude-stop"
 import { nativeStreamConnection } from "./native-stream"
 import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 
-export const NO_PATH_YET = "this session has no path to Envoy yet"
-
 export interface NativeRelay {
   readonly connection: ChannelConnection
   readonly reopen: ReopenConnection
   readonly stop: () => void
-}
-
-export interface NativeBuild extends NativePath {
-  readonly removalRequestsAndReports: boolean
 }
 
 export interface NativeSessionOptions extends NativeBuild {
@@ -73,7 +68,6 @@ export interface NativeSessionOptions extends NativeBuild {
   readonly harness: MailHarness
   readonly recordOf?: (session: string) => Promise<OpenRecord | undefined>
   readonly startsNew?: (previous: string, next: string) => Promise<boolean>
-  readonly takesBackQueued: boolean
   readonly deliveryModes: () => DeliveryModes
   readonly clock: NativeClock
 }
@@ -96,6 +90,7 @@ export interface NativeChannelHost {
     runtime: ClaudeRecordRuntime,
     stopEnds: MailHarnessHost["stopEnds"],
   ) => SessionMailHarness
+  readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
@@ -158,6 +153,7 @@ export interface NativeChannel {
   wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
   untilEnded(identity: HandledIdentity): Promise<void> | undefined
   registry(): SessionRegistry | undefined
+  noPathYet(): LoggableError
   relay(): NativeRelayLink | undefined
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
   relayReopened(connection: ChannelConnection): void
@@ -333,11 +329,12 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           confirmsDurableWrites: runtime.records.capability === "confirmed",
           removalRequestsAndReports: native.removalRequestsAndReports,
           listenerSocket: false,
-          takesBackQueued: native.takesBackQueued,
+          takesBackQueued: true,
         },
         servers: native.servers,
         deliveryModes: native.deliveryModes(),
         harness: host.harness(runtime, stopEnds),
+        removals: host.removals(),
         told: toldIn(sessionId),
         clock,
         clockOffset: host.clockOffset,
@@ -364,6 +361,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     wasUnnamed: ({ id, attempt }) => unnamedStops.has(handledAttemptKey(id, attempt)),
     untilEnded: (identity) => way?.transport.untilEnded(identity),
     registry: () => standing()?.registry,
+    noPathYet: () => noPathYet(way?.transport.status()),
     relay: () => relay,
     relayIsUp(connection, isUp) {
       if (relay?.connection === connection) relay.given.connection(isUp)
@@ -531,10 +529,11 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   }
 }
 
-export function noPathRegistry({
-  getRole,
-}: Pick<NativeChannelHost["listener"], "getRole">): SessionRegistry {
-  const refuse = (): Promise<never> => Promise.reject(new LoggableError(NO_PATH_YET))
+export function noPathRegistry(
+  { getRole }: Pick<NativeChannelHost["listener"], "getRole">,
+  why: () => LoggableError,
+): SessionRegistry {
+  const refuse = (): Promise<never> => Promise.reject(why())
   return {
     getRole,
     getInterest: refuse,

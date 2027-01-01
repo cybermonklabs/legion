@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
-import { NO_ASKS } from "@legion/envoy-client/host/followed-topics"
+import { FollowedTopics, NO_ASKS } from "@legion/envoy-client/host/followed-topics"
+import { createTopicTurns } from "@legion/envoy-client/host/removals"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SessionMailHarness } from "@legion/envoy-client/host/session-mail-host"
 import { unlistedWishes } from "@legion/envoy-client/host/session-mail-news"
@@ -34,6 +35,16 @@ const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {})
       throw new Error("no presence is asked for")
     },
     harness,
+    removals: () => ({
+      dispatch: async () => undefined,
+      followed: new FollowedTopics(),
+      turns: createTopicTurns(),
+      isFollowed: () => false,
+      isFollowedAfter: () => false,
+      inTurn: (_topics, ask) => ask(),
+      takeOut: async () => undefined,
+      log: () => undefined,
+    }),
     recordOf: async () => undefined,
     openRelay: async () => undefined,
     closeRelay: async () => undefined,
