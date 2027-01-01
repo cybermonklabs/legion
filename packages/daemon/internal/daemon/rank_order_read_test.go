@@ -30,6 +30,7 @@ type lateOrderRig struct {
 	*busRig
 	running, earlier, first string
 	order                   atomic.Pointer[dispatch.RankOrder]
+	work                    atomic.Pointer[workflowRuntime]
 }
 
 func newLateOrderRig(t *testing.T) *lateOrderRig {
@@ -44,8 +45,25 @@ func newLateOrderRig(t *testing.T) *lateOrderRig {
 	cutoverBoard(r.busRig, func(w http.ResponseWriter, req *http.Request) bool {
 		return serveRankOrder(t, w, req, *r.order.Load())
 	})
-	r.boot()
+	r.boot(func(o *overrides) { o.taskQueue = func(queue *taskIssueQueue) { r.work.Store(queue.work) } })
 	return r
+}
+
+func (r *lateOrderRig) saveOrder(revision int64, keys ...string) {
+	r.t.Helper()
+	idle := 0
+	testwait.Eventually(r.t, "admission to have nothing left to do before the new order is saved", func() bool {
+		w := r.work.Load()
+		owed, paid, _ := w.admission.OwedPasses()
+		w.issueReconcileMu.Lock()
+		reading := w.issueReconcileReading.all || len(w.issueReconcileReading.issues) != 0
+		w.issueReconcileMu.Unlock()
+		if idle++; owed > paid || reading || w.owesIssueReconcile() {
+			idle = 0
+		}
+		return idle == 5
+	})
+	r.commit(revision, keys...)
 }
 
 func (r *lateOrderRig) commit(revision int64, keys ...string) {
@@ -145,7 +163,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.start(r.running)
 		r.todo(r.earlier)
 		r.todo(r.first)
-		r.commit(2, r.first, r.earlier)
+		r.saveOrder(2, r.first, r.earlier)
 		r.save(r.running, "issue.closed", "done", map[string]any{"closed_at": time.Now().UTC()})
 		r.wantGrant(2, r.first)
 	})
@@ -155,7 +173,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.start(r.running)
 		r.todo(r.earlier)
 		r.todo(r.first)
-		r.commit(2, r.first, r.running, r.earlier)
+		r.saveOrder(2, r.first, r.running, r.earlier)
 		r.openGate(r.running)
 		r.board.block(r.running, []string{r.first})
 		r.save(r.running, "issue.updated", "in_progress", map[string]any{"changed": []string{"blocked_by"}, "blocked_by": []string{r.first}})
@@ -167,7 +185,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.start(r.running)
 		r.todo(r.earlier)
 		r.todo(r.first)
-		r.commit(2, r.first, r.running, r.earlier)
+		r.saveOrder(2, r.first, r.running, r.earlier)
 		r.openGate(r.running)
 		r.board.block(r.running, []string{r.first})
 		r.save(r.running, report.TaskChangedEvent, "in_progress", nil)
@@ -179,7 +197,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.start(r.running)
 		r.todo(r.earlier)
 		r.todo(r.first)
-		r.commit(2, r.first, r.running, r.earlier)
+		r.saveOrder(2, r.first, r.running, r.earlier)
 		r.openGate(r.running)
 		r.board.block(r.running, []string{r.first})
 		r.comment(r.earlier)
@@ -191,7 +209,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.start(r.running)
 		r.todo(r.earlier)
 		r.todo(r.first)
-		r.commit(2, r.first, r.earlier)
+		r.saveOrder(2, r.first, r.earlier)
 		r.publish(r.storeNext(r.running, func(seq int64) busEvent {
 			return r.event(r.running, intake.StopReachedEventType, seq, busPerson, map[string]any{"by": "OTHER-9", "by_seq": 5, "cause": "backlog"})
 		}))
@@ -204,7 +222,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.todo(r.earlier)
 		r.todo(r.first)
 		comment := r.storeComment(r.running)
-		r.commit(2, r.first, r.earlier)
+		r.saveOrder(2, r.first, r.earlier)
 		r.board.show(r.running, "backlog")
 		move := r.storeNext(r.running, func(seq int64) busEvent { return r.issueUpdated(r.running, "backlog", seq) })
 		r.publish(comment)
@@ -217,11 +235,11 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 	t.Run("two issues that went to todo before the slot was free", func(t *testing.T) {
 		t.Parallel()
 		r := newLateOrderRig(t)
-		r.commit(2, r.running)
+		r.saveOrder(2, r.running)
 		r.start(r.running)
-		r.commit(3, r.running, r.earlier)
+		r.saveOrder(3, r.running, r.earlier)
 		r.todo(r.earlier)
-		r.commit(4, r.running, r.first, r.earlier)
+		r.saveOrder(4, r.running, r.first, r.earlier)
 		r.todo(r.first)
 		r.openGate(r.running)
 		r.board.block(r.running, []string{"OTHER-9"})
@@ -239,7 +257,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		if got := r.granted(); len(got) != 0 {
 			t.Fatalf("%v started behind a blocker", got)
 		}
-		r.commit(2, r.first, r.earlier, r.running)
+		r.saveOrder(2, r.first, r.earlier, r.running)
 		for _, key := range []string{r.earlier, r.first} {
 			r.board.block(key, nil)
 		}
@@ -423,17 +441,52 @@ func TestAListingGivesASlotWhileTheOwedPassFails(t *testing.T) {
 	if _, err := rig.w.applyOwedAdmissionPass(t.Context(), "a pass that fails", intake.OwedPass{}); err == nil {
 		t.Fatal("the owed pass succeeded, want it to fail")
 	}
-	listed, err := rig.client.ListIssues(t.Context(), "CAPTURE", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := rig.w.reconcileTaskAdmission(t.Context(), listed, false); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rig.w.wakeIssueReconcile(first)
+	rig.settle(t)
 	if got := rig.slotHolder(t); got != first {
 		t.Errorf("while the owed pass fails the free slot is at %q, want %s, which is first in the order the listing reads", got, first)
+	}
+}
+
+func TestASaveWhileAPassReadsTheIssuesCountsForItsSlot(t *testing.T) {
+	t.Parallel()
+	const first = "CAPTURE-972"
+	for _, tc := range []struct {
+		name string
+		pass func(*testing.T, *backlogStopRig)
+	}{
+		{"the owed pass", func(t *testing.T, rig *backlogStopRig) { rig.settleAdmission(t) }},
+		{"a listing", func(t *testing.T, rig *backlogStopRig) {
+			rig.w.wakeIssueReconcile(backlogStopWaiting)
+			rig.settle(t)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, true)
+			rig.addWaiting(t, first, "C")
+			rig.haveOrder(t, backlogStopRoot, backlogStopWaiting, first)
+			if _, err := rig.w.pool.Exec(t.Context(), `with closed as (update issues set status = 'done', dispatch_status = 'done', phase = 'done' where key = $1)
+				delete from slots where issue = $1`, backlogStopRoot); err != nil {
+				t.Fatal(err)
+			}
+			var saved atomic.Bool
+			rig.w.admission.UseTaskAdmission(func(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+				saved.Store(true)
+				return rig.w.taskIssues.client.WorkflowSnapshot(ctx, key)
+			}, rig.w.wakeIssueReconcile)
+			rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
+				if saved.Load() {
+					serveSecondOrder(t, w, req, first, backlogStopWaiting)
+					return
+				}
+				serveRankOrder(t, w, req, dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting, first}})
+			})
+			tc.pass(t, rig)
+			if got := rig.slotHolder(t); got != first {
+				t.Errorf("the free slot is at %q, want %s, which was saved first while %s read the issues", got, first, tc.name)
+			}
+		})
 	}
 }
 
@@ -459,13 +512,8 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	}
 	rig.list(earlier, "A", "todo")
 	rig.list(first, "B", "todo")
-	listed, err := rig.client.ListIssues(t.Context(), "CAPTURE", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rig.w.reconcileTaskAdmission(t.Context(), listed, false); err != nil {
-		t.Fatal(err)
-	}
+	rig.w.wakeIssueReconcile(earlier)
+	rig.w.wakeIssueReconcile(first)
 	rig.settle(t)
 	rig.settleAdmission(t)
 	if got := rig.slotHolder(t); got != first {

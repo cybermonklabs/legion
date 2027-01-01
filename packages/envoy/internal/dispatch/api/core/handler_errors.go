@@ -147,6 +147,17 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
+func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	busy := refused.Owner
+	if r == nil || busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
+		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact {
+		return refused
+	}
+	shown := *refused
+	shown.Owner = store.Owner{}
+	return &shown
+}
+
 func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
@@ -170,8 +181,9 @@ type longValue struct {
 	Code apicode.Code `json:"-" dispatch:"private"`
 }
 
-// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
-// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
+// longValueOf names the value of the request that an index may refuse, since PostgreSQL names the
+// index only for a row of less than 8,192 bytes. human says the caller is a person, whose write
+// stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
@@ -424,7 +436,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
+		refuseFullQueue(w, r, shownTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
