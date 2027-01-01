@@ -271,7 +271,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Sto
 	if !held || prepared.markdown != stored.Markdown {
 		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns)
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns, nil)
 }
 
 type pendingRoom struct {

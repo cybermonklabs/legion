@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -132,6 +133,7 @@ type storedLog struct {
 	oldest     int64
 	marked     bool
 	clients    int64
+	reading    pmdoc.StoredReading
 }
 
 func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog, error) {
@@ -142,15 +144,19 @@ func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version),
 			(select count(*) from doc_retired_clients c where c.artifact_id = $1) +
 				(select count(*) from doc_refused_clients c where c.artifact_id = $1),
-			`+historyGenerationSQL+`
+			`+historyGenerationSQL+`,
+			k.text_sha256, coalesce(k.schema_digest, ''), coalesce(k.reader_version, 0),
+			coalesce(k.elements, 0), coalesce(k.nodes, 0), coalesce(k.cells, 0)
 		from (`+documentStampSQL+`
 		) s
+		left join document_version_totals k on k.artifact_id = $1 and k.doc_update_version = s.version
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
 	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
-		&stored.clients, &stored.generation); err != nil {
+		&stored.clients, &stored.generation, &stored.reading.TextSHA256, &stored.reading.SchemaDigest, &stored.reading.ReaderVersion,
+		&stored.reading.Elements, &stored.reading.Nodes, &stored.reading.Cells); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
@@ -305,6 +311,8 @@ type LoadedDocument struct {
 	Doc        *crdt.Doc
 	Stamp      DocumentStamp
 	Generation int64
+
+	reading pmdoc.StoredReading
 }
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -322,8 +330,8 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation}, nil
 }
 
-// LoadForEdit decodes the stored history into the document an edit can own, with the head and
-// history generation of the same read. A nil document asks the caller to use LoadRoom instead.
+// LoadForEdit decodes the stored history into the document an edit can own, with the head, the
+// history generation and the stored reading of the same read. A nil document asks the caller to use LoadRoom instead.
 // The document can retain run boundaries between rows; a write that crosses the decode-cap
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
@@ -338,7 +346,7 @@ func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation}, nil
+	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation, reading: stored.reading}, nil
 }
 
 func editDocument(ctx context.Context, updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
