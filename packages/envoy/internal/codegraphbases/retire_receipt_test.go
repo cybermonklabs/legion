@@ -1039,3 +1039,56 @@ func TestRetirementReaderCloseStartsTheHourOfItsIndexAlone(t *testing.T) {
 	assertLegacyIndex(t, index, true)
 	assertLegacyIndex(t, sibling, true)
 }
+
+// TestRetirementOwnerNamesTheLockThatHoldsTheIndex checks that when a lock of an
+// index is held at enqueue, the owner logs once which lock holds it, in the words of
+// the full attempt, and writes nothing to the queue while the lock stays held.
+func TestRetirementOwnerNamesTheLockThatHoldsTheIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		entry     string
+		operation int
+	}{
+		{"directory", "", unix.LOCK_SH},
+		{"sidecar", legacyLock, unix.LOCK_SH},
+		{"database", legacyDatabase, unix.LOCK_SH},
+		{"writer", "", unix.LOCK_EX},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			cli, _ := retirementUnknownCLI(t)
+			c.CodeGraph = cli
+			fake := clocktest.New(time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC))
+			c.retirementClock = fake
+			want := fmt.Sprintf("retire-index %q: %v: canonical index directory %q", index, errLegacyBusy, index)
+			if tc.entry != "" {
+				want = fmt.Sprintf("retire-index %q: %v: %q", index, errLegacyBusy, tc.entry)
+			}
+			lifecycleFlock(t, filepath.Join(index, tc.entry), tc.operation)
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			before := retirementRevision(t, pending)
+			var log retirementSyncLog
+			stop := startRetirementOwner(t, c, &log)
+			awaitRetirementLog(t, "the owner finds the holder", &log, errLegacyBusy.Error())
+			awaitRetirementAttemptEnd(t, pending)
+			const polls = 4
+			for range polls {
+				stepRetirementOwner(t, fake, retirementPoll, pending)
+			}
+			stop()
+			body := log.String()
+			if !strings.Contains(body, want+"\n") {
+				t.Errorf("the owner's log does not name the held lock, want the line %q: %s", want, body)
+			}
+			if got := strings.Count(body, errLegacyBusy.Error()); got != 1 {
+				t.Errorf("the owner logged the held state %d times in %d polls, want 1: %s", got, polls, body)
+			}
+			if got := retirementRevision(t, pending) - before; got != 0 {
+				t.Errorf("the owner changed the queue revision %d times while the lock stayed held, want 0", got)
+			}
+		})
+	}
+}

@@ -614,8 +614,13 @@ type retirementHold struct {
 type retirementHoldProbe struct {
 	path     string
 	identity retirementIdentity
-	locks    []int
+	locks    []retirementHoldLock
 	seen     time.Time
+}
+
+type retirementHoldLock struct {
+	fd   int
+	name string
 }
 
 type retirementHoldTarget struct {
@@ -645,7 +650,7 @@ func openRetirementHoldProbe(target retirementHoldTarget) (*retirementHoldProbe,
 	if err != nil {
 		return nil, err
 	}
-	probe := &retirementHoldProbe{path: target.path, identity: target.identity, locks: []int{dir}}
+	probe := &retirementHoldProbe{path: target.path, identity: target.identity, locks: []retirementHoldLock{{fd: dir}}}
 	var stat unix.Stat_t
 	if err := unix.Fstat(dir, &stat); err != nil {
 		probe.close()
@@ -657,37 +662,40 @@ func openRetirementHoldProbe(target retirementHoldTarget) (*retirementHoldProbe,
 	}
 	for _, entry := range []string{legacyLock, legacyDatabase, retirementAlias} {
 		if fd, err := unix.Openat(dir, entry, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err == nil {
-			probe.locks = append(probe.locks, fd)
+			probe.locks = append(probe.locks, retirementHoldLock{fd: fd, name: entry})
 		}
 	}
 	return probe, nil
 }
 
-func (p *retirementHoldProbe) state() retirementHoldState {
+func (p *retirementHoldProbe) state() (retirementHoldState, error) {
 	var stat unix.Stat_t
 	if err := unix.Lstat(p.path, &stat); err != nil || (retirementIdentity{uint64(stat.Dev), stat.Ino}) != p.identity {
-		return retirementHoldAttempt
+		return retirementHoldAttempt, nil
 	}
-	state, locked := retirementHoldFreed, 0
-	for _, fd := range p.locks {
-		if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	state, locked, busy := retirementHoldFreed, 0, error(nil)
+	for _, lock := range p.locks {
+		if err := unix.Flock(lock.fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 			state = retirementHoldAttempt
 			if errors.Is(err, unix.EWOULDBLOCK) {
-				state = retirementHoldHeld
+				state, busy = retirementHoldHeld, fmt.Errorf("%w: %q", errLegacyBusy, lock.name)
+				if lock.name == "" {
+					busy = fmt.Errorf("%w: canonical index directory %q", errLegacyBusy, p.path)
+				}
 			}
 			break
 		}
 		locked++
 	}
-	for _, fd := range p.locks[:locked] {
-		_ = unix.Flock(fd, unix.LOCK_UN)
+	for _, lock := range p.locks[:locked] {
+		_ = unix.Flock(lock.fd, unix.LOCK_UN)
 	}
-	return state
+	return state, busy
 }
 
 func (p *retirementHoldProbe) close() {
-	for _, fd := range p.locks {
-		unix.Close(fd)
+	for _, lock := range p.locks {
+		unix.Close(lock.fd)
 	}
 	p.locks = nil
 }
@@ -796,10 +804,11 @@ func (c Consumer) probeRetirementHolders(queueDir int, name string, hold *retire
 			hold.add(index, probe)
 			fresh = true
 		}
-		switch probe.state() {
+		held, busy := probe.state()
+		switch held {
 		case retirementHoldHeld:
 			if fresh {
-				c.log("retire-index %q: %v", target.path, errLegacyBusy)
+				c.log("retire-index %q: %v", target.path, busy)
 			}
 			probe.seen = at
 		case retirementHoldFreed:
