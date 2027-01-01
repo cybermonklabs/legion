@@ -1,0 +1,6 @@
+["TestFixtureEnvironmentReadPolicy"]	900
+["TestFixtureReadBoundary"]	1800
+["TestFixtureSensitiveMode"]	300
+["TestFixtureServerEntry"]	300
+["TestPublicConformanceAPI"]	900
+["TestPublicCrossModuleConformanceAPI"]	1800
