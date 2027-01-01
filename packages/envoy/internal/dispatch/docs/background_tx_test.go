@@ -98,6 +98,8 @@ type backgroundCensusFixture struct {
 	issue    string
 	waited   backgroundLockWait
 	number   int
+	unloadMu sync.Mutex
+	unloaded map[string]chan struct{}
 }
 
 func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]backgroundCensusCase, name string) {
@@ -124,6 +126,11 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 		f := &backgroundCensusFixture{
 			t: t, ctx: poolguard.ForConcurrentWorker(testwait.Context(t)), database: database,
 			service: service, number: number, issue: fmt.Sprintf("DOC-%d", number),
+		}
+		unload := service.srv.OnUnloadDocument
+		service.srv.OnUnloadDocument = func(ctx context.Context, room string) {
+			unload(ctx, room)
+			f.noteUnloaded(room)
 		}
 		f.bind(name)
 		run, want := prepare(f)
@@ -327,20 +334,32 @@ func (f *backgroundCensusFixture) rereadPass() {
 }
 
 func (f *backgroundCensusFixture) roomClosed() <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for f.service.srv.GetDoc(f.room) != nil {
-			select {
-			case <-f.ctx.Done():
-				return
-			case <-tick.C:
-			}
-		}
-	}()
+	return f.unloadedRoom(f.room)
+}
+
+func (f *backgroundCensusFixture) unloadedRoom(room string) chan struct{} {
+	f.unloadMu.Lock()
+	defer f.unloadMu.Unlock()
+	if f.unloaded == nil {
+		f.unloaded = make(map[string]chan struct{})
+	}
+	done, ok := f.unloaded[room]
+	if !ok {
+		done = make(chan struct{})
+		f.unloaded[room] = done
+	}
 	return done
+}
+
+func (f *backgroundCensusFixture) noteUnloaded(room string) {
+	done := f.unloadedRoom(room)
+	f.unloadMu.Lock()
+	defer f.unloadMu.Unlock()
+	select {
+	case <-done:
+	default:
+		close(done)
+	}
 }
 
 func (f *backgroundCensusFixture) awaitRoomClosed(what string) {
@@ -678,11 +697,21 @@ func (r *backgroundWireTrace) finish(ctx context.Context, err error) {
 	r.mu.Unlock()
 }
 
+var (
+	backgroundLiftIn  = backgroundSQL("savepoint dispatch_lifted_prepare; " + store.LiftDefaultStatementTimeout)
+	backgroundLiftOut = "rollback to savepoint dispatch_lifted_prepare; release savepoint dispatch_lifted_prepare"
+)
+
+func backgroundSQL(sql string) string {
+	return strings.ToLower(strings.Join(strings.Fields(sql), " "))
+}
+
 func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.SentStatement, first int) map[int]*pgx.Conn {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	connections := make(map[int]*pgx.Conn)
+	lifts := make(map[int]map[*pgx.Conn]bool)
 	for _, call := range r.calls {
 		if call.end < first || (call.end == first && call.first < first) {
 			continue
@@ -701,6 +730,11 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			if sql := statements[i].SQL; counts[sql] != 0 {
 				matches[sql] = append(matches[sql], i)
 				canceled = canceled || (statements[i].Failed && statements[i].Code == "57014")
+			} else if sql := backgroundSQL(sql); sql == backgroundLiftIn || sql == backgroundLiftOut {
+				if lifts[i] == nil {
+					lifts[i] = make(map[*pgx.Conn]bool)
+				}
+				lifts[i][call.conn] = true
 			}
 		}
 		for sql, count := range counts {
@@ -717,6 +751,14 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			}
 		}
 	}
+	for i, conns := range lifts {
+		if connections[i] != nil || len(conns) != 1 {
+			continue
+		}
+		for conn := range conns {
+			connections[i] = conn
+		}
+	}
 	return connections
 }
 
@@ -730,8 +772,9 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 		unbounded
 	)
 	open := make(map[*pgx.Conn]phase)
+	lifted := make(map[*pgx.Conn]bool)
 	for i, statement := range statements {
-		sql := strings.ToLower(strings.Join(strings.Fields(statement.SQL), " "))
+		sql := backgroundSQL(statement.SQL)
 		if sql == storetest.PoolPing ||
 			(statement.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery) {
 			continue
@@ -742,6 +785,22 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			continue
 		}
 		pool := conn.Config().RuntimeParams["application_name"]
+		switch {
+		case sql == backgroundLiftIn:
+			if statement.Failed || open[conn] != bounded || lifted[conn] {
+				t.Errorf("a lifted prepare on pool %q (backend %d) outside a bounded transaction", pool, conn.PgConn().PID())
+			}
+			lifted[conn] = true
+			continue
+		case sql == backgroundLiftOut:
+			if statement.Failed || !lifted[conn] {
+				t.Errorf("the end of a lifted prepare on pool %q (backend %d) without its start", pool, conn.PgConn().PID())
+			}
+			delete(lifted, conn)
+			continue
+		case lifted[conn]:
+			t.Errorf("a statement on pool %q (backend %d) ran under a lifted statement timeout: %q", pool, conn.PgConn().PID(), sql)
+		}
 		if open[conn] == needsLimits && statement.SQL == `select set_config('lock_timeout', $1, true)` {
 			wait, _ := statement.Text(0)
 			span, err := time.ParseDuration(wait)
@@ -782,5 +841,8 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 	}
 	if len(open) != 0 {
 		t.Errorf("%d PostgreSQL transactions have no recorded COMMIT or ROLLBACK", len(open))
+	}
+	if len(lifted) != 0 {
+		t.Errorf("%d lifted prepares have no recorded end", len(lifted))
 	}
 }
