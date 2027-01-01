@@ -487,7 +487,7 @@ func bazelCommandMatchesRoute(stream *mergebot.BazelFailureStream, staging bool)
 	if staging {
 		kind, mode = "merged-range", "merged-range"
 	}
-	return (stream.BaseKind == "" || stream.BaseKind == kind) && (stream.RegistryMode == "" || stream.RegistryMode == mode)
+	return stream.BaseKind == "" && stream.RegistryMode == "" && kind != "" && mode != ""
 }
 
 func (a *bazelArchive) commandMatchesCheckout(stream *mergebot.BazelFailureStream, head string, staging bool) bool {
