@@ -3,6 +3,7 @@
 package access_test
 
 var sightWriteReasons = map[string]string{
+	"POST /api/v2/artifacts":                                                 "the document or the file that the call wrote, or what it would have stored; an address in it comes back as the call sent it",
 	"POST /api/v1/agents/{session_id}/artifacts":                             "the file that the call uploaded",
 	"POST /api/v2/agents/{session_id}/artifacts":                             "the file that the call uploaded",
 	"POST /api/v1/agents/{session_id}/interrupts":                            "every caller is refused here: no agent answers in this test",
@@ -197,6 +198,7 @@ var sightRefusedSteps = map[string]string{
 }
 
 var sightWriteParts = map[string]int{
+	"POST /api/v2/artifacts":                                                 3,
 	"POST /api/v1/agents/{session_id}/artifacts":                             2,
 	"POST /api/v2/agents/{session_id}/artifacts":                             2,
 	"POST /api/v1/agents/{session_id}/interrupts":                            2,

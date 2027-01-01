@@ -230,7 +230,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/JsonAgentArtifactUpload"
+            "$ref": "#/components/schemas/JsonArtifactUpload"
           }
         },
         "multipart/form-data": {
