@@ -88,6 +88,7 @@ type workflowRuntime struct {
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
 	formerWaits                                             sync.Map
+	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -129,6 +130,7 @@ type workflowRuntime struct {
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
+	closedTaskReleases                                      closedTaskReleases
 	now                                                     func() time.Time
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
@@ -339,7 +341,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.retainedRelist = newRetainedRelist()
 	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, deliveryReady{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, noticeEvents{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err

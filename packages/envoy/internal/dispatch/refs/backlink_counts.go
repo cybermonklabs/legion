@@ -44,20 +44,24 @@ const backlinkCountStatementTimeout = 170 * time.Second
 // The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
 // given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
 // the bound they have.
-func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
+func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
+	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, nil)
 	if err != nil {
 		return err
 	}
+	queueCountStatement(b, toKind, statement, args, counts)
+	return nil
+}
+
+func queueCountStatement(b *pgx.Batch, toKind, statement string, args []any, counts map[string]int) {
 	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		return scanBacklinkCounts(rows, toKind, counts)
 	})
 	restore()
-	return nil
 }
 
 // backlinkCountStatement is the count's statement and its arguments. A kind that is no key of
@@ -399,8 +403,9 @@ func liveVisibleNodeOf(kindExpr, address string) string {
 
 // liveNode is the one read of the node's row that liveVisibleNode and liveVisibleNodeOf make: the
 // row of the node kindExpr and address name, aliased live, whose state is not gone and which
-// visible, the predicate of the node over live, holds. It ends in `offset 0` for both, so it stays
-// a subplan probed by the node's primary key, for the reason liveVisibleNode gives.
+// visible, a predicate of the node, holds: one over live, or one that reads the node by its address.
+// It ends in `offset 0` for both, so it stays a subplan probed by the node's primary key, for the
+// reason liveVisibleNode gives.
 func liveNode(kindExpr, address, visible string) string {
 	return `exists (select 1 from graph_nodes live
 		where live.kind = ` + kindExpr + ` and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'

@@ -96,6 +96,11 @@ export function takesListAnswer(
         wasSaved: false,
         told: [],
         isUnknown: false,
+        saysKnown:
+          at === undefined &&
+          !isAsked &&
+          facts.noList === undefined &&
+          facts.storedList === undefined,
       },
     ],
   };

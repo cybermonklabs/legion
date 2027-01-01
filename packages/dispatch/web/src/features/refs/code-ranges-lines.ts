@@ -1,3 +1,5 @@
+import { utf8UnitBytes } from "@legion/contracts/dispatch-text-rules";
+
 export interface Line {
   readonly text: string;
   readonly end: number;
@@ -98,17 +100,10 @@ export function isBlankLabel(text: string, at: number, end: number): boolean {
   return from === end;
 }
 
-function utf8Width(unit: number): number {
-  if (unit < 0x80) {
-    return 1;
-  }
-  return unit < 0x800 || (unit >= 0xd800 && unit < 0xe000) ? 2 : 3;
-}
-
 function nextColumn(column: number, character: number): number {
   return character === TAB
     ? column + TAB_WIDTH - (column % TAB_WIDTH)
-    : column + utf8Width(character);
+    : column + utf8UnitBytes(character);
 }
 
 export function isSpaceAt(text: string, at: number, end: number): boolean {
