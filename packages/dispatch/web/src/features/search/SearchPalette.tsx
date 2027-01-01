@@ -245,7 +245,7 @@ function PaletteOption({
     <ReferenceHostIs host="control">
       <ListboxRow
         active={active}
-        className={`cursor-pointer px-3 ${spacing} ${layout}`}
+        className={`cursor-pointer px-3 touch-floor:min-h-11! ${spacing} ${layout}`}
         id={id}
         onClick={(event) => onSelect(pressOf(event))}
         onKeyDown={(event) => {
@@ -1446,7 +1446,7 @@ function PaletteDialog({
                       <PaletteOption
                         active={activeRow?.id === row.id}
                         id={row.id}
-                        layout="flex items-center touch-floor:py-3"
+                        layout="flex items-center"
                         onSelect={(press) => selectRow(row, press)}
                       >
                         <span className={`text-sm ${textPrimaryOnSurface}`}>
