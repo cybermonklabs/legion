@@ -90,6 +90,27 @@ func TestTheFillIsAsItWasOnceTheTablesAreGone(t *testing.T) {
 			t.Errorf("the fill is now: %s", state)
 		}
 	})
+	t.Run("one that the file of the direct posts had paused", func(t *testing.T) {
+		t.Parallel()
+		database := released(t, "release_one_rows.sql")
+		run(t, database, `update key_fill_control set paused = false`)
+		run(t, database, `insert into key_fills (table_name, started_at, done_at) values ('comments', now(), now())`)
+		beginCommentsAgain(t, database)
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if state := stateAfterRun(t, database); state != "paused -" {
+			t.Errorf("the fill is now: %s", state)
+		}
+		if left := read[bool](t, database, `select started_at is not null and done_at is null from key_fills where table_name = 'comments'`); !left {
+			t.Error("the step of the comments does not wait for the start of the fill")
+		}
+		run(t, database, `update key_fill_control set paused = false`)
+		if err := database.FillKeysInBackground(testwait.Context(t), slog.New(slog.DiscardHandler), clock.Real(),
+			func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {
+			t.Fatalf("the fill does not go on after its start: %v", err)
+		}
+	})
 	t.Run("the stops of an older build", func(t *testing.T) {
 		t.Parallel()
 		database := migrated(t, "release_one_rows.sql")

@@ -63,7 +63,7 @@ begin
     create function public.key_fill_waits_for_message_tables() returns trigger
     language plpgsql set search_path = pg_catalog, public, pg_temp as $wait$
     begin
-      raise exception 'The key fill waits until the message tables are gone. This ends by itself. Where a message differs from its comment the tables stay: the log of the server names these posts, and store/README.md says how to compare them.';
+      raise exception 'The key fill waits until the message tables are gone. This ends by itself. A fill that is still paused after that needs a new start. Where a message differs from its comment the tables stay: the log of the server names these posts, and store/README.md says how to compare them.';
     end
     $wait$;
     create trigger key_fill_waits_for_message_tables before update of paused on public.key_fill_control

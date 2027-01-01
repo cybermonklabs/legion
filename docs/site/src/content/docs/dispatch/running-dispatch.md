@@ -1843,11 +1843,13 @@ Where a message is stored, the migration `20270101150000_messages_left` refuses 
   The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) has begun, and has to get past the comments and their deliveries.
   Keep the release directly before this one running until `select table_name from key_fills where done_at is not null and table_name in ('comments', 'comment_deliveries_error_author', 'comment_deliveries');` gives three rows.
   Where the error says that the fill waits until somebody starts it, the fill is paused or its watch has ended: start it again, or repair the program that watches it.
+  If `select stopped_because from key_fill_control;` gives a text, repair that cause and clear the stop first, as the key fill's section says.
   A fill that has not begun does not stop this migration.
 
 From that migration on, the key fill is held until the message tables are gone: the database refuses each `paused = false`, also after `envoy-dispatch key-fill clear-stop`.
 The servers drop the tables in the background once every live server runs this version, and log `dispatch: the message tables are gone`.
-A fill that had begun then goes on by itself, and one that had not begun waits for its first start.
+A fill that this migration stopped then goes on by itself.
+One that had not begun, and one that was paused already, wait for `update key_fill_control set paused = false;`, and that log line says `key_fill_waits_for_a_start=true`.
 Where a message differs from its comment, the tables stay and the fill stays held: the log names the message, and the [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) says how to compare the two.
 Roll back no further than the release directly before this one, because an older release reads the message tables.
 

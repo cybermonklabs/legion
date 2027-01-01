@@ -51,6 +51,21 @@ func TestTheMigrationRefusesInThreeStates(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the file of the direct posts has paused the fill between them", func(t *testing.T) {
+		t.Parallel()
+		database := released(t, "release_one_rows.sql")
+		run(t, database, `update key_fill_control set paused = false`)
+		run(t, database, `insert into key_fills (table_name, started_at, done_at) values ('comments', now(), now()), ('messages', now(), null)`)
+		beginCommentsAgain(t, database)
+		before := read[string](t, database, stateOfTheFill)
+		const says = "First ends: the key fill, which waits until somebody starts it"
+		if err := database.Migrate(t.Context()); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("the migration ends with %v, want %q", err, says)
+		}
+		if after := read[string](t, database, stateOfTheFill); after != before {
+			t.Errorf("the refused migration left\n%s\nwant\n%s", after, before)
+		}
+	})
 	t.Run("a fill that has not begun", func(t *testing.T) {
 		t.Parallel()
 		database := migrated(t, "release_one_rows.sql")

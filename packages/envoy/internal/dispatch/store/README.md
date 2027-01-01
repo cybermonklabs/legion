@@ -1108,6 +1108,7 @@ No fill starts while a message table holds a row.
 The migration `20270101150000_messages_left` pauses a fill that has begun and has a step left, with its reason in `stopped_because`, and a trigger on `key_fill_control` refuses each `paused = false` with the same reason, also after `envoy-dispatch key-fill clear-stop`.
 The build before would otherwise walk past posts that wait for the keys of their messages.
 This ends by itself: the server drops the tables once each message has its comment, and then starts the fill again that the migration paused. One that had not begun waits for its first start, as before.
+A fill that was paused already, by somebody or by `20270101140100_direct_posts_fill`, gets no reason from the migration and stays paused after the drop: the server logs `key_fill_waits_for_a_start`, and somebody starts it then.
 Where the tables stay, the log of the server names the posts that differ.
 The drop waits until every live server runs the same build, and looks again every five minutes and each time a server joins or leaves.
 It takes the locks on the tables that requests use at the very end and for about half a second at most, its waits included, and where that is not enough it gives every lock back and tries again.
@@ -1163,8 +1164,6 @@ So its stamp follows one rule for an update, in the function: an update keeps ea
 Until then the post, and each row below it, is for every full member, as each row without keys is.
 A post that has keys keeps its project, its owner and its persons, and the projects of its copies still reach it.
 An edit of a later post takes the facts of its writer anew on purpose: with the old ones, the readers of an agent's former project would read its new text.
-
-Before a release lets somebody edit a direct post, the stamp has to take the keys from the edit, and the older texts in `comment_block_texts` have to keep theirs.
 
 The steps `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts` come after the walks over the tables.
 They stamp each row again that took its keys while the post had none, because a walk passes by a row that looks whole.

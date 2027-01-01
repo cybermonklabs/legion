@@ -10,6 +10,7 @@ import (
 )
 
 const (
+	theFillOfPosts     = 20270101140100
 	beforeTheMigration = 20270101140200
 	theMigration       = 20270101150000
 )
@@ -39,6 +40,19 @@ func migrated(t *testing.T, file string) *store.Store {
 		t.Fatalf("migrate %s: %v", file, err)
 	}
 	return database
+}
+
+func beginCommentsAgain(t *testing.T, database *store.Store) {
+	t.Helper()
+	text, err := store.MigrationText(theFillOfPosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, database, text)
+	const begunAgain = `select string_agg(table_name, ' ' order by table_name) from key_fills where started_at is not null and done_at is null and table_name not like 'message%'`
+	if steps, state := read[string](t, database, begunAgain), read[string](t, database, stateOfThePause); steps != "comments" || state != "paused -" {
+		t.Fatalf("the file of the direct posts begins %q again and leaves the fill %s", steps, state)
+	}
 }
 
 func run(t *testing.T, database *store.Store, statement string, args ...any) {

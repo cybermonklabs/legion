@@ -20,8 +20,8 @@ body: |-
   [Migrations](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/#migrations) says what
   to do in each state.
 
-  The key fill waits until the tables are gone. One that had begun then goes on by itself, and one that
-  had not begun waits for its first start. If a message differs from its comment, the tables stay, and
+  The key fill waits until the tables are gone. One that this release stopped then goes on by itself.
+  One that had not begun, or that was paused already, waits until somebody starts it. If a message differs from its comment, the tables stay, and
   the log of the server names the message. Do not roll back past the release directly before this one,
   because an older release reads the tables.
 time: 2027-01-01T06:00:00Z
