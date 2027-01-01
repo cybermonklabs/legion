@@ -314,27 +314,24 @@ func TestAFailedStartKeepsAPodThatNeverAnsweredWhenItWasCutOrAnotherAgentWorks(t
 				dropLauncher(t, g, other.Claim)
 			}
 			g.autoStart.Store(false)
-			l, err := g.r.prepare(spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			starting, cut := context.WithCancel(g.ctx)
-			defer cut()
-			failed := make(chan error, 1)
-			go func() { _, err := g.r.Spawn(starting, spec); failed <- err }()
-			g.eventually("the start to wait for its launcher", func() bool {
-				stored, err := g.r.storedSandbox(name)
-				if err != nil || stored == nil {
-					return false
+			start := func(cutAfter time.Duration) error {
+				starting, cut := context.WithCancel(g.ctx)
+				defer cut()
+				failed := make(chan error, 1)
+				go func() { _, err := g.r.Spawn(starting, spec); failed <- err }()
+				if tc.cut {
+					time.AfterFunc(cutAfter, cut)
 				}
-				unbound, err := g.r.launcherBound(g.ctx, stored, g.r.storedPod(name), &l)
-				return err == nil && unbound == ""
-			})
-			if tc.cut {
-				cut()
+				return testwait.Receive(t, "the start", failed)
 			}
 
-			err = testwait.Receive(t, "the start", failed)
+			// A cut before the wait ends the start earlier and changes nothing, so the next one comes later.
+			cutAfter := 10 * time.Millisecond
+			err := start(cutAfter)
+			for tc.cut && err != nil && !strings.Contains(err.Error(), "wait for its role launcher") && cutAfter < frozenTestBoot/2 {
+				cutAfter *= 2
+				err = start(cutAfter)
+			}
 
 			if err == nil || !strings.Contains(err.Error(), "wait for its role launcher") || errors.Is(err, context.Canceled) != tc.cut {
 				t.Fatalf("the start ended with %v, want it to fail in the wait for its launcher, cut: %t", err, tc.cut)
