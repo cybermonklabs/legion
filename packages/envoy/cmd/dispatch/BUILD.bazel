@@ -960,6 +960,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs"],
+        rule = dict(
+            name = "dispatch_meaning_prewarm_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestSettingsReachTheirReaders"],
         rule = dict(
             name = "dispatch_settings_readers_test",
@@ -1211,6 +1223,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/agentstream",
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",

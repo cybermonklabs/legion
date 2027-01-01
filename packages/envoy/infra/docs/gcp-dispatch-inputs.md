@@ -165,6 +165,8 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>` alone, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
 Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
 A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
 With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
@@ -217,6 +219,17 @@ does without `roles`, becomes ready, and its outbox sends nothing. False leaves 
 under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
+
+`nativeNatsUrls`, a list of plain strings and empty by default, names a second set of NATS servers,
+for agents that do not connect to `natsUrl`'s. The component joins the list with commas in
+`DISPATCH_NATIVE_NATS_URLS` on `envoy-dispatch`, and Dispatch's live view of an agent then reads
+both sets. It uses `natsUrl`'s login and proxy, so the second set must admit the same identity. The
+URLs are not secret, so write no user name or password in them. The component refuses a URL that
+holds a seed, names a local server, is empty, holds a comma or a control character, or that Dispatch
+could not read. The migrate Job of `migrateStep` gets the variable too. An image that does not know
+it ignores it, so the live view then reads `natsUrl`'s servers alone, and its migrate Job does what
+`roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
+app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
 
 `roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
 Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on

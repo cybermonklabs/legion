@@ -14,6 +14,7 @@ import {
   type GraphEdgeKind,
   type GraphNode,
   type GraphReferences,
+  IDEMPOTENCY_KEY_PATTERN,
   type IssueComponents,
   overCapMessage,
   POST_HISTORY_PAGE_LIMIT,
@@ -35,7 +36,7 @@ import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
+import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
@@ -257,10 +258,7 @@ function page(...items: readonly unknown[]): Response {
 }
 
 function projectNotFound(): Response {
-  return new Response(JSON.stringify({ code: "PROJECT_NOT_FOUND", error: "project not found" }), {
-    status: 404,
-    headers: { "Content-Type": "application/problem+json" },
-  });
+  return problemAnswer(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
 }
 
 function architectureSource(project: string, repo = "sjawhar/legion") {
@@ -289,6 +287,8 @@ function issueComponents(
 
 type ArchitectureSourceState = "one" | "several" | "none" | "project-not-found" | "fails";
 
+const ISSUE_PATH = /^\/api\/v[12]\/issues\/ACME-17[56]$/;
+
 async function createIssueWithComponents(
   components: IssueComponents,
   source: ArchitectureSourceState = "one"
@@ -297,7 +297,7 @@ async function createIssueWithComponents(
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url));
     requests.push(`${init?.method ?? "GET"} ${target.pathname}`);
-    if (target.pathname === "/api/v1/issues") {
+    if (target.pathname === "/api/v2/issues") {
       return response(
         {
           key: "LEGION-216",
@@ -3650,7 +3650,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(calls.map((call) => call.method)).toEqual(["POST"]);
+    expect(calls.map((call) => call.method)).toEqual(["PUT"]);
     expect(calls[0]?.body).toEqual({
       actor: expect.objectContaining({ kind: "session", id: "session-one" }),
     });
@@ -3781,7 +3781,8 @@ describe("executeDispatchTool", () => {
   });
 
   test("dispatch_claim claims for the calling session and releases with release: true", async () => {
-    const calls: Array<{ method: string; pathname: string; body: unknown }> = [];
+    const calls: Array<{ method: string; pathname: string; key: string | null; body: unknown }> =
+      [];
     const claim = {
       actor: { kind: "session", id: "session-one", origin: { session_title: "Implementer" } },
       at: "2026-09-24T06:00:00Z",
@@ -3792,12 +3793,13 @@ describe("executeDispatchTool", () => {
       calls.push({
         method,
         pathname: target.pathname,
+        key: new Headers(init?.headers).get("Idempotency-Key"),
         body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
       return response({
         key: "DSP-1",
         status: "todo",
-        claim: method === "POST" ? claim : null,
+        claim: method === "PUT" ? claim : null,
         legion_managed_status: false,
       });
     };
@@ -3815,8 +3817,9 @@ describe("executeDispatchTool", () => {
       });
 
     const claimed = await run({ issue: "DSP-1" });
-    expect(calls[0]?.method).toBe("POST");
-    expect(calls[0]?.pathname).toBe("/api/v1/issues/DSP-1/claim");
+    expect(calls[0]?.method).toBe("PUT");
+    expect(calls[0]?.pathname).toBe("/api/v2/issues/DSP-1/claim");
+    expect(calls[0]?.key).toMatch(IDEMPOTENCY_KEY_PATTERN);
     expect(calls[0]?.body).toEqual({
       actor: expect.objectContaining({ kind: "session", id: "session-one" }),
     });
@@ -3829,7 +3832,12 @@ describe("executeDispatchTool", () => {
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(calls[1]?.method).toBe("DELETE");
-    expect(calls[1]?.pathname).toBe("/api/v1/issues/DSP-1/claim");
+    expect(calls[1]?.pathname).toBe("/api/v2/issues/DSP-1/claim");
+    expect(calls[1]?.key).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(calls[1]?.key).not.toBe(calls[0]?.key);
+    expect(calls[1]?.body).toEqual({
+      actor: expect.objectContaining({ kind: "session", id: "session-one" }),
+    });
     expect(released.text).toContain("DSP-1: claim released");
     expect(released.details).toMatchObject({ issue: "DSP-1", claim: null });
   });
@@ -3844,7 +3852,7 @@ describe("executeDispatchTool", () => {
       return response({
         key: "DSP-1",
         status: "todo",
-        claim: method === "POST" ? claim : null,
+        claim: method === "PUT" ? claim : null,
         legion_managed_status: true,
       });
     };
@@ -3888,7 +3896,7 @@ describe("executeDispatchTool", () => {
       return response({
         key: "DSP-1",
         status: "todo",
-        claim: method === "POST" ? claim : null,
+        claim: method === "PUT" ? claim : null,
       });
     };
     const run = (args: Record<string, unknown>) =>
@@ -5405,7 +5413,7 @@ describe("executeDispatchTool", () => {
 
       expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
       expect(requests).toEqual([
-        "POST /api/v1/issues",
+        "POST /api/v2/issues",
         "GET /api/v2/projects/LEGION/architecture-sources",
       ]);
     }
@@ -5416,7 +5424,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(`${init?.method ?? "GET"} ${target.pathname}`);
-      if (target.pathname === "/api/v1/issues") {
+      if (target.pathname === "/api/v2/issues") {
         expect(JSON.parse(String(init?.body))).toMatchObject({ project: " LEGION " });
         return response(
           {
@@ -5447,7 +5455,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toContain(architectureComponentsGuidance);
     expect(requests).toEqual([
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
@@ -5487,7 +5495,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe(createdIssueLines);
     expect(requests).toEqual([
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
@@ -5506,7 +5514,7 @@ describe("executeDispatchTool", () => {
       ].join("\n")
     );
     expect(requests).toEqual([
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
@@ -5517,7 +5525,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(result.text).toBe(createdIssueLines);
-    expect(requests).toEqual(["POST /api/v1/issues"]);
+    expect(requests).toEqual(["POST /api/v2/issues"]);
   });
 
   test("does not guide a new issue deliberately classified as non-architectural", async () => {
@@ -5526,7 +5534,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(result.text).toBe(createdIssueLines);
-    expect(requests).toEqual(["POST /api/v1/issues"]);
+    expect(requests).toEqual(["POST /api/v2/issues"]);
   });
 
   test("guides a new issue whose only component attachment has been retired", async () => {
@@ -5536,7 +5544,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
     expect(requests).toEqual([
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
@@ -5550,7 +5558,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe([createdIssueLines, architectureSourceUnavailableGuidance].join("\n"));
     expect(requests).toEqual([
-      "POST /api/v1/issues",
+      "POST /api/v2/issues",
       "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
@@ -5561,7 +5569,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(result.text).toBe(createdIssueLines);
-    expect(requests).toEqual(["POST /api/v1/issues"]);
+    expect(requests).toEqual(["POST /api/v2/issues"]);
   });
 
   test("dispatch_issue forwards initial labels", async () => {
@@ -5776,7 +5784,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
-      return response(olderIssue, pathname === "/api/v1/issues" ? 201 : 200);
+      return response(olderIssue, pathname === "/api/v2/issues" ? 201 : 200);
     };
     const run = (tool: string, args: Record<string, unknown>) =>
       executeDispatchTool({
@@ -6561,7 +6569,7 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
       });
-      if (pathname !== "/api/v1/issues/ACME-175") {
+      if (!ISSUE_PATH.test(pathname)) {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
       if (method === "GET") {
@@ -6613,7 +6621,7 @@ describe("executeDispatchTool", () => {
       { method: "GET", pathname: "/api/v1/issues/ACME-175" },
       {
         method: "PATCH",
-        pathname: "/api/v1/issues/ACME-175",
+        pathname: "/api/v2/issues/ACME-175",
         body: {
           status: "testing",
           external_links: [existingLink, { url: pullRequest }],
@@ -6658,7 +6666,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe("ACME-10: labels board, accessibility");
     expect(requests.at(-1)).toEqual({
       method: "PATCH",
-      pathname: "/api/v1/issues/ACME-10",
+      pathname: "/api/v2/issues/ACME-10",
       body: {
         labels_add: ["accessibility"],
         actor: {
@@ -6708,7 +6716,7 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
       });
-      if (pathname !== "/api/v1/issues/ACME-176") {
+      if (!ISSUE_PATH.test(pathname)) {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
       if (method === "GET") {
@@ -6755,7 +6763,7 @@ describe("executeDispatchTool", () => {
       { method: "GET", pathname: "/api/v1/issues/ACME-176" },
       {
         method: "PATCH",
-        pathname: "/api/v1/issues/ACME-176",
+        pathname: "/api/v2/issues/ACME-176",
         body: {
           external_links: [],
           actor: {
@@ -6872,7 +6880,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(failure).toBe(
-      "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 500 Internal Server " +
+      "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 500 Internal Server " +
         'Error with a body that is not Dispatch\'s error JSON ("500 Internal Server Error"), which ' +
         "looks like a proxy or gateway page rather than Dispatch's own answer (the last of 5 attempts), " +
         "and an attempt of the write may have reached Dispatch, so it may or may not have taken effect. " +
@@ -6951,15 +6959,19 @@ describe("executeDispatchTool", () => {
   });
 
   const closeRead = "GET /api/v1/issues/ACME-175";
-  const closePreview = "POST /api/v1/issues/ACME-175/status-change";
   const closeNote = "POST /api/v2/issues/ACME-175/messages";
-  const closePatch = "PATCH /api/v1/issues/ACME-175";
+  const closePatch = "PATCH /api/v2/issues/ACME-175";
+  const closePreview = `${closePatch} as a dry run`;
 
   function closingServer(
     answers: { message: () => Response; patch: () => Response },
     closedAt: string | null = null
   ) {
-    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const requests: Array<{
+      method: string;
+      pathname: string;
+      body?: { readonly status?: unknown; readonly dry_run?: unknown };
+    }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       const method = init?.method ?? "GET";
@@ -6969,14 +6981,14 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(body === undefined ? {} : { body }),
       });
-      if (`${method} ${pathname}` === closePreview) {
-        if (body?.status !== "done" || body?.dry_run !== true) {
+      if (`${method} ${pathname}` === closePatch && body?.dry_run === true) {
+        if (body.status !== "done") {
           throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
         }
         return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
       }
       if (pathname === "/api/v2/issues/ACME-175/messages") return answers.message();
-      if (pathname !== "/api/v1/issues/ACME-175") {
+      if (!ISSUE_PATH.test(pathname)) {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
       if (method === "GET") {
@@ -6997,7 +7009,11 @@ describe("executeDispatchTool", () => {
       (given.headers.get("Content-Type") ?? "").includes("application/json");
     return {
       requests,
-      requestOrder: () => requests.map(({ method, pathname }) => `${method} ${pathname}`),
+      requestOrder: () =>
+        requests.map(
+          ({ method, pathname, body }) =>
+            `${method} ${pathname}${body?.dry_run === true ? " as a dry run" : ""}`
+        ),
       fetchImpl: keyedLayer(fetchImpl, { judged }) as typeof fetch,
     };
   }
@@ -7451,7 +7467,7 @@ describe("executeDispatchTool", () => {
       patch: () => gatewayPage(404, "Not Found"),
     });
     await expect(closeCall(gateway.fetchImpl)).rejects.toThrow(
-      "HTTP_404: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 404 Not Found with a " +
+      "HTTP_404: PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 404 Not Found with a " +
         'body that is not Dispatch\'s error JSON ("404 Not Found"), which looks like a proxy or ' +
         "gateway page rather than Dispatch's own answer, so a retry gets the same answer until the " +
         "Dispatch URL, or whatever answers in its place, is fixed; the reason already landed as " +
@@ -7476,7 +7492,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect(failure).toBe(
-        `HTTP_${status}: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered ${status} ` +
+        `HTTP_${status}: PATCH http://dispatch.test/api/v2/issues/ACME-175 answered ${status} ` +
           `${statusText} with a body that is not Dispatch's error JSON ("${status} ${statusText}"), ` +
           "which looks like a proxy or gateway page rather than Dispatch's own answer, so the write " +
           "did not reach Dispatch, and a retry may succeed; the reason already landed as message " +
@@ -7510,21 +7526,21 @@ describe("executeDispatchTool", () => {
         ([fail, told, tries]) =>
           [
             fail,
-            told("PATCH http://dispatch.test/api/v1/issues/ACME-175", unknown, unknownSentence),
+            told("PATCH http://dispatch.test/api/v2/issues/ACME-175", unknown, unknownSentence),
             tries,
           ] as const
       ),
       [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), `HTTP_502: Bad Gateway${unknown}`, 5],
       [
         () => gatewayPage(502, "Bad Gateway"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 502 Bad Gateway " +
+        "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 502 Bad Gateway " +
           'with a body that is not Dispatch\'s error JSON ("502 Bad Gateway"), which looks like a ' +
           `proxy or gateway page rather than Dispatch's own answer${unknown}`,
         5,
       ],
       [
         () => gatewayPage(408, "Request Timeout"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 408 Request Timeout " +
+        "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 408 Request Timeout " +
           'with a body that is not Dispatch\'s error JSON ("408 Request Timeout"), which looks like ' +
           `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
         5,
@@ -7590,7 +7606,7 @@ describe("executeDispatchTool", () => {
       [
         () => gatewayPage(502, "Bad Gateway"),
         () => gatewayPage(429, "Too Many Requests"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 429 Too Many Requests with " +
+        "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 429 Too Many Requests with " +
           'a body that is not Dispatch\'s error JSON ("429 Too Many Requests"), which looks like ' +
           `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
         (patches: number) => expect(patches).toBe(5),
@@ -18086,7 +18102,7 @@ describe("executeDispatchTool", () => {
             headers: { "Content-Type": "application/json" },
           });
         }
-        if (target.pathname === "/api/v1/issues") return response({ key: "DSP-42" });
+        if (target.pathname === "/api/v2/issues") return response({ key: "DSP-42" });
         if (target.pathname === "/api/v2/issues/DSP-42/messages") {
           return response({ id: "message-42", issue_key: "DSP-42" });
         }
@@ -18110,7 +18126,7 @@ describe("executeDispatchTool", () => {
       expect(
         requests.filter(
           (request) =>
-            request.init.method === "POST" && new URL(request.url).pathname === "/api/v1/issues"
+            request.init.method === "POST" && new URL(request.url).pathname === "/api/v2/issues"
         )
       ).toEqual([]);
     });
@@ -18122,7 +18138,7 @@ describe("executeDispatchTool", () => {
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const target = new URL(request.url);
-      if (target.pathname === "/api/v1/issues") {
+      if (target.pathname === "/api/v2/issues") {
         return response(
           {
             key: "TEST-1",
@@ -18157,7 +18173,7 @@ describe("executeDispatchTool", () => {
     ).resolves.toMatchObject({ details: { issue: "TEST-1" } });
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/issues", "/api/v2/projects/TEST/architecture-sources?limit=200&offset=0"]);
+    ).toEqual(["/api/v2/issues", "/api/v2/projects/TEST/architecture-sources?limit=200&offset=0"]);
     expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
       project: "TEST",
       title: "External issue",
@@ -24324,7 +24340,7 @@ test("a path value that names nothing, as a tool call gives it, is refused befor
   expect((comment as Error).message).toContain("comment must be a bare comment id");
   for (const [tool, args, place] of [
     ["dispatch_read", { issue: ".." }, '/api/v1/issues/{".."}'],
-    ["dispatch_claim", { issue: "" }, "/api/v1/issues/{empty}/claim"],
+    ["dispatch_claim", { issue: "" }, "/api/v2/issues/{empty}/claim"],
     ["dispatch_read", { issue: "." }, '/api/v1/issues/{"."}'],
     ["dispatch_result", { retract: " ", reason: "Wrong commit." }, '/api/v2/results/{" "}/state'],
   ] as const) {

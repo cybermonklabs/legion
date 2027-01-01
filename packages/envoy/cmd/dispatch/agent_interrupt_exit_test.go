@@ -90,7 +90,7 @@ func TestShutdownJoinsAnAgentInterruptItsTransportExitReleasedBeforeClosingThePo
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	conn, err := dialAgentStream([]string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
+	conn, err := dialAgentStream("dispatch-agent-stream", []string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
 		envoybustest.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)

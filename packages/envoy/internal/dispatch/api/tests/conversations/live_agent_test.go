@@ -835,7 +835,7 @@ type losableSource struct {
 	lost chan struct{}
 }
 
-func (s losableSource) Disconnected() <-chan struct{} { return s.lost }
+func (s losableSource) Disconnected(string) <-chan struct{} { return s.lost }
 
 func TestEveryEndOfAnAgentViewEndsItsOpenRequests(t *testing.T) {
 	t.Parallel()

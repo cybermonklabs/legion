@@ -23,13 +23,15 @@ const (
 	controlWatch  = `{"v":1,"type":"watch"}`
 )
 
+// Source is what a live view reads. Disconnected closes when frames of the session can have been missed: a
+// view asks for it after Subscribe and before its replay, so that the replay covers every earlier loss.
 type Source interface {
 	Subscribe(sessionID string, deliver func(Frame)) (stop func(), err error)
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
 	Watch(sessionID string) error
-	Disconnected() <-chan struct{}
+	Disconnected(sessionID string) <-chan struct{}
 }
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
@@ -214,7 +216,7 @@ func (n *NATS) stop() {
 	})
 }
 
-func (n *NATS) Disconnected() <-chan struct{} {
+func (n *NATS) Disconnected(string) <-chan struct{} {
 	return bus.CurrentLife(n.conn)
 }
 
@@ -260,7 +262,7 @@ func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
 	return frame, nil
 }
 
-func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, error) {
+func historyOrder(before string) ([]byte, error) {
 	body, err := json.Marshal(struct {
 		Version int    `json:"v"`
 		Type    string `json:"type"`
@@ -268,6 +270,26 @@ func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, er
 	}{contracts.AgentStreamProtocol, "history", before})
 	if err != nil {
 		return nil, fmt.Errorf("encode agent stream history: %w", err)
+	}
+	return body, nil
+}
+
+func interruptOrder(turnID string) ([]byte, error) {
+	body, err := json.Marshal(struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+		TurnID  string `json:"turnId"`
+	}{contracts.AgentStreamProtocol, "interrupt", turnID})
+	if err != nil {
+		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
+	}
+	return body, nil
+}
+
+func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, error) {
+	body, err := historyOrder(before)
+	if err != nil {
+		return nil, err
 	}
 	frame, err := n.controlReply(ctx, sessionID, body, true)
 	if err != nil {
@@ -301,13 +323,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 		return nil, nats.ErrConnectionClosed
 	}
 	defer n.work.running.Done()
-	body, err := json.Marshal(struct {
-		Version int    `json:"v"`
-		Type    string `json:"type"`
-		TurnID  string `json:"turnId"`
-	}{contracts.AgentStreamProtocol, "interrupt", turnID})
+	body, err := interruptOrder(turnID)
 	if err != nil {
-		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
+		return nil, err
 	}
 	frame, err := n.requestControl(send, reply, sessionID, body, true)
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -320,51 +338,62 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 }
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
-	if err := send.Err(); err != nil {
-		return nil, err
-	}
-	if requireConnected {
-		connected := n.conn.IsConnected()
-		if err := send.Err(); err != nil {
-			return nil, err
-		}
-		if !connected {
-			return nil, nats.ErrDisconnected
-		}
-	}
-	subject := contracts.AgentStreamControlSubject(sessionID)
-	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
-	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	if err := send.Err(); err != nil {
-		return nil, err
-	}
-	subscription, err := n.conn.ChanSubscribe(reply, replies)
+	answers, stop, err := n.sendOrder(send, sessionID, bus.SessionReplySubject(nats.NewInbox(), sessionID), body, requireConnected)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		n.cleanup.Go(func() { _ = subscription.Unsubscribe() })
-	}()
-	if err := send.Err(); err != nil {
-		return nil, err
-	}
-	if err := n.conn.PublishRequest(subject, reply, body); err != nil {
-		return nil, err
-	}
+	defer stop()
 	select {
-	case answer := <-replies:
+	case answer := <-answers:
 		if err := receive.Err(); err != nil {
 			return nil, err
 		}
-		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-			return nil, ErrNoResponder
-		}
-		return answer.Data, nil
+		return readAnswer(answer)
 	case <-receive.Done():
 		return nil, receive.Err()
 	case <-n.closed:
 		return nil, nats.ErrConnectionClosed
 	}
+}
+
+func (n *NATS) sendOrder(send context.Context, sessionID, reply string, body []byte, requireConnected bool) (answers <-chan *nats.Msg, stop func(), err error) {
+	if err := send.Err(); err != nil {
+		return nil, nil, err
+	}
+	if requireConnected {
+		connected := n.conn.IsConnected()
+		if err := send.Err(); err != nil {
+			return nil, nil, err
+		}
+		if !connected {
+			return nil, nil, nats.ErrDisconnected
+		}
+	}
+	replies := make(chan *nats.Msg, nats.RequestChanLen)
+	if err := send.Err(); err != nil {
+		return nil, nil, err
+	}
+	subscription, err := n.conn.ChanSubscribe(reply, replies)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop = func() { n.cleanup.Go(func() { _ = subscription.Unsubscribe() }) }
+	if err := send.Err(); err != nil {
+		stop()
+		return nil, nil, err
+	}
+	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
+		stop()
+		return nil, nil, err
+	}
+	return replies, stop, nil
+}
+
+func readAnswer(answer *nats.Msg) (Frame, error) {
+	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+		return nil, ErrNoResponder
+	}
+	return answer.Data, nil
 }
 
 func (n *NATS) Watch(sessionID string) error {

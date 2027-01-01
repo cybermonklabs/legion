@@ -3,11 +3,12 @@
 # must fail: TestAMailboxRecoveryCutsEveryCopyField
 --- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
 +++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
-@@ -100,6 +100,6 @@
- 	out.WithheldNewest = retainMailboxPosition(record.WithheldNewest, through)
--	out.PassedUnseen = retainMailboxPosition(record.PassedUnseen, through)
+@@ -118,7 +118,7 @@
+ 		}
+ 	}
+ 	out.Withheld = clipRanges(record.Withheld, through)
+-	out.PassedUnseen = retainUnseenCopy(record.PassedUnseen, through)
 +	out.PassedUnseen = record.PassedUnseen
- 	out.OthersPassedUnseen = retainMailboxPosition(record.OthersPassedUnseen, through)
+ 	out.OthersPassedUnseen = retainUnseenCopy(record.OthersPassedUnseen, through)
  	return MailboxRecoveryDecision{Record: out, Write: true}
  }
- 

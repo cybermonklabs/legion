@@ -26,7 +26,7 @@ func TestDispatchAgentStreamCloseReportsTimeoutAndJoins(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	conn, err := dialAgentStream([]string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
+	conn, err := dialAgentStream("dispatch-agent-stream", []string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
 		envoybustest.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
@@ -89,7 +89,7 @@ func TestDispatchAgentStreamCloseReportsTimeoutAndJoins(t *testing.T) {
 //nolint:paralleltest // it swaps the process-wide default logger.
 func TestDispatchAgentStreamCloseJoinsDeliveryWithoutTransportTimeout(t *testing.T) {
 	_, url := testnats.Start(t)
-	conn, err := dialAgentStream([]string{url}, bootEnvironment(nil).lookup, natscred.Credential{},
+	conn, err := dialAgentStream("dispatch-agent-stream", []string{url}, bootEnvironment(nil).lookup, natscred.Credential{},
 		envoybustest.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		t.Fatalf("dial agent-stream: %v", err)
@@ -164,7 +164,7 @@ func TestDispatchAgentStreamTerminalReleaseBeforeObserverIsNotTimeout(t *testing
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	conn, err := dialAgentStream([]string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
+	conn, err := dialAgentStream("dispatch-agent-stream", []string{hold.URL()}, bootEnvironment(nil).lookup, natscred.Credential{},
 		envoybustest.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		t.Fatalf("dial agent-stream: %v", err)
@@ -207,7 +207,7 @@ func TestDispatchAgentStreamCloseFlushesHealthyTransportOnce(t *testing.T) {
 	if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush request subscription: %v", err)
 	}
-	conn, err := dialAgentStream([]string{url}, bootEnvironment(nil).lookup, natscred.Credential{},
+	conn, err := dialAgentStream("dispatch-agent-stream", []string{url}, bootEnvironment(nil).lookup, natscred.Credential{},
 		envoybustest.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		t.Fatalf("dial agent-stream: %v", err)
