@@ -95,6 +95,7 @@ export interface NativeChannelHost {
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
   readonly began: (topics: readonly string[]) => void
   readonly ended: (topics: readonly string[]) => void
+  readonly knownTopics: () => readonly string[]
   readonly asked: () => readonly string[]
   readonly asks: (names: readonly string[]) => void
   readonly pathMoved: () => void
@@ -133,6 +134,12 @@ interface LeftWay {
 
 type FollowChange = Pick<TopicChange, "topic" | "kind">
 
+const followedIn = (view: RecordView): readonly string[] =>
+  savedFollows(view).state?.topics ?? unlistedWishes(view).follow
+
+const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
+  followed.includes(topic) === (kind === "follow")
+
 type StopOutcome = { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
 
 export interface NativeChannel {
@@ -148,6 +155,8 @@ export interface NativeChannel {
   relayIsUp(connection: ChannelConnection, isUp: boolean): void
   relayReopened(connection: ChannelConnection): void
   changed(topics: readonly string[], kind: "follow" | "unfollow"): void
+  inList(topics: readonly string[]): { saved(): void }
+  takeSaved(): Promise<void>
   register(topics: () => readonly string[]): Promise<void>
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
@@ -169,6 +178,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const closing = new Map<string, Promise<void>>()
   const unsent = new Map<string, FollowChange>()
   const unsaved = new Map<string, FollowChange>()
+  const savedHere = new WeakSet<FollowChange>()
   let way: ClaudeSessionWay | undefined
   let mail: NativeMail | undefined
   let relay: NativeRelayLink | undefined
@@ -195,6 +205,21 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     for (const change of changes) {
       if (waiting.get(change.topic) === change) waiting.delete(change.topic)
     }
+  }
+
+  const isWaiting = (topic: string, kind: FollowChange["kind"]): boolean =>
+    (unsaved.get(topic) ?? unsent.get(topic))?.kind === kind
+  const takeSaved = async (current: NativeMail): Promise<RecordView | undefined> => {
+    const view = await current.way.runtime.read()
+    if (standing() !== current) return undefined
+    const followed = followedIn(view)
+    settle(
+      unsent,
+      [...unsent.values()].filter((change) => savedHere.has(change) && !agrees(followed, change)),
+    )
+    await current.registry.sync(view, host.knownTopics())
+    host.asks(savedFollows(view).asked)
+    return view
   }
 
   const stopEnds = () => stop?.named.promise
@@ -224,15 +249,18 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       listener: host.listener,
       wasNative: (other) => nativeSessions.has(other),
       clock,
-      began: host.began,
+      began(topics) {
+        const came = topics.filter((topic) => !isWaiting(topic, "unfollow"))
+        if (came.length > 0) host.began(came)
+      },
       ended(topics) {
-        const left = topics.filter((topic) => unsaved.get(topic)?.kind !== "follow")
+        const left = topics.filter((topic) => !isWaiting(topic, "follow"))
         if (left.length > 0) host.ended(left)
       },
       roleMoved: host.pathMoved,
       awaitsRole: host.awaitsRole,
     })
-    mail = {
+    const opening: NativeMail = {
       way: current,
       session,
       registry: {
@@ -244,8 +272,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         },
       },
     }
+    mail = opening
     nativeSessions.add(sessionId)
-    void registry.sync().catch(failed("the session's list of topics was not read"))
+    void takeSaved(opening).catch(failed("the session's list of topics was not read"))
     native.useStream(nativeStreamConnection(sessionId, transport))
     host.tellUntold()
     host.pathMoved()
@@ -266,7 +295,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       given.signal.throwIfAborted()
       if (way !== current) throw new Error("the session changed before its relay opened")
       if (mail?.way === current) {
-        await mail.registry.sync()
+        await takeSaved(mail)
         mail = undefined
       }
       nativeSessions.delete(sessionId)
@@ -345,18 +374,32 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         if (!topic.startsWith(ROLE_TOPIC_PREFIX)) changes.set(topic, { topic, kind })
       }
     },
+    inList(topics) {
+      const changes = [...unsent.values()].filter((change) => agrees(topics, change))
+      return {
+        saved() {
+          for (const change of changes) savedHere.add(change)
+        },
+      }
+    },
+    async takeSaved() {
+      const current = standing()
+      if (current === undefined || (await takeSaved(current)) === undefined) {
+        throw new Error("the session's path to Envoy changed")
+      }
+    },
     async register(topics) {
       const current = standing()
       if (current === undefined) return
-      const changes = [...unsent.values()]
-      if (changes.length > 0) {
-        await current.session.change(changes)
+      if (unsent.size > 0) {
+        if ((await takeSaved(current)) === undefined) return
+        const changes = [...unsent.values()]
+        if (changes.length > 0) await current.session.change(changes)
         settle(unsent, changes)
       }
       const marked = [...unsaved.values()]
-      const view = await current.way.runtime.read()
-      await current.registry.sync(view)
-      host.asks(savedFollows(view).asked)
+      const view = await takeSaved(current)
+      if (view === undefined) return
       const followed = topics()
       await current.registry.follow(followed, view)
       await current.session.saveAsked(host.asked())
@@ -381,10 +424,8 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       try {
         await runtime.savesSettled()
         const view = await runtime.read()
-        const followed = savedFollows(view).state?.topics ?? unlistedWishes(view).follow
-        const wishes = [...unsaved.values()].filter(
-          ({ topic, kind }) => followed.includes(topic) !== (kind === "follow"),
-        )
+        const followed = followedIn(view)
+        const wishes = [...unsaved.values()].filter((change) => !agrees(followed, change))
         if (wishes.length > 0) {
           const { step } = stepOfWishes(view, wishes, randomUUID)
           await runtime.append([

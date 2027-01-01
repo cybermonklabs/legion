@@ -9,7 +9,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
-import { createNativeChannel } from "../src/native-channel"
+import { createNativeChannel, type NativeChannelHost } from "../src/native-channel"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { StandInEnvoy } from "./stand-in-envoy"
 import { Machine, PEOPLE, SESSION } from "./stopped-session"
@@ -18,32 +18,14 @@ isolatePaneEnvironment()
 beforeEach(() => useRowGuard(30_000))
 
 const TOPIC = "notifications.team.platform.all"
+const OTHER_TOPIC = "notifications.team.release"
+const UNSAVED_TOPIC = "notifications.team.unsaved"
 
-test("a follow that is made again while an earlier follow of its topic is saved outlives the stop", async () => {
-  const machine = await new Machine().create()
-  const records = createClaudeHostRecords({
-    binding: PEOPLE,
-    configDir: machine.configDir,
-    transcriptPath: machine.transcript(SESSION),
-  })
-  const asked = Promise.withResolvers<void>()
-  let free: Promise<void> | undefined
-  const runtime = createClaudeRecordRuntime({
-    binding: PEOPLE,
-    records: {
-      ...records,
-      async append(binding, batch) {
-        if (free !== undefined) {
-          asked.resolve()
-          await free
-        }
-        return await records.append(binding, batch)
-      },
-    },
-  })
-  const harness = () => ({}) as SessionMailHarness
-  const channel = createNativeChannel({
-    native: new StandInEnvoy().options(harness),
+const harness = () => ({}) as SessionMailHarness
+
+const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {}) =>
+  createNativeChannel({
+    native: envoy.options(harness),
     session: () => SESSION,
     clientInstanceID: "process-1",
     directory: () => "/workspace",
@@ -68,13 +50,119 @@ test("a follow that is made again while an earlier follow of its topic is saved 
     closeRelay: async () => undefined,
     began: () => undefined,
     ended: () => undefined,
+    knownTopics: () => [],
     asked: () => [],
     asks: () => undefined,
     pathMoved: () => undefined,
     tell: async () => undefined,
     tellUntold: () => undefined,
     log: () => undefined,
+    ...parts,
   })
+
+test("the first read of the list on the native path ends a topic that left the list since, and not one that is not saved yet", async () => {
+  const machine = await new Machine().create()
+  const runtime = createClaudeRecordRuntime({
+    binding: PEOPLE,
+    records: createClaudeHostRecords({
+      binding: PEOPLE,
+      configDir: machine.configDir,
+      transcriptPath: machine.transcript(SESSION),
+    }),
+  })
+  const envoy = new StandInEnvoy()
+  const followed = new Set([TOPIC, OTHER_TOPIC, UNSAVED_TOPIC])
+  const channel = channelFor(envoy, {
+    knownTopics: () => [TOPIC, OTHER_TOPIC],
+    ended: (topics) => {
+      for (const topic of topics) followed.delete(topic)
+    },
+  })
+  channel.changed([TOPIC], "follow")
+  channel.open(runtime)
+  await until("the topic that the list lacks to end", () => !followed.has(OTHER_TOPIC))
+  await channel.register(() => [])
+  expect({
+    followed: [...followed],
+    asked: envoy.library.changes.map(({ kind, topic }) => `${kind} ${topic}`),
+  }).toEqual({ followed: [TOPIC, UNSAVED_TOPIC], asked: [`follow ${TOPIC}`] })
+  await channel.close()
+  await runtime.close()
+})
+
+test("a follow that waits is not sent on a path that the session left during the read before it, and is sent on the next one", async () => {
+  const machine = await new Machine().create()
+  const records = createClaudeHostRecords({
+    binding: PEOPLE,
+    configDir: machine.configDir,
+    transcriptPath: machine.transcript(SESSION),
+  })
+  const reading = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<void>()
+  let isHeld = false
+  const runtime = createClaudeRecordRuntime({
+    binding: PEOPLE,
+    records: {
+      ...records,
+      async read(...asked) {
+        if (isHeld) {
+          reading.resolve()
+          await answer.promise
+        }
+        return await records.read(...asked)
+      },
+    },
+  })
+  const envoy = new StandInEnvoy()
+  const channel = channelFor(envoy)
+  channel.changed([TOPIC], "follow")
+  channel.open(runtime)
+  await until("the native path to open", () => channel.stands())
+  isHeld = true
+  const registering = channel.register(() => [])
+  await reading.promise
+  channel.leave(undefined, () => undefined)
+  channel.changed([OTHER_TOPIC], "follow")
+  isHeld = false
+  answer.resolve()
+  await registering
+  const asks = () => envoy.libraries.map(({ changes }) => changes.map(({ topic }) => topic))
+  const onLeftPath = asks()
+  await channel.settled(SESSION)
+  channel.open(runtime)
+  await until("the next native path to open", () => channel.stands())
+  await channel.register(() => [])
+  expect({ onLeftPath, afterwards: asks() }).toEqual({
+    onLeftPath: [[]],
+    afterwards: [[], [OTHER_TOPIC]],
+  })
+  await channel.close()
+  await runtime.close()
+})
+
+test("a follow that is made again while an earlier follow of its topic is saved outlives the stop", async () => {
+  const machine = await new Machine().create()
+  const records = createClaudeHostRecords({
+    binding: PEOPLE,
+    configDir: machine.configDir,
+    transcriptPath: machine.transcript(SESSION),
+  })
+  const asked = Promise.withResolvers<void>()
+  let free: Promise<void> | undefined
+  const runtime = createClaudeRecordRuntime({
+    binding: PEOPLE,
+    records: {
+      ...records,
+      async append(binding, batch) {
+        if (free !== undefined) {
+          asked.resolve()
+          await free
+        }
+        return await records.append(binding, batch)
+      },
+    },
+  })
+  const channel = channelFor(new StandInEnvoy())
   channel.open(runtime)
   await until("the native path to open", () => channel.stands())
 

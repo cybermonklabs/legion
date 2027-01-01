@@ -1,4 +1,8 @@
-import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import {
+  normalizeSubscriptionTopic,
+  parseRoleClaimKey,
+  ROLE_TOPIC_PREFIX,
+} from "@legion/contracts";
 import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
@@ -33,7 +37,7 @@ export interface NativeRegistryOptions {
 }
 
 export interface NativeRegistry extends SessionRegistry {
-  sync(view?: RecordView): Promise<void>;
+  sync(view?: RecordView, knownTopics?: readonly string[]): Promise<void>;
   follow(topics: readonly string[], view?: RecordView): Promise<RegistrationAnswer>;
   roleAnswered(role: RoleName, isHeld: boolean): void;
   roles(): readonly RoleName[];
@@ -62,6 +66,17 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     return new Set(topics.filter(isFollow));
   };
   const follows = async (): Promise<ReadonlySet<string>> => followsIn(await options.view());
+  const inSpellingOf = (
+    saved: ReadonlySet<string>,
+    topics: readonly string[]
+  ): ReadonlySet<string> => {
+    const spelled = new Map([...saved].map((topic) => [normalizeSubscriptionTopic(topic), topic]));
+    return new Set(
+      topics
+        .filter(isFollow)
+        .map((topic) => spelled.get(normalizeSubscriptionTopic(topic)) ?? topic)
+    );
+  };
   const interest = (topics: Iterable<string>) => ({
     session_id: sessionID,
     machine_id: machineID(),
@@ -89,9 +104,10 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
   };
 
   return {
-    async sync(given) {
+    async sync(given, knownTopics) {
       const saved = followsIn(given ?? (await options.view()));
-      const before = known ?? saved;
+      const before =
+        known ?? (knownTopics === undefined ? saved : inSpellingOf(saved, knownTopics));
       known = new Set(saved);
       const ended = [...before].filter((topic) => !saved.has(topic));
       const began = [...saved].filter((topic) => !before.has(topic));
