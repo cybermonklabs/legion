@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -614,6 +615,9 @@ func TestALimitedMembersOwnSignInGivesNoToken(t *testing.T) {
 			}
 			if answer := broker.introspectedAs(t, token); answer.Active == c.limited {
 				t.Errorf("the token of the sign-in introspects active %t, want %t", answer.Active, !c.limited)
+			}
+			if left := storetest.EndedRights(t, f.pool); len(left) != 0 {
+				t.Errorf("the sign-in leaves the ended rights %q, want none: its token never had a connection", left)
 			}
 
 			d.standIn.SetDown(false)
