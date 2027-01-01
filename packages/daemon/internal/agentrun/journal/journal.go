@@ -218,7 +218,7 @@ func short(title string) string {
 
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
-// characters.
+// characters. HeldWorkspace is no job: its Name is what the agent still has to hear of its new workspace.
 type Held struct {
 	ID    string    `json:"id"`
 	Name  string    `json:"name"`
@@ -239,6 +239,8 @@ const (
 	HeldUntold HeldState = "untold"
 	// HeldStopped is a job that a person's stop ended, so that it has no result.
 	HeldStopped HeldState = "stopped"
+	// HeldWorkspace is a workspace that was made anew after the last line of the conversation.
+	HeldWorkspace HeldState = "workspace"
 )
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
