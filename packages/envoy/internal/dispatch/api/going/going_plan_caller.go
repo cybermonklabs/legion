@@ -321,6 +321,17 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if len(calls) != 1 {
 		return denied("the approved row no longer translates to one route")
 	}
+	moved := func() *apirefusal.AgentRefusal {
+		reader, err := Of(a.S).GoingPlanReader(ctx, pool, caller.Actor)
+		if err != nil {
+			return nil
+		}
+		fresh, err := reader.Observe(ctx, row.Change())
+		if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+			return nil
+		}
+		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
+	}
 	if goingplan.IsCall(row.Tool) && !row.Kept() {
 		resolved.Observation = before
 		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
@@ -333,17 +344,6 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		var guard *goingWordsGuard
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
-		}
-		moved := func() *apirefusal.AgentRefusal {
-			reader, err := Of(a.S).GoingPlanReader(ctx, pool, caller.Actor)
-			if err != nil {
-				return nil
-			}
-			fresh, err := reader.Observe(ctx, row.Change())
-			if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
-				return nil
-			}
-			return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 		}
 		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, busy, guard, moved)
 	}
@@ -478,6 +478,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return refusedAs(apicode.AgentCallFailed)
 	case !try.final && answer.Status >= 500:
 		return none, GoingAgentRefusal(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
+	}
+	if answer.Status == http.StatusConflict {
+		if refusal := moved(); refusal != nil {
+			return none, refusal
+		}
 	}
 	told := GoingAnswerMessage(code, answer)
 	if !named && answer.Status >= 500 {
