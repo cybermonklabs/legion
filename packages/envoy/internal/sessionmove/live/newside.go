@@ -15,30 +15,37 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// NotStored is what no store at the hub gives of a session's native path. NewLookSum is fan-out's own sum, and
-// MoveEnd the call of the read service. LostOf is the move to the native path whose lost mail record still holds for
-// the session, and 0 where it holds none.
-type NotStored interface {
-	NewLookSum() sessionmove.LookSum
+// ReadService is the call of the read service that ends a session's list on the native path.
+type ReadService interface {
 	MoveEnd(ctx context.Context, sessionID string, request sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error)
-	LostOf(record stores.Session) uint64
 }
 
-// NewSide is what the hub holds of a session's native path, each read at the leader, and rest for what it does not hold.
-func (h *Hub) NewSide(rest NotStored) sessionmove.NewSide {
-	return newSide{NotStored: rest, hub: h, places: stores.NewPlaces()}
+// NewSide is what the hub holds of a session's native path, each read at the leader, and the read service's call.
+func (h *Hub) NewSide(service ReadService) sessionmove.NewSide {
+	return newSide{ReadService: service, hub: h, places: stores.NewPlaces()}
 }
 
 type newSide struct {
-	NotStored
+	ReadService
 	hub    *Hub
 	places *stores.Places
 }
+
+type lookSum struct{ sum signkey.Sum }
+
+func (s *lookSum) Add(message sessionmove.LogMessage) {
+	s.sum = s.sum.With(message.Seq, message.StoredAt.UnixNano())
+}
+
+func (s *lookSum) String() string { return s.sum.String() }
+
+func (n newSide) NewLookSum() sessionmove.LookSum { return new(lookSum) }
 
 func readStores[T any](ctx context.Context, n newSide, read func(ctx context.Context, s *stores.Store) (T, error)) (T, error) {
 	return asked(ctx, n.hub, "", func(ctx context.Context) (T, error) {
@@ -188,7 +195,7 @@ func (n newSide) Session(ctx context.Context, sessionID string) (*sessionmove.Se
 		}
 		return &sessionmove.SessionRecord{
 			MailboxID: record.MailboxID, Place: record.Place.Seq, LogID: cmp.Or(record.Place.LogID, record.LogID), LogSeq: record.Place.LogSeq,
-			LostOf: n.LostOf(record), ReplacedNone: len(record.Unfinished) == 0 && len(replaced.Sessions) == 0 && replaced.LeftOut == 0,
+			LostOf: record.MoveLost, ReplacedNone: len(record.Unfinished) == 0 && len(replaced.Sessions) == 0 && replaced.LeftOut == 0,
 		}, nil
 	})
 }

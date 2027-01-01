@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
@@ -29,7 +30,6 @@ func (h hurried) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 type readService struct {
-	notStored
 	newStores
 	list  uint64
 	atEnd func()
@@ -56,8 +56,7 @@ func (s newStores) servesSince(list, finished, unread uint64) {
 		}
 		return message.Time
 	}
-	sum := hasher.NewLookSum()
-	sum.Add(sessionmove.LogMessage{Seq: unread, StoredAt: storedAt(unread)})
+	sum := signkey.Sum(0).With(unread, storedAt(unread).UnixNano())
 	for slice := range native.FanoutSlices {
 		key, err := native.FanoutPlaceKey(slice)
 		s.fanout(key, err, native.FanoutPlace{

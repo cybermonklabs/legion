@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
-	"hash/fnv"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,26 +30,13 @@ var (
 	drawn  = strings.Repeat("3", 32)
 	before = strings.Repeat("1", 32)
 	nowLog = "log-one." + drawn
-	hasher = notStored{}
 )
 
-type notStored struct{}
+type noReadService struct{}
 
-type lookSum struct{ hash.Hash64 }
-
-func (s lookSum) Add(message sessionmove.LogMessage) {
-	_, _ = fmt.Fprintln(s, message.Seq, message.StoredAt.UnixMilli())
-}
-
-func (s lookSum) String() string { return fmt.Sprintf("%016x", s.Sum64()) }
-
-func (notStored) NewLookSum() sessionmove.LookSum { return lookSum{fnv.New64a()} }
-
-func (notStored) MoveEnd(context.Context, string, sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
+func (noReadService) MoveEnd(context.Context, string, sessionmove.MoveEndRequest) (sessionmove.MoveEndResult, error) {
 	return sessionmove.MoveEndResult{}, errors.ErrUnsupported
 }
-
-func (notStored) LostOf(stores.Session) uint64 { return 0 }
 
 type newStores struct {
 	*livetest.Hub
@@ -123,7 +109,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
 		s.Mail(t, topic)
-		side := open(t, s.URL).NewSide(notStored{})
+		side := open(t, s.URL).NewSide(noReadService{})
 		log, err := side.Log(testwait.Context(t))
 		if err != nil || log.ID != "log-one" || log.First != 1 || log.Unread == nil {
 			t.Errorf("before fan-out drew a value the log is %+v, %v", log, err)
@@ -136,7 +122,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
 		s.draws(before, 7)
-		side := open(t, s.URL).NewSide(notStored{})
+		side := open(t, s.URL).NewSide(noReadService{})
 		entries, err := side.Entries(testwait.Context(t), moved)
 		equal(t, "no list", entries, sessionmove.ListEntries{LogID: nowLog}, err)
 		first := s.states(1, 0, listentry.List{Topics: []string{topic}})
@@ -153,7 +139,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	t.Run("how far fan-out has read", func(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
-		side := open(t, s.URL).NewSide(notStored{})
+		side := open(t, s.URL).NewSide(noReadService{})
 		at, sum := time.Date(2027, 1, 1, 10, 0, 0, 17, time.UTC), strings.Repeat("a", 16)
 		want := sessionmove.Places{Own: topology.FanoutSliceOf(moved)}
 		for slice := range native.FanoutSlices {
@@ -163,7 +149,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 				}
 			}
 			place := native.FanoutPlace{LogID: nowLog, LogSeq: 9, LogAt: at.UnixNano(), MailboxID: "box-one.a1", Began: &native.FanoutBegan{LogID: nowLog}}
-			read := sessionmove.SlicePlace{LogID: nowLog, Seq: 9, At: at, LookSeq: 9, LookAt: at, LookSum: hasher.NewLookSum().String()}
+			read := sessionmove.SlicePlace{LogID: nowLog, Seq: 9, At: at, LookSeq: 9, LookAt: at, LookSum: signkey.Sum(0).String()}
 			if slice == 3 {
 				place.LookSum, read.LookSum, read.LookAt = sum, sum, time.Time{}
 				place.LookSeq, read.LookSeq = 4, 4
@@ -179,7 +165,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.StartThree(t))
 		s.SessionRecords(t)
-		side, slice := open(t, s.URL).NewSide(notStored{}), topology.FanoutSliceOf(moved)
+		side, slice := open(t, s.URL).NewSide(noReadService{}), topology.FanoutSliceOf(moved)
 		mark, err := side.Mark(testwait.Context(t), moved)
 		equal(t, "no mark", mark, (*sessionmove.Mark)(nil), err)
 		newest, err := side.Newest(testwait.Context(t), moved)
@@ -197,7 +183,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		s.fanout(key, err, native.FanoutRow{Copy: 3, StoredAt: 1, MailboxID: "box-one.a1", MessageID: strings.Repeat("b", 64), LogID: nowLog, LogSeq: 5, LogTime: 1, Change: 1})
 		body, err := stores.EncodeSession(stores.Session{
 			MailboxID: "box-one.a1", LogID: nowLog, RecordsID: "the-one", FanoutID: "the-one",
-			Place: stores.CopyPosition{Seq: 2, LogSeq: 4},
+			Place: stores.CopyPosition{Seq: 2, LogSeq: 4}, MoveLost: 1,
 		})
 		s.put(topology.SessionRecordsBucket, "session."+moved, body, err)
 
@@ -205,7 +191,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		equal(t, "the mark", mark, &sessionmove.Mark{LogID: nowLog, Seq: 6, Stay: 1, OwesSince: owes}, err)
 		newest, err = side.Newest(testwait.Context(t), moved)
 		equal(t, "the newest copy", newest, &sessionmove.NewestCopy{MailboxID: "box-one.a1", Copy: 3, LogID: nowLog, Stay: 1}, err)
-		want := sessionmove.SessionRecord{MailboxID: "box-one.a1", Place: 2, LogID: nowLog, LogSeq: 4, ReplacedNone: true}
+		want := sessionmove.SessionRecord{MailboxID: "box-one.a1", Place: 2, LogID: nowLog, LogSeq: 4, LostOf: 1, ReplacedNone: true}
 		record, err = side.Session(testwait.Context(t), moved)
 		equal(t, "the record", record, &want, err)
 
@@ -218,7 +204,7 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 	t.Run("the next message, and the subagents that got one", func(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
-		side := open(t, s.URL).NewSide(notStored{})
+		side := open(t, s.URL).NewSide(noReadService{})
 		of := func(session, child string) string {
 			return contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(session)) + "~" + child
 		}
@@ -241,7 +227,7 @@ func TestTheNewSideSaysWhatTheToolMayNotRead(t *testing.T) {
 	t.Parallel()
 	s := withFanout(t, livetest.Start(t, "$JS.API.STREAM.MSG.GET.KV_"+native.FanoutBucket))
 	s.draws(before, 7)
-	if log, err := open(t, s.URL).NewSide(notStored{}).Log(testwait.Context(t)); !errors.Is(err, sessionmove.ErrDenied) {
+	if log, err := open(t, s.URL).NewSide(noReadService{}).Log(testwait.Context(t)); !errors.Is(err, sessionmove.ErrDenied) {
 		t.Errorf("the read gave %+v, %v, want %v", log, err, sessionmove.ErrDenied)
 	}
 }
