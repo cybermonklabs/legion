@@ -27,7 +27,8 @@ F=${0%/*}
 [ "$1 $2" = "-n somewhere" ] || { echo "no namespace" >&2; exit 1; }
 shift 2
 if [ -s "$F/trouble" ]; then
-  echo "$*" >>"$F/troubled"; head -n 1 "$F/trouble" >&2; sed -i 1d "$F/trouble"; exit 1
+  echo "$*" >>"$F/troubled"; [ ! -e "$F/partly" ] || echo '{"data":'
+  head -n 1 "$F/trouble" >&2; sed -i 1d "$F/trouble"; exit 1
 fi
 [ ! -e "$F/forbidden" ] || { echo "Error from server (Forbidden): a-planted-word" >&2; exit 1; }
 up() { [ -e "$F/up" ]; }
@@ -334,6 +335,15 @@ func TestAClusterThatDoesNotAnswerIsAskedAgainAndAnAnswerThatRefusesIsNot(t *tes
 			t.Errorf("%s: asked %d times", refusal, asked)
 		}
 		c.write(t, "trouble", "")
+	}
+	c.write(t, "troubled", "")
+	c.write(t, "partly", "")
+	c.write(t, "trouble", strings.Repeat("Unable to connect to the server\n", 2))
+	if got, err := keeper.Read(ctx); err == nil {
+		t.Errorf("an answer that was cut off reads as %+v", got)
+	}
+	if asked := strings.Count(c.read(t, "troubled"), "get"); asked != 1 {
+		t.Errorf("asked %d times for an answer whose first part is there; want once, since a second answer would stand behind it", asked)
 	}
 }
 
