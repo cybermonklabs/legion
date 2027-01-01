@@ -906,6 +906,23 @@ test("with its logs kept, a failed stop, a failed removal of the bus store and a
       const data = join(root, "worker-0", "pgdata");
       const store = join(root, "worker-0", "nats-store");
       const held = `Postgres ${data}`;
+      // Every log is still on disk after the reaper, which stopped the server with no failure and
+      // then removed the data and the store.
+      expect(record.logs, seen).toEqual([
+        "template/pg_ctl.log",
+        "template/postgres.log",
+        "worker-0/pg_ctl.log",
+        "worker-0/postgres.log",
+      ]);
+      expect(
+        record.logs?.filter((entry) => !existsSync(join(root, entry))),
+        seen
+      ).toEqual([]);
+      expect(alive, seen).toEqual([]);
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: ${held}:`);
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: directory ${root}:`);
+      expect(existsSync(data), seen).toBe(false);
+      expect(existsSync(store), seen).toBe(false);
       // Every failure reaches the caller: the stop's first, then each path the clear left, then
       // the reaper list it could not write.
       expect(record.stop?.rejected, seen).toBe(true);
@@ -923,7 +940,8 @@ test("with its logs kept, a failed stop, a failed removal of the bus store and a
       expect(messages[3], seen).toStartWith(
         `the reaper's list was not written for ${root}: EISDIR`
       );
-      // The list on disk is still the one reapRunDir wrote, which removes no log.
+      // The list on disk is still the one reapRunDir wrote, which removes no log, and the reaper
+      // ran it after its stop of the server.
       expect(
         record.registered?.map(({ key }) => key),
         seen
@@ -934,26 +952,14 @@ test("with its logs kept, a failed stop, a failed removal of the bus store and a
         seen
       ).toEqual([`directory ${root}`, held]);
       expect(record.listed?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      const summary = /ran (\d+) commands, for (\d+) entries \((.*)\)\n/.exec(result.stderr);
+      expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
       expect(record.afterStop, seen).toEqual({
         dataKept: true,
         logsKept: record.logs,
         storeRemoved: false,
         templateDataRemoved: true,
       });
-      // The reaper stopped the server, with no failure, and then removed the data and the store.
-      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: ${held}:`);
-      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: directory ${root}:`);
-      expect(alive, seen).toEqual([]);
-      const summary = /ran (\d+) commands, for (\d+) entries \((.*)\)\n/.exec(result.stderr);
-      expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
-      expect(existsSync(data), seen).toBe(false);
-      expect(existsSync(store), seen).toBe(false);
-      // Every log is still on disk after the reaper.
-      expect(record.logs, seen).toHaveLength(4);
-      expect(
-        record.logs?.filter((entry) => !existsSync(join(root, entry))),
-        seen
-      ).toEqual([]);
     }
   );
 });
@@ -968,23 +974,8 @@ test("a one-stack run with its logs kept that is killed before its stop leaves t
       const root = record.root ?? "";
       const data = join(root, "worker-0", "pgdata");
       const held = `Postgres ${data}`;
-      // From its registration on, the plan for the run directory removes only the data and the store.
-      expect(record.registered?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
-      expect(
-        record.listed?.map(({ key }) => key),
-        seen
-      ).toEqual([`directory ${root}`, held]);
-      expect(record.listed?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
-      // The reaper stopped the server, with no failure, and then removed the data and the store.
-      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: ${held}:`);
-      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: directory ${root}:`);
-      expect(alive, seen).toEqual([]);
-      const summary = /ran (\d+) commands, for (\d+) entries \((.*)\)\n/.exec(result.stderr);
-      expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
-      expect(existsSync(data), seen).toBe(false);
-      expect(existsSync(join(root, "worker-0", "nats-store")), seen).toBe(false);
-      expect(existsSync(join(root, "template", "pgdata")), seen).toBe(false);
-      // Every log is still on disk after the reaper.
+      // Every log is still on disk after the reaper, which stopped the server with no failure and
+      // then removed the data and the store.
       expect(record.logs, seen).toEqual([
         "template/pg_ctl.log",
         "template/postgres.log",
@@ -995,6 +986,22 @@ test("a one-stack run with its logs kept that is killed before its stop leaves t
         record.logs?.filter((entry) => !existsSync(join(root, entry))),
         seen
       ).toEqual([]);
+      expect(alive, seen).toEqual([]);
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: ${held}:`);
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: directory ${root}:`);
+      expect(existsSync(data), seen).toBe(false);
+      expect(existsSync(join(root, "worker-0", "nats-store")), seen).toBe(false);
+      expect(existsSync(join(root, "template", "pgdata")), seen).toBe(false);
+      // From its registration on, the plan for the run directory removes only the data and the
+      // store, and the reaper ran it after its stop of the server.
+      expect(record.registered?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      expect(
+        record.listed?.map(({ key }) => key),
+        seen
+      ).toEqual([`directory ${root}`, held]);
+      expect(record.listed?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      const summary = /ran (\d+) commands, for (\d+) entries \((.*)\)\n/.exec(result.stderr);
+      expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
     }
   );
 });
