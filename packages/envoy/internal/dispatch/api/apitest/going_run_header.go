@@ -36,7 +36,7 @@ func RequestForRun(t *testing.T, handler http.Handler, method, target string, bo
 
 func RunLeaseAhead(t *testing.T, database *store.Store, run string) {
 	t.Helper()
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() + interval '1 hour' where id = $1::uuid`, run)
+	facts.Exec(t, database.Pool, `update going_requests set lease_ends_at = now() + interval '1 hour' where id = $1::uuid`, run)
 }
 
 func ChangedByRunCount(t *testing.T, database *store.Store, kind, id, run string) int {

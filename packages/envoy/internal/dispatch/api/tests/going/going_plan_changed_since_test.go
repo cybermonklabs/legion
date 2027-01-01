@@ -1,0 +1,275 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type changedSinceCase struct {
+	change agentwire.PlanChange
+	edit   func(t *testing.T)
+	shows  func(row goingplan.Row) bool
+	done   func(t *testing.T)
+}
+
+func changedSinceMember(member, value string) func(goingplan.Row) bool {
+	return func(row goingplan.Row) bool {
+		var now map[string]any
+		return json.Unmarshal(row.Before, &now) == nil && now[member] == value
+	}
+}
+
+func changedSinceWrite(t *testing.T, w testserver.CommandWitness, doing, method, path string, body map[string]any, status int) []byte {
+	t.Helper()
+	res := apitest.DispatchRequest(t, w.Alice, method, path, body, "")
+	apitest.RequireCommandStatus(t, doing, res, status)
+	return res.Body.Bytes()
+}
+
+func changedSinceID(t *testing.T, body []byte) string {
+	t.Helper()
+	var made struct{ ID string }
+	if err := json.Unmarshal(body, &made); err != nil || made.ID == "" {
+		t.Fatalf("the seeded record answered %s with no id (%v)", body, err)
+	}
+	return made.ID
+}
+
+// TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain: the person's plan deletes a comment,
+// renames a document or a priority, rewords an ask, or closes an issue with an open question. The
+// item changes outside the bar after the plan shows it. The approval of the plan as it was shown
+// writes nothing and releases nothing to a worker: the row shows the item as it is now and waits for
+// approval again, and the approval of that row writes its change once.
+func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T) {
+	t.Parallel()
+	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase{
+		"a_delete_after_an_edit": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			id := changedSinceID(t, changedSinceWrite(t, w, "comment", http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+				map[string]any{"body": "The ferry leaves at nine."}, http.StatusCreated))
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodDelete, "/api/v2/comments/"+id, nil),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "edit the comment", http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": "The ferry leaves at ten."}, http.StatusOK)
+				},
+				shows: changedSinceMember("body", "The ferry leaves at ten."),
+				done: func(t *testing.T) {
+					var read struct {
+						DeletedAt *string `json:"deleted_at"`
+					}
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the comment", http.MethodGet, "/api/v2/comments/"+id, nil, http.StatusOK), &read); err != nil || read.DeletedAt == nil {
+						t.Errorf("the comment stands after the approved delete (%v), want it deleted", err)
+					}
+				},
+			}
+		},
+		"a_document_rename": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			id := testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n").ID
+			path := "/api/v2/artifacts/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPatch, path, map[string]any{"name": "tide-table.md"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "rename the document", http.MethodPatch, path, map[string]any{"name": "harbour-notes.md"}, http.StatusOK)
+				},
+				shows: changedSinceMember("name", "harbour-notes.md"),
+				done: func(t *testing.T) {
+					var read struct{ Name string }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the document", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.Name != "tide-table.md" {
+						t.Errorf("the document is named %q (%v) after the approved rename, want tide-table.md", read.Name, err)
+					}
+				},
+			}
+		},
+		"an_ask_reword": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			id := changedSinceID(t, changedSinceWrite(t, w, "ask", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+				map[string]any{"question": "Does the ferry sail on Friday?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, http.StatusCreated))
+			path := "/api/v2/asks/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPatch, path, map[string]any{"question": "Does the ferry sail on Saturday?"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "reword the ask", http.MethodPatch, path, map[string]any{"question": "Does the ferry sail on Sunday?"}, http.StatusOK)
+				},
+				shows: changedSinceMember("question", "Does the ferry sail on Sunday?"),
+				done: func(t *testing.T) {
+					var read struct{ Question string }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the ask", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.Question != "Does the ferry sail on Saturday?" {
+						t.Errorf("the ask reads %q (%v) after the approved reword, want the Saturday question", read.Question, err)
+					}
+				},
+			}
+		},
+		"a_priority_rename": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			const id = "ferry-times"
+			apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": id, "title": "Ferry times", "owner": "alice"}, "")
+			path := "/api/v2/priorities/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPatch, path, map[string]any{"title": "Ferry timetable"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "rename the priority", http.MethodPatch, path, map[string]any{"title": "Harbour times"}, http.StatusOK)
+				},
+				shows: changedSinceMember("title", "Harbour times"),
+				done: func(t *testing.T) {
+					if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Ferry timetable" {
+						t.Errorf("the priority is called %q after the approved rename, want Ferry timetable", title)
+					}
+				},
+			}
+		},
+		"a_rename_of_a_priority_past_the_first_page": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			for at := range 60 {
+				apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": fmt.Sprintf("harbour-%02d", at), "title": fmt.Sprintf("Harbour work %02d", at), "owner": "alice"}, "")
+			}
+			var listed struct{ Items []struct{ ID, Title string } }
+			if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities", http.MethodGet, "/api/v2/priorities?limit=200", nil, http.StatusOK), &listed); err != nil || len(listed.Items) < 56 {
+				t.Fatalf("the priorities list %d items (%v), want the 60 seeded", len(listed.Items), err)
+			}
+			id, was := listed.Items[55].ID, listed.Items[55].Title
+			path := "/api/v2/priorities/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPatch, path, map[string]any{"title": "Pier timetable"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "rename the priority", http.MethodPatch, path, map[string]any{"title": was + " moved"}, http.StatusOK)
+				},
+				shows: changedSinceMember("title", was+" moved"),
+				done: func(t *testing.T) {
+					if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
+						t.Errorf("the priority past the first page is called %q after the approved rename, want Pier timetable", title)
+					}
+				},
+			}
+		},
+		"a_close_with_a_new_question": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			ask := func(question string) {
+				changedSinceWrite(t, w, "ask on the issue", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+					map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, http.StatusCreated)
+			}
+			ask("Is the pier open?")
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"}),
+				edit:   func(t *testing.T) { ask("Is the ramp repaired?") },
+				shows:  func(row goingplan.Row) bool { return strings.Contains(row.Also, "withdraws 2 open questions") },
+				done: func(t *testing.T) {
+					var read struct{ Status string }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil || read.Status != "done" {
+						t.Errorf("the issue is %q (%v) after the approved close, want done", read.Status, err)
+					}
+				},
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			c := seed(t, w, issue)
+			path, client := w.Propose(t, "change the ferry work", c.change)
+			shown := w.ReadPlan(t, path)
+			if len(shown.Rows) != 1 || c.shows(shown.Rows[0]) {
+				t.Fatalf("control: the plan shows %+v before the item changed, want one row that does not yet show the change", shown.Rows)
+			}
+			c.edit(t)
+			tick := apitest.CommandTick{Row: 0, Tick: true}
+			if res := w.Review(t, path, shown, tick); res.Code != http.StatusOK && res.Code != http.StatusConflict {
+				t.Fatalf("the approval of the plan as it was shown answered %d %s", res.Code, res.Body)
+			}
+			if claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "changed-since-witness"}); err != nil || claim.Run != nil {
+				t.Fatalf("the approval of a row whose item changed after the plan showed it released the row to a worker: %+v, %v", claim.Run, err)
+			}
+			fresh := w.ReadPlan(t, path)
+			if fresh.Version == shown.Version || fresh.State != "waiting" || len(fresh.Rows) != 1 || fresh.Rows[0].State != "waiting" || !c.shows(fresh.Rows[0]) {
+				t.Fatalf("after the item changed the plan is %s with rows %+v, want a new version whose row shows the item as it is now and waits", fresh.State, fresh.Rows)
+			}
+			apitest.RequireCommandStatus(t, "approve the row as it shows the item now", w.Review(t, path, fresh, tick), http.StatusOK)
+			apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
+			c.done(t)
+		})
+	}
+}
+
+// TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock: an approved rename waits for its
+// run's write lock, which another write holds, and the document is renamed meanwhile. The row reads
+// the document once it holds the lock, so it shows the name now and waits for approval again, and
+// the rename made meanwhile stands.
+func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	document := "/api/v2/artifacts/" + testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n").ID
+	path, client := w.Propose(t, "rename the tide notes", apitest.CommandCall(t, http.MethodPatch, document, map[string]any{"name": "tide-table.md"}))
+	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	holder, err := w.Db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(t.Context()) }()
+	if err := apiMoveGoing.LockGoingWrites(t.Context(), holder, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	row, answered := run.Rows[0], make(chan error, 1)
+	go func() {
+		_, err := client.Call(context.WithoutCancel(t.Context()), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		answered <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	changedSinceWrite(t, w, "rename the document while the row waits for its run", http.MethodPatch, document, map[string]any{"name": "harbour-notes.md"}, http.StatusOK)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	apitest.RequireAgentCode(t, testwait.Receive(t, "the row once its run's write lock is free", answered), apicode.AgentRowWaits.FrameName())
+	var read struct{ Name string }
+	if err := json.Unmarshal(changedSinceWrite(t, w, "read the document", http.MethodGet, document, nil, http.StatusOK), &read); err != nil || read.Name != "harbour-notes.md" {
+		t.Fatalf("the document is named %q (%v), want the rename made while the row waited to stand", read.Name, err)
+	}
+	if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || !changedSinceMember("name", "harbour-notes.md")(fresh.Rows[0]) {
+		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again with the name now", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Before)
+	}
+}
+
+// TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite: a rename of a priority that lies
+// past the pages of the priorities list that a plan reads. The plan the page reads shows nothing of
+// the priority as it is, says in fixed words that Dispatch could not read it, and is not refused as
+// gone. The priority is renamed outside the bar, and the approval of the plan as it was shown writes
+// the rename once: the write alone judges the priority.
+func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	for at := range 210 {
+		apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": fmt.Sprintf("pier-%03d", at), "title": fmt.Sprintf("Pier work %03d", at), "owner": "alice"}, "")
+	}
+	var past struct{ Items []struct{ ID, Title string } }
+	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the first 200", http.MethodGet, "/api/v2/priorities?limit=50&offset=200", nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
+		t.Fatalf("the priorities list %d items past the first 200 (%v), want some of the 210 seeded", len(past.Items), err)
+	}
+	id, was := past.Items[0].ID, past.Items[0].Title
+	path, client := w.Propose(t, "rename a pier priority", apitest.CommandCall(t, http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": "Pier timetable"}))
+	shown := w.ReadPlan(t, path)
+	if len(shown.Rows) != 1 || shown.Rows[0].State != "waiting" || string(shown.Rows[0].Before) != "null" ||
+		shown.Rows[0].Also != "Dispatch could not read what this changes: the list is longer than it reads." {
+		t.Fatalf("the plan shows %+v, want one waiting row that shows nothing of a priority past the pages it reads and says so", shown.Rows)
+	}
+	changedSinceWrite(t, w, "rename the priority outside the bar", http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": was + " moved"}, http.StatusOK)
+	apitest.RequireCommandStatus(t, "approve the plan as it was shown", w.Review(t, path, shown, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	if approved := w.ReadPlan(t, path); approved.State != "approved" || approved.Rows[0].State != "approved" || approved.Rows[0].Also != shown.Rows[0].Also {
+		t.Fatalf("the approval left the plan %s with its row %s saying %q, want it approved as it was shown", approved.State, approved.Rows[0].State, approved.Rows[0].Also)
+	}
+	apitest.ApplyCommandRows(t, client, shown.Run, []int{0})
+	if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
+		t.Errorf("the priority past the pages read is called %q after the approved rename, want Pier timetable", title)
+	}
+}

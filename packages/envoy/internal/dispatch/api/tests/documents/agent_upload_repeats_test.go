@@ -294,7 +294,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 						apitest.LoseAnswer(t, rig.Database, key)
 					}
 					facts.Exec(t, rig.Database.Pool, `
-						update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
+						update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid
 					`, run)
 					control := rig.Serve(request(t, path, contentType, "", bytes.NewReader(body), len(body), false, run))
 					if code, _ := testserver.RefusalOf(t, control); control.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
@@ -860,7 +860,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							apitest.RunLeaseAhead(t, rig.Database, run)
 						} else {
 							facts.Exec(t, rig.Database.Pool, `
-							update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
+							update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid
 						`, run)
 						}
 						heldRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
@@ -1014,7 +1014,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						terminalRow = keyRow(t, key)
 						if state.expireAfterFailure {
 							facts.Exec(t, rig.Database.Pool, `
-								update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid
+								update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid
 							`, run)
 							controlRequest := request(t, bytes.NewReader(input.body), len(input.body), input.contentType, "", false)
 							controlRequest.URL.RawQuery = input.query

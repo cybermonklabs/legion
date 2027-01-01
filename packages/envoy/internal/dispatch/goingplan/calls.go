@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -138,12 +139,12 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		Undoable: operation.Undo.Made(), Leaves: leavesOf(operation),
 	}
 	showValues(&shown, lookups, operation, call, values, row.Needs)
-	nameMembers(ctx, &shown, lookups, operation)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
 	}
 	shown.Before = json.RawMessage("null")
 	if len(callRefs(call, row.Needs)) != 0 {
+		nameMembers(ctx, &shown, lookups, operation, values, row.Needs, "")
 		return shown, nil
 	}
 	if operation.Since.Kept() {
@@ -155,14 +156,48 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		}
 		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
 		nameValues(&shown, lookups, operation, pattern, record)
+		nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
 		return shown, err
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
+	if errors.Is(err, errPastPages) {
+		shown.Also, err = pastPagesWords, nil
+	}
 	nameValues(&shown, lookups, operation, pattern, record)
+	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
+	if err == nil && record != nil && pattern == operation.Pattern {
+		shown.Before, err = shownMembers(lookups, pattern, call, record)
+	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+// shownMembers is what a call row shows of the record its own path reads and its call writes: the
+// member the record is called by and each member the call writes, as the record holds them. An
+// approval and the write compare it with the record again.
+func shownMembers(lookups Lookups, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	var item map[string]any
+	if json.Unmarshal(record, &members) != nil || json.Unmarshal(record, &item) != nil {
+		return json.RawMessage("null"), nil
+	}
+	names := slices.Collect(maps.Keys(call.Body))
+	if lists := lookups.Catalogue.Lists(pattern); len(lists) != 0 {
+		label, _, _ := strings.Cut(goingapi.LabelOf(lists[0], item), ".")
+		names = append(names, label)
+	}
+	shown := make(map[string]json.RawMessage, len(names))
+	for _, name := range names {
+		if value, held := members[name]; held {
+			shown[name] = value
+		}
+	}
+	if len(shown) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return json.Marshal(shown)
 }
 
 func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
@@ -187,16 +222,21 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 	shown.Says = goingapi.Said(operation, shown.Values)
 }
 
-func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, operation goingapi.Operation) {
+func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, operation goingapi.Operation, path map[string]string, needs []int, read string) {
 	named := false
 	for at, value := range shown.Values {
-		list, held := lookups.Catalogue.Named(operation.Records[value.Name])
 		var id string
-		if value.In != "body" || value.Shown != "" || !held || json.Unmarshal(value.Value, &id) != nil {
+		if value.In == "query" || value.Shown != "" || json.Unmarshal(value.Value, &id) != nil || id == "" || goingapi.Refers(id, needs) {
 			continue
 		}
+		if value.In == "path" && strings.HasSuffix(read, "/{"+value.Name+"}") {
+			continue
+		}
+		if unescaped, err := url.PathUnescape(id); value.In == "path" && err == nil {
+			id = unescaped
+		}
 		bare := strings.TrimPrefix(id, operation.Prefix[value.Name])
-		if called := calledMember(ctx, lookups, list, bare); called != "" {
+		if called := calledMember(ctx, lookups, operation, value, path, bare); called != "" {
 			shown.Values[at].Shown, named = called, true
 		} else if bare != id && bare != "" {
 			shown.Values[at].Shown, named = bare, true
@@ -207,21 +247,101 @@ func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, opera
 	}
 }
 
-func calledMember(ctx context.Context, lookups Lookups, list goingapi.Operation, id string) string {
-	if list.Of == "" || lookups.Get == nil {
+func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Operation, value goingapi.Value, path map[string]string, id string) string {
+	if lookups.Get == nil {
 		return ""
 	}
-	placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
-	path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(id)})
-	if err != nil {
-		return ""
+	named, sent := goingapi.RecordRead(operation.Records[value.Name])
+	var lists []goingapi.Operation
+	if list, declared := lookups.Catalogue.Named(named); declared {
+		lists = []goingapi.Operation{list}
+	} else if segments := strings.Split(operation.Pattern, "/"); value.In == "path" {
+		lists = slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
+			return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
+		})
+		if at := slices.Index(segments, "{"+value.Name+"}"); at > 0 && len(lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))) != 0 {
+			lists = lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))
+		}
 	}
-	var item map[string]any
-	status, record, _, err := lookups.Get(ctx, path)
-	if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
-		return ""
+	raw := map[string]string{}
+	maps.Copy(raw, path)
+	for _, list := range lists {
+		if one, readable := lookups.Catalogue.Named(http.MethodGet + " " + list.Of); list.Of != "" && readable {
+			raw[strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")] = url.PathEscape(id)
+			at, err := goingapi.Path(one.Pattern, raw)
+			var item map[string]any
+			if err != nil {
+				continue
+			}
+			if status, record, _, err := lookups.Get(ctx, at); err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
+				return ""
+			}
+			return cmp.Or(lookups.Catalogue.CalledAt(list.Of, item), goingapi.RecordCalledBy(list, item, id))
+		}
+		query, known := goingapi.FillQuery(sent, path)
+		at, err := goingapi.Path(list.Pattern, raw)
+		if !known || err != nil {
+			continue
+		}
+		records, places, _, _ := listedRecords(ctx, lookups, list, at, query, id)
+		if called := goingapi.RecordNamed(list, records, places, id, issueOf(operation, path)); called != "" {
+			return called
+		}
 	}
-	return lookups.Catalogue.CalledAt(list.Of, item)
+	return ""
+}
+
+const (
+	recordsRead  = 50
+	recordPages  = 4
+	recordsFound = 2
+)
+
+func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
+	read := func(ctx context.Context, at string, into any) (bool, error) {
+		body, _, err := readTarget(ctx, lookups, at)
+		if err != nil {
+			return false, err
+		}
+		return true, json.Unmarshal(body, into)
+	}
+	if list.After != "" && id != "" {
+		member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+		values := url.Values{}
+		maps.Copy(values, query)
+		values.Set("sort", member)
+		record, held, whole, err := question.FindListed(ctx, read, question.PagedList[map[string]any]{
+			Path: path, Values: values, Limit: recordsFound, Pages: recordPages, After: list.After, Key: func(record map[string]any) string {
+				key, _ := record[member].(string)
+				return key
+			},
+		}, id)
+		if !held {
+			return nil, nil, whole, err
+		}
+		return []map[string]any{record}, nil, whole, err
+	}
+	takes := func(name string) bool {
+		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
+	}
+	if takes("limit") && takes("offset") {
+		records, whole, err := question.ReadList(ctx, read, question.PagedList[map[string]any]{
+			Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: func(record map[string]any) string {
+				raw, _ := json.Marshal(record)
+				return string(raw)
+			},
+		})
+		return records, nil, whole, err
+	}
+	if len(query) != 0 {
+		path += "?" + query.Encode()
+	}
+	var raw json.RawMessage
+	if _, err := read(ctx, path, &raw); err != nil {
+		return nil, nil, false, err
+	}
+	records, places := goingapi.RecordsOf(raw)
+	return records, places, true, nil
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -286,12 +406,17 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 var ErrUnread = errors.New("the record could not be read")
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
-	_, _, err := callTarget(ctx, lookups, operation, values)
-	return err
+	if _, _, err := callTarget(ctx, lookups, operation, values); !errors.Is(err, errPastPages) {
+		return err
+	}
+	return nil
 }
 
 func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
+	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) {
+		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
+	}
 	if !found {
 		return "", nil, nil
 	}
@@ -302,6 +427,41 @@ func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operati
 	record, _, err := readTarget(ctx, lookups, path)
 	return read.Pattern, record, err
 }
+
+// listedTarget is the record at pattern whose only read is list, which names its records by that
+// pattern: the item of the list, read page by page (listedRecords), whose member named by the
+// pattern's last placeholder holds that placeholder's value. A record in no page of the whole list
+// is refused as a record its read does not answer. A record past the pages read is unknown
+// (errPastPages): the row shows nothing of it, says so (pastPagesWords), and its write alone
+// judges it.
+func listedTarget(ctx context.Context, lookups Lookups, list goingapi.Operation, pattern string, values map[string]string) (string, json.RawMessage, error) {
+	path, err := goingapi.Path(list.Pattern, values)
+	if err != nil {
+		return "", nil, nil
+	}
+	name := strings.Trim(pattern[strings.LastIndex(pattern, "/")+1:], "{}")
+	id, err := url.PathUnescape(values[name])
+	if err != nil {
+		id = values[name]
+	}
+	records, _, whole, err := listedRecords(ctx, lookups, list, path, nil, id)
+	if err != nil {
+		return pattern, nil, err
+	}
+	record, held := goingapi.RecordOf(list, records, id)
+	switch {
+	case held:
+		shown, err := json.Marshal(record)
+		return pattern, shown, err
+	case whole:
+		return pattern, nil, refusal("the target does not exist or is not available to this person")
+	}
+	return pattern, nil, errPastPages
+}
+
+var errPastPages = errors.New("the record lies past the pages of its list that were read")
+
+const pastPagesWords = "Dispatch could not read what this changes: the list is longer than it reads."
 
 func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
 	var best goingapi.Operation
@@ -512,7 +672,7 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 	}
 	for _, landing := range landings {
 		effect := landing.Effect
-		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Item != row.Item {
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || !segmentPrefix(row.Item, effect.Item) {
 			continue
 		}
 		for member, value := range effect.After {

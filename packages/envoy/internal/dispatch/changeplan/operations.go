@@ -58,17 +58,13 @@ const documentWords = "Change the text of a document: add, replace or remove wor
 	"or in a project's document, directly or as a suggestion for its author to accept. For example: “in the spec, add at the end " +
 	"that exports keep 30 days”."
 
-const severalQuestion = "Does `request` ask the assistant for two or more different writes in Dispatch, such as a change of " +
-	"an issue and a comment, a claim and a new priority, or a new project and a new issue in it? Answer yes when it asks for " +
-	"a change of an issue and gives the reason for it, since that reason is kept as a comment. Answer no when it asks for " +
-	"one write, also when it asks for it on several records, when it asks for one write and a question that the assistant " +
-	"answers, and when it asks for no write."
-
 const changeQuestion = "Count the changes in Dispatch that `request` asks the assistant to make, one by one in the order " +
 	"its words say them: each new or changed record is one change, and so is each field of an issue that it changes, such " +
 	"as its assignee, its state or its priority. The words that a comment, a message or a new issue is to hold are no " +
 	"change of their own, and neither is a question that the assistant answers; the reason given for a change of an issue " +
-	"is a comment, a change of its own. %sWhich write makes change number %d? " +
+	"is a comment, a change of its own. A change that `request` asks an agent session or a person to make is theirs to " +
+	"make, not the assistant's: only the message that asks them for it is a change for the assistant. %sWhich write makes " +
+	"change number %d? " +
 	"When a write chosen for an earlier change makes this one too, such as one change of an issue that sets its assignee " +
 	"and its state, choose that write."
 
@@ -106,30 +102,27 @@ type chooser struct {
 
 func (c chooser) choose() ([]string, []string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
-		"route":   c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
-		"several": noul("%s%s", askedOn, severalQuestion),
+		"route": c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	route, writes := bestWrite(found["route"])
-	if route == "" || found["route"].Probabilities[noWrite]*nothingMargin > writes {
+	route := chosenWrite(found["route"])
+	if route == "" {
 		return nil, nil, nil
 	}
 	changes := []string{route}
-	if found.yes("several") {
-		questions := map[string]agentloop.Question{}
-		for number := 2; number <= maxWrites; number++ {
-			questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
-		}
-		later, err := c.decide(questions)
-		if err != nil {
-			return nil, nil, err
-		}
-		for number := 2; number <= maxWrites; number++ {
-			if next := later.pick(changeID(number)); next != noRoute {
-				changes = append(changes, next)
-			}
+	questions := map[string]agentloop.Question{}
+	for number := 2; number <= maxWrites; number++ {
+		questions[changeID(number)] = c.choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number)
+	}
+	later, err := c.decide(questions)
+	if err != nil {
+		return nil, nil, err
+	}
+	for number := 2; number <= maxWrites; number++ {
+		if next := chosenWrite(later[changeID(number)]); next != "" {
+			changes = append(changes, next)
 		}
 	}
 	var chosen []string
@@ -469,6 +462,14 @@ func chosenLikelihood(answer agentloop.Decision) float64 {
 		return answer.Confidence
 	}
 	return answer.Probabilities[answer.Choice]
+}
+
+func chosenWrite(answer agentloop.Decision) string {
+	best, writes := bestWrite(answer)
+	if best == "" || answer.Probabilities[noWrite]*nothingMargin > writes {
+		return ""
+	}
+	return best
 }
 
 func bestWrite(answer agentloop.Decision) (string, float64) {

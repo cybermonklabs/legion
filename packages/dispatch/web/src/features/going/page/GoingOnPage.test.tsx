@@ -53,6 +53,7 @@ function showPage({
   earlier = [],
   gone = [],
   run,
+  turns = [],
 }: {
   readonly barOpen?: boolean;
   readonly canChange?: boolean;
@@ -61,6 +62,7 @@ function showPage({
   readonly earlier?: readonly ChangeRun[];
   readonly gone?: readonly string[];
   readonly run: ChangeRun;
+  readonly turns?: readonly ChangeRun[];
 }): Page {
   const sent: { method: string; path: string; body: unknown }[] = [];
   const reads: string[] = [];
@@ -80,7 +82,7 @@ function showPage({
           new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" })
         );
       }
-      const other = earlier.find((one) => one.id === params?.id);
+      const other = [...earlier, ...turns].find((one) => one.id === params?.id);
       return Promise.resolve(structuredClone(other ?? current));
     }) as unknown as typeof api.get),
     spyOn(api, "send").mockImplementation(((request: {
@@ -101,7 +103,12 @@ function showPage({
     login: LOGIN,
   });
   for (const one of [...earlier].reverse()) keepRun({ id: one.id, login: LOGIN, typed: one.words });
-  keepRun({ id: run.id, login: LOGIN, typed: run.words });
+  keepRun({
+    id: run.id,
+    login: LOGIN,
+    typed: run.words,
+    ...(turns.length === 0 ? {} : { earlier: turns.map((one) => one.id) }),
+  });
   const onOpen = jest.fn(() => {});
   let setBar: ((shown: boolean) => void) | undefined;
   function Host(): React.ReactNode {
@@ -288,6 +295,21 @@ test("a single conversation's chip counts no others", async () => {
   open = showPage({ run: changeRun({ words: "set DEMO-15 to P1" }) });
   await chip();
   expect(screen.getByTestId("going-chip-open")).not.toHaveTextContent("+");
+});
+
+test("the chip names a conversation of two turns by its title, its first question, as the bar's head does", async () => {
+  open = showPage({
+    run: changeRun({ line: "ask", state: "done", words: "and since when?" }),
+    turns: [
+      changeRun({ id: "run-0", line: "ask", state: "done", words: "what does DEMO-7 wait on?" }),
+    ],
+  });
+  await chip();
+  await waitFor(() => {
+    expect(screen.getByTestId("going-chip-text").textContent).toBe(
+      "Done · what does DEMO-7 wait on?"
+    );
+  });
 });
 
 async function runRead(page: Page): Promise<void> {

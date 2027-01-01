@@ -6,6 +6,7 @@ go_library(
         "bare.go",
         "call.go",
         "catalogue.go",
+        "records.go",
         "schema.go",
         "values.go",
         "words.go",

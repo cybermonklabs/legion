@@ -96,3 +96,89 @@ func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToRev
 		}
 	}
 }
+
+type recordedSource struct {
+	changeplan.Source
+	answers map[string]agentloop.Decision
+	asked   []map[string]agentloop.Question
+}
+
+func (s *recordedSource) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	s.asked = append(s.asked, questions)
+	answers := map[string]agentloop.Decision{}
+	for id, question := range questions {
+		answer, recorded := s.answers[id]
+		switch {
+		case recorded:
+		case question.Type == "noul":
+			answer = agentloop.Decision{Type: "noul", Noul: 0.1}
+		default:
+			answer = agentloop.Decision{Type: question.Type, Choice: "none", Confidence: 1, Probabilities: map[string]float64{"none": 1}}
+		}
+		answers[id] = answer
+	}
+	return answers, nil
+}
+
+func recordedChoice(probabilities map[string]float64) agentloop.Decision {
+	best := ""
+	for name, p := range probabilities {
+		if best == "" || p > probabilities[best] {
+			best = name
+		}
+	}
+	return agentloop.Decision{Type: "choice", Choice: best, Confidence: probabilities[best], Probabilities: probabilities}
+}
+
+func TestTheFirstWriteAndEachLaterChangeAreReadByOneRule(t *testing.T) {
+	t.Parallel()
+	const (
+		issueMessage = "POST /api/v2/issues/{key}/messages"
+		issueComment = "POST /api/v2/issues/{key}/comments"
+		documentAsk  = "POST /api/v2/artifacts/{id}/asks"
+		documentText = "text of a document"
+	)
+	request := changeplan.Request{Words: "change the spec and pass it on", Page: going.Page{Issue: "DEMO-3", Project: "DEMO"}}
+	for name, c := range map[string]struct {
+		answer map[string]float64
+		write  string
+	}{
+		"none likeliest, and the writes together more likely than none taken one and a half times": {
+			answer: map[string]float64{"none": 0.38, issueMessage: 0.18, documentAsk: 0.12, issueComment: 0.10, "POST /api/v2/artifacts/{id}/reviews": 0.08,
+				"POST /api/v2/artifacts/{id}/comments": 0.06, "POST /api/v2/issues/{key}/asks": 0.05, "POST /api/v2/agents/{session_id}/messages": 0.03},
+			write: issueMessage,
+		},
+		"a write likeliest, and none taken one and a half times more likely than the writes together": {
+			answer: map[string]float64{issueComment: 0.45, "none": 0.44, issueMessage: 0.11},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			alone := &recordedSource{answers: map[string]agentloop.Decision{"route": recordedChoice(c.answer), "change:2": recordedChoice(c.answer)}}
+			chosen, err := changeplan.ChooseOperations(t.Context(), alone, request, realCatalogue(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.write == "" && len(chosen) != 0 || c.write != "" && (len(chosen) == 0 || chosen[0] != c.write) {
+				t.Errorf("as the first write, %v chooses %v; want %q first", c.answer, chosen, c.write)
+			}
+			later := &recordedSource{answers: map[string]agentloop.Decision{
+				"route":    recordedChoice(map[string]float64{documentText: 0.82, issueMessage: 0.05, "none": 0.02}),
+				"change:2": recordedChoice(c.answer),
+			}}
+			chosen, err = changeplan.ChooseOperations(t.Context(), later, request, realCatalogue(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(chosen, c.write); c.write != "" && !got {
+				t.Errorf("as change 2, %v chooses %v; want %q kept, as it is for the first write", c.answer, chosen, c.write)
+			}
+			if c.write == "" && len(chosen) != 1 {
+				t.Errorf("as change 2, %v chooses %v; want no second write, as there is no first", c.answer, chosen)
+			}
+			if asked := len(later.asked); asked != 2 {
+				t.Errorf("%d calls; want the first write, then one call for every later change", asked)
+			}
+		})
+	}
+}

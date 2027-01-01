@@ -4,6 +4,8 @@ package going_test
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestUndoKeepsAnIssueTheRunMadeOnceAnotherPersonWroteInIt(t *testing.T) {
@@ -99,6 +102,57 @@ func TestUndoClosesAnIssueTheRunMadeWithASubIssueTheRunMadeUnderIt(t *testing.T)
 	}
 }
 
+func TestUndoNamesNoLaterWriterOfASubIssueItsPersonMayNotSee(t *testing.T) {
+	t.Parallel()
+	bob := goingplan.UndoWriter{Kind: "user", ID: apitest.CommandWitnessBob}
+	for _, private := range []bool{false, true} {
+		name, want, sees := "public_control", &bob, http.StatusOK
+		if private {
+			name, want, sees = "private", nil, http.StatusNotFound
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			testserver.CreateTestIssue(t, w.Bob, "VAULT", "Vault work")
+			if private {
+				apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
+			}
+			path := w.CarryOutAll(t, "file the harbour survey", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
+				map[string]any{"project": apitest.CommandWitnessProject, "title": "Harbour survey"}))
+			var made string
+			if err := w.Db.Pool.QueryRow(t.Context(), `select key from issues where title = 'Harbour survey'`).Scan(&made); err != nil {
+				t.Fatalf("find the issue the run made: %v", err)
+			}
+			apitest.RequireCommandStatus(t, "Bob files a sub-issue in VAULT", apitest.DispatchRequest(t, w.Bob, http.MethodPost, "/api/v2/issues",
+				map[string]any{"project": "VAULT", "title": "Vault soundings", "parent": made}, ""), http.StatusCreated)
+			var child string
+			if err := w.Db.Pool.QueryRow(t.Context(), `select key from issues where title = 'Vault soundings'`).Scan(&child); err != nil {
+				t.Fatalf("find the sub-issue: %v", err)
+			}
+			apitest.RequireCommandStatus(t, "alice reads the sub-issue", apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+child, nil, ""), sees)
+			kept := func(where string, line goingplan.UndoLine) {
+				t.Helper()
+				requireUndoField(t, line, "status", false, "kept; the field is no longer the run's change")
+				if by := line.Fields[0].By; !reflect.DeepEqual(by, want) {
+					t.Errorf("%s names %+v as the later writer, want %+v", where, by, want)
+				}
+			}
+			kept("the Undo", undoLineOf(t, w.UndoKeyed(t, path, "undo-the-survey", http.StatusOK), 0))
+			again := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+			again.Header.Set(contracts.IdempotencyKeyHeader, "undo-the-survey")
+			replay := httptest.NewRecorder()
+			w.Alice.ServeHTTP(replay, again)
+			apitest.RequireCommandStatus(t, "repeat the Undo under its key", replay, http.StatusOK)
+			if !apitest.Replayed(replay) {
+				t.Fatalf("the repeated Undo was not answered from its key: %s", replay.Body)
+			}
+			kept("the stored answer of the Undo", undoLineOf(t, apitest.DecodeBody[goingplan.Undo](t, replay), 0))
+			kept("the run's reversals", undoLineOf(t, goingplan.Undo{Lines: readCommandRun(t, w, path).Reversals}, 0))
+		})
+	}
+}
+
 func requireMadeIssueClosed(t *testing.T, line goingplan.UndoLine) {
 	t.Helper()
 	if len(line.Fields) != 2 || line.Fields[0].Field != "status" || !line.Fields[0].OK || line.Fields[0].Message != "reversed" ||
@@ -142,7 +196,7 @@ func TestEveryEventKindInAnIssueTheRunMadeIsALaterWriteUnlessUndoListsItAsNoWrit
 			made, after+1, kind, actor); err != nil {
 			t.Fatalf("write a %s in the issue: %v", kind, err)
 		}
-		writer, newer, err := apiMoveGoing.GoingLaterWriterAmongForTest(ctx, tx, made, run, "status", after, true, among)
+		writer, newer, err := apiMoveGoing.GoingLaterWriterAmongForTest(ctx, tx, *model.ServerViewer, made, run, "status", after, true, among)
 		if err != nil {
 			t.Fatalf("read the later writer after a %s: %v", kind, err)
 		}

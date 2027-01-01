@@ -48,6 +48,7 @@ go_test(
         "going_plan_call_stop_test.go",
         "going_plan_caller_test.go",
         "going_plan_calls_test.go",
+        "going_plan_changed_since_test.go",
         "going_plan_delivery_test.go",
         "going_plan_membership_age_test.go",
         "going_plan_messages_test.go",
@@ -82,6 +83,7 @@ go_test(
         "going_unsent_asks_test.go",
         "going_withdrawn_test.go",
         "main_test.go",
+        "record_names_walk_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/going/going_test.tsv",  # keep
@@ -118,6 +120,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",

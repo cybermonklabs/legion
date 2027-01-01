@@ -365,7 +365,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	}
 	bobs := record("bob")
 	lapsed := record("alice")
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, lapsed.ID)
+	facts.Exec(t, database.Pool, `update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid`, lapsed.ID)
 	answered := record("alice")
 	if _, err := apigoing.EndGoingRunForTest(ctx, database.Pool, answered.ID, going.End(1, 0)); err != nil {
 		t.Fatalf("store the run's answer as its end: %v", err)
@@ -645,7 +645,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 			t.Fatalf("the %s's write under alice's live run: status=%d body=%s, want 200", write.kind, first.Code, first.Body.String())
 		}
 	}
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run.ID)
+	facts.Exec(t, database.Pool, `update going_requests set lease_ends_at = now() - interval '1 second' where id = $1::uuid`, run.ID)
 	for index, write := range writes {
 		kept := send(write.method, write.path, write.id, run.ID, keys[index], write.body)
 		if kept.Code != http.StatusOK || kept.Header().Get(contracts.IdempotencyReplayedHeader) == "" {

@@ -452,6 +452,7 @@ func (a *AgentListener) carryOutCall(
 	lookups goingplan.Lookups,
 	busy *time.Duration,
 	guard *goingWordsGuard,
+	moved func() *apirefusal.AgentRefusal,
 ) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	landing := goingplan.Landing{Plan: plan, Row: row.Number, Step: request.Step, Call: request.Call}
@@ -524,6 +525,11 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing)
 	case !named && answer.Status >= 500 && !try.final:
 		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
+	}
+	if answer.Status == http.StatusConflict {
+		if refusal := moved(); refusal != nil {
+			return none, refusal
+		}
 	}
 	told := GoingAnswerMessage(code, answer)
 	switch {

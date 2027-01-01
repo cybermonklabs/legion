@@ -130,13 +130,14 @@ func FilledAnsweredForTest(t *testing.T, catalogue goingapi.Catalogue, operation
 // and the other write stands in for it when they do not. The words ask for no write when the
 // answer that there is none, taken one and a half times, is more likely than every write
 // together; otherwise the most likely write is the first, so that near writes which share the
-// likelihood do not lose to none. The first call also asks whether the words ask for more than one write.
-// When they do, one further call shows the write chosen for the first change and asks, for each
-// change up to the fourth, which write makes it, among every write and the answer that there is no
-// such change; these questions do not wait on each other's answers. Each change whose chosen write
-// is more likely than that there is no such change is kept, also after an earlier change that
-// answered there is none, since the questions are asked apart and one can miss a change another
-// finds. A write chosen for an earlier change may make a later one too, and is then not chosen twice.
+// likelihood do not lose to none. A second call shows the write chosen for the first change and
+// asks, for each change up to the fourth, which write makes it, among every write and the answer
+// that there is no such change; these questions do not wait on each other's answers. Each change
+// is read by the rule of the first: it is kept unless the answer that there is no such change,
+// taken one and a half times, is more likely than every write together, also after an earlier
+// change that answered there is none, since the questions are asked apart and one can miss a
+// change another finds. A write chosen for an earlier change may make a later one too, and is
+// then not chosen twice.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
 	chosen, _, err := chooseWrites(ctx, source, request, catalogue)
 	return chosen, err

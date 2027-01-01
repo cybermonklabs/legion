@@ -47,7 +47,7 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 		if err != nil || access.SeesEveryRow(viewer) {
 			return answer, err
 		}
-		if _, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, nil, nil); err != nil || seesEveryProject {
+		if _, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, nil, nil, nil); err != nil || seesEveryProject {
 			return answer, err
 		}
 		return goingRowsWithheld(), nil
@@ -61,10 +61,12 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	addressed := []any{asked.Path, asked.Query().Encode()}
 	segments, named := strings.Split(pattern, "/"), strings.Split(asked.Path, "/")
 	sessions := goingSessionsIn(body, nil)
+	var pathSessions []string
 	for at, segment := range segments {
 		if segment == "{"+goingSessionKey+"}" && at < len(named) {
 			sessions = append(sessions, named[at])
 			addressed = append(addressed, named[at])
+			pathSessions = append(pathSessions, named[at])
 		}
 	}
 	names := slices.Concat(goingRowNames(body, nil), goingRowNames(addressed, nil))
@@ -80,7 +82,7 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	if err != nil || access.SeesEveryRow(viewer) {
 		return answer, err
 	}
-	lost, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, names, sessions)
+	lost, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, names, sessions, pathSessions)
 	if err != nil || seesEveryProject || len(lost) == 0 && !partial {
 		return answer, err
 	}
@@ -299,11 +301,12 @@ var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (` + access.
 	)
 	select key from hidden where key = any($1::text[])
 	union select pairs.session_id from pairs join hidden on hidden.key = pairs.project_key
+	union select named.session_id from unnest($4::text[]) named (session_id) where ` + access.UnfoundSessionClause("named.session_id", "$3") + `
 	union select '' from hidden`
 
-func (s *Server) goingHiddenNames(ctx context.Context, viewer model.Viewer, names, sessions []string) ([]string, bool, error) {
+func (s *Server) goingHiddenNames(ctx context.Context, viewer model.Viewer, names, sessions, pathSessions []string) ([]string, bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, goingHiddenRowNamesSQL, names, sessions, access.VisibilityArgument(viewer))
+	rows, err := s.Deps.Store.Pool.Query(ctx, goingHiddenRowNamesSQL, names, sessions, access.VisibilityArgument(viewer), pathSessions)
 	if err != nil {
 		return nil, false, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
 	}

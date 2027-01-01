@@ -180,9 +180,10 @@ func requireClaimHolder(t *testing.T, database *store.Store, issue, want string)
 // TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer: the plan call and the approval of a
 // claim of an issue a session holds ask the listener nothing. When the approved row runs, the claim
 // route asks the listener about each session holder it reads, with the run's row free and no
-// transaction open, and answers by what the listener says: a live holder or a person keeps the
-// issue, a holder that moves twice while it is asked is contended, and a gone holder, a release or
-// a move to the caller lets the claim land.
+// transaction open, and answers by what the listener says: a live holder keeps the issue, a
+// person who takes the issue while it is asked keeps it and the row waits with that holder, a
+// holder that moves twice while it is asked is contended, and a gone holder, a release or a move to
+// the caller lets the claim land.
 func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	alice := "user:" + apitest.CommandWitnessAlice
@@ -199,7 +200,7 @@ func TestAClaimRowsRunJudgesASessionHolderByTheListenersAnswer(t *testing.T) {
 		{"a holder that moves once is judged again", "s-live", []string{"session:s-gone"}, []string{"s-live", "s-gone"}, []string{"200"}, alice},
 		{"a holder that moves twice is refused as contended", "s-live", []string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"},
 			[]string{contended}, "session:s-live-3"},
-		{"a holder that moves to a person is refused", "s-live", []string{"user:carol"}, []string{"s-live"}, []string{issueClaimed}, "user:carol"},
+		{"a holder that moves to a person waits for the person", "s-live", []string{"user:carol"}, []string{"s-live"}, []string{apicode.AgentRowWaits.FrameName()}, "user:carol"},
 		{"a holder that moves to the caller permits the claim", "s-live", []string{alice}, []string{"s-live"}, []string{"200"}, alice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,8 +262,9 @@ func TestAFailedHolderReadLeavesTheClaimRowToTheNextHolder(t *testing.T) {
 // TestTheApprovalOfAClaimRowAsksTheListenerNothing: the approval of a claim row reads the issue's
 // holder from the issue alone and asks the listener nothing, so no transaction stands open on an
 // answer of the listener; the row's run judges the holder. A holder that has not moved since the
-// plan leaves the plan approved, and one that moved since, once or twice, shows the plan again,
-// waiting, with the holder the issue has.
+// plan, or whose session only took a new title, which names the holder and is no part of what the
+// person approved, leaves the plan approved, and one that moved since, once or twice, shows the plan
+// again, waiting, with the holder the issue has.
 func TestTheApprovalOfAClaimRowAsksTheListenerNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -273,6 +275,7 @@ func TestTheApprovalOfAClaimRowAsksTheListenerNothing(t *testing.T) {
 		{"the holder stays gone", nil, ""},
 		{"the holder moves once", []string{"session:s-gone-2"}, "s-gone-2"},
 		{"the holder moves twice", []string{"session:s-gone-2", "session:s-gone-3"}, "s-gone-3"},
+		{"the holder's session takes a new title", []string{"title:Ferry crew", "title:Harbour crew"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -284,6 +287,11 @@ func TestTheApprovalOfAClaimRowAsksTheListenerNothing(t *testing.T) {
 			plan := w.ReadPlan(t, path)
 			listener.watch(t, w.Db, plan.Run, issue, nil)
 			for _, move := range tc.moves {
+				if title, retitled := strings.CutPrefix(move, "title:"); retitled {
+					apitest.SeedExec(t, w.Db, "give the holder's session a new title before the approval", `update issues set
+						claimed_by = claimed_by || jsonb_build_object('origin', jsonb_build_object('session_title', $2::text)) where key = $1`, issue, title)
+					continue
+				}
 				apitest.SeedExec(t, w.Db, "move the issue's claim before the approval", questionClaimSQL, issue, move)
 			}
 			apitest.RequireCommandStatus(t, "review the claim", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
@@ -306,8 +314,9 @@ func TestTheApprovalOfAClaimRowAsksTheListenerNothing(t *testing.T) {
 // TestAClaimRowRefusedForAHolderThatMovedRunsBeforeALaterRowsFailedRead: approved claim rows run
 // in their order, each judged by its own holder, and the second row cannot run first. The first
 // row's holder moves from a gone session to a live one while the listener is asked, so the route
-// reads it again and refuses the claim; then the second row's holder cannot be read, so its call
-// fails without a refusal.
+// reads it again and refuses the claim, and the row, whose holder is no longer the one it showed,
+// waits with the live holder. Once the person approves it, the live holder that the row showed is
+// refused, and then the second row's holder cannot be read, so its call fails without a refusal.
 func TestAClaimRowRefusedForAHolderThatMovedRunsBeforeALaterRowsFailedRead(t *testing.T) {
 	t.Parallel()
 	listener := newClaimQuestionListener(t)
@@ -318,19 +327,30 @@ func TestAClaimRowRefusedForAHolderThatMovedRunsBeforeALaterRowsFailedRead(t *te
 	apitest.SeedExec(t, w.Db, "give the second claim to a session", questionClaimSQL, second, "session:s-failing")
 	run, step, client := approvedClaimRows(t, w, listener, e4Claim(t, first), e4Claim(t, second))
 	listener.watch(t, w.Db, run.ID, first, []string{"session:s-live"})
-	for _, row := range []struct {
+	type claimTry struct {
 		index int
 		want  string
-	}{
-		{1, apicode.AgentWriteNotApproved.FrameName()},
-		{0, "409 " + apicode.IssueClaimed.Name()},
-		{1, apicode.AgentCallFailed.FrameName() + " " + apicode.EnvoyUnavailable.Name()},
-	} {
-		if got := runClaimRow(t, client, run, step, row.index); got != row.want {
-			t.Errorf("claim row %d answered %q, want %q", row.index, got, row.want)
+	}
+	runRows := func(run *agentwire.ClaimedRun, step int, tries ...claimTry) {
+		t.Helper()
+		for _, try := range tries {
+			if got := runClaimRow(t, client, run, step, try.index); got != try.want {
+				t.Errorf("claim row %d answered %q, want %q", try.index, got, try.want)
+			}
 		}
 	}
-	listener.requireAsked(t, "s-gone", "s-live", "s-failing")
+	runRows(run, step, claimTry{1, apicode.AgentWriteNotApproved.FrameName()}, claimTry{0, apicode.AgentRowWaits.FrameName()})
+	path := apitest.CommandBarRuns + "/" + run.ID
+	fresh := w.ReadPlan(t, path)
+	if fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || fresh.Rows[0].Claim == nil || fresh.Rows[0].Claim.ID != "s-live" {
+		t.Fatalf("after the first holder moved the plan is %s with its first row %s held by %+v, want it waiting with the holder s-live", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Claim)
+	}
+	apitest.RequireCommandStatus(t, "approve the claims as they show the holders now", w.Review(t, path, fresh,
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	resumed, resumedStep := apitest.ClaimCommandRows(t, client, run.ID, []int{0, 1})
+	runRows(resumed, resumedStep, claimTry{1, apicode.AgentWriteNotApproved.FrameName()}, claimTry{0, "409 " + apicode.IssueClaimed.Name()},
+		claimTry{1, apicode.AgentCallFailed.FrameName() + " " + apicode.EnvoyUnavailable.Name()})
+	listener.requireAsked(t, "s-gone", "s-live", "s-live", "s-failing")
 	requireClaimHolder(t, w.Db, first, "session:s-live")
 	requireClaimHolder(t, w.Db, second, "session:s-failing")
 }
