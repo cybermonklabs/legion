@@ -194,8 +194,9 @@ A replica reads each call of `list` as it comes, and only then lets it wait for 
 
 - A sign-in of a session with a list first waits until the server has the numbers of the log around that list in memory.
   These come in groups of 1,000, one reading serves all who wait for the same group, and a sign-in gives its place back meanwhile.
+  A replica reads at most four groups at one time: three for sign-ins, and one for all other calls, which need it only after a loss in the log.
 
-- The reads of sign-ins have a share of their own too,
+- Sign-ins read and write the stores on shares of their own too, and no other call waits for their question after the state of a store,
   so many sessions that come back at one time keep no change and no end from the stores.
 
 - A program that stops sends the end of its list several times.
@@ -360,7 +361,7 @@ The cases are:
 | `page_waits_for_row` | `mail` | A page with a wait of 1 to 2 seconds, since only fan-out's note is behind |
 | `page_waits_for_old` | `mail` | A page with a wait of 5 to 30 seconds, for the reader of old copies, which does not exist yet, or for anything else that cannot be read or judged now |
 | `gaps_full` | `mail` | The record holds 32 losses or more that no receipt has named, and the page gives the first 32 of them alone |
-| `no_place` | `list` | `unavailable` for a sign-in that got no place in time, or came while as many were held as may be |
+| `no_place` | `list` | `unavailable` for a sign-in that got no place in time or none of the reads that sign-ins have at the stores, or came while as many were held as may be |
 | `no_group` | `list` | `unavailable` for a sign-in that waited too long for the group of its list |
 | `end_unavailable` | `list` | `unavailable` for the end of a list, for whatever reason. It is apart since one program sends its end several times |
 | `other_mailbox` | `mail`, `receipt`, `refuse` | The mailboxes have another identity than the call names |

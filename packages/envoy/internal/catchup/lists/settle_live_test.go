@@ -873,14 +873,18 @@ func TestTheLastEntryIsAskedForByTheRule(t *testing.T) {
 	require.True(t, got.BaseLost)
 	require.Zero(t, questions())
 
-	r.last1(t, func() {
+	func() {
+		defer taken(r.Keeper.others.last)()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		_, err := r.Settle(ctx, r.store, "ses_a", ask)
 		require.True(t, requireAgain(t, err).Crowded)
 		require.Zero(t, questions())
-	})
+	}()
+	release := taken(r.Keeper.signIns.groups, r.Keeper.signIns.last)
+	r.clock.Advance(groupFor)
 	got, err = r.Settle(r.ctx(), r.store, "ses_a", ask)
+	release()
 	require.NoError(t, err)
 	require.True(t, got.BaseLost)
 	require.Equal(t, *ask.Base, got.Mark.Above)
@@ -899,11 +903,19 @@ func TestTheLastEntryIsAskedForByTheRule(t *testing.T) {
 	})
 }
 
-func (r *rig) last1(t *testing.T, hold func()) {
-	t.Helper()
-	r.Keeper.last <- struct{}{}
-	hold()
-	<-r.Keeper.last
+func taken(places ...chan struct{}) (release func()) {
+	for _, each := range places {
+		for range cap(each) {
+			each <- struct{}{}
+		}
+	}
+	return func() {
+		for _, each := range places {
+			for range cap(each) {
+				<-each
+			}
+		}
+	}
 }
 
 func (r *rig) delete(key string) {

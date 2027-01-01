@@ -51,16 +51,17 @@ type Settings struct {
 // Keeper holds what the calls and duties of one replica share. It holds no connection and no answer.
 type Keeper struct {
 	settings Settings
-	groups   groups
+	signIns  *logReads
+	others   *logReads
 	missing  *missing
-	last     chan struct{}
 
 	mu     sync.Mutex
 	placed [2]string
 }
 
 func NewKeeper(s Settings) *Keeper {
-	return &Keeper{settings: s, groups: newGroups(), missing: newMissing(s.Clock), last: make(chan struct{}, 1)}
+	read := newReadGroups()
+	return &Keeper{settings: s, signIns: newLogReads(signInGroups, read), others: newLogReads(otherGroups, read), missing: newMissing(s.Clock)}
 }
 
 // TryAgain says that nothing can be decided now. Whatever was written until then is right by itself. Crowded says that

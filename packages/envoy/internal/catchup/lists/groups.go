@@ -20,29 +20,49 @@ const (
 	SignInWait = 7 * time.Second
 	groupSize  = 1000
 	groupFor   = time.Minute
-	groupReads = 4
 
+	signInGroups = 3
+	otherGroups  = 1
 	groupTimeout = 3 * time.Second
 )
 
-type groups struct {
+type logReads struct {
 	flights singleflight.Group
-	reads   chan struct{}
-
-	mu   sync.Mutex
-	read map[uint64]time.Time
+	groups  chan struct{}
+	last    chan struct{}
+	read    *readGroups
 }
 
-func newGroups() groups {
-	return groups{reads: make(chan struct{}, groupReads), read: make(map[uint64]time.Time)}
+type readGroups struct {
+	mu sync.Mutex
+	at map[uint64]time.Time
 }
 
-// AwaitGroup waits until both ends of the group of seq, 1,000 numbers of the log, were read in the last minute. The
-// server then has their blocks in memory, so that the condition of a write loads none while other writes wait. For that
-// a number without a message is as good, and so is a message with a broken header. It ends after SignInWait, or earlier
-// with ctx, whose deadline can hold the wait for a place too.
+func newReadGroups() *readGroups { return &readGroups{at: make(map[uint64]time.Time)} }
+
+func newLogReads(groups int, read *readGroups) *logReads {
+	return &logReads{groups: make(chan struct{}, groups), last: make(chan struct{}, 1), read: read}
+}
+
+func (k *Keeper) logReadsOf(c *call) *logReads {
+	if c.ask.Start {
+		return k.signIns
+	}
+	return k.others
+}
+
+// AwaitGroup waits for a sign-in until both ends of the group of seq, 1,000 numbers of the log, were read in the last
+// minute. The server then has their blocks in memory, so that the condition of a write loads none while other writes
+// wait. For that a number without a message is as good, and so is a message with a broken header. It ends after SignInWait,
+// or earlier with ctx, whose deadline can hold the wait for a place too.
+//
+// At most four groups are read at one time, three for sign-ins and one for all others, which wait behind no sign-in.
 func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64) error {
-	return k.groups.await(ctx, k.settings.Clock, seq, func(ctx context.Context, seq uint64) error {
+	return k.awaitGroup(ctx, k.signIns, store, seq)
+}
+
+func (k *Keeper) awaitGroup(ctx context.Context, reads *logReads, store *stores.Store, seq uint64) error {
+	return reads.awaitGroup(ctx, k.settings.Clock, seq, func(ctx context.Context, seq uint64) error {
 		if _, err := store.ReadLog(ctx, seq); err != nil && !stores.MissingNumber(err) && !errors.Is(err, bus.ErrBrokenHeader) {
 			return err
 		}
@@ -52,23 +72,23 @@ func (k *Keeper) AwaitGroup(ctx context.Context, store *stores.Store, seq uint64
 
 // GroupIsRead tells whether AwaitGroup would return at once.
 func (k *Keeper) GroupIsRead(seq uint64) bool {
-	return seq == 0 || k.groups.fresh(k.settings.Clock, groupOf(seq))
+	return seq == 0 || k.signIns.read.fresh(k.settings.Clock, groupOf(seq))
 }
 
 func groupOf(seq uint64) uint64 { return (seq - 1) / groupSize }
 
-func (g *groups) await(ctx context.Context, c clock.Clock, seq uint64, load func(context.Context, uint64) error) error {
+func (r *logReads) awaitGroup(ctx context.Context, c clock.Clock, seq uint64, load func(context.Context, uint64) error) error {
 	if seq == 0 {
 		return nil
 	}
 	group := groupOf(seq)
-	if g.fresh(c, group) {
+	if r.read.fresh(c, group) {
 		return nil
 	}
 	ctx, cancel := c.WithTimeout(ctx, SignInWait)
 	defer cancel()
-	read := g.flights.DoChan(strconv.FormatUint(group, 10), func() (any, error) {
-		return nil, g.load(context.WithoutCancel(ctx), c, group, load)
+	read := r.flights.DoChan(strconv.FormatUint(group, 10), func() (any, error) {
+		return nil, r.loadGroup(context.WithoutCancel(ctx), c, group, load)
 	})
 	select {
 	case got := <-read:
@@ -81,17 +101,10 @@ func (g *groups) await(ctx context.Context, c clock.Clock, seq uint64, load func
 	}
 }
 
-func (g *groups) fresh(c clock.Clock, group uint64) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	at, known := g.read[group]
-	return known && c.Now().Sub(at) < groupFor
-}
-
-func (g *groups) load(ctx context.Context, c clock.Clock, group uint64, load func(context.Context, uint64) error) error {
-	g.reads <- struct{}{}
-	defer func() { <-g.reads }()
-	if g.fresh(c, group) {
+func (r *logReads) loadGroup(ctx context.Context, c clock.Clock, group uint64, load func(context.Context, uint64) error) error {
+	r.groups <- struct{}{}
+	defer func() { <-r.groups }()
+	if r.read.fresh(c, group) {
 		return nil
 	}
 	for _, seq := range []uint64{group*groupSize + 1, (group + 1) * groupSize} {
@@ -99,12 +112,23 @@ func (g *groups) load(ctx context.Context, c clock.Clock, group uint64, load fun
 			return err
 		}
 	}
+	r.read.note(c, group)
+	return nil
+}
+
+func (g *readGroups) fresh(c clock.Clock, group uint64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	at, known := g.at[group]
+	return known && c.Now().Sub(at) < groupFor
+}
+
+func (g *readGroups) note(c clock.Clock, group uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := c.Now()
-	maps.DeleteFunc(g.read, func(_ uint64, at time.Time) bool { return now.Sub(at) >= groupFor })
-	g.read[group] = now
-	return nil
+	maps.DeleteFunc(g.at, func(_ uint64, at time.Time) bool { return now.Sub(at) >= groupFor })
+	g.at[group] = now
 }
 
 func within(ctx context.Context, c clock.Clock, seq uint64, load func(context.Context, uint64) error) error {
