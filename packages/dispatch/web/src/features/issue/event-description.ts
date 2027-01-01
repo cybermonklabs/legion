@@ -202,6 +202,16 @@ export function pullRequestCloseLine(
   ];
 }
 
+export function closedAs(
+  close:
+    | { readonly disposition: string; readonly folded_into?: string; readonly reason?: string }
+    | undefined
+): string {
+  if (close?.disposition !== "cancelled") return "";
+  const carrier = close.folded_into === undefined ? "" : `, folded into ${close.folded_into}`;
+  return ` as cancelled${carrier}${close.reason === undefined ? "" : `: ${close.reason}`}`;
+}
+
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
   const recorder = actorKind === "user" ? "a person" : "a session";
   return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
@@ -365,7 +375,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.updated":
       return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
-      return "Issue closed";
+      return `Issue closed${closedAs(event.payload.close)}`;
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "Issue claimed"
@@ -388,6 +398,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? role : `${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
+        : `Agent process lost: ${of}, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"

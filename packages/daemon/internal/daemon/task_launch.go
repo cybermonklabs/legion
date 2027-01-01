@@ -688,6 +688,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	retree := exists && !outsideTask && m.View().Claim.RunsNothing()
+	if !outsideTask && (!exists || retree) {
+		recorded, err := store.ReadIssueTree(ctx, w.bootStore.Pool(), w.dispatchProject, issue)
+		if err != nil {
+			return err
+		}
+		tree = cmp.Or(recorded, tree)
+	}
+	if retree {
+		if err := m.Retree(ctx, tree); err != nil {
+			return err
+		}
+	}
 	if !exists {
 		c := supervise.Claim{Token: worker, Project: w.projectID, Issue: issue, Tree: tree,
 			Role: role, State: supervise.StateQueued}
@@ -902,6 +915,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		binding.Session = heldSession
 	}
 	if heldSession != "" && binding.Session != heldSession {
+		return nil
+	}
+	// An open update round replaces the pod of this live session, so a task not yet bound to it starts
+	// in the new pod: the process that the replacement ends wakes this launch again.
+	if binding.Session != "" && heldSession == "" && launch.ProcessGeneration == 0 && c.InOpenPodRound() {
 		return nil
 	}
 	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {
