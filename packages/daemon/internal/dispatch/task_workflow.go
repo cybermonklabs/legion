@@ -255,6 +255,8 @@ type WorkflowAttempt struct {
 	Delivered         bool              `json:"delivered"`
 	Independent       []string          `json:"independent_for"`
 	Findings          []string          `json:"findings"`
+
+	BoundPull *report.ResultPullRequest `json:"bound_pull,omitempty"`
 }
 
 type WorkflowInput struct {
