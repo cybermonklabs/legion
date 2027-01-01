@@ -26,7 +26,7 @@ export type { Ended, MailWire, NativeMailOptions, RoleHolder } from "./mail-opti
 
 const LATE_ENDS_MS = 30_000;
 /** The longest that the session before takes from the opening of this one: its host has five seconds to stop, and then it ends. */
-const ENDED_BEFORE_MS = 5_000 + END_MS;
+const ENDED_BEFORE_MS = 5_000 + END_MS + 1000;
 
 export class NativeMail {
   readonly #options: NativeMailOptions;

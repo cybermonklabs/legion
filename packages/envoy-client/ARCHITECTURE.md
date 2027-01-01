@@ -1316,7 +1316,7 @@ Where a page of another mailbox has gone over the same message, nobody holds it 
 So before each read the library looks for such messages in all mailboxes, and where it finds one it reads all mail again from the places (`readLeftOut`).
 One such reading is enough, since each copy of its page goes into the row or is finished or refused.
 A session that ends does not, since it leaves its waiting mail to the next program.
-One that is named again begins at the place that the service has for it.
+A mailbox that is named again begins at the place that the service has for it.
 A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
@@ -1385,7 +1385,7 @@ The session is present and claims its roles meanwhile, and its first list waits,
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
 An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
-With "replaced" it waits for them longer, until 15 seconds after this session was opened: the host of the one before has five seconds to stop, and then its `end` takes ten at most (`END_MS`).
+With "replaced" it waits for them longer, until 16 seconds after this session was opened: the host of the one before has five seconds to stop, its `end` takes ten at most (`END_MS`), and the last second keeps the two from ending in the same moment.
 Else a second `/clear` in that time would show again what the first session has handled.
 A `close` or a plain `end` after it ends that longer wait, since no next session takes the ids then.
 Meanwhile no connection opens, or a heartbeat would go out that nothing ends.
