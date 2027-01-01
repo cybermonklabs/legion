@@ -14,7 +14,7 @@ import {
 import type { AskThread, ThreadReply, World } from "../world";
 import { agentStates } from "./agents";
 
-function tree(text: string) {
+export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
 }
 
