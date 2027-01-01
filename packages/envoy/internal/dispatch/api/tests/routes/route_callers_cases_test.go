@@ -9,16 +9,15 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
@@ -81,45 +80,12 @@ func (s callerSend) atItsCase(t *testing.T) callerSend {
 	if s.at == nil {
 		return s
 	}
-	route, entry := s.at.route, s.at.entry
-	values := callerMount{pattern: entry.Route.Pattern}.pathValues(s.target)
-	fields := map[string]string{}
-	for wildcard, field := range entry.Path {
-		fields[field] = values[wildcard]
-	}
-	if route.By.Value != "" {
-		fields[route.By.Value] = entry.Name
-	}
-	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(route.Query))
-	if err != nil {
-		t.Fatalf("read the query of %s %s: %v", route.Method, route.Pattern, err)
-	}
-	target, added, members := route.Pattern, url.Values{}, map[string]any{}
-	if entry.DryRun {
-		added.Set("dry_run", "true")
-	}
-	for field, value := range fields {
-		_, parameter := declared.Field(field)
-		switch {
-		case core.PatternNames(route.Pattern, field):
-			target = strings.Replace(target, "{"+field+"}", url.PathEscape(value), 1)
-		case parameter:
-			added.Set(field, value)
-		default:
-			members[field] = value
-		}
-	}
-	_, search, _ := strings.Cut(s.target, "?")
-	if search = strings.Trim(search+"&"+added.Encode(), "&"); search != "" {
-		target += "?" + search
-	}
+	asked, members := testserver.AtCase(t, s.at.route, s.at.entry, s.target)
 	moved := s
-	moved.at, moved.method, moved.target = nil, route.Method, target
-	if len(members) == 0 {
-		return moved
-	}
+	moved.at, moved.method, moved.target = nil, asked.Method, asked.Target
 	encoded := s.raw
 	if encoded == nil && s.body != nil {
+		var err error
 		if encoded, err = json.Marshal(s.body); err != nil {
 			t.Fatalf("encode the body of %s %s: %v", s.method, s.target, err)
 		}
@@ -129,7 +95,11 @@ func (s callerSend) atItsCase(t *testing.T) callerSend {
 		return moved
 	}
 	maps.Copy(body, members)
-	moved.raw, moved.body = nil, body
+	if len(members) > 0 {
+		moved.raw, moved.body = nil, body
+	}
+	asked.Body = body
+	testserver.RequireCase(t, s.at.route, s.at.entry, asked)
 	return moved
 }
 

@@ -5,9 +5,11 @@ package rest_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 type judgedBodyRoute struct {
@@ -28,17 +31,53 @@ type judgedBodyRoute struct {
 func TestEachJudgeReadsTheBodyItsRouteDecodes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	routes := judgedBodyRoutes(api.ServerRoutesForTest(rig.Served))
+	if len(routes) == 0 {
+		t.Fatal("no mounted route has a capability judge")
+	}
+	requireJudgedBodyAsserts(t, rig, routes)
+}
+
+func judgedBodyRoutes(table []core.ApiRouteForTest) []judgedBodyRoute {
 	var routes []judgedBodyRoute
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		if declared, held := core.JudgedRoutesForTest[name]; held {
 			routes = append(routes, judgedBodyRoute{name: name, route: route, judged: declared})
 		}
 	}
-	if len(routes) == 0 {
-		t.Fatal("no mounted route has a capability judge")
+	return routes
+}
+
+func TestEachJudgedRouteThatOnlyACaseServesIsHeldToItsBody(t *testing.T) {
+	t.Parallel()
+	var cases []core.ApiRouteForTest
+	bodies := map[string]core.RequestBodyForTest{}
+	for _, each := range judgedBodyRoutes(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
+		pattern, second := strings.CutPrefix(each.route.Pattern, "/api/v2")
+		if !second {
+			continue
+		}
+		entry := each.route.RouteRow
+		entry.Pattern = pattern
+		cases = append(cases, requestkit.MountRowForTest(testserver.OnlyACase(entry))...)
+		bodies[each.name] = each.route.Body
 	}
-	requireJudgedBodyAsserts(t, rig, routes)
+	if len(bodies) == 0 {
+		t.Fatal("no route of /api/v2 has a capability judge")
+	}
+	judged := map[string]bool{}
+	for _, each := range judgedBodyRoutes(cases) {
+		judged[each.name] = true
+		if want := bodies[each.name]; !reflect.DeepEqual(each.route.Body, want) {
+			t.Errorf("%s as a case has the body %+v, want its own: %+v", each.name, each.route.Body, want)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(bodies)) {
+		if !judged[name] {
+			t.Errorf("%s has a judge, and as a case alone no judge reads its body here", name)
+		}
+	}
 }
 
 func requireJudgedBodyAsserts(t *testing.T, rig *testserver.PrivateProjectRig, routes []judgedBodyRoute) {

@@ -4,6 +4,8 @@ package testserver
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"iter"
 	"maps"
 	"net/http"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // ServedRow is the row by which a server serves method at pattern under /api/v2, for a route with
@@ -119,7 +122,18 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 		return Asked{route.Method, target, body}
 	}
 	served, entry := caseServing(t, table, route)
-	name := route.Method + " " + route.Pattern
+	asked, members := AtCase(t, served, entry, target)
+	asked.Body = withMembers(t, route.Method+" "+route.Pattern, body, members)
+	RequireCase(t, served, entry, asked)
+	return asked
+}
+
+// AtCase is the method and the target at which a client asks served for entry in the place of
+// target, an address of the entry, and the members that its body then has too. Where a parameter of
+// the entry's own chooses the case and target leaves it out, it names an id that nothing has.
+func AtCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, target string) (asked Asked, members map[string]any) {
+	t.Helper()
+	name := entry.Route.Method + " " + entry.Route.Pattern
 	fields := map[string]string{}
 	mux, matched := http.NewServeMux(), false
 	mux.HandleFunc(name, func(_ http.ResponseWriter, r *http.Request) {
@@ -128,7 +142,7 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 			fields[field] = r.PathValue(wildcard)
 		}
 	})
-	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(route.Method, target, nil))
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(entry.Route.Method, target, nil))
 	if !matched {
 		t.Fatalf("the target %s is none of the entry %s", target, name)
 	}
@@ -155,13 +169,16 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 		}
 	}
 	_, query, _ := strings.Cut(target, "?")
+	sent, _ := url.ParseQuery(query)
+	if _, parameter := declared.Field(entry.Name); parameter && slices.Contains(served.By.Fields, entry.Name) && !sent.Has(entry.Name) && !added.Has(entry.Name) {
+		added.Set(entry.Name, apitest.RouteProbePath("{id}"))
+	}
 	query = strings.Trim(query+"&"+strings.ReplaceAll(added.Encode(), "%24", "$"), "&")
-	asked := Asked{served.Method, path, withMembers(t, name, body, members)}
+	asked = Asked{Method: served.Method, Target: path}
 	if query != "" {
 		asked.Target += "?" + query
 	}
-	requireCase(t, served, entry, asked)
-	return asked
+	return asked, members
 }
 
 func caseServing(t testing.TB, table []core.ApiRouteForTest, route core.ApiRouteForTest) (core.ApiRouteForTest, core.CaseEntry) {
@@ -200,23 +217,53 @@ func withMembers(t testing.TB, name string, body any, members map[string]any) an
 	return whole
 }
 
-func requireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) {
+// RequireCase fails the test where the words of asked choose another case of served than entry, or
+// none. It judges no choice that reads the store: one that asks for its viewer, and one whose row
+// states Finds, which it looks up. A choice that reads the store in neither of these ways is judged
+// by what it answers here.
+func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) {
 	t.Helper()
-	if served.By.Pick == nil || served.By.LooksUp() {
-		return
+	if fault := caseFault(served, entry, asked); fault != "" {
+		t.Fatal(fault)
+	}
+}
+
+func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) string {
+	if served.By.Pick == nil || len(served.By.Finds) > 0 {
+		return ""
 	}
 	request := httptest.NewRequest(asked.Method, asked.Target, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc(served.Method+" "+served.Pattern, func(_ http.ResponseWriter, r *http.Request) { request = r })
+	mux.ServeHTTP(httptest.NewRecorder(), request)
 	texts, values := map[string]string{}, map[string]json.RawMessage{}
+	for _, wildcard := range core.PatternWildcards(served.Pattern) {
+		texts[wildcard] = request.PathValue(wildcard)
+	}
 	for field, given := range request.URL.Query() {
 		texts[field] = given[0]
 	}
 	if encoded, err := json.Marshal(asked.Body); err != nil || json.Unmarshal(encoded, &values) != nil {
 		values = nil
 	}
-	chosen, err := served.By.Pick(request, core.NewCaseFields(len(values) > 0, values, texts), nil)
-	if err != nil || chosen != entry.Name {
-		t.Fatalf("%s %s is for the case %q of %s (%v), and the walk asks for %s", asked.Method, asked.Target, chosen, served.Pattern, err, entry.Name)
+	looked := false
+	sent := core.NewCaseFields(len(values) > 0, values, texts)
+	chosen, err := served.By.Pick(request, sent, func() (model.Viewer, error) {
+		looked = true
+		return model.Viewer{}, errors.New("a walk has no viewer")
+	})
+	if err == nil && served.By.Value == "" {
+		err = sent.Refusal()
 	}
+	switch {
+	case looked:
+		return ""
+	case err != nil:
+		return fmt.Sprintf("%s %s reaches no case of %s (%v), and the walk asks for %s", asked.Method, asked.Target, served.Pattern, err, entry.Name)
+	case chosen != entry.Name:
+		return fmt.Sprintf("%s %s is for the case %q of %s, and the walk asks for %s", asked.Method, asked.Target, chosen, served.Pattern, entry.Name)
+	}
+	return ""
 }
 
 // ChainOf is what served mounts for route, a route of table or an entry of one, at the address where
@@ -269,6 +316,31 @@ func BesideRows(served *api.ServerForTest, old http.Handler, rows ...core.RouteR
 	}
 	mux.Handle("/", old)
 	return mux
+}
+
+// OnlyACase is a route whose one case is entry. Parameters of the query hold the wildcards of the
+// entry, so the address itself names no target.
+func OnlyACase(entry core.RouteRowForTest) core.RouteRowForTest {
+	path, fields := map[string]string{}, []string{}
+	for _, wildcard := range core.PatternWildcards(entry.Pattern) {
+		path[wildcard] = "the_" + wildcard
+		fields = append(fields, path[wildcard])
+	}
+	return core.RouteRowForTest{
+		Method: entry.Method, Pattern: "/_test/only-a-case/" + strings.NewReplacer("/", "-", "{", "", "}", "").Replace(entry.Pattern), Versions: core.OnlyV2ForAPI,
+		Query: WithParameters(entry.Query, fields...), Body: entry.Body, Shape: entry.Shape, List: entry.List, NoSession: entry.NoSession,
+		Refusals: entry.Refusals, RefusalForm: entry.RefusalForm,
+		Cases: core.Cases{"only": {Entry: entry, Path: path}},
+	}
+}
+
+// OnlyACaseOf is OnlyACase of the row that served has at method and pattern, under a name that no
+// address has. A walk that looks at the addresses alone never asks for it.
+func OnlyACaseOf(t *testing.T, served *api.ServerForTest, method, pattern string) core.RouteRowForTest {
+	t.Helper()
+	entry := ServedRow(t, served, method, pattern)
+	entry.Pattern = "/_test" + pattern
+	return OnlyACase(entry)
 }
 
 // WithParameters is the query of a row with more parameters, as a route states it that reads a

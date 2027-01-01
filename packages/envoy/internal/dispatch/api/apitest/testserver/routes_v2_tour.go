@@ -104,6 +104,19 @@ func TourPerson(login string) TourCaller { return TourCaller{Login: login} }
 
 func TourBearer(token string) TourCaller { return TourCaller{Token: token} }
 
+// ServeBeside serves rows beside the routes of the tour's server.
+func (tour *RouteTour) ServeBeside(rows ...core.RouteRowForTest) {
+	tour.Handler = BesideRows(tour.Served, tour.Handler, rows...)
+	for _, row := range rows {
+		tour.beside = append(tour.beside, requestkit.MountRowForTest(row)...)
+	}
+}
+
+// Table is the routes of the tour's server and those of ServeBeside.
+func (tour *RouteTour) Table() []core.ApiRouteForTest {
+	return slices.Concat(api.ServerRoutesForTest(tour.Served), tour.beside)
+}
+
 func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return tour.Serve(tour.Request(t, route, request, key))
@@ -123,6 +136,11 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
+	method := route.Method
+	if route.Ref.Entry {
+		asked := AtPublicAddress(t, tour.Table(), route, target, request.Body)
+		method, target, request.Body = asked.Method, asked.Target, asked.Body
+	}
 	var body io.Reader
 	contentType := "application/json"
 	switch sent := request.Body.(type) {
@@ -140,7 +158,7 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 		}
 		body = bytes.NewBuffer(encoded)
 	}
-	sending := httptest.NewRequest(route.Method, target, body)
+	sending := httptest.NewRequest(method, target, body)
 	sending.Header.Set("Content-Type", contentType)
 	for name, values := range request.Header {
 		for _, value := range values {
@@ -155,7 +173,7 @@ func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request
 	}
 	switch {
 	case request.As.Token != "" && request.As.Broker != nil:
-		signed := request.As.Broker.Caller.Signed(t, route.Method, apitest.TestServerURL+target, request.As.Token)
+		signed := request.As.Broker.Caller.Signed(t, method, apitest.TestServerURL+target, request.As.Token)
 		sending.Header.Set("Authorization", signed.Header.Get("Authorization"))
 		sending.Header.Set("DPoP", signed.Header.Get("DPoP"))
 	case request.As.Token != "":

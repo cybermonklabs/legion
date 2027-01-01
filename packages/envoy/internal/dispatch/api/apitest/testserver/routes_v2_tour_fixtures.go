@@ -64,6 +64,7 @@ type RouteTour struct {
 	RouteRequests               *apitest.RouteRequests
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
+	beside                      []core.ApiRouteForTest
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {

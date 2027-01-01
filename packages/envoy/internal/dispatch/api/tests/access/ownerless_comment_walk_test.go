@@ -661,8 +661,11 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 
 func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 	tour, other := walk.tour, walk.tour.Issue(t).Key
-	for _, route := range api.ServerRoutesForTest(tour.Served) {
-		if _, kinded := walk.kinded[route.Method+" "+route.Pattern]; kinded || !strings.Contains(route.Pattern, "{id}") {
+	tour.ServeBeside(testserver.OnlyACaseOf(t, tour.Served, http.MethodGet, "/asks/{id}"))
+	answers := map[string]string{}
+	for _, route := range core.RoutesAndEntries(tour.Table()) {
+		name := route.Method + " " + route.Pattern
+		if _, kinded := walk.kinded[name]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue
 		}
 		var body any
@@ -687,8 +690,13 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 					path[name] = "x"
 				}
 			}
-			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, ""))
+			answer := tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, "")
+			requireNoOwnerlessText(t, name+" of "+id, answer)
+			answers[name] = fmt.Sprint(answer.Code, " ", apitest.RefusalCode(answer.Body.Bytes()))
 		}
+	}
+	if got, want := answers["GET /api/v2/_test/asks/{id}"], answers["GET /api/v2/asks/{id}"]; got == "" || got != want {
+		t.Errorf("the read of an ask that only a case serves is answered %q, want what it is at an address of its own: %q", got, want)
 	}
 }
 
