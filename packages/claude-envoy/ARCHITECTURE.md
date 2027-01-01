@@ -50,6 +50,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - An opt-in native Codex implementer runs a separate `legion` MCP server bundled with the worker's Claude Envoy build.
   Codex Envoy owns its thread's Envoy registration and Dispatch identity, and attaches the worker's role to that registration from a receipt containing the thread and role IDs.
 
+- For GitHub events that Envoy cannot replay, the Claude Code server writes one pending file per interruption under `notices/` in the plugin data directory.
+  `src/session-state.ts` keys files by session and claims one by renaming it.
+  At `UserPromptSubmit`, `hooks/prompt-notice-hook.ts` sends the warning as a system message and as context for that prompt.
+  It removes the claim after writing the output and returns it for retry if the write fails.
+  Codex stores the warning as a status item in its thread's inbox for a prompt or tool hook.
+  Neither host requests a turn for the warning.
+
 ## Invariants
 
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.

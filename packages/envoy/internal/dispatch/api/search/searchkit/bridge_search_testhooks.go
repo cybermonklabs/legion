@@ -680,6 +680,8 @@ var (
 
 	FillRelatedItemsForTest = fillRelatedItems
 
+	ReadRelatedHiddenKeyWordsForTest = readRelatedHiddenKeyWords
+
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -692,6 +694,8 @@ var (
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
 	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
+	RelatedTermShownCountsSQLForTest         = relatedTermShownCountsSQL
+	RelatedTermShownSetSQLForTest            = relatedTermShownSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
