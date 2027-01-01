@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/waitingmetrics"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/infra/writerhold/heldcmd"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 )
 
 var version = "0.0.0-dev"
@@ -54,6 +55,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 			return code
 		}
 	}
+	if len(args) > 0 && args[0] == "intake" {
+		return runIntake(ctx, args[1:], stdout, stderr, queue.Open)
+	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
 	}
@@ -78,13 +82,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, streams, hold, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, streams, hold, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	heldcmd.Run(ctx, "buckets", []string{"--help"}, stdout, stderr, deps)
 	heldcmd.Run(ctx, "hold", []string{"--help"}, stdout, stderr, deps)
+	stderrf(stderr, "%s", resendUsage)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
