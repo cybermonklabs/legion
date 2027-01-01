@@ -68,6 +68,14 @@ func (pr *PullRequest) gitCleanAt(base string) bool {
 	return g != nil && g.Verdict == conflicts.VerdictClean
 }
 
+// GitStackStaleAt is whether Dispatch's git worker answers that pr's stack is not up to date at its
+// head, where that answer holds at base (gitConflictAt): the head of the layer below is outside pr's
+// history, which no later read at these heads changes.
+func (pr PullRequest) GitStackStaleAt(base string) bool {
+	g := pr.gitConflictAt(base)
+	return g != nil && g.Verdict == "" && g.Cause == GitCauseStaleStack
+}
+
 // gitConflictUnread is pr waiting for the git worker's answer at base, with the cause of its
 // absence: the answer's own Cause, else the one the loader recorded.
 func (pr PullRequest) gitConflictUnread(base string) Readiness {

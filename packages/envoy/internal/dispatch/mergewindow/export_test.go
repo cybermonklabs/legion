@@ -23,10 +23,6 @@ var (
 	AdmissionLog  = admissionLog
 )
 
-// GitCauseStaleStack is the cause of a git answer the worker could not give because the stack is
-// not up to date at the head (GitConflict.Cause).
-const GitCauseStaleStack = gitCauseStaleStack
-
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }

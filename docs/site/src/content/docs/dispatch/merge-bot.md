@@ -354,9 +354,13 @@ branch, so an answer at an older one admits nothing.
 
 A staging starts only where the window's repository row still holds the default branch head the
 group was judged at: a push since leaves the group waiting for a judgment of the new head. A
-staging's conclusion waits where the worker has not answered for a member's head at the current
-head of the default branch. After each merge of a landing, the landing waits for the window's
-judgment at the new head before it posts on or merges the next member.
+staging's conclusion reads the window's latest judgment. Where the worker's answer for a member's
+head at the default branch head of that judgment is the one fact the member lacks, the conclusion
+waits for it, within the staging's 30-minute stall bound; an answer that the member's stack is not
+up to date at its head, or any other refusal, ends the staging not ready. A push of the default
+branch after that judgment is read by the landing, which reads the live head of the default branch
+before each merge: after each merge of a landing, the landing waits for the window's judgment at
+the new head before it posts on or merges the next member.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
 There is no per-process startup cutoff. A GitHub observation on another head or target

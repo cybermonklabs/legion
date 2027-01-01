@@ -165,6 +165,7 @@ type GitHub struct {
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
 	graphQLQueries    []string
+	restRequests      []string
 
 	rulesReads, rulesNotModified   int
 	rulesFailures, rulesFailStatus int
@@ -207,6 +208,14 @@ func (g *GitHub) GraphQLQueries() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.graphQLQueries)
+}
+
+// RESTRequests is the method and path of each request the fake GitHub served other than GraphQL, in
+// the order it served them.
+func (g *GitHub) RESTRequests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.restRequests)
 }
 
 // CheckMints counts every Checks write mint requested for repo, including refused mints.
@@ -1568,6 +1577,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if path != "/graphql" {
+		g.restRequests = append(g.restRequests, r.Method+" "+path)
+	}
 	if strings.Contains(path, "/check-runs") && (r.Method == http.MethodPost || r.Method == http.MethodPatch) {
 		g.attempts++
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")

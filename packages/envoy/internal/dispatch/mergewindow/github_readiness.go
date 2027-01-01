@@ -13,9 +13,10 @@ import (
 // Nil rules or check sets were not read whole. Required checks count at the head alone: the
 // observation keeps no checks of GitHub's test merge. Conflict is GitHub's own conflict result,
 // kept for the decision journal and the task workflow; it decides no admission, since the git
-// worker answers the conflict with main (GitConflict), so it moves neither the window's input
-// fingerprint nor a landing's evidence (SameGitHubEvidence). UNKNOWN is not affirmative conflict
-// evidence.
+// worker answers the conflict with main (GitConflict), so it moves no landing's evidence
+// (SameGitHubEvidence). It moves the window's input fingerprint (inputEvidence): the journal
+// records it with each decision, and a pass that skips an unchanged input fills new events from
+// the decisions it recorded.
 type GitHubReadiness struct {
 	Head               string                 `json:"head"`
 	BaseRef            string                 `json:"base_ref"`
@@ -31,16 +32,22 @@ type GitHubReadiness struct {
 	ReadAt             time.Time              `json:"read_at"`
 }
 
-// evidence is o as admission evidence: without the times of its reads and without GitHub's own
-// conflict result, which decides nothing.
-func (o GitHubReadiness) evidence() GitHubReadiness {
+// inputEvidence is o as the window's input: without the times of its reads.
+func (o GitHubReadiness) inputEvidence() GitHubReadiness {
 	o.ReadAt = time.Time{}
-	o.Conflict = ""
 	if o.Rules != nil {
 		rules := *o.Rules
 		rules.ReadAt = time.Time{}
 		o.Rules = &rules
 	}
+	return o
+}
+
+// evidence is o as admission evidence: its input (inputEvidence) without GitHub's own conflict
+// result, which decides nothing.
+func (o GitHubReadiness) evidence() GitHubReadiness {
+	o = o.inputEvidence()
+	o.Conflict = ""
 	return o
 }
 

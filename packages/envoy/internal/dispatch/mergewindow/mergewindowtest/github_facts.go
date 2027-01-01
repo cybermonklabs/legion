@@ -68,6 +68,12 @@ func SetGitClean(p *mergewindow.PullRequest, base string) {
 	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: base, Branch: p.BaseRef, Verdict: conflicts.VerdictClean}
 }
 
+// SetGitStaleStack gives p the git worker's answer, at base, that p's stack is not up to date at its
+// head: no verdict, with that cause (mergewindow.GitCauseStaleStack).
+func SetGitStaleStack(p *mergewindow.PullRequest, base string) {
+	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: base, Branch: p.BaseRef, Cause: mergewindow.GitCauseStaleStack}
+}
+
 // SetGitConflict gives p the git worker's answer that its head conflicts with base in files.
 func SetGitConflict(p *mergewindow.PullRequest, base string, files ...string) {
 	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: base, Branch: p.BaseRef, Verdict: conflicts.VerdictChangeConflictsBase, Files: files}
