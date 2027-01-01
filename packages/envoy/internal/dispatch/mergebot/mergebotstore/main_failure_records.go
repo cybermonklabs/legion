@@ -28,8 +28,10 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
 
+// allFailureLayersObserved holds where each member of staging s that did not leave its landing
+// (landingDeparted) has a merge, confirmed or made outside the landing.
 const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements(s.members) m
-	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+	where not (` + landingDeparted + `) and not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where (a.repo,a.staging)=(s.repo,s.id) and l->>'commit'<>''
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`

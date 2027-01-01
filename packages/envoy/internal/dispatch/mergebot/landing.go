@@ -104,6 +104,9 @@ func (l *landing) step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(members) == 0 {
+		return l.fail(ctx, "every member left the landing alone")
+	}
 	mainAt := l.s.BaseSHA
 	proved := false
 	units := StagingUnits(members)
@@ -164,7 +167,9 @@ func (l *landing) step(ctx context.Context) error {
 				return err
 			}
 			if len(members) >= stayed {
-				return fmt.Errorf("the landing of staging %s records no departure of the members that left it", l.s.ID)
+				// The store holds another departure of such a member, one that ends the landing
+				// (failFor), so the landing fails as that departure meant.
+				return l.fail(ctx, "members left the landing, but the store holds a departure that ends it")
 			}
 			units, i, mainAt = StagingUnits(members), -1, l.s.BaseSHA
 			continue
@@ -1447,7 +1452,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	members, err := l.landingMembers(ctx)
-	if err != nil {
+	if err != nil || len(members) == 0 {
 		return false, err
 	}
 	departed := len(members) < len(l.s.Members)
