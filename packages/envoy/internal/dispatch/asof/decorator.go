@@ -85,6 +85,16 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
 }
 
+type literalReadPlansKey struct{}
+
+// WithLiteralReadPlans opts a single historical issue read into bounded plan reuse.
+func WithLiteralReadPlans(ctx context.Context) context.Context {
+	if _, ok := CutFrom(ctx); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, literalReadPlansKey{}, store.NewLiteralReadRequest())
+}
+
 func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	cut, ok := CutFrom(ctx)
 	if !ok || batch.Len() == 0 {
@@ -98,7 +108,8 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
+	request, _ := ctx.Value(literalReadPlansKey{}).(*store.LiteralReadRequest)
+	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true, request: request, literal: cut.Literal()}
 }
 
 func (d decorator) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
@@ -248,9 +259,10 @@ func (t *cutTx) Conn() *pgx.Conn {
 }
 
 type cutStatement struct {
-	sql  string
-	args []any
-	fn   func(pgx.BatchResults) error
+	sql   string
+	args  []any
+	fn    func(pgx.BatchResults) error
+	bound bool
 }
 
 func bindBatch(batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
@@ -260,7 +272,7 @@ func bindBatch(batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
 		if err != nil {
 			return nil, err
 		}
-		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn, bound: bound != queued.SQL}
 	}
 	return statements, nil
 }
@@ -269,6 +281,8 @@ type cutBatchResults struct {
 	ctx        context.Context
 	tx         pgx.Tx
 	statements []cutStatement
+	request    *store.LiteralReadRequest
+	literal    string
 	own        bool
 	next       int
 	rows       pgx.Rows
@@ -316,7 +330,13 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	if err != nil {
 		return failedRows(err), err
 	}
-	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
+	query := b.tx.Query
+	if b.request != nil && statement.bound {
+		query = func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+			return store.QueryWithLiteralReadPlan(ctx, b.tx, b.request, b.literal, sql, args...)
+		}
+	}
+	rows, err := query(b.ctx, statement.sql, statement.args...)
 	if err != nil {
 		b.err = err
 		return failedRows(err), err
@@ -352,6 +372,9 @@ func (b *cutBatchResults) Close() error {
 	}
 	b.closed = true
 	if b.own {
+		if b.request != nil && b.err != nil {
+			store.InvalidateLiteralReadPlans(b.tx)
+		}
 		store.RollbackDetached(b.ctx, b.tx)
 	}
 	return b.err

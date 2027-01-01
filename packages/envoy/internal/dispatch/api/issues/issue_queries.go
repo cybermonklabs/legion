@@ -1021,6 +1021,7 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 }
 
 func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string, parts IssueReadParts) (IssueRead, error) {
+	ctx = asof.WithLiteralReadPlans(ctx)
 	if parts.ApprovalGate && parts.Artifacts == IssueArtifactsUnread {
 		parts.Artifacts = IssueArtifactsWithHeads
 	}
