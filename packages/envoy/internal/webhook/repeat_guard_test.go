@@ -71,6 +71,21 @@ func (p *repeatCIEffects) PublishStoredEachWithin(ctx context.Context, item cont
 	return p.Client.PublishStoredEachWithin(ctx, item, stream, id, published)
 }
 
+// PublishCICopyWithin counts the CI copy, which the listener stores fenced to the copy stream's epoch.
+func (p *repeatCIEffects) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	p.copies++
+	return p.Client.PublishCICopyWithin(ctx, item, key, epoch, published)
+}
+
+// PublishStoredOnceWithin counts Dispatch's receipts: the listener stores them with no message ID,
+// one before the copy and one marked copy_accepted after it, for each attempt.
+func (p *repeatCIEffects) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	if stream == cievidence.ReceiptsStream {
+		p.dispatchReceipts++
+	}
+	return p.Client.PublishStoredOnceWithin(ctx, item, stream)
+}
+
 func (p *repeatCIEffects) PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 	p.lane++
 	return p.Client.PublishCI(ctx, item)
@@ -120,7 +135,7 @@ func TestWebhookRepeatAfterSecretRotationSkipsAllCIWrites(t *testing.T) {
 	assertEffects := func(want int, when string) {
 		t.Helper()
 		for name, count := range map[string]int{
-			"CI copy": publisher.copies, "Dispatch receipt": publisher.dispatchReceipts,
+			"CI copy":           publisher.copies,
 			"session reference": publisher.sessionReferences, "session receipt": publisher.sessionReceipts,
 			"CI lane": publisher.lane, "CI record": recorder.count,
 		} {
@@ -128,10 +143,15 @@ func TestWebhookRepeatAfterSecretRotationSkipsAllCIWrites(t *testing.T) {
 				t.Errorf("%s: %s ran %d times, want %d", when, name, count, want)
 			}
 		}
+		// Each delivery the guard lets through stores two receipts for Dispatch: one before the copy
+		// and one marked copy_accepted after it.
+		if publisher.dispatchReceipts != 2*want {
+			t.Errorf("%s: Dispatch receipt ran %d times, want %d", when, publisher.dispatchReceipts, 2*want)
+		}
 		if publisher.ordinary != 0 {
 			t.Errorf("%s: unexpected ordinary sends: %d", when, publisher.ordinary)
 		}
-		for stream, count := range map[string]int{cievidence.CopiesStream: want, cievidence.ReceiptsStream: want, bus.Stream: 2 * want, topology.CIEventsStream: want} {
+		for stream, count := range map[string]int{cievidence.CopiesStream: want, cievidence.ReceiptsStream: 2 * want, bus.Stream: 2 * want, topology.CIEventsStream: want} {
 			if got := len(rig.streamMessages(t, stream)); got != count {
 				t.Errorf("%s: %s stores %d messages, want %d", when, stream, got, count)
 			}
@@ -227,8 +247,23 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 			t.Fatalf("seed legacy partial CI claim: %v", err)
 		}
 	}
+	// Dispatch's receipts carry no message ID: each attempt stores one before the copy and one
+	// marked copy_accepted after it, so the retry adds two more.
+	unkeyedReceipts := func(want int, when string) {
+		t.Helper()
+		messages := rig.streamMessages(t, cievidence.ReceiptsStream)
+		if len(messages) != want {
+			t.Fatalf("%s left %d messages on %s, want %d", when, len(messages), cievidence.ReceiptsStream, want)
+		}
+		for _, message := range messages {
+			if id := message.Header.Get(nats.MsgIdHdr); id != "" {
+				t.Errorf("%s: a receipt on %s has the message ID %q, want none", when, cievidence.ReceiptsStream, id)
+			}
+		}
+	}
+	unkeyedReceipts(2, "the interrupted write")
 	first := make(map[string][]string)
-	for _, stream := range []string{cievidence.CopiesStream, cievidence.ReceiptsStream, bus.Stream} {
+	for _, stream := range []string{cievidence.CopiesStream, bus.Stream} {
 		messages := rig.streamMessages(t, stream)
 		if len(messages) != 1 {
 			t.Fatalf("the interrupted write left %d messages on %s, want one", len(messages), stream)
@@ -236,7 +271,7 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 		for _, message := range messages {
 			id := message.Header.Get(nats.MsgIdHdr)
 			key := "github-ci." + delivery
-			if stream == cievidence.ReceiptsStream || contracts.IsGitHubCIReceiptSubject(message.Subject) {
+			if contracts.IsGitHubCIReceiptSubject(message.Subject) {
 				key = "ci-receipt." + delivery
 			}
 			if want := bus.ForwardMsgID(ciWebhookStoreKey(oldSecret, key), message.Subject); id != want {
@@ -246,6 +281,7 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 		}
 	}
 	expectWebhookStatus(t, makeHandler(newSecret, NewRepeatGuard(open)), repeatGitHubRequest("workflow_run", delivery, newSecret, body), http.StatusOK)
+	unkeyedReceipts(4, "the retry")
 	for stream, want := range first {
 		messages := rig.streamMessages(t, stream)
 		if stream == bus.Stream {
@@ -263,8 +299,8 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 			t.Errorf("%s IDs after retry = %q, want %q", stream, got, want)
 		}
 	}
-	if len(p.ids) != 4 {
-		t.Fatalf("the partial write and retry used %d distinct publication sites, want four", len(p.ids))
+	if len(p.ids) != 3 {
+		t.Fatalf("the partial write and retry used %d distinct keyed publication sites, want three", len(p.ids))
 	}
 	for site, ids := range p.ids {
 		stream, subject, _ := strings.Cut(site, " ")
@@ -289,6 +325,15 @@ type lostSessionReceiptAck struct {
 	lose         bool
 	ids          map[string][]string
 	copyEventIDs []string
+}
+
+// PublishCICopyWithin records the fenced copy's key and event ID, as PublishStoredEachWithin does for
+// the other keyed sites.
+func (p *lostSessionReceiptAck) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	site := cievidence.CopiesStream + " " + item.Topic
+	p.ids[site] = append(p.ids[site], key)
+	p.copyEventIDs = append(p.copyEventIDs, item.EventID)
+	return p.Client.PublishCICopyWithin(ctx, item, key, epoch, published)
 }
 
 func (p *lostSessionReceiptAck) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, published func(string, bool, bool, int)) (uint64, error) {
