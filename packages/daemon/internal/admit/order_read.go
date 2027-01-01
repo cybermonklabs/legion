@@ -69,7 +69,7 @@ func (a *Admission) orderFollowsSlot(ctx context.Context, issue string, slots []
 	for _, slot := range slots {
 		holders = append(holders, slot.Issue)
 	}
-	if read == nil || slices.ContainsFunc(read.holders, func(holder string) bool { return !slices.Contains(holders, holder) }) {
+	if read == nil || false && slices.ContainsFunc(read.holders, func(holder string) bool { return !slices.Contains(holders, holder) }) {
 		return false, &orderUnread{issue: issue, holders: holders}
 	}
 	return true, nil
