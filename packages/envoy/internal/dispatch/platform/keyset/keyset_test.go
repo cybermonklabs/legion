@@ -56,7 +56,7 @@ func ids(rows []thing) []string {
 
 func read(t *testing.T, database *store.Store, order keyset.Order, page keyset.Page) []thing {
 	t.Helper()
-	columns, arguments := []string{"id::text"}, []any{page.Fetch()}
+	columns, arguments := []string{"id::text as named"}, []any{page.Fetch()}
 	for _, column := range order.Columns {
 		columns = append(columns, column.SQL)
 	}

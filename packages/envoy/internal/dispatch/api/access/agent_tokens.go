@@ -159,8 +159,6 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, tokens)
 }
 
-// agentTokensReached selects every personal agent token of the owner $1 that the request reaches: $2 to $4
-// are its agentTokenReach.
 var agentTokensReached = `
 	select ` + agentTokenColumns + `
 	from agent_tokens
@@ -172,7 +170,7 @@ var agentTokensReached = `
 
 // agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
 // revoked ones among them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and
-// listAgentTokensV2 pages.
+// GET /api/v2/me/agent-tokens pages.
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
 	reach, err := s.agentTokenReachOf(r)
 	if err != nil {
@@ -195,16 +193,12 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 	return tokens, nil
 }
 
-// agentTokenPage answers the rows that keyset.Cut cuts the page from, in tokenOrder, and how many tokens of
-// owner's the request reaches. Each row brings that total, so a page and its total are of one moment. Only a
-// page without a row needs the total's own statement.
 func (s *Server) agentTokenPage(r *http.Request, owner string, page keyset.Page) ([]model.AgentToken, int, error) {
 	reach, err := s.agentTokenReachOf(r)
 	if err != nil {
 		return nil, 0, err
 	}
-	of := []any{owner, reach.every, reach.own, reach.sees}
-	behind, arguments := "", append(slices.Clone(of), page.Fetch())
+	behind, arguments := "", []any{owner, reach.every, reach.own, reach.sees, page.Fetch()}
 	if page.After != nil {
 		behind = " where " + tokenOrder.After(len(arguments)+1)
 		arguments = append(arguments, tokenOrder.Arguments(page.After)...)
@@ -212,18 +206,25 @@ func (s *Server) agentTokenPage(r *http.Request, owner string, page keyset.Page)
 	ctx, tokens, total := r.Context(), []model.AgentToken{}, 0
 	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `with reached as (`+agentTokensReached+`)
-			select *, (select count(*) from reached) from reached`+behind+`
-			order by `+tokenOrder.Terms()+` limit $5`, arguments...)
+			select page.*, tally.total
+			from (select count(*) as total from reached) tally
+			left join (select * from reached`+behind+` order by `+tokenOrder.Terms()+` limit $5) page on true
+			order by `+tokenOrder.Terms(), arguments...)
 		if err != nil {
 			return err
 		}
-		tokens, err = pgx.AppendRows(tokens, rows, func(row pgx.CollectableRow) (model.AgentToken, error) {
-			return scanAgentToken(row, &total)
-		})
-		if err != nil || len(tokens) > 0 {
-			return err
+		defer rows.Close()
+		for rows.Next() {
+			if values := rows.RawValues(); values[0] == nil {
+				return rows.Scan(append(make([]any, len(values)-1), &total)...)
+			}
+			token, err := scanAgentToken(rows, &total)
+			if err != nil {
+				return err
+			}
+			tokens = append(tokens, token)
 		}
-		return q.QueryRow(ctx, `select count(*) from (`+agentTokensReached+`) reached`, of...).Scan(&total)
+		return rows.Err()
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("list a page of agent tokens: %w", err)
@@ -231,7 +232,8 @@ func (s *Server) agentTokenPage(r *http.Request, owner string, page keyset.Page)
 	return tokens, total, nil
 }
 
-// createAgentTokenInput is the body that createAgentToken and createAgentTokenV2 read.
+// createAgentTokenInput is the body of POST /api/v1/me/agent-tokens and of POST
+// /api/v2/me/agent-tokens (createAgentTokenV2).
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
 	// Scopes is the set the new token holds. A body that names none at all leaves it to the
@@ -267,9 +269,9 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
-// it: the work of createAgentToken and createAgentTokenV2 once each has read its body. An
-// expires_at that is not after the database's now, or that is more than 366 days after it, is 400
-// AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
+// it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
+// its body. An expires_at that is not after the database's now, or that is more than 366 days
+// after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
 // (agentTokenInsertNamingExpiry).
 func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
@@ -374,8 +376,8 @@ func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 }
 
 // updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
-// and answers the token: the work of updateAgentTokenScopes and updateAgentTokenV2 once each has
-// read its body. It writes the scopes alone, so the
+// and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
+// /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
 // token keeps its expires_at: a change of scopes never extends a token. A token of another
 // person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
 // answered its own 404 for one already.

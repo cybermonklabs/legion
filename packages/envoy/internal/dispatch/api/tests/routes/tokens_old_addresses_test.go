@@ -295,9 +295,18 @@ func TestTheTokenListIsReadByThePlaceOfItsLastToken(t *testing.T) {
 	} {
 		apitest.WantAccess(t, refused.name, get(refused.target), http.StatusBadRequest, refused.code)
 	}
-	others := apitest.DispatchRequest(t, w.handler, http.MethodGet, *first.Next, nil, "alice")
-	apitest.RequireTaken(t, "an administrator reads on from the page_token", others, http.StatusOK)
-	for _, token := range apitest.DecodeBody[tokenListPage](t, others).Items {
+	w.mint(t, "alice", "newer than the page_token", []string{model.ScopePerson})
+	readAs := func(target string) tokenListPage {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, "an administrator reads "+target, answer, http.StatusOK)
+		return apitest.DecodeBody[tokenListPage](t, answer)
+	}
+	others := readAs(*first.Next)
+	if count := readAs(finalTokensAddress + "?limit=0"); others.Total != count.Total || others.Total == 0 {
+		t.Errorf("a page behind the caller's newest token answers the total %d, want all %d of the caller's tokens", others.Total, count.Total)
+	}
+	for _, token := range others.Items {
 		if slices.Contains(want, token.ID) {
 			t.Errorf("an administrator with another person's page_token reads that person's token %s", token.ID)
 		}
