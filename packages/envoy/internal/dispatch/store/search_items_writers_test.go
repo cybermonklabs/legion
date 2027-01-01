@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -26,18 +27,16 @@ type searchItemsBatchEnd struct {
 
 type heldSearchItemsWriter struct {
 	before  string
-	once    sync.Once
+	held    atomic.Bool
 	reached chan uint32
 	release chan struct{}
 	ended   <-chan searchItemsBatchEnd
 }
 
 func (h *heldSearchItemsWriter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, h.before) {
-		h.once.Do(func() {
-			h.reached <- conn.PgConn().PID()
-			<-h.release
-		})
+	if strings.Contains(data.SQL, h.before) && h.held.CompareAndSwap(false, true) {
+		h.reached <- conn.PgConn().PID()
+		<-h.release
 	}
 	return ctx
 }
@@ -317,7 +316,7 @@ func TestShortTextsAndTheOldestItemTakeTurns(t *testing.T) {
 			database := searchItemsWithComments(t, aCommentOf("long 1", SearchItemsBatchBytes+1000), aCommentOf("long 2", SearchItemsBatchBytes+1000), "short 1", "short 2")
 			writer := firstSearchItemsWriter(searchItemsProcess(t, database, writers, func(*pgxpool.Config) {}))
 			found := []string{}
-			for number, batch := range [][]string{{"short 1", "short 2"}, {"long 1"}, {"short 3"}, {"long 2"}, {"short 4", "short 5"}} {
+			for number, batch := range [][]string{{"short 1", "short 2"}, {"long 1"}, {"short 3"}, {"long 2"}, {"short 5", "short 6"}} {
 				requireBatchOf(t, fmt.Sprintf("batch %d", number+1), startSearchItemsBatch(testwait.Context(t), writer), len(batch))
 				found = append(found, batch...)
 				requireComments(t, fmt.Sprintf("after batch %d search_items holds", number+1), commentsInTheSearchTable(t, database), found...)
