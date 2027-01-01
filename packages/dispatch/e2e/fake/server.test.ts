@@ -643,6 +643,7 @@ test("the shell scenario answers a search from the texts it holds, with or witho
   expect(refused.map(({ status }) => status)).toEqual([501, 501]);
   expect(await (await fetch(`${running.url}/__fake/report`)).json()).toEqual({
     checked: 5,
+    hidden: [],
     offContract: [],
     unanswered: [
       "GET /api/v2/search-results?q=-mirror: a search of anything but plain words is not modelled",
