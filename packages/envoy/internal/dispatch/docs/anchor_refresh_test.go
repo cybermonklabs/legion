@@ -947,6 +947,7 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 		closed, opened bool
 		moves          []*pmdoc.Node
 		block, cleared string
+		orphaned       bool
 		want           []string
 	}{
 		{
@@ -956,12 +957,12 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 		},
 		{
 			name: "a closed ask", closed: true, opened: true, moves: []*pmdoc.Node{moved, gone},
-			cleared: "next",
-			want:    []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned false, before false"},
+			cleared: "next", orphaned: true,
+			want: []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned true, before false"},
 		},
 		{
 			name: "a closed ask that no event opened", closed: true, moves: []*pmdoc.Node{moved, gone},
-			cleared: "next",
+			cleared: "next", orphaned: true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -998,9 +999,9 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 			if err := service.store.Pool.QueryRow(ctx, `select (anchor->>'orphaned')::boolean from asks where id = $1`, id).Scan(&orphaned); err != nil {
 				t.Fatalf("read the ask's anchor: %v", err)
 			}
-			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned {
-				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and no orphan",
-					block, cleared, orphaned, row.block, row.cleared)
+			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned != row.orphaned {
+				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and %t",
+					block, cleared, orphaned, row.block, row.cleared, row.orphaned)
 			}
 			rows, err := service.store.Pool.Query(ctx, `
 				select format('block %s, cleared %s, orphaned %s, before %s',
