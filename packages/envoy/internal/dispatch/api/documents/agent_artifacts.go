@@ -16,13 +16,13 @@ const (
 
 const agentArtifactsListMax = 100
 
-func (s *Server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	session, err := core.RequestSessionID(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.UploadArtifactFor(w, r, core.ArtifactTarget{Session: session})
+	s.UploadArtifactFor(w, r, core.ArtifactTarget{Session: session}, recovery)
 }
 
 func (s *Server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
