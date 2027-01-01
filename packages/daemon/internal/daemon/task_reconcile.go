@@ -270,7 +270,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	snapshot, err := q.workflowSnapshot(ctx, hint.Issue)
 	if err != nil {
 		if dispatch.Missing(err) {
-			return nil
+			return q.work.clearPausedTaskStarts(ctx, hint.Issue)
 		}
 		return err
 	}
@@ -475,7 +475,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		}
 		if !outside || snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
 			q.work.taskEnds.read(snapshot, nil)
-			return withReconcileErrors(nil)
+			return withReconcileErrors(q.work.clearPausedTaskStarts(ctx, hint.Issue))
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject {
@@ -3429,13 +3429,21 @@ func (w *workflowRuntime) readTaskIssueFacts(ctx context.Context, snapshot dispa
 	return local, err
 }
 
-func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) (result error) {
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
+	var starts *pausedTaskStarts
+	if w.pauses != nil {
+		if held, paused := w.pauses.service.Paused(); paused {
+			starts = &pausedTaskStarts{}
+			defer func() { result = starts.record(ctx, w, held, snapshot.Issue, result) }()
+		}
+	}
 	snapshot, waitsErr := w.endTaskWaits(ctx, snapshot)
-	outsideErr := errors.Join(waitsErr, w.applyOutsideTasks(ctx, snapshot, plans))
+	outsideErr := errors.Join(waitsErr, w.applyOutsideTasks(ctx, snapshot, plans, starts))
 	if snapshot.Project != w.dispatchProject {
+		starts.examinedAll()
 		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
 	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
@@ -3503,11 +3511,21 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults, passesOverOwnerPlan(snapshot, local))
 		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+			slot := slots[action.Task]
+			attempt, _ := taskAttemptOf(snapshot, slot.Attempt)
+			if err = starts.observe(ctx, w, snapshot, slot, attempt); err == nil {
+				err = w.launchSelectedTask(ctx, snapshot, slot)
+			}
+			if err != nil {
+				starts.fail(slot.Key)
+			}
 		case taskgraph.Release:
 			slot := slots[action.Task]
 			err = w.releaseSelectedTask(ctx, snapshot, slot)
 			closed = closed || err == nil && slot.ClosedAt == nil && !slot.Cancelled
+			if err != nil {
+				starts.fail(slot.Key)
+			}
 		case taskgraph.RequestClose:
 			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
@@ -3515,6 +3533,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
+	starts.examinedAll()
 	w.closedTaskReleases.note(w.log, snapshot.Issue, facts, actions, local.retroWorkers)
 	failures = append(failures, w.reopenAfterRelease(ctx, snapshot, team, closed))
 	return errors.Join(outsideErr, errors.Join(failures...))
