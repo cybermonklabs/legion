@@ -1603,7 +1603,7 @@ func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]r
 			case at.Before(restart):
 				continue
 			case !exact:
-				return nil, fmt.Errorf("#%d left staging %s by %s, its end, and whether it left before the restart at %s is unknown", m.Number, st.ID, utcText(at), utcText(restart))
+				return nil, fmt.Errorf("#%d left staging %s by %s, and the bot's log holds no line that says when, so whether it left before the restart at %s is unknown", m.Number, st.ID, utcText(at), utcText(restart))
 			}
 		}
 		p, err := v.pull(m.Number)

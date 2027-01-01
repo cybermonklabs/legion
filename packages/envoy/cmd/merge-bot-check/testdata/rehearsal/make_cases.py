@@ -54,6 +54,12 @@ def at(hms):
     return DAY + "T" + hms + "Z"
 
 
+def seconds_before(hms, n):
+    h, m, sec = (int(x) for x in hms.split(":"))
+    t = h * 3600 + m * 60 + sec - n
+    return "%02d:%02d:%02d" % (t // 3600, t // 60 % 60, t % 60)
+
+
 def blob(path, variant=""):
     return sha("blob " + path + variant)
 
@@ -356,7 +362,7 @@ def render(**v):
     jobs[(9201, 1)] = [job(92011, "test", 1, first_test, "10:40:30", "10:43:50"), job(92012, "lint", 1, "success", "10:40:30", "10:41:30")]
     if len(attempts) > 1:
         started, updated = attempts[1][0], attempts[1][1]
-        ended = "10:48:10" if v.get("second_run_updated_after_split") else "%s:%02d" % (updated[:5], int(updated[6:]) - 10)
+        ended = "10:48:10" if v.get("second_run_updated_after_split") else seconds_before(updated, 10)
         conclusion = "skipped" if v.get("second_run_job_skipped") else "failure"
         rerun = [job(92013, "test", 2, conclusion, started[:6] + "40", ended)]
         if v.get("second_run_job_not_rerun"):
