@@ -389,3 +389,11 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 	}
 	return names, nil
 }
+
+// AppID is the numeric id of the App this client signs as, 0 where its configuration names none.
+func (c *Client) AppID() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.app.ID
+}

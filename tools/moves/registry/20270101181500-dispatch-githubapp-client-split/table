@@ -147,7 +147,7 @@ installation_tokens.go Client.rememberTokenLocked
 installation_tokens.go githubPermissionName
 installation_tokens.go pastReads
 installation_tokens.go Client.CheckSource
-installation_tokens.go Client.AppID
+installations.go Client.AppID
 installation_tokens.go Client.TokenScope
 installation_tokens.go Client.RegisterInstallationToken
 installation_tokens.go Client.SeeInstallation
@@ -161,7 +161,7 @@ call_limits.go Client.ReadRateLimit
 call_limits.go Client.AppJWTCalls
 call_limits.go Client.SecondaryUntil
 - Client.ReadPastHold
-- Client.send
+graphql.go Client.send
 - noteFailure
 - failedAnswer
 - failedAnswer.Error

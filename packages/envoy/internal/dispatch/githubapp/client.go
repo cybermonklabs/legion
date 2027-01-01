@@ -6,18 +6,15 @@
 package githubapp
 
 import (
-	"bytes"
 	"context"
 	"crypto/rsa"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -427,6 +424,10 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 
 //carry:part installation_tokens.go
 
+//carry:part installations.go
+
+//carry:part installation_tokens.go
+
 //carry:part call_limits.go
 
 // ReadPastHold is Read for the rate reading (githubrate): GET path with an installation token,
@@ -452,69 +453,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	})
 }
 
-func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
-		noteFailure(ctx, held)
-		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
-		return nil, 0, nil, held
-	}
-	held := func() error {
-		if held := c.heldGraphQL(ctx, graphQLScopes); held != nil {
-			noteFailure(ctx, held)
-			c.countRefused(ctx, held.Scope, "Bearer "+token, githubrate.GraphQL)
-			return held
-		}
-		if held, _ := c.heldLimit(ctx, scope, true); held != nil {
-			noteFailure(ctx, held)
-			c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
-			return held
-		}
-		return nil
-	}
-	const method = http.MethodPost
-	var admitted atomic.Bool
-	sendCtx := context.WithValue(context.WithValue(ctx, admittedKey{}, &admitted), graphQLHeldKey{}, held)
-	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), sendCtx, c.callTimeout())
-	defer cancel()
-	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
-	if err != nil {
-		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", mediaTypeJSON)
-	request.Header.Set("Content-Type", "application/json")
-	if err := bounded.Err(); err != nil {
-		return nil, 0, nil, err
-	}
-	began := c.RateLimitClock.Now()
-	response, err := c.http.Do(request)
-	times.Sent = admitted.Load()
-	if err != nil {
-		times.GitHub = c.RateLimitClock.Now().Sub(began)
-		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		if times.Sent {
-			noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
-		}
-		return nil, 0, nil, err
-	}
-	defer response.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	times.GitHub = c.RateLimitClock.Now().Sub(began)
-	if err != nil {
-		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
-		return responseBody, response.StatusCode, response.Header, err
-	}
-	if int64(len(responseBody)) > limit {
-		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: limit, Endpoint: method + " /graphql"})
-		noteFailure(ctx, err)
-		return responseBody, response.StatusCode, response.Header, err
-	}
-	if status := response.StatusCode; status != http.StatusTooManyRequests && httpoutage.Is(status) || status == http.StatusUnauthorized {
-		noteFailure(ctx, &failedAnswer[[]byte]{method: method, target: target, status: status, detail: responseBody})
-	}
-	return responseBody, response.StatusCode, response.Header, nil
-}
+//carry:part graphql.go
 
 func noteFailure(ctx context.Context, err error) {
 	if ctx.Err() == nil {
