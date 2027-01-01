@@ -435,6 +435,21 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 		t.Fatalf("mint answered %d %s and left %d links, %d events and %d request keys; want 409 RESTRICTED_MEMBER_UNAVAILABLE and no rows",
 			answer.status, answer.code(), links, events-before, claimed)
 	}
+	keysBefore := h.count(t, "request_keys", "")
+	invocation := uuid.NewString()
+	header := http.Header{}
+	header.Set("Idempotency-Key", uuid.NewString())
+	header.Set("Dispatch-Invocation-Id", invocation)
+	header.Set("Dispatch-Invocation-Digest", strings.Repeat("7", 64))
+	stepped := passkeyRequestWith(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, header)
+	var bound int
+	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from request_invocations where invocation_id = $1`, invocation).Scan(&bound); err != nil {
+		t.Fatal(err)
+	}
+	if keys := h.count(t, "request_keys", ""); stepped.status != http.StatusConflict || stepped.code() != "RESTRICTED_MEMBER_UNAVAILABLE" || bound != 0 || keys != keysBefore {
+		t.Fatalf("the mint as an invocation's step answered %d %s and left %d invocations and %d new request keys; want 409 RESTRICTED_MEMBER_UNAVAILABLE and none",
+			stepped.status, stepped.code(), bound, keys-keysBefore)
+	}
 }
 
 func TestNoPasskeyLinkForAnUninvitedEmail(t *testing.T) {

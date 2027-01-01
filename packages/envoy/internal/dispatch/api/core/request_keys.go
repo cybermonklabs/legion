@@ -52,7 +52,9 @@ type KeyedRoute struct {
 	Replay  KeyedReplay `json:"-" dispatch:"private"`
 	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
-	Unkeyed                bool                                                                      `json:"-" dispatch:"private"`
+	Unkeyed bool `json:"-" dispatch:"private"`
+	// A mode that writes nothing stays unkeyed as an invocation's step too, so it binds no invocation.
+	WritesNothing          bool                                                                      `json:"-" dispatch:"private"`
 	Refuse                 func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
