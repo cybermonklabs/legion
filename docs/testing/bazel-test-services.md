@@ -59,6 +59,7 @@ The database owner can create trusted extensions, including the `btree_gin` that
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
 `postgres_dispatch_large` is the same service with a larger reservation in `/dev/shm`, for a small test whose databases and write-ahead log pass 512 MiB together.
+`postgres_large` (`//bazel/postgres:server_large`) has the same template and reserves more memory for a small test.
 A test that needs an empty server, another template or a superuser's settings of its own names plain `postgres`.
 The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
 The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.
