@@ -8,7 +8,6 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -19,7 +18,7 @@ const openAskComparisons = 32
 func (s *Server) askComparisons(id string) *compare.Comparisons {
 	s.AskTurnsOnce.Do(func() { s.AskTurns = semaphore.NewWeighted(openAskComparisons) })
 	comparisons := &compare.Comparisons{
-		Pool: s.Deps.Store.Pool, Finder: searchkit.NewNearestAsks(s.Server), Turns: s.AskTurns, Clock: s.Clock(), Log: s.Log(), Build: s.Deps.BuildCommit,
+		Pool: s.Deps.Store.Pool, Finder: s.NearestAsks, Turns: s.AskTurns, Clock: s.Clock(), Log: s.Log(), Build: s.Deps.BuildCommit,
 	}
 	if s.Deps.AskCompare != nil {
 		comparisons.Judge = askCompareJudge{server: s, model: s.Deps.AskCompare.Model, id: id}

@@ -530,7 +530,8 @@ The four share one module, which pins their dependency versions, and one image; 
   So nothing that a create says of its comparison makes it fail, and a program that calls the API without a comparison creates questions as before.
   The create fixes the outcome in its own transaction, and a verdict that comes after it changes nothing.
   Only an answer that the person gave themselves refuses a question: an agent's record of what a person meant would else stop the very question that could correct it.
-  The package finds nothing and judges nothing itself, because a subject imports neither the search nor `internal/dispatch/reviewer`: `api/core/conversationkit` gives it both.
+  The package finds nothing and judges nothing itself, because a subject imports neither the search nor `internal/dispatch/reviewer`.
+  `api/core/conversationkit` gives it the model, and the server gives it the search when it starts, since `api/core` stands below `api/search`.
   It keeps one row for each question that the command sends in `near_copy_checks`, beside the checks of new issues, so that one query counts both checks by one set of words.
   A refused question stands nowhere else, so a refusal whose row cannot be written is none.
   `docs/site/src/content/docs/dispatch/server/ask-comparison.md` says how an operator runs it and counts its refusals.
