@@ -19,6 +19,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
+import { showSavedCards } from "./saved-cards";
 import type {
   Ended,
   OpenSessionMail,
@@ -461,7 +462,25 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           refuseAfterLeaving();
           markOpen();
           answered.resolve();
-          return setup.startRelay({ ...given, connection: reportOf("relay", given) });
+          const relay = await setup.startRelay({ ...given, connection: reportOf("relay", given) });
+          const { binding, hold, records } = await setup.mail();
+          const cards = showSavedCards({
+            binding,
+            records,
+            hold,
+            harness,
+            clock,
+            view: setup.view,
+            isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+            log: (line) => log("warn", line),
+          });
+          return {
+            ...relay,
+            async close() {
+              await cards.close();
+              await relay.close();
+            },
+          };
         },
         startNative,
         tell: outage.tellPath,

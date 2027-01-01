@@ -15,6 +15,7 @@ import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
+import { HANDLED_ELSEWHERE, RECORD_LOST } from "@legion/envoy-client/host/session-mail-words"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
 import { Timeline } from "@legion/envoy-client/test/timeline"
@@ -424,6 +425,25 @@ test("a person's message runs as their turn, is accepted once, and does not run 
   const next = await startNative({ machine })
   expect(await next.envoy.library.give("m-1", raw)).toBe("handled-before")
   expect(await machine.shown()).toBe(1)
+})
+
+test("a session whose record file is gone hears that once, and what comes again says that it may be a repeat", async () => {
+  const { envoy, machine, process } = await startNative()
+  expect(await envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
+  await process.kill()
+  await rm(claudeHostRecordsFile(machine.configDir, SESSION))
+
+  const old = { mail: { first_at: Date.now() - 3_600_000 } } as const
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-1", agentMail("card-1"), old)).toBe("handled")
+  expect(await next.envoy.library.give("m-2", agentMail("card-2"), old)).toBe("handled")
+  await next.process.kill()
+  await startNative({ machine })
+  expect(await machine.shown(wordsOf("card-1"))).toBe(1)
+  const texts = await machine.texts()
+  const again = texts.filter((text) => text.includes(wordsOf("card-2")))
+  expect(again).toEqual([expect.stringContaining(MAY_BE_A_REPEAT)])
+  expect(texts.filter((text) => text.includes(RECORD_LOST))).toHaveLength(1)
 })
 
 test("a person's message that is given again on purpose shows again", async () => {
@@ -1474,6 +1494,27 @@ test("after a move back to the relay, a copy that waits for the native path's en
   process.harness("writes its row")
   expect(await Promise.all(answers)).toEqual(Array(16).fill("done"))
   for (const card of WAITING_CARDS) expect(await machine.shown(wordsOf(card))).toBe(1)
+})
+
+test("a saved card that another session handled shows on the relay after a restart, once, and says so", async () => {
+  const machine = await new Machine().create()
+  const killed = await startNative({ machine })
+  killed.process.harness("has not written it")
+  const given = Array.from({ length: 5 }, (_, index) => `quiet-${index}`).map((name) =>
+    killed.envoy.library.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
+  )
+  expect(await given[4]).toBe("handled")
+  await killed.process.kill()
+  expect(await machine.texts()).toEqual([])
+
+  const { envoy } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  await relayOpens(envoy)
+  const completed = async () => (await machine.completions()).length
+  await until("the saved card's record", async () => (await completed()) === 1)
+  expect(await machine.owed()).toEqual([])
+  const texts = await machine.texts()
+  expect(texts).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)])
+  expect(texts[0]).toContain(wordsOf("quiet-4"))
 })
 
 test("the cards that the relay saved as a debt show first at a start on the native path", async () => {

@@ -1,10 +1,17 @@
 import { beforeEach, expect, test } from "bun:test"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import { rmSync } from "node:fs"
+import { DELIVERY_CAPABILITIES, legacyAgentSubject } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
+import { RECORD_LOST } from "@legion/envoy-client/host/session-mail-words"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { wordsOf } from "./agent-mail"
 import {
   cardTo,
   give,
+  LAST,
   NATIVE,
   NATIVE_ROW_MS,
   runNext,
@@ -15,6 +22,7 @@ import {
 import {
   codexConversations,
   hookContextRow,
+  inputRows,
   turnInterrupted,
   turnStarted,
 } from "./codex-record-fixture"
@@ -22,6 +30,38 @@ import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 
 const open = codexConversations()
 beforeEach(() => useRowGuard(NATIVE_ROW_MS))
+
+test("a thread whose record file is gone hears that once", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const given = give(run, THREAD, "m-1", cardTo(THREAD, "card-1"))
+  await runNext(run, journal)
+  expect(await given.word()).toBe("handled")
+  await run.kill()
+  rmSync(codexHostRecordsFile(run.state, THREAD))
+
+  await run.start(journal, { native: NATIVE })
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain(RECORD_LOST)
+  expect(run.queuedRuns()).toBe(1)
+})
+
+test("a fork whose source showed a message with its marks hears of no lost record", async () => {
+  const run = open(LAST, { signsIn: true })
+  const source = run.rollout({ thread: THREAD, made: 1 })
+  const card = renderInbound(cardTo(THREAD, "card-1"), THREAD, legacyAgentSubject(THREAD)).content
+  const identity = identityFromCard({ sessionId: THREAD, journalId: THREAD }, card)
+  if (identity === undefined) throw new Error("the source's card names no message")
+  source.append(...inputRows(addCardMarks(card, identity, "the source's secret")))
+  const fork = run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD })
+  await run.start(fork, { native: NATIVE })
+  const given = give(run, LAST, "m-2", cardTo(LAST, "card-2"))
+  await runNext(run, fork)
+  expect(await given.word()).toBe("handled")
+  expect(run.waiting()).toBe(0)
+})
 
 test("a card and a person's message of the native path show once each, also after a kill", async () => {
   const run = open(THREAD, { signsIn: true })

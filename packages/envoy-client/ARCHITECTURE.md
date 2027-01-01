@@ -1781,9 +1781,10 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   It rejects with `NeverShownError` where it never can be, and the host then refuses the message for good.
 
 - A message that another session handled starts no turn, so its card can wait for hours while it holds one of the session's 16 places at the library.
-  Four such cards wait at a time.
-  The host saves each further one as a line that the agent is owed, and answers it at once (`keepAsLine`).
-  So later mail finds room, and a start shows the line again without a turn.
+  Four such cards wait there at a time.
+  The host saves each further one as a card that the agent is owed (`handledElsewhere`), and answers it at once, so that later mail finds room.
+  It waits in the program as the first four do, and each start on either path shows it again without a turn (`showSavedCards` on the relay).
+  It ends once it has shown, with a Stop, or with its project.
 
 - `handOn` is for a plugin whose subagents have their mail through the session.
   It gives `undefined` for mail that is the session's alone.
@@ -1831,8 +1832,6 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - Receipts that have no answer are a line in the log alone, since new messages come all the while.
 
 - `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
-
-- `record` is `gone-beside-native-lines` if the record is missing although the conversation has a line that came by native.
 
 - `earlierHere` names only the sessions that this process had before this one: a process that is gone may have shown mail of any other.
 

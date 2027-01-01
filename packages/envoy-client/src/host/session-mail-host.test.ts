@@ -2188,7 +2188,7 @@ describe("the order before the agent", () => {
     { what: "messages", isCommand: false },
     { what: "commands of a person", isCommand: true },
   ])(
-    "of sixteen waiting $what that another session handled, four wait as cards and the others are saved as lines, also for the next start",
+    "of sixteen waiting $what that another session handled, four wait at Envoy and the others are saved as the cards that they are, also for the next start",
     async ({ isCommand }) => {
       const world = new World();
       world.hasQueue = true;
@@ -2222,6 +2222,61 @@ describe("the order before the agent", () => {
       expect(world.posts.map(({ id }) => id).sort()).toEqual(isCommand ? ids.map(postOf) : []);
     }
   );
+
+  const heldCards = async (isAfterRestart: boolean) => {
+    const world = new World();
+    world.hasQueue = true;
+    world.isBusy = true;
+    const ids = Array.from({ length: 5 }, (_, index) => `m-${index + 10}`);
+    const mail = { handled_elsewhere: "yes", origin_project: "SECRET" } as const;
+    const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+    const first = await world.start();
+    for (const id of ids)
+      first.give(personsMessage(id, `words ${id}`, { mail }, { post: postOf(id) }));
+    await world.settle();
+    const process = isAfterRestart ? await world.start() : first;
+    const held = isAfterRestart ? ids.slice(4) : ids;
+    return { world, process, held: held.map(postOf) };
+  };
+  const showsNothing = async (world: World): Promise<void> => {
+    await world.becomeFree();
+    world.isBusy = true;
+    await world.start();
+    await world.becomeFree();
+    expect(world.read).toEqual([]);
+    expect((await world.view()).owed).toEqual([]);
+  };
+
+  describe.each([
+    { when: "in the process that saved it", isAfterRestart: false },
+    { when: "after a restart", isAfterRestart: true },
+  ])("a saved card that another session handled, $when", ({ isAfterRestart }) => {
+    test("is taken back by a Stop, for good", async () => {
+      const { world, process, held } = await heldCards(isAfterRestart);
+      const stopped = await process.mail.stop();
+      expect(stopped.map(({ delivery, end }) => [delivery.id, end])).toEqual(
+        held.map((id) => [id, "not-known"])
+      );
+      await showsNothing(world);
+    });
+
+    test("goes with its project, for good", async () => {
+      const { world, process } = await heldCards(isAfterRestart);
+      process.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+      await world.settle();
+      await showsNothing(world);
+    });
+  });
+
+  test("a saved card whose first showing failed shows in the same process", async () => {
+    const { world } = await heldCards(true);
+    const card = `${HANDLED_ELSEWHERE}\n(card) words m-14`;
+    world.rejectsOnce.add(card);
+    await world.becomeFree();
+    expect(world.read).toEqual([]);
+    await world.pass(5_000);
+    expect(world.read).toEqual([card]);
+  });
 
   test("mail of a replaced session says that it may be a repeat, unless this process ended that session", async () => {
     const world = new World();
@@ -4050,8 +4105,8 @@ describe("a record that is gone or older than the mail", () => {
 
   test("of a lost record the agent is told once, and old mail says that it may be a repeat", async () => {
     const world = new World();
-    const process = await world.start({ record: "gone" });
-    expect(process.mail.options.projectRecord).toBe("none");
+    const process = await world.startWithLostRecord();
+    expect(process.mail.options.projectRecord).toBe("lost");
     process.mail.host.tellSession(lastHandled);
     await process.handle(message("m-1", "old", { mail: { first_at: T0 - 1 } }));
     await process.handle(personsMessage("m-2", "!deploy", { mail: { first_at: T0 - 1 } }));
@@ -4119,7 +4174,7 @@ describe("a record that is gone or older than the mail", () => {
 
   test("a lost record that was told has no second line at the next start", async () => {
     const world = new World();
-    await world.start({ record: "gone-beside-native-lines", handledBefore: ["m-other"] });
+    await world.startWithLostRecord({ handledBefore: ["m-other"] });
     const { host } = (await world.start()).mail;
     host.tellSession(lastHandled);
     await world.settle();
@@ -4169,15 +4224,15 @@ describe("a record that is gone or older than the mail", () => {
 
   test("the line on missing mail shows once for each news of it, beside the one on a lost record", async () => {
     const world = new World();
-    const save = async (fields: Partial<SessionNews>, record?: "gone-beside-native-lines") => {
-      const { mail } = await world.start(record === undefined ? {} : { record });
+    const save = async (fields: Partial<SessionNews>, isLost = false) => {
+      const { mail } = await (isLost ? world.startWithLostRecord() : world.start());
       await mail.host.save(news({ ...fields, notices: [{ kind: "mail-may-be-missing" }] }));
       await world.settle();
       return (await world.start()).mail.options.projectRecord;
     };
     const lines = () => world.read.filter((line) => line !== RECORD_LOST);
     const line = expect.stringContaining("Messages of the last three days may be missing");
-    expect(await save({}, "gone-beside-native-lines")).toBe("lost");
+    expect(await save({}, true)).toBe("lost");
     expect(lines()).toEqual([line]);
     expect(await save({ projectRecord: "fresh" })).toBe("fresh");
     expect(lines()).toEqual([line, line]);
@@ -4217,7 +4272,7 @@ describe("a record that is gone or older than the mail", () => {
   test("a time in which the session could not see everything is told beside the lost record", async () => {
     const world = new World();
     const unseen = { kind: "mail-may-be-missing", since: T0, until: T0 + HOUR } as const;
-    const { mail } = await world.start({ record: "gone-beside-native-lines" });
+    const { mail } = await world.startWithLostRecord();
     await mail.host.save(
       news({
         list: list("alerts"),
@@ -4237,7 +4292,7 @@ describe("a record that is gone or older than the mail", () => {
     const world = new World();
     await (await world.start()).handle(message("m-1", "hello", { mail: { first_at: T0 - 1 } }));
     world.loseRecord();
-    const process = await world.start({ record: "gone-beside-native-lines" });
+    const process = await world.startWithLostRecord();
     const item = message("m-1", "hello", { mail: { first_at: T0 - 1 } });
     expect(await process.handle(item)).toBe("handled");
     expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello"]);
@@ -4312,7 +4367,7 @@ describe("a record that is gone or older than the mail", () => {
 
   test("after a missing record and the message that Envoy named for it, a conversation that is put back is told", async () => {
     const world = new World();
-    const { mail } = await world.start({ record: "gone-beside-native-lines" });
+    const { mail } = await world.startWithLostRecord();
     mail.host.tellSession(lastHandled);
     await world.settle();
     expect(world.read).toEqual([RECORD_LOST]);
@@ -4479,7 +4534,7 @@ describe("what a start gives back", () => {
     ] as const) {
       await world.pass(lostAt - world.timeline.now());
       world.loseRecord();
-      const { mail } = await world.start({ record: "gone-beside-native-lines" });
+      const { mail } = await world.startWithLostRecord();
       expect(mail.options.savedList).toBeUndefined();
       expect(mail.options.listConfirmedAt).toBe(lostAt);
       await world.pass(MINUTE);
@@ -4503,7 +4558,7 @@ describe("what a start gives back", () => {
   test("a loss since a lost record says 'or earlier', also after a later confirmation, and a new one does not", async () => {
     const TWO = "2026-12-27T14:00:00Z";
     const world = new World();
-    const first = await world.start({ record: "gone-beside-native-lines" });
+    const first = await world.startWithLostRecord();
     expect(first.mail.options.listConfirmedAt).toBe(T0);
     await first.mail.host.save(news({ list: list("alerts") }));
     world.mailTimes = { listConfirmedAt: T0 + HOUR };
@@ -4533,13 +4588,13 @@ describe("what a start gives back", () => {
   });
 
   test.each([
-    ["a lost record", { record: "gone-beside-native-lines" }],
-    ["an existing session's first opening", {}],
+    ["a lost record", true],
+    ["an existing session's first opening", false],
   ] as const)(
     "a loss since %s says 'or earlier' also where a later confirmation has the same millisecond",
-    async (_start, opened) => {
+    async (_start, isLost) => {
       const world = new World();
-      const first = await world.start(opened);
+      const first = await (isLost ? world.startWithLostRecord() : world.start());
       expect(first.mail.options.listConfirmedAt).toBe(T0);
       world.mailTimes = { listConfirmedAt: T0 };
       await first.handle(message("m-1"));
