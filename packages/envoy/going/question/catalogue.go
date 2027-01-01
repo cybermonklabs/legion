@@ -647,13 +647,12 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, val
 		if isObject {
 			r.record(collection, label, object, &spent)
 		} else {
-			r.fact(fmt.Sprintf("The read %q answered: %s", label, cut(words(value, r.a.request.Now, 0), recordChars)), &spent)
+			r.fact(fmt.Sprintf("%s: %s", answeredRead(label), cut(words(value, r.a.request.Now, 0), recordChars)), &spent)
 		}
 		return
 	}
 	if len(items) == 0 {
-		r.a.facts = append(r.a.facts, fmt.Sprintf("The read %q holds no record.", label))
-		return
+		r.a.facts = append(r.a.facts, answeredRead(label)+", and the list it reads is empty: Dispatch holds no such record now. This is an answer, not a read that failed.")
 	}
 	if isObject {
 		rest := maps.Clone(object)
@@ -676,6 +675,10 @@ func (r *catalogueReader) render(operation goingapi.Operation, label string, val
 		}
 		r.record(collection, label, record, &spent)
 	}
+}
+
+func answeredRead(label string) string {
+	return fmt.Sprintf("The read %q answered", label)
 }
 
 func (r *catalogueReader) fact(line string, spent *int) {

@@ -160,8 +160,8 @@ func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 		}
 	}
 	asked := maps.Clone(questions)
-	if words := a.searchWordsOffered(); len(a.request.Earlier) > 0 && len(words) > 1 {
-		asked[pickSearch] = choice(searchOptions(words), "%s %s", searchWordsAsked, earlierSearchRule)
+	if words := a.searchWordsOffered(); len(words) > 1 {
+		asked[pickSearch] = a.searchWordsQuestion(words)
 	}
 	if settle != nil {
 		for id, question := range settle.Questions {

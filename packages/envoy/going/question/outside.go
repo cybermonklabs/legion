@@ -524,15 +524,12 @@ func numbered(prefix string, words []string) map[string]string {
 }
 
 func (a *answer) outsideQuestions(things []githubThing, pages []string, words []searchWords) map[string]agentloop.Question {
-	questions := map[string]agentloop.Question{
-		askWebSearch: noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch (`dispatch_projects` names the projects of Dispatch), or when `items` already answer it."),
+	questions := map[string]agentloop.Question{}
+	if len(words) > 0 {
+		questions[askWebSearch] = noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch (`dispatch_projects` names the projects of Dispatch), or when `items` already answer it.")
 	}
 	if len(words) > 1 {
-		asked := searchWordsAsked + " Choose the shortest that still say what to find."
-		if len(a.request.Earlier) > 0 {
-			asked += " " + earlierSearchRule
-		}
-		questions[pickSearch] = choice(searchOptions(words), "%s", asked)
+		questions[pickSearch] = a.searchWordsQuestion(words)
 	}
 	if len(things) > 0 {
 		questions[askGitHub] = noul("Does `request` ask what GitHub shows of a pull request, an issue, a commit, a file, a review, a check or a repository in `github`, such as what a pull request changes, its state, its reviews or its checks, or the releases or open pull requests of a repository? Answer no when it asks only about the Dispatch issue that tracks the work.")
@@ -571,6 +568,12 @@ func (a *answer) readOutside(ctx context.Context) error {
 		return nil
 	}
 	things, pages, words := a.githubThings(), a.webPages(), a.searchWordsOffered()
+	if a.look.web {
+		words = nil
+	}
+	if len(things) == 0 && len(pages) == 0 && len(words) == 0 {
+		return nil
+	}
 	questions := a.outsideQuestions(things, pages, words)
 	state, err := json.Marshal(a.outsideState(things, pages))
 	if err != nil {
@@ -844,7 +847,15 @@ func githubNoise(key string) bool {
 	return strings.HasSuffix(key, "_url")
 }
 
-func (a *answer) generalSearchWords() string {
+func (a *answer) searchWordsQuestion(words []searchWords) agentloop.Question {
+	asked := searchWordsAsked + " Choose the shortest that still say what to find."
+	if len(a.request.Earlier) > 0 {
+		asked += " " + earlierSearchRule
+	}
+	return choice(searchOptions(words), "%s", asked)
+}
+
+func (a *answer) chosenSearchWords() string {
 	offered := a.searchWordsOffered()
 	if at := slices.IndexFunc(offered, func(s searchWords) bool { return s.id == a.look.search }); at >= 0 {
 		return offered[at].words

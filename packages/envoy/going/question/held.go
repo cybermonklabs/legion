@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -76,11 +78,24 @@ func askHeldOf(ctx context.Context, decide func(ctx context.Context, state json.
 
 func (a *answer) hitsHold(ctx context.Context) bool {
 	items := make([]heldItem, 0, len(a.hits))
-	for _, found := range a.hits {
+	for _, found := range a.ownHits() {
 		items = append(items, heldItem{Kind: found.Kind, Key: cmpKey(found.Owner.Key, found.ID), Title: found.title(), Passage: found.Snippet})
 	}
 	held, err := askHeldOf(ctx, a.decideHeld, a.request.Words, items)
 	return held || err != nil
+}
+
+func (a *answer) ownHits() []hit {
+	earlier := map[string]bool{}
+	for _, turn := range a.request.Earlier {
+		for _, key := range issueKey.FindAllString(turn.Words+" "+turn.Answer, -1) {
+			earlier[strings.ToUpper(key)] = true
+		}
+	}
+	for _, key := range issueKey.FindAllString(a.request.Words, -1) {
+		delete(earlier, strings.ToUpper(key))
+	}
+	return slices.DeleteFunc(slices.Clone(a.hits), func(found hit) bool { return earlier[strings.ToUpper(found.issue())] })
 }
 
 func (a *answer) decideHeld(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
