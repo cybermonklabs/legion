@@ -194,6 +194,8 @@ func nativeHoles() []nativeHole {
 		{"a-session-asks-the-server", sessionServerCall, also(session, one("$JS.API.INFO"), nil), RuleSessionServerCall, "$JS.API.INFO"},
 		{"a-session-asks-the-system-account", sessionServerCall, also(session, one("$SYS.REQ.USER.INFO"), nil), RuleSessionServerCall, "$SYS.REQ.USER.INFO"},
 		{"a-session-beside-a-store", sessionServerCall, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, "KV_envoy_role_outcomes", sessions) }, RuleSessionServerCall, "KV_envoy_role_outcomes"},
+		{"a-session-hears-every-sessions-mail", sessionHearing, also(session, nil, one(natslayout.LiveSubjects)), RuleSessionHearing, natslayout.LiveSubjects},
+		{"a-session-hears-another-session", sessionHearing, also(session, nil, one("envoy.acp.ses_b.open")), RuleSessionHearing, "envoy.acp.ses_b.open"},
 		{"the-sessions-call-a-store", sessionServerCall, service(sessions, mailboxes, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"), RuleSessionServerCall, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},
 
 		{"a-call-by-its-exact-name", exactCrossing, service(clients, store, outcomesPurge), RuleExactCrossing, outcomesPurge},
@@ -203,6 +205,7 @@ func nativeHoles() []nativeHole {
 		{"one-login-writes-and-answers", writesAndAnswers, also(roleStorage, one(sessionsAnswers), nil), RuleWritesAndAnswers, sessionsAnswers},
 		{"one-login-writes-and-answers-everybody", writesAndAnswers, also(roleStorage, one("*.ses_a.>"), nil), RuleWritesAndAnswers, "*.ses_a.>"},
 		{"one-login-writes-and-answers-where-it-hears", writesAndAnswers, also(roleStorage, one("_INBOX.>"), one("_INBOX.>")), RuleWritesAndAnswers, "_INBOX.>"},
+		{"one-login-writes-and-answers-a-service", writesAndAnswers, also(roleStorage, one("_R_.>"), nil), RuleWritesAndAnswers, "_R_.>"},
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},
 		{"another-login-hears-a-daemons-answers", daemonAnswers, also(releasedOperator, nil, one(daemonsAnswers)), RuleDaemonAnswers, "operator/service"},
