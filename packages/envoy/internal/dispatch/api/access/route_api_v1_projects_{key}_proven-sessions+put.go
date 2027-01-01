@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/proven-sessions",
-	Caller:  core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI},
-	Sight:   core.SightProjectSettingsForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
+	Sight:   routing.SightProjectSettings,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"Daemon role-holder publications always need session proof. With the setting on, setting a child to todo " +
 		"as architect where the child-status rule applies, using the architect exception to file a child with no " +
@@ -33,7 +34,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: goingWriteProvenSessions,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  core.ScopeProjectForAPI,
+	WriteClass:  routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: core.ActorInput{}, OptionalRequest: true,
 	},
