@@ -73,6 +73,8 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
   return left?.height === right?.height && left?.top === right?.top;
 }
 
+const ANCHORED_COMMENT = "[data-dispatch-thread-slot] [data-inbox-thread-turn]";
+
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
   if (spans.length === 0) {
@@ -85,11 +87,14 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
+  const shown = content.querySelector(ANCHORED_COMMENT)?.getBoundingClientRect() ?? { bottom, top };
   const box = column.getBoundingClientRect();
-  if (top < box.top) {
-    moveTheBox(column, -Math.ceil(box.top - top));
-  } else if (bottom > box.bottom) {
-    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
+  const by = Math.min(
+    Math.max(Math.ceil(shown.bottom - box.bottom), Math.min(0, Math.floor(top - box.top))),
+    Math.floor(shown.top - box.top)
+  );
+  if (by !== 0) {
+    moveTheBox(column, by);
   }
 }
 
