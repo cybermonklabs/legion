@@ -1,0 +1,14 @@
+# nats-calls-old-topics-after-the-word: the word of this move is not looked at.
+# package: ./internal/catchup/calls/
+# must fail: TestOldTopicsAreNamedUntilTheHostHasTheWord
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -90,7 +90,7 @@
+ 	out := stay{move: record.change, MoveDecision: mailrules.FirstListAfterMove(moveFacts(record, at, request.PathChangeSaved))}
+ 	if request.Start && record.change != 0 {
+ 		out.saved = savedWord(record.change, at.Log.Name)
+-		if out.GetsOldTopics {
++		if len(record.topics) != 0 {
+ 			out.old = record.topics
+ 		}
+ 	}

@@ -231,21 +231,20 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 }
 
 func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
-	driver := conn.Conn().PgConn()
 	defer func() {
-		closed := driver.IsClosed()
+		closing := conn.Closing()
 		conn.Release()
-		if !closed {
+		if closing == nil {
 			return
 		}
 		select {
-		case <-driver.CleanupDone():
+		case <-closing:
 		case <-lifetime.Done():
 		}
 	}()
