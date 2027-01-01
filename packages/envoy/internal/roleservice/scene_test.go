@@ -57,6 +57,7 @@ type scene struct {
 	copies   []native.RoleMailCopy
 	receipts map[string]bool
 	marked   string
+	unjudged bool
 }
 
 func newScene(t *testing.T, what string) *scene {
@@ -190,6 +191,9 @@ func (s *scene) read(by rolelease.Caller) {
 	s.copies = nil
 	for after, more := uint64(0), true; more; {
 		page := s.page(by, after)
+		if s.unjudged && page.Result == native.RoleCatchupResultUnavailable {
+			return
+		}
 		if page.Result != native.RoleCatchupResultPage {
 			s.fails("%s reads %+v, want a page", by.Session, page)
 			return

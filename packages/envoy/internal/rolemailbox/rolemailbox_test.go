@@ -132,8 +132,10 @@ func TestPage(t *testing.T) {
 		{name: "exactly a hundred is the end", put: numbered(1, 100), ids: numbered(1, 100), next: 100},
 		{name: "a hidden copy is passed over and takes no bytes", put: "aa bb cc dd", bytes: 4,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.No, "dd": rolemailbox.No}, ids: "aa cc", next: 4},
-		{name: "a copy that nobody can judge ends the page, with no more to read now", put: numbered(1, 150),
-			see: map[rolemailbox.ID]rolemailbox.Answer{"002": rolemailbox.Unknown}, ids: "001", next: 1},
+		{name: "a copy that nobody can judge ends the page, with more to read", put: "aa bb",
+			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.Unknown}, ids: "aa", next: 1, more: true},
+		{name: "a hidden copy before one that nobody can judge", put: "aa bb",
+			see: map[rolemailbox.ID]rolemailbox.Answer{"aa": rolemailbox.No, "bb": rolemailbox.Unknown}, next: 1, more: true},
 		{name: "the bytes of a page", put: "aa bb cc", bytes: 4, ids: "aa bb", next: 2, more: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -159,6 +161,10 @@ func TestPage(t *testing.T) {
 	f.put(t, inbox, "a", "x")
 	if page, err := f.Page(t.Context(), inbox, &owner{act: errOwner}, 0); err != errOwner || page.Copies != nil {
 		t.Errorf("a reader that may not act got %+v, %v", page, err)
+	}
+	unjudged := &owner{see: map[rolemailbox.ID]rolemailbox.Answer{"a": rolemailbox.Unknown}}
+	if page, err := f.Page(t.Context(), inbox, unjudged, 0); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		t.Errorf("where nobody can judge the first copy the page is %+v, %v, want ErrTryAgain", page, err)
 	}
 }
 

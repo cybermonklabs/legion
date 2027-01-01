@@ -46,9 +46,11 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 		t.Errorf("a holder without the private project reads %q, want m-1 m-3", got)
 	}
 	s.world.Private("SECRET", rolelease.Unknown)
-	if got, page := events(a), s.page(a, 0); got != "m-1" || page.More || page.Next != 1 {
-		t.Errorf("while nobody can judge m-2 the holder reads %q in %+v, want m-1 alone and no more", got, page)
+	s.unjudged = true
+	if got, page := events(a), s.page(a, 0); got != "m-1" || !page.More || page.Next != 1 {
+		t.Errorf("while nobody can judge m-2 the holder reads %q in %+v, want m-1 alone and more", got, page)
 	}
+	s.unjudged = false
 	s.world.Private("SECRET", rolelease.No)
 	a.Projects = []string{"ACME", "SECRET"}
 	if got := events(a); got != "m-1 m-2 m-3" {
@@ -77,6 +79,7 @@ func TestAnEventIsCutForItsReader(t *testing.T) {
 			s.holds(by)
 			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "issue.updated", blockers))
 			s.world.Private("SECRET", row.secret)
+			s.unjudged = row.secret == rolelease.Unknown
 			s.read(by)
 			if len(s.copies) != row.copies {
 				t.Fatalf("the holder reads %+v, want %d", s.copies, row.copies)
@@ -131,6 +134,7 @@ func TestWhatNamesNoProjectIsReadByAHolderThatSeesEachPrivateProject(t *testing.
 					return do()
 				}))
 			}
+			s.unjudged = row.copies == 0
 			if s.read(a); len(s.copies) != row.copies {
 				t.Fatalf("the holder reads %+v, want %d copies", s.copies, row.copies)
 			}
@@ -149,8 +153,8 @@ func TestAnEventThatCannotBeCutWaitsWhileNobodyKnowsWhatToCut(t *testing.T) {
 	s.world.Private("SECRET", rolelease.Unknown)
 	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":7}`))
 	s.send(dispatch, "m-2", nil)
-	if page := s.page(a, 0); page.Result != native.RoleCatchupResultPage || len(page.Copies) != 0 || page.Next != 0 || page.More {
-		t.Fatalf("while nobody can say which projects are private the page = %+v, want an empty one that goes past nothing", page)
+	if page := s.page(a, 0); page.Result != native.RoleCatchupResultUnavailable {
+		t.Fatalf("while nobody can say which projects are private the page = %+v, want unavailable", page)
 	}
 	s.world.Private("SECRET", rolelease.Yes)
 	s.engine = s.world.Engine()
@@ -232,6 +236,7 @@ func TestWhileNoProjectIsPrivateAnEventIsReadWhole(t *testing.T) {
 			}
 			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "check.state_changed", results))
 			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "step.recorded", step))
+			s.unjudged = row.want == nil
 			s.read(a)
 			var read []string
 			for _, c := range s.copies {

@@ -216,7 +216,7 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 	rolestoretest.Drop(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 	r.forgetProjects()
 	page := a.page(0)
-	if len(page.Copies) != 1 || page.More || !strings.Contains(page.Copies[0].Body, "first") {
+	if len(page.Copies) != 1 || !page.More || !strings.Contains(page.Copies[0].Body, "first") {
 		t.Fatalf("without the list of private projects the holder reads %+v", page)
 	}
 	stranger := r.agent("ses_a", "CORE")
