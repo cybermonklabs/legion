@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,12 +22,23 @@ const ghKeyedEventsVar = "LEGION_GH_KEYED_EVENTS"
 
 const ghEventsWaitDeadline = 3
 
+var errGhEventsWaitMissing = errors.New(`this legion has no "legion events wait" command`)
+
 var ghKeyedEventWait = func(ctx context.Context, subject string, since time.Time, rest time.Duration, fields []string) (listenerwire.Envelope, bool, error) {
+	if !ghEventsWaitRegistered() {
+		return listenerwire.Envelope{}, false, errGhEventsWaitMissing
+	}
 	legion, err := os.Executable()
 	if err != nil {
 		return listenerwire.Envelope{}, false, err
 	}
 	return ghEventsWait(ctx, legion, subject, since, rest, fields)
+}
+
+func ghEventsWaitRegistered() bool {
+	root := newRoot(io.Discard, io.Discard, workspaceProcess{})
+	target, _, err := root.Find([]string{"events", "wait"})
+	return err == nil && target != nil && target.CommandPath() == root.CommandPath()+" events wait"
 }
 
 func ghEventsWait(ctx context.Context, legion, subject string, since time.Time, rest time.Duration, fields []string) (listenerwire.Envelope, bool, error) {
@@ -49,24 +61,21 @@ func ghEventsWait(ctx context.Context, legion, subject string, since time.Time, 
 	return envelope, true, nil
 }
 
-func (k *ghKeyedWrite) awaited(r *ghRelay, upstream *http.Request) time.Time {
-	deadline, now := k.attempt.Sent.Add(ghKeyedLag), k.writes.now()
-	if !now.Before(deadline) {
-		return deadline
-	}
+func (k *ghKeyedWrite) awaited(r *ghRelay, upstream *http.Request) (time.Time, bool) {
+	deadline, settle, now := k.attempt.Sent.Add(ghKeyedLag), k.attempt.Sent.Add(ghKeyedSettle), k.writes.now()
 	subject, fields := k.eventFilter(r.owner.call)
-	if subject == "" {
-		return k.early()
+	if subject == "" || !now.Before(deadline) {
+		return settle, false
 	}
 	envelope, found, err := ghKeyedEventWait(upstream.Context(), subject, k.floor(), deadline.Sub(now), fields)
 	switch {
 	case err != nil && upstream.Context().Err() == nil:
-		fmt.Fprintf(k.writes.stderr, "legion gh: could not wait for GitHub's event of an earlier attempt of this write, so the relay reads for it once that attempt's send is %s old, and once more %s after that send: %v\n", ghKeyedSettle, ghKeyedLag, err)
-		return k.early()
+		fmt.Fprintf(k.writes.stderr, "legion gh: could not wait for GitHub's event of an earlier attempt of this write, so the relay reads for it every %s from %s after that attempt's send, as it does with %s unset: %v\n", ghKeyedLook, ghKeyedSettle, ghKeyedEventsVar, err)
+		return settle, false
 	case err != nil || !found || !k.carries(envelope):
-		return deadline
+		return deadline, true
 	}
-	return k.early()
+	return k.early(), true
 }
 
 func (k *ghKeyedWrite) early() time.Time {

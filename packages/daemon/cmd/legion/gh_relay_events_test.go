@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -215,13 +216,16 @@ type ghRelayCommentLook struct {
 	waits  []ghRelayEventWaitCall
 	sent   ghKeyedAttempt
 	marked string
+	readAt []time.Duration
 }
 
 type ghRelayCommentState struct {
 	events     func(marked string) []ghRelayScriptedEvent
 	visible    time.Duration
+	gone       time.Duration
 	fails      int
 	fail       bool
+	realWait   bool
 	unfiltered bool
 	age        time.Duration
 }
@@ -256,12 +260,21 @@ func ghRelayCommentAfterALostAnswer(t *testing.T, events bool, state ghRelayComm
 		script.Events = state.events(first.Body)
 	}
 	now, waits := ghRelayStepped(t, env, script)
+	if state.realWait {
+		delete(env, testGhEventsEnv)
+	}
 	var reads atomic.Int32
+	var mu sync.Mutex
+	var readAt []time.Duration
 	proxy.relayReplies("api.github.com", "GET", ghRelayEventComments+"?*", ghRelayReply{Timed: func() ghRelayReply {
-		if !now().Before(attempt.Sent.Add(ghKeyedSettle)) && int(reads.Add(1)) <= state.fails {
+		at := now()
+		mu.Lock()
+		readAt = append(readAt, at.Sub(attempt.Sent).Round(time.Second))
+		mu.Unlock()
+		if !at.Before(attempt.Sent.Add(ghKeyedSettle)) && int(reads.Add(1)) <= state.fails {
 			return ghRelayReply{Status: 502, Body: `{"message":"Server Error"}`}
 		}
-		if state.visible == ghRelayNever || now().Before(attempt.Sent.Add(state.visible)) {
+		if state.visible == ghRelayNever || at.Before(attempt.Sent.Add(state.visible)) || state.gone > 0 && !at.Before(attempt.Sent.Add(state.gone)) {
 			return ghRelayReply{Status: 200, Body: `[]`}
 		}
 		return ghRelayReply{Status: 200, Body: fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, attempt.Sent.Add(state.visible).UTC().Format(time.RFC3339))}
@@ -271,9 +284,11 @@ func ghRelayCommentAfterALostAnswer(t *testing.T, events bool, state ghRelayComm
 	}
 	rerun := ghRelayRun(t, env, args...)
 	seen := proxy.relayTake()
+	mu.Lock()
+	defer mu.Unlock()
 	return ghRelayCommentLook{
 		count: ghRelayLookCounts(t, rerun, ghRelayPosts(seen, "GET", ghRelayEventComments), ghRelayPosts(seen, "POST", ghRelayEventComments)),
-		code:  rerun.code, stdout: rerun.stdout, stderr: rerun.stderr, waits: waits(), sent: attempt, marked: first.Body,
+		code:  rerun.code, stdout: rerun.stdout, stderr: rerun.stderr, waits: waits(), sent: attempt, marked: first.Body, readAt: slices.Clone(readAt),
 	}
 }
 
@@ -320,7 +335,7 @@ func TestAnInterruptedCommentWaitsForItsEventAndReadsGitHubNoMoreThanMain(t *tes
 		{name: "a wait that fails, with the comment made", state: ghRelayCommentState{fail: true, visible: 3 * time.Second},
 			head: ghRelayLookCount{reads: 1}, main: ghRelayLookCount{reads: 1}, found: true, waits: 1},
 		{name: "a wait that fails, with no comment made", state: ghRelayCommentState{fail: true, visible: ghRelayNever},
-			head: ghRelayLookCount{reads: 2, posts: 1}, main: ghRelayLookCount{reads: 34, posts: 1}, waits: 1},
+			head: ghRelayLookCount{reads: 34, posts: 1}, main: ghRelayLookCount{reads: 34, posts: 1}, waits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -353,6 +368,46 @@ func TestAnInterruptedCommentWaitsForItsEventAndReadsGitHubNoMoreThanMain(t *tes
 			}
 			if tc.state.fail != strings.Contains(head.stderr, "could not wait for GitHub's event") {
 				t.Fatalf("head's stderr = %q, want the failed wait reported only where the wait failed", head.stderr)
+			}
+		})
+	}
+}
+
+func TestAKeyedCommentWhoseEventWaitCannotRunReadsAsMainAndIsNeverPostedTwice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		state  ghRelayCommentState
+		readAt []time.Duration
+		report string
+	}{
+		{name: "this legion has no legion events wait, with the comment listed from 20 s",
+			state: ghRelayCommentState{realWait: true, visible: 20 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: `this legion has no "legion events wait" command`},
+		{name: "this legion has no legion events wait, with the comment listed from 20 s to 100 s",
+			state: ghRelayCommentState{realWait: true, visible: 20 * time.Second, gone: 100 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: `this legion has no "legion events wait" command`},
+		{name: "a wait that fails, with the comment listed from 20 s",
+			state: ghRelayCommentState{fail: true, visible: 20 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: "unknown command"},
+		{name: "a wait that fails, with the comment listed from 20 s to 100 s",
+			state: ghRelayCommentState{fail: true, visible: 20 * time.Second, gone: 100 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: "unknown command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			head, base := ghRelayCommentAfterALostAnswer(t, true, tc.state), ghRelayCommentAfterALostAnswer(t, false, tc.state)
+			t.Logf("%s: head read at %v and posted %d times; main read at %v and posted %d times", tc.name, head.readAt, head.count.posts, base.readAt, base.count.posts)
+			ghRelayNoMoreThanMain(t, tc.name, head.count, base.count)
+			for side, look := range map[string]ghRelayCommentLook{"head": head, "main": base} {
+				if look.count.posts != 0 || look.code != 0 || !strings.Contains(look.stdout, `"id":42`) {
+					t.Fatalf("%s posted %d times and its re-run = exit %d, stdout %q, stderr %q; want no post and the comment GitHub took, #42", side, look.count.posts, look.code, look.stdout, look.stderr)
+				}
+			}
+			if !slices.Equal(head.readAt, tc.readAt) || !slices.Equal(base.readAt, tc.readAt) {
+				t.Fatalf("head read at %v and main at %v, want both at %v: without an event the relay reads as the flag-off relay does", head.readAt, base.readAt, tc.readAt)
+			}
+			if !strings.Contains(head.stderr, "could not wait for GitHub's event") || !strings.Contains(head.stderr, tc.report) || strings.Contains(head.stderr, "exit status") != tc.state.fail {
+				t.Fatalf("head's stderr = %q, want the failed wait reported with %q, and a legion events wait process started only where the script stands in for one", head.stderr, tc.report)
+			}
+			if tc.state.realWait && len(head.waits) != 0 {
+				t.Fatalf("head's scripted waits = %+v, want none: this case runs the relay's own wait", head.waits)
 			}
 		})
 	}
@@ -575,7 +630,7 @@ func TestAnInterruptedCommentCreateWaitsOnItsOwnersCommentsAndReadsOnce(t *testi
 		head, reads int
 	}{
 		{name: "an event at 170 s", head: 1, reads: 32},
-		{name: "a wait the listener refuses, with the comment listed at 170 s", refused: true, head: 2, reads: 32},
+		{name: "a wait the listener refuses, with the comment listed at 170 s", refused: true, head: 32, reads: 32},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

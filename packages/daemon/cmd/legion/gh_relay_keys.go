@@ -562,10 +562,11 @@ func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) (int, []byte, er
 		read = k.recoverGraphQL
 	}
 	deadline, next := k.attempt.Sent.Add(ghKeyedLag), k.attempt.Sent.Add(ghKeyedSettle)
+	events := k.writes.events
 	var window, spent time.Duration
-	if k.writes.events {
+	if events {
 		window = deadline.Sub(k.early())
-		next = k.awaited(r, upstream)
+		next, events = k.awaited(r, upstream)
 	}
 	for {
 		if err := k.wait(upstream.Context(), next); err != nil {
@@ -579,7 +580,7 @@ func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) (int, []byte, er
 		now := k.writes.now()
 		spent += now.Sub(began)
 		switch {
-		case !k.writes.events:
+		case !events:
 			if !now.Before(deadline) {
 				return 0, nil, err
 			}
