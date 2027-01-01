@@ -8,16 +8,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // LockOwned obtains the same retained run lock used by Stop.
-func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, time.Time, error) {
+func LockOwned(ctx context.Context, tx pgx.Tx, id string, caller model.Actor) (string, time.Time, error) {
+	args, err := readBy(id, caller)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	var state string
 	var until time.Time
-	err := tx.QueryRow(ctx, `select r.state, statement_timestamp() + make_interval(secs =>
+	err = tx.QueryRow(ctx, `select r.state, statement_timestamp() + make_interval(secs =>
 		greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
-		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state, &until)
+		from going_runs r where `+visibleRun+` for no key update`, args...).Scan(&state, &until)
 	return state, until, err
 }
 

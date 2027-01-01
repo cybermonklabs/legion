@@ -1,0 +1,18 @@
+# nats-loss-own-sign-in-unread-goes-on: a person's own sign-in for no project gives a good token to one whose kept kind cannot be read.
+# package: ./internal/cipher/oauth/
+# must fail: TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart/a_kind_that_nobody_knows
+# must fail: TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart/no_kind
+# must fail: TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart/a_failed_read
+# must fail: TestAKindThatNobodyKnowsRefusesWhomItIsKeptFor/a_full_members_own_sign-in
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -604,9 +604,6 @@
+ 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+ 	defer cancel()
+ 	err := projectaccess.ListAllowed(read, p.exchange.Projects, decided.Person, nil)
+-	if errors.Is(err, projectaccess.ErrKeptUnread) {
+-		return false, kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the person who signs in is, so this broker cannot tell whether the token must name its projects; try again."), err)
+-	}
+ 	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
+ }
+ 

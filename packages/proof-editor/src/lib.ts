@@ -92,6 +92,7 @@ import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
+import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -205,6 +206,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -238,6 +240,7 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { CursorPlace, CursorReturn } from "./cursor-place";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type { OpenLink } from "./dispatch-link-open";
 export type {
@@ -266,6 +269,7 @@ export type {
   RetryPlace,
 } from "./file-insertion";
 export type { LinkPreviewDrawer } from "./link-previews";
+export { documentContainsSnapshot } from "./parking";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -361,7 +365,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     markId: string,
     kind: SelectionBarActionKind,
     quote: string,
-    placement: RecordMarkPlacement | null
+    placement: RecordMarkPlacement | "apart" | null
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
@@ -370,7 +374,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusComment(anchor: {
     mark_id?: string;
     occurrence?: number;
-    placement?: RecordMarkPlacement;
+    placement?: RecordMarkPlacement | "apart";
     quote: string;
   }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
@@ -387,6 +391,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  returnCursor(place: CursorPlace, options: { readonly reveal: boolean }): CursorReturn;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -480,6 +485,8 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
 export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
+  cursorPlace(): CursorPlace | undefined;
+  returnCursor: ProofEditorHandle["returnCursor"];
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
    *  composition's text and a paste put off past it among it, and answers once `saved` says that
@@ -638,9 +645,8 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
-    // A paste or a drop of a copy of a record's marked words does not bring its mark
-    // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
-    // (./composition-paste.ts)
+    // ./record-mark-copies.ts decides whether a pasted or dropped copy of a record's marked words
+    // brings its mark, and a paste during a composition goes in once it ends (./composition-paste.ts)
     .use(recordMarkCopiesPlugin)
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
@@ -648,6 +654,7 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
@@ -818,7 +825,7 @@ async function theConstruction(
       markId: string,
       kind: SelectionBarActionKind,
       quote: string,
-      placement: RecordMarkPlacement | null
+      placement: RecordMarkPlacement | "apart" | null
     ): RemarkOutcome {
       if (view.isDestroyed) return { refused: "gone" };
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
@@ -846,7 +853,7 @@ async function theConstruction(
           : resolveRecordMarkRange(state, markId, quote, placement ?? null);
       const position =
         marked !== undefined && !("refused" in marked)
-          ? marked.from
+          ? marked[0].from
           : occurrence === undefined
             ? undefined
             : quotePosition(state.doc, { occurrence, quote });
@@ -924,6 +931,7 @@ async function theConstruction(
       }
       return null;
     },
+    returnCursor: (place, options) => returnCursor(view, place, options),
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);
     },
@@ -998,7 +1006,9 @@ async function theConstruction(
 
   return {
     bind,
+    cursorPlace: () => cursorPlace(view),
     destroy: () => handle.destroy(),
+    returnCursor: handle.returnCursor,
     saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,

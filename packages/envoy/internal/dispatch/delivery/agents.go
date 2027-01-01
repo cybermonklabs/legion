@@ -80,20 +80,3 @@ func SessionTitle(titles map[string]string, session string) string {
 	}
 	return session
 }
-
-func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}

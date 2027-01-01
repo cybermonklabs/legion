@@ -1,0 +1,14 @@
+# nats-hub-file-drop-refused-in-an-update-alone: a preview does not say that the setting is refused.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -159,7 +159,7 @@
+ 
+ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
+ 	kubeconfig := clusteredHubKubeconfig(name, args)
+-	if s.dropSharedAuthConf {
++	if s.dropSharedAuthConf && !ctx.DryRun() {
+ 		kubeconfig = kubeconfig.ApplyTWithContext(ctx.Context(), func(ctx context.Context, text string) (string, error) {
+ 			return text, refuseEarlyDrop(ctx, text, s)
+ 		}).(pulumi.StringOutput)

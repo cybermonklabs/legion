@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,4 +124,18 @@ func parityLine(n int) string {
 		return ""
 	}
 	return " naming line " + strconv.Itoa(n)
+}
+
+var refusalLine = regexp.MustCompile(`\bline (\d+)\b`)
+
+func refusedLine(refusal error) int {
+	match := refusalLine.FindStringSubmatch(refusal.Error())
+	if match == nil {
+		return 0
+	}
+	line, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0
+	}
+	return line
 }

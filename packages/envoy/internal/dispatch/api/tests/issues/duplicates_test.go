@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -383,7 +385,7 @@ func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testin
 	original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": title,
 	}))
-	titles := make([]string, core.DuplicateCandidateLimitForTest)
+	titles := make([]string, graphkit.DuplicateCandidateLimitForTest)
 	for i := range titles {
 		titles[i] = fmt.Sprintf("Review TEST-%d against its verification.md before deployment", 13+i)
 	}
@@ -480,13 +482,13 @@ var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obs
 func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
-	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(core.DuplicateRefuseScoreForTest, 'f', -1, 64))
+	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(graphkit.DuplicateRefuseScoreForTest, 'f', -1, 64))
 	if !ok || !bar.Num().IsInt64() || !bar.Denom().IsInt64() {
-		t.Fatalf("read the refusal bar %v as a fraction", core.DuplicateRefuseScoreForTest)
+		t.Fatalf("read the refusal bar %v as a fraction", graphkit.DuplicateRefuseScoreForTest)
 	}
 	shared, words := int(bar.Num().Int64()), int(bar.Denom().Int64())
-	if words <= core.DuplicateMinTermsForTest || words > len(barWords) || words > core.RelatedTermLimitForTest {
-		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", core.DuplicateRefuseScoreForTest, shared, words)
+	if words <= graphkit.DuplicateMinTermsForTest || words > len(barWords) || words > searchkit.RelatedTermLimitForTest {
+		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", graphkit.DuplicateRefuseScoreForTest, shared, words)
 	}
 	for _, c := range []struct {
 		name, project string
@@ -606,7 +608,7 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	standIn := apitest.GateBoundStandIn{Began: make(chan context.Context, 1)}
 	(*api.ServerBeforeDuplicateReadForTest(served)) = standIn.Read
 
-	bound := fake.Now().Add(core.DuplicateGateTimeoutForTest)
+	bound := fake.Now().Add(graphkit.DuplicateGateTimeoutForTest)
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": apitest.DuplicateSpecAstrolabe,
 	})
@@ -621,7 +623,7 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	if ended := gateCtx.Err(); !errors.Is(ended, context.DeadlineExceeded) {
 		t.Fatalf("the gate's read ended with %v, want its bound's %v", ended, context.DeadlineExceeded)
 	}
-	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, core.NearCopyCheckNotMadeForTest(core.DuplicateGateTimeoutForTest); check != want {
+	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, graphkit.NearCopyCheckNotMadeForTest(graphkit.DuplicateGateTimeoutForTest); check != want {
 		t.Fatalf("near_copy_check = %q, want %q", check, want)
 	}
 	if _, ok := apitest.RawCreatedPayload(t, handler, created.Key)["forced"]; ok {
@@ -703,6 +705,129 @@ func TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterT
 	}
 }
 
+func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing.T) {
+	t.Parallel()
+	options := workStoppedOptions(t)
+	options.TestHooks = true
+	handler, database, _ := testserver.NewTestServer(t, options)
+	apitest.CreateDuplicateTestProject(t, handler, "VPASS")
+	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+		"project": "VPASS", "title": "Orchard pickers cannot log a crate offline", "spec": apitest.DuplicateSpecHarvest,
+	}))
+	replaceSpec := func(from, to string) {
+		t.Helper()
+		testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": from, "with": to}})
+	}
+	const second, third = "The second text of the spec names a gangway.", "The third text of the spec names a bulkhead."
+	replaceSpec(apitest.DuplicateSpecHarvest, second)
+	replaceSpec(second, third)
+	notes := apitest.UploadVersionsTo(t, handler, issue.Key, "notes.md", "First, a halyard.\n", "Second, a bowsprit.\n", "Third, a capstan.\n", "Fourth, a windlass.\n")
+
+	queued := func() (rows int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_items_queue`).Scan(&rows); err != nil {
+			t.Fatalf("count the search items queue: %v", err)
+		}
+		return rows
+	}
+	kept := func() (rows string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `
+			select string_agg(s.kind || ' ' || s.id || ' ' || s.xmin::text || ' ' || md5(s.text), ', ' order by s.kind, s.id) from search_items s`).Scan(&rows); err != nil {
+			t.Fatalf("read the kept search items: %v", err)
+		}
+		return rows
+	}
+	repack := func(what string, deltas int) {
+		t.Helper()
+		if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/version-pass", nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("%s: the version pass answered %d %s", what, response.Code, response.Body.String())
+		}
+		var stored, newest int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where v.markdown is null and f.text_form = 2),
+			       count(*) filter (where v.markdown is not null and v.number = (select max(n.number) from artifact_versions n where n.artifact_id = v.artifact_id))
+			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id`).Scan(&stored, &newest); err != nil {
+			t.Fatalf("%s: read the stored forms: %v", what, err)
+		}
+		if stored != deltas || newest != 2 {
+			t.Fatalf("%s: %d versions are deltas and %d documents have a whole newest version, want %d and 2", what, stored, newest, deltas)
+		}
+	}
+	holds := func(what, kind, id, word string, want bool) {
+		t.Helper()
+		var found bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select strpos(lower(s.text), $3) > 0 and s.search @@ plainto_tsquery('english', $3) from search_items s where s.kind = $1 and s.id = $2`, kind, id, word).Scan(&found); err != nil {
+			t.Fatalf("%s: read the %s %s: %v", what, kind, id, err)
+		}
+		if found != want {
+			t.Errorf("%s: search_items holds %q for the %s: %t, want %t", what, word, kind, found, want)
+		}
+	}
+
+	apitest.DrainSearchItems(t, t.Context(), database)
+	before := kept()
+	if rows := queued(); rows != 0 || before == "" {
+		t.Fatalf("control: %d rows are queued and search_items holds %q, want none queued and every item taken", rows, before)
+	}
+	repack("with nothing queued", 5)
+	if rows := queued(); rows != 0 {
+		t.Errorf("the version pass queued %d search items, want none", rows)
+	}
+	if after := kept(); after != before {
+		t.Errorf("the version pass changed search_items:\n%s\nbefore:\n%s", after, before)
+	}
+	holds("after the pass", "issue", issue.Key, "bulkhead", true)
+	holds("after the pass", "document", notes, "windlass", true)
+
+	replaceSpec(third, apitest.DuplicateSpecHarvest)
+	waiting := queued()
+	if waiting == 0 {
+		t.Fatal("control: a new version of the spec queued nothing")
+	}
+	replaceSpec(apitest.DuplicateSpecHarvest, apitest.DuplicateSpecAstrolabe)
+	if retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		map[string]any{"title": apitest.DuplicateCopyBody("VPASS")["title"]}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("retitle %s: status=%d body=%s", issue.Key, retitled.Code, retitled.Body.String())
+	}
+	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Fifth, a mizzenmast.\n")
+	waiting = queued()
+	repack("with newer versions queued", 8)
+	if rows := queued(); rows != waiting {
+		t.Errorf("the version pass left %d rows queued, want the %d from before it", rows, waiting)
+	}
+	refusal := apitest.RequireDuplicateRefusal(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody("VPASS")))
+	requireNamesCandidate(t, "a near copy of the newest, still queued text", refusal, issue.Key)
+	var newest, older bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select vector @@ plainto_tsquery('english', 'astrolabe'), vector @@ plainto_tsquery('english', 'bulkhead')
+		  from (select `+graphkit.DuplicateLatestDocumentVectorSQLForTest("$1::uuid")+` as vector) read`, issue.PrimaryArtifactID).Scan(&newest, &older); err != nil {
+		t.Fatalf("read the queued spec as the near-copy gate reads it: %v", err)
+	}
+	if !newest || older {
+		t.Errorf("the gate's read of the queued spec holds its newest text: %t, and an older one: %t, want the newest alone", newest, older)
+	}
+	apitest.DrainSearchItems(t, t.Context(), database)
+	holds("once the worker took the newer versions", "issue", issue.Key, "astrolabe", true)
+	holds("once the worker took the newer versions", "issue", issue.Key, "bulkhead", false)
+	holds("once the worker took the newer versions", "document", notes, "mizzenmast", true)
+	holds("once the worker took the newer versions", "document", notes, "windlass", false)
+
+	before = kept()
+	if _, err := database.Pool.Exec(t.Context(), `
+		with whole as (select v.id, artifact_version_text(v.artifact_id, v.number) as text from artifact_versions v
+		                where v.artifact_id = $1::uuid and v.number < $2 and v.markdown is null),
+		restored as (update artifact_versions v set markdown = whole.text from whole where v.id = whole.id returning v.id)
+		update artifact_version_forms f set text_form = null, delta_base = null, delta = null, text_sha256 = null, text_length = null
+		  from restored where f.version_id = restored.id`, notes, uploaded.Version.Number); err != nil {
+		t.Fatalf("write the older versions whole again: %v", err)
+	}
+	if rows := queued(); rows != 0 || kept() != before {
+		t.Errorf("older versions written whole again queued %d search items or changed search_items, want neither", rows)
+	}
+}
+
 // TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped: an
 // issue the worker took as a near copy of the create is then closed as done. A close writes no
 // search text, so no queue row names the issue and the gate reads its words from search_items;
@@ -745,8 +870,7 @@ func TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommi
 // (searchItemsWorkerRuns), the worker runs beside the case (startSearchItemsWorker), and the copy
 // is sent once the worker has taken the issue, so the live count reads the issue's row. Nothing
 // walks the list in the case, and the case reads the project still on it after the create. A pick
-// that gave up on a listed project without counting, as one past the bound does, lets the copy in
-// unchecked.
+// that gave up on a listed project without counting lets the copy in unchecked.
 func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -770,6 +894,102 @@ func TestANearCopyInAListedProjectWithinTheBoundIsRefused(t *testing.T) {
 	}
 	if !apitest.SearchWordsListed(t, database, "LISTED") {
 		t.Fatal("LISTED is off the counts' list after the create, so the gate may have read its kept counts rather than count it live")
+	}
+}
+
+// TestACutCountRefusesOnlyTheSameTitleAndText: a create of the same title and text as an open issue is
+// refused with each count, also where the gate's score runs into its own limit. A create with a sentence
+// more is refused with the whole count only. With a cut one it goes in, and the answer names the issue
+// that it copies, unless the score was cut too.
+func TestACutCountRefusesOnlyTheSameTitleAndText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	options := testserver.NearCopyVerdictOptions(t)
+	options.Store = apitest.ReopenForCutCounts(t, storetest.Open(t))
+	handler, database, _ := testserver.NewTestServer(t, options)
+	for _, row := range []struct {
+		name, project   string
+		cut             func()
+		refuses, naming bool
+	}{
+		{"the whole count", "WHOLE", func() {}, true, false},
+		{"the count cut at its first word", "FIRST", func() { apitest.CutListedCounts(t, database, "") }, false, true},
+		{"the count cut half way", "HALF", func() { apitest.CutListedCounts(t, database, "subtract") }, false, true},
+		{"the count and the score cut", "SCORE", func() { apitest.CutListedCountsAndScores(t, database) }, false, false},
+	} {
+		apitest.CreateDuplicateTestProject(t, handler, row.project)
+		original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody(row.project)))
+		apitest.DrainSearchItems(t, ctx, database)
+		if err := database.RecountSearchWordCounts(ctx, row.project); err != nil {
+			t.Fatalf("put %s on the counts' list: %v", row.project, err)
+		}
+		row.cut()
+
+		requireNamesCandidate(t, "the copy with "+row.name,
+			apitest.RequireDuplicateRefusal(t, apitest.CreateIssueRequest(t, handler, apitest.DuplicateCopyBody(row.project))), original.Key)
+		near := apitest.DuplicateCopyBody(row.project)
+		near["spec"] = apitest.DuplicateSpecAstrolabe + "\n\nZebras graze."
+		response := apitest.CreateIssueRequest(t, handler, near)
+		if row.refuses {
+			requireNamesCandidate(t, "the near copy with "+row.name, apitest.RequireDuplicateRefusal(t, response), original.Key)
+			continue
+		}
+		apitest.RequireCreatedIssue(t, response)
+		suggestions := testserver.CreatedSuggestions(t, response)
+		if named := suggestions.LikelyDuplicate; suggestions.NearCopyCheck != "" || (named != nil) != row.naming || (named != nil && named.Key != original.Key) {
+			t.Errorf("the near copy with %s: near_copy_check = %q, likely_duplicate = %#v, want an answered check that names %s: %t",
+				row.name, suggestions.NearCopyCheck, named, original.Key, row.naming)
+		}
+	}
+}
+
+// TestIssuesOfOneTemplateAreNoCopiesWithACutCount: an issue that differs from twelve others of its
+// template in a customer, a contact and a room goes in with each count. The last count stops after more
+// words than the gate picks, so that no word of the gate's score is an uncounted one.
+func TestIssuesOfOneTemplateAreNoCopiesWithACutCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	options := testserver.NearCopyVerdictOptions(t)
+	options.Store = apitest.ReopenForCutCounts(t, storetest.Open(t))
+	handler, database, _ := testserver.NewTestServer(t, options)
+	body := func(project, customer, contact, room string) map[string]any {
+		return map[string]any{
+			"project": project, "title": "Rotate the signing certificate of customer " + customer,
+			"spec": "Compare the fingerprint of the intermediate in the keychain with the spreadsheet. " +
+				"Bootstrap the workstation, open the dashboard and copy the timestamp and the namespace from the clipboard into the checklist. " +
+				"Import the certificate into the truststore, restart the marketplace framework behind the switchboard and write the password in the notebook. " +
+				"Telephone the helpdesk on Wednesday afternoon, wipe the blackboard and add the handover to the changelog. " +
+				"Then tell the gateway team, keep the old key for a week and file the log.\n\n" +
+				"Ask for " + contact + " in room " + room + ".",
+		}
+	}
+	for _, row := range []struct {
+		name, project string
+		cut           func()
+	}{
+		{"the whole count", "WHOLE", func() {}},
+		{"the count cut at its first word", "FIRST", func() { apitest.CutListedCounts(t, database, "") }},
+		{"the count cut after more words than the check picks", "HALF", func() { apitest.CutListedCounts(t, database, "gateway") }},
+	} {
+		apitest.CreateDuplicateTestProject(t, handler, row.project)
+		for _, words := range [][3]string{
+			{"Ardent", "Ada", "Ash"}, {"Bexley", "Bob", "Bay"}, {"Corvid", "Cyd", "Cob"}, {"Dunlin", "Dee", "Dew"},
+			{"Ermine", "Eli", "Elm"}, {"Falcon", "Fay", "Fir"}, {"Gannet", "Gus", "Gum"}, {"Heron", "Hal", "Hop"},
+			{"Ibis", "Ian", "Ivy"}, {"Jackal", "Jim", "Jet"}, {"Kestrel", "Kay", "Kelp"}, {"Lapwing", "Lou", "Lime"},
+		} {
+			issue := body(row.project, words[0], words[1], words[2])
+			issue["force"] = true
+			apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, issue))
+		}
+		apitest.DrainSearchItems(t, ctx, database)
+		if err := database.RecountSearchWordCounts(ctx, row.project); err != nil {
+			t.Fatalf("put %s on the counts' list: %v", row.project, err)
+		}
+		row.cut()
+
+		if response := apitest.CreateIssueRequest(t, handler, body(row.project, "Merlin", "Max", "Moss")); response.Code != http.StatusCreated {
+			t.Errorf("another customer's issue with %s: status=%d body=%s, want it created", row.name, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -1096,7 +1316,7 @@ func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.
 		before := len(apitest.AccessLines(t, logged))
 		check(request())
 		line := apitest.OneAccessLogLine(t, logged, before)
-		if !strings.Contains(line, "route=/api/v1/issues ") {
+		if !strings.Contains(line, "route=/api/v2/issues ") {
 			t.Fatalf("%s: the line %q is no create's", what, line)
 		}
 		return line

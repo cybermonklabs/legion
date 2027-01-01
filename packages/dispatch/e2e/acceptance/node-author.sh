@@ -37,7 +37,6 @@ readonly session="node-author-$stamp"
 readonly missing="00000000-0000-4000-8000-000000000000"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {
@@ -95,7 +94,7 @@ seeded_catalogue
 sign_in setup "$first"
 sign_in setup "$second"
 
-request agent POST /api/v1/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
+request agent POST /api/v2/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
   '{project: $p, title: "Node author check", force: true, actor: $a,
     spec: "The spec each lens of this run is written on.\n\nIt holds one more paragraph."}')"
 want_status 201 setup "create the issue"

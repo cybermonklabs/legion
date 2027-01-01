@@ -1,0 +1,15 @@
+# nats-member-refusal-names-the-person: the auth service's log prints why a person's kind cannot be read in the words of the read, which name the person.
+# package: ./internal/cipher/natscallout/
+# must fail: TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute/Dispatch_does_not_answer
+# must fail: TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute/Dispatch_answers_a_kind_that_this_release_does_not_know
+--- a/packages/envoy/internal/cipher/natscallout/rights_member.go
++++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
+@@ -36,7 +36,7 @@
+ 	defer cancel()
+ 	found, err := deps.Member(projectaccess.EndedWithToken(projectaccess.KeptKindWithin(asking, whole)), valid.answer.Person)
+ 	if err != nil {
+-		return rights.MemberUnknown, &projectaccess.UnreadKindError{Err: err}
++		return rights.MemberUnknown, err
+ 	}
+ 	return found, nil
+ }

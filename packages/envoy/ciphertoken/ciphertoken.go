@@ -17,6 +17,7 @@ type (
 	Caller            = internal.Caller
 	Introspection     = internal.Introspection
 	Options           = internal.Options
+	Verified          = internal.Verified
 	Verifier          = internal.Verifier
 )
 

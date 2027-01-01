@@ -486,6 +486,30 @@ func TestConstructRefusesInvalidAdoptedNetworkPaths(t *testing.T) {
 	}
 }
 
+func TestConstructRefusesAdoptedNetworkWithOtherNetworkInputs(t *testing.T) {
+	t.Parallel()
+	for input, value := range map[string]property.Value{
+		"existingNetwork": property.New(exampleExistingNetworkPath),
+		"existingCluster": property.New(property.NewMap(map[string]property.Value{
+			"name": property.New("example-existing"), "location": property.New("us-central1"),
+		})),
+		"existingDatabaseInstance": property.New(replicaConnectionName),
+		"regionalNetwork":          property.New(true),
+	} {
+		t.Run(input, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+				"network":    property.New(exampleExistingNetworkPath),
+				"subnetwork": property.New("projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"),
+			}))
+			inputs[input] = value
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, "adoptedNetwork")
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
@@ -654,31 +678,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 				for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
 					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
 				}
-			}
-		})
-	}
-}
-
-const dispatchAPIV1End = "2027-01-01T00:00:00Z"
-
-func TestConstructRendersTheAPIV1End(t *testing.T) {
-	t.Parallel()
-	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
-	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, unset), "DISPATCH_API_V1_END")
-	for _, end := range []string{dispatchAPIV1End, "2027-06-30T23:59:59.5+02:00"} {
-		t.Run(end, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			inputs["apiV1End"] = property.New(end)
-			m, _, err := constructDispatch(t, inputs, false)
-			require.NoError(t, err)
-			require.Equal(t, end, appEnv(t, m)["DISPATCH_API_V1_END"])
-			want := deploymentPodTemplate(t, unset, "example-dispatch")
-			app := podContainer(t, want, "envoy-dispatch")
-			app["env"] = append(app["env"].([]any), map[string]any{"name": "DISPATCH_API_V1_END", "value": end})
-			require.Equal(t, want, deploymentPodTemplate(t, m, "example-dispatch"))
-			for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
-				require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
 			}
 		})
 	}

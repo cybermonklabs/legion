@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -34,7 +35,7 @@ type AdviceLimitProbe struct {
 
 func (p *AdviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	last, _ := p.last.Swap(conn, data.SQL)
-	if last == store.StatementTimeoutSetting(core.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
+	if last == store.StatementTimeoutSetting(documentkit.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
 		p.started.Add(1)
 	}
 	return ctx
@@ -45,7 +46,7 @@ func (*AdviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 func (p *AdviceLimitProbe) RequireLimitedRead(t *testing.T) {
 	t.Helper()
 	if started := p.started.Load(); started != 1 {
-		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, core.AdviceBoundForTest)
+		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, documentkit.AdviceBoundForTest)
 	}
 }
 
@@ -129,7 +130,7 @@ func CreateAdviceIssue(t *testing.T, handler http.Handler, project, title string
 	if spec != nil {
 		body["spec"] = *spec
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -197,16 +198,17 @@ function threadLine(stdout: string, ref: string): string | undefined {
   return stdout.split("\n").find((line) => line.startsWith("- ") && line.endsWith(` · ${ref}`));
 }
 
-type Answer = typeof LISTED | { readonly status: number; readonly body: unknown };
+type Refused = { readonly status: number; readonly body: unknown };
+type Answer = typeof LISTED | Refused;
 
 const LISTED = "listed" as const;
 let whoamiAnswer: Answer = LISTED;
 let inboxAnswer: Answer = LISTED;
-let pendingAnswer: Answer = LISTED;
+let pendingAnswer: Refused | readonly Record<string, unknown>[] = PENDING;
 let repliesAnswer: Answer = LISTED;
 const requests: string[] = [];
 
-function refusal(code: string, error: string, status: number): Answer {
+function refusal(code: string, error: string, status: number): Refused {
   return { status, body: { code, error } };
 }
 
@@ -219,7 +221,8 @@ const SCOPE_REFUSED = refusal(
 const server = Bun.serve({
   port: 0,
   fetch(request) {
-    const { pathname, search } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname, search } = url;
     requests.push(`${request.method} ${pathname}${search}`);
     const answered = (answer: Answer, listed: unknown): Response =>
       answer === LISTED
@@ -248,8 +251,10 @@ const server = Bun.serve({
       };
       return Response.json(meInboxBody(asks, replies.rows));
     }
-    if (pathname === "/api/v1/credential-requests") {
-      return answered(pendingAnswer, { pending: PENDING });
+    if (pathname === "/api/v2/credential-requests") {
+      return "status" in pendingAnswer
+        ? Response.json(pendingAnswer.body, { status: pendingAnswer.status })
+        : Response.json(pageOf(pendingAnswer, url));
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
@@ -262,7 +267,7 @@ beforeEach(() => {
   requests.length = 0;
   whoamiAnswer = LISTED;
   inboxAnswer = LISTED;
-  pendingAnswer = LISTED;
+  pendingAnswer = PENDING;
   repliesAnswer = LISTED;
   stateDir = makeDirectory();
   resetAdviceMemory();
@@ -328,8 +333,8 @@ describe("dispatch inbox", () => {
       EXPIRED_LINE,
     ]);
     expect(requests.sort()).toEqual([
-      "GET /api/v1/credential-requests?approver=me",
       "GET /api/v1/whoami",
+      "GET /api/v2/credential-requests?limit=200&offset=0",
       "GET /api/v2/me/inbox?state=unread",
     ]);
   });
@@ -350,8 +355,8 @@ describe("dispatch inbox", () => {
     expect(stdout).toContain("Later 1\n");
   });
 
-  test("a null credential-requests body counts 0 and lists nothing", async () => {
-    pendingAnswer = { status: 200, body: null };
+  test("a Dispatch with no secrets broker counts 0 requests and gives no warning", async () => {
+    pendingAnswer = refusal("FEATURE_OFF", "this Dispatch has no secrets broker", 404);
 
     const { code, stdout, stderr } = await runInbox();
 
@@ -361,21 +366,48 @@ describe("dispatch inbox", () => {
     expect(stdout.trimEnd().endsWith("Credential requests 0")).toBe(true);
   });
 
+  test("a 404 for another reason than an absent broker gives a warning", async () => {
+    pendingAnswer = refusal("NOT_FOUND", "not found", 404);
+
+    const { code, stderr } = await runInbox();
+
+    expect(code).toBe(0);
+    expect(stderr).toBe(
+      "dispatch: warning: credential requests could not be read: NOT_FOUND not found\n"
+    );
+  });
+
+  test("lists each of 201 credential requests once, in Dispatch's order", async () => {
+    const hosts = Array.from({ length: 201 }, (_, at) => `runner-${1000 - at}`);
+    pendingAnswer = hosts.map((host) => ({
+      record_id: `rec-${host}`,
+      kind: "launcher_credential",
+      identifiers: [host],
+      requested_at: "2026-11-02T10:00:00Z",
+      state: "pending",
+    }));
+
+    const { code, stdout, stderr } = await runInbox();
+
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(stdout).toContain("Needs you 203\n");
+    expect(stdout.trimEnd().split("\n").slice(-202)).toEqual([
+      "Credential requests 201",
+      ...hosts.map((host) => `- launcher_credential · ${host} · 2026-11-02T10:00:00Z`),
+    ]);
+  });
+
   test("an expired request with no deadline is marked expired alone, and Needs you counts none of a list of expired requests", async () => {
-    pendingAnswer = {
-      status: 200,
-      body: {
-        pending: [
-          {
-            record_id: "rec-9",
-            kind: "launcher_credential",
-            identifiers: ["runner-9"],
-            requested_at: "2026-11-01T07:00:00Z",
-            state: "expired",
-          },
-        ],
+    pendingAnswer = [
+      {
+        record_id: "rec-9",
+        kind: "launcher_credential",
+        identifiers: ["runner-9"],
+        requested_at: "2026-11-01T07:00:00Z",
+        state: "expired",
       },
-    };
+    ];
 
     const { code, stdout, stderr } = await runInbox();
 
@@ -394,54 +426,49 @@ describe("dispatch inbox", () => {
   // If this test fails because it is brittle, delete it.
   test("a Dispatch sign-in's line names it, the scopes it asks for and its reason; a machine login's and a secret request's are unchanged", async () => {
     const noSession = { request: null, enrollment: null };
-    pendingAnswer = {
-      status: 200,
-      body: {
-        pending: [
-          {
-            record_id: "rec-20",
-            kind: "launcher_credential",
-            identifiers: ["agentbox-1"],
-            requested_at: "2026-11-26T20:00:00Z",
-            session: noSession,
-            state: "pending",
-            dispatch_scopes: ["p0", "person"],
-            reason: "the release tool",
-          },
-          {
-            record_id: "rec-21",
-            kind: "launcher_credential",
-            identifiers: ["agentbox-2"],
-            requested_at: "2026-11-26T20:01:00Z",
-            session: noSession,
-            state: "pending",
-            dispatch_scopes: [],
-            reason: "",
-          },
-          {
-            record_id: "rec-22",
-            kind: "launcher_credential",
-            identifiers: ["agentbox-3"],
-            requested_at: "2026-11-26T20:02:00Z",
-            session: noSession,
-            state: "pending",
-            dispatch_scopes: ["person"],
-            reason: 'two "lines"\nof reason',
-          },
-          {
-            record_id: "rec-23",
-            kind: "launcher_credential",
-            identifiers: ["agentbox-4"],
-            requested_at: "2026-11-26T20:03:00Z",
-            session: noSession,
-            state: "pending",
-            dispatch_scopes: null,
-            reason: "",
-          },
-          { ...PENDING[0], dispatch_scopes: null, reason: "" },
-        ],
+    pendingAnswer = [
+      {
+        record_id: "rec-20",
+        kind: "launcher_credential",
+        identifiers: ["agentbox-1"],
+        requested_at: "2026-11-26T20:00:00Z",
+        session: noSession,
+        state: "pending",
+        dispatch_scopes: ["p0", "person"],
+        reason: "the release tool",
       },
-    };
+      {
+        record_id: "rec-21",
+        kind: "launcher_credential",
+        identifiers: ["agentbox-2"],
+        requested_at: "2026-11-26T20:01:00Z",
+        session: noSession,
+        state: "pending",
+        dispatch_scopes: [],
+        reason: "",
+      },
+      {
+        record_id: "rec-22",
+        kind: "launcher_credential",
+        identifiers: ["agentbox-3"],
+        requested_at: "2026-11-26T20:02:00Z",
+        session: noSession,
+        state: "pending",
+        dispatch_scopes: ["person"],
+        reason: 'two "lines"\nof reason',
+      },
+      {
+        record_id: "rec-23",
+        kind: "launcher_credential",
+        identifiers: ["agentbox-4"],
+        requested_at: "2026-11-26T20:03:00Z",
+        session: noSession,
+        state: "pending",
+        dispatch_scopes: null,
+        reason: "",
+      },
+      { ...PENDING[0], dispatch_scopes: null, reason: "" },
+    ];
 
     const { code, stdout, stderr } = await runInbox();
 
@@ -468,7 +495,7 @@ describe("dispatch inbox", () => {
     ]) {
       whoamiAnswer = LISTED;
       inboxAnswer = LISTED;
-      pendingAnswer = LISTED;
+      pendingAnswer = PENDING;
       refuse();
 
       const { code, stdout } = await runInbox();
