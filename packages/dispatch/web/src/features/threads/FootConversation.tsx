@@ -206,7 +206,7 @@ export function FootConversation({
   unread: boolean;
 }): ReactNode {
   useRelativeTimeTick();
-  const [root, setRoot] = useState<HTMLFieldSetElement | null>(null);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLButtonElement>(null);
   const [parts] = useState<FootParts>({ area, line });
@@ -222,18 +222,21 @@ export function FootConversation({
   }, [mine, newest.id, open]);
   const fresh = !open && !mine && (unread || newest.id !== seen);
   useRepliesPlace(area, { count, mine, open, order, sent, unread });
+  useEffect(() => {
+    if (root === null || !open) return;
+    const page = root.ownerDocument;
+    const heard = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      if (!(event.target instanceof Node) || !root.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      choose(false);
+    };
+    page.addEventListener("keydown", heard);
+    return () => page.removeEventListener("keydown", heard);
+  }, [choose, open, root]);
   return (
-    <fieldset
-      className="min-w-0"
-      data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
-        event.preventDefault();
-        event.stopPropagation();
-        choose(false);
-      }}
-      ref={setRoot}
-    >
+    <div data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"} ref={setRoot}>
       {open ? (
         <div
           className="overflow-y-auto px-4 pt-3 pb-2 max-md:px-3"
@@ -297,6 +300,6 @@ export function FootConversation({
       ) : (
         <FootLineRoom />
       )}
-    </fieldset>
+    </div>
   );
 }
