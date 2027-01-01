@@ -81,14 +81,17 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing      bool   `json:"-" dispatch:"private"`
-	Check         string `json:"-" dispatch:"private"`
-	NoComparisons bool   `json:"-" dispatch:"private"`
-	QueueWriters  bool   `json:"-" dispatch:"private"`
-	EveryResult   bool   `json:"-" dispatch:"private"`
+	Standing       bool   `json:"-" dispatch:"private"`
+	Check          string `json:"-" dispatch:"private"`
+	NoComparisons  bool   `json:"-" dispatch:"private"`
+	ExcludeResults bool   `json:"-" dispatch:"private"`
+	QueueWriters   bool   `json:"-" dispatch:"private"`
+	EveryResult    bool   `json:"-" dispatch:"private"`
+	resultBases    bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
 	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
@@ -163,20 +166,29 @@ func (s *Server) discoverIssueChecks(
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
-			if view.QueueWriters && at == NoCommitNamed && !readOnly {
-				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
-				if err != nil {
-					return IssueCheckResults{}, nil, err
-				}
-				defer finishLearning()
+			var release func()
+			limit := &s.checkReads
+			if view.resultBases {
+				limit = &s.resultsReads
 			}
-			if err := s.TakeResultsRead(ctx); err != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				release, finishLearning, err = s.takeResultsReadForWriter(ctx, issueKey, limit)
+			} else {
+				release, err = limit.take(ctx)
+			}
+			if err != nil {
 				return IssueCheckResults{}, nil, err
 			}
-			defer func() { <-s.ResultsReads }()
+			if finishLearning != nil {
+				defer finishLearning()
+			}
+			defer release()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
 		reader.shareGitHubFacts(ctx)
+		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+			return check.When == CheckWhenAfterMerge && len(check.Results) != 0
+		})
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
@@ -203,6 +215,14 @@ func (s *Server) discoverIssueChecks(
 			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
+	// These placements are no evidence for pass_stands, which withholdUnseenResults judges again.
+	if reader != nil && view.resultBases {
+		for index := range checks {
+			if checks[index].When == CheckWhenAfterMerge {
+				reader.placeAfterMergeResults(ctx, &checks[index])
+			}
+		}
+	}
 	if view.Check != "" {
 		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.Check })
 		if index == -1 {
@@ -221,6 +241,9 @@ func (s *Server) discoverIssueChecks(
 			checkAtTheCut(ctx, check, index, ci)
 		} else if view.Standing {
 			keepStandingResults(check)
+		}
+		if view.ExcludeResults {
+			check.Results = []displaymodel.CheckResult{}
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]

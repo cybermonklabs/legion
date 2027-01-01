@@ -3431,7 +3431,7 @@ func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
 		return []string{at}
 	}
 	var unset []string
-	core.CollectDeclaredMembersForTest(of, func(name string, field reflect.Type) {
+	core.EachDeclaredMember(of, func(name string, field reflect.Type) {
 		unset = append(unset, unsetFields(field, at+"."+name, set)...)
 	})
 	return unset

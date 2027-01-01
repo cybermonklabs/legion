@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "agent_pods.go",
         "bridge_asks_testhooks.go",
-        "bridge_issues_testhooks.go",
         "bridge_legion_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",
@@ -64,6 +63,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

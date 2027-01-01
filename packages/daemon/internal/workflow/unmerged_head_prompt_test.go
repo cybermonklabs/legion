@@ -20,10 +20,12 @@ import (
 // daemon's GitHub reads (INFRA-3570 DEL-4 part 3) owes the rows that removal strands. A live
 // unmerged_head reason can no longer be proved by the next change: since outbox_close_read.go is
 // deleted, only an agent's done that brings Dispatch's delivery of the head proves it
-// (record.ProveCarriedUnmergedHeads). It can no longer be withdrawn either: the withdrawal refuses by
-// kind (workflow/defects.go, DEFECT_HEAD_NOT_MERGED) and tells the architect to merge a commit that
-// is already merged. So its text must not reach the next change's start instructions. An ordinary
-// reported defect must still reach them: that is the control.
+// (record.ProveCarriedUnmergedHeads). The owning architect withdraws it only once Dispatch shows each
+// pull request of its commit closed without a merge (workflow/defects.go,
+// unmergedHeadWithdrawal); otherwise the withdrawal refuses
+// DEFECT_HEAD_NOT_MERGED and tells the architect to merge the commit. So its text must not reach
+// the next change's start instructions, where it would tell the work to merge a commit that is
+// already merged. An ordinary reported defect must still reach them: that is the control.
 func TestTheNextChangesStartInstructionsNameNoUnprovableUnmergedHead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -91,7 +93,7 @@ func TestTheNextChangesStartInstructionsNameNoUnprovableUnmergedHead(t *testing.
 	if strings.Contains(instructions, string(record.DefectKindUnmergedHead)) ||
 		strings.Contains(instructions, "8f0ecfb8a1ee42b3e6378561532842befd2946a3") {
 		t.Fatalf("the start instructions of %s's next change are %q, want no unmerged_head reason in them: "+
-			"nothing left in the daemon can prove or withdraw that reason, so its text instructs the next "+
+			"nothing left in the daemon can prove that reason, so its text instructs the next "+
 			"change's work to merge a commit that is already merged", key, instructions)
 	}
 }

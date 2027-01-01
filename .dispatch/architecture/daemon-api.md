@@ -8,6 +8,8 @@ depends_on:
   daemon-state: build
   daemon-supervision: build
   daemon-workflow: build
+  dispatch-documents: build
+  dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
   dispatch-posts: build

@@ -4,6 +4,7 @@ package documents
 
 import (
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -13,11 +14,7 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-type ArtifactBlockChangeForTest = artifactBlockChange
-
-const ChangeChangedForTest = changeChanged
-
-func CompareVersionsForTest(before, after versions.Stored, reads func(bytes int)) (artifactChanges, error) {
+func CompareVersionsForTest(before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
 	return compareVersions(before, after, comparisonHooks{reads: reads})
 }
 
