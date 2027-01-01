@@ -30,7 +30,6 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/usecases",
@@ -61,7 +60,6 @@ go_library(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn",
         "//packages/envoy/pgdsn/pgdsnflag",
         "@com_github_jackc_pgx_v5//:pgx",
