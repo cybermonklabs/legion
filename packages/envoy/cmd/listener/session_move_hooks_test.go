@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -192,4 +193,25 @@ func TestAHeartbeatPastTheListenersTrustServesOnWhileTheSideIsNotKnown(t *testin
 		requireFrames(t, standIn.receive(t, 1), event)
 		c.a.requireSameConsumer(t, s.id, created)
 	})
+}
+
+func TestMailThatTheWalkPassedBeforeAReturnIsTold(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.elsewhere.delivery = records.delivery
+	records.delivery.returned.ctx = nil
+	records.leave(t, rig.relayRig, expirySession)
+	start := rig.storeBeside(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	records.putReturned(t, expirySession, rig.streamID(t), start, func(*native.TransferStart) {})
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), expirySession); err != nil {
+		t.Fatal(err)
+	}
+	rig.ageOut(t, lost)
+	rig.requireGaps(t, "while the session can still prove that it lost nothing", expiryReturn{}, false)
+	rig.times.pass(session.ExpiryLossPatience)
+	rig.setClock(rig.now())
+	rig.requireGaps(t, "an hour after mail of the time on the new side has expired", expiryReturn{}, true, false)
 }

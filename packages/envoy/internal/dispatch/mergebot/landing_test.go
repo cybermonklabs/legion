@@ -55,6 +55,7 @@ type landingGitHub struct {
 	checkReads    []string
 	unpaged       map[string]bool
 	listFail      bool
+	mainReadFails bool
 	prepares      []int
 	prepared      []bool
 	failPrepare   bool
@@ -181,11 +182,17 @@ func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebo
 	return open, nil
 }
 
-func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (string, error) {
+func (g *landingGitHub) BranchHead(ctx context.Context, _ string, branch string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if branch != botBranch {
 		return "", fmt.Errorf("read branch %q", branch)
+	}
+	if ctx.Value(underWindowLease{}) == nil {
+		if g.mainReadFails {
+			return "", errors.New("GitHub did not answer the read of main")
+		}
+		return g.main, nil
 	}
 	g.record("read main")
 	return g.main, nil
@@ -471,10 +478,14 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	return g
 }
 
+type underWindowLease struct{}
+
 func landingLease(p *store.Pool) func(context.Context, func(context.Context) error) (bool, error) {
 	window := &mergewindow.Evaluator{}
 	return func(ctx context.Context, pass func(context.Context) error) (bool, error) {
-		return window.LeasedPass(ctx, p, pass)
+		return window.LeasedPass(ctx, p, func(ctx context.Context) error {
+			return pass(context.WithValue(ctx, underWindowLease{}, true))
+		})
 	}
 }
 

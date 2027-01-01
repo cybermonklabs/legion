@@ -162,7 +162,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		}), []string{"DISPATCH_LEGION_STATE_TOKEN_DIR", "DISPATCH_LEGION_STATE_TOKEN_URLS"}},
 		{"meaning graph builds and meaning search", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MeaningGraphBuildMemory, a.MeaningGraphBuildCpus, a.MeaningGraphBuildWorkers = pulumi.StringRef("1GB"), pulumi.IntRef(4), pulumi.IntRef(3)
-			a.MeaningVectorArms, a.MeaningSlots = pulumi.BoolRef(true), pulumi.IntRef(8)
+			a.MeaningVectorArms, a.MeaningSlots = pulumi.BoolRef(true), pulumi.IntRef(7)
 			a.MeaningPrewarmScope, a.MeaningPrewarmSessions = pulumi.StringRef("rerank"), pulumi.IntRef(2)
 		}), []string{
 			"DISPATCH_MEANING_GRAPH_BUILD_MEMORY", "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "DISPATCH_MEANING_VECTOR_ARMS",

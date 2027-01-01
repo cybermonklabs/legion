@@ -2855,6 +2855,93 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	}
 }
 
+func TestAKeyedDefineWhoseInsertConflictsRunsAgainAndStoresOneDefinition(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/definitions"
+	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{TestHooks: true})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, 1, store.BeforeStatement, "insert into definitions")
+	response := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path,
+		map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-conflict")
+	attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path)
+	if response.Code != http.StatusCreated || apitest.Replayed(response) || len(attempts) != 2 ||
+		len(attempts[0].Refusals) != 1 || len(attempts[0].Durable) != 0 {
+		t.Fatalf("the Define answered %d %s after %+v, want 201 from its second attempt", response.Code, response.Body.String(), attempts)
+	}
+	if read := rig.CompletedDefinition("alice", apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response)); read.State != graphkit.DefinitionDefinedForTest {
+		t.Fatalf("the Define ended as %+v, want it defined", read)
+	}
+	if calls, stored := rig.DefineCalls(), apitest.CountRows(t, rig.Database, `select count(*) from definitions`); calls != 1 || stored != 1 {
+		t.Fatalf("the Define called its model %d times and stored %d definitions, want one of each", calls, stored)
+	}
+}
+
+func TestARewriteThatConflictsRecordsOnlyTheRequestThatStarts(t *testing.T) {
+	t.Parallel()
+	for _, conflict := range []struct {
+		name                   string
+		attempts               any
+		status, runs, recorded int
+	}{
+		{"once", 1, http.StatusAccepted, 2, 1},
+		{"at each attempt", "every", http.StatusServiceUnavailable, 3, 0},
+	} {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{TestHooks: true})
+			askID := rig.Ask(apitest.RewriteQuestion)
+			path := "/api/v2/asks/" + askID + "/rewrites"
+			apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, conflict.attempts, store.BeforeStatement, "insert into ask_rewrites")
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, nil, "alice")
+			if attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path); response.Code != conflict.status || len(attempts) != conflict.runs {
+				t.Fatalf("the Rewrite answered %d %s after %+v, want %d from attempt %d", response.Code, response.Body.String(), attempts, conflict.status, conflict.runs)
+			}
+			if conflict.recorded == 1 {
+				rig.WaitRewrite(askID, model.RewriteRewritten)
+			}
+			started := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, askID)
+			recorded := apitest.CountRows(t, rig.Database, `select count(*) from writing_check_events where outcome = 'rewrite_requested'`)
+			if started != int64(conflict.recorded) || recorded != int64(conflict.recorded) {
+				t.Fatalf("the Rewrite stored %d runs and recorded %d requests, want %d of each", started, recorded, conflict.recorded)
+			}
+		})
+	}
+}
+
+func TestAKeyedDefineWhoseRetryFailsBeforeItsWriteKeepsNothingUnderItsKey(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/definitions"
+	rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{TestHooks: true})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	rename := func(statement string) {
+		if _, err := rig.Database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Error(err)
+		}
+	}
+	api.SetServerWriteAttemptWaitForTest(rig.Served, func() time.Duration {
+		rename(`alter table definitions rename to definitions_away`)
+		return 0
+	})
+	apitest.ArmConflict(t, rig.Handler, http.MethodPost, path, 1, store.BeforeStatement, "insert into definitions")
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path,
+			map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-retry-failed")
+	}
+	failed := send()
+	attempts := testserver.AttemptsOf(t, rig.Handler, http.MethodPost, path)
+	if failed.Code != http.StatusInternalServerError || len(attempts) != 2 || len(attempts[1].Refusals) != 0 {
+		t.Fatalf("the Define answered %d %s after %+v, want its second attempt's 500", failed.Code, failed.Body.String(), attempts)
+	}
+	if keys := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = 'define-retry-failed'`); keys != 0 {
+		t.Fatalf("%d keys hold the failure, want none", keys)
+	}
+	rename(`alter table definitions_away rename to definitions`)
+	api.SetServerWriteAttemptWaitForTest(rig.Served, nil)
+	if again := send(); again.Code != http.StatusCreated || apitest.Replayed(again) {
+		t.Fatalf("the repeat answered %d %s (replayed %v), want 201 from a new run", again.Code, again.Body.String(), apitest.Replayed(again))
+	}
+}
+
 func TestAKeyedDefineWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/definitions"
