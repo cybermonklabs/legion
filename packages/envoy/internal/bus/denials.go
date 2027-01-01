@@ -1136,6 +1136,9 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		select {
 		case answer := <-replies:
 			if answer.Subject == reply {
+				if checked != nil {
+					<-checked
+				}
 				return replyAnswer(answer)
 			}
 		case flushErr := <-flushed:
