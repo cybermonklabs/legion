@@ -1,10 +1,13 @@
 package outbox
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -82,6 +85,47 @@ func (d Deps) observeSend(kind string, created, read time.Time) {
 		return
 	}
 	d.SendTimes.series(kind).Observe(max(read.Sub(created), 0).Seconds())
+}
+
+func (s *chainSend) acknowledgedAt(window bus.Sender) time.Time {
+	answer := s.busAnswer
+	if s.dest.forward != nil {
+		answer = s.dest.forward.busAnswer
+	}
+	if answer == nil {
+		return s.relayedAt
+	}
+	return window.AcknowledgedAt(answer)
+}
+
+func (e *batchEvent) acknowledgedAt(window bus.Sender) (last time.Time, known bool) {
+	for _, send := range e.sends {
+		if send.state != reached || send.dest.intent == nil && !send.sent() {
+			continue
+		}
+		at := send.acknowledgedAt(window)
+		if at.IsZero() {
+			return time.Time{}, false
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	return last, !last.IsZero()
+}
+
+func (d Deps) observePublished(settled []*batchEvent, closed closedEvents, window bus.Sender) {
+	for _, event := range settled {
+		if !slices.Contains(closed.ids, event.event.ID) {
+			continue
+		}
+		at, known := event.acknowledgedAt(window)
+		if !known || slices.Contains(closed.unaccountedIntent, event.event.ID) {
+			d.Broker.Delivery().Untimed(events.DeliveredBus, events.UntimedNoBusAnswer)
+			continue
+		}
+		d.Broker.Delivery().Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, time.Time{}, at)
+	}
 }
 
 func eventCreatedAt(item contracts.Envelope) time.Time { return time.UnixMilli(item.IssuedAt) }
