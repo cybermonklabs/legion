@@ -3,9 +3,12 @@ package access
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -20,6 +23,7 @@ type eventLogV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	After          *string        `query:"after"`
 	Before         *string        `query:"before"`
+	IDs            []int64        `query:"ids,comma" min:"1"`
 	Sort           core.QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
@@ -42,7 +46,15 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	if len(query.IDs) > core.MaxEventIDs {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.CapExceeded, "ids names %d events; it names at most %d", len(query.IDs), core.MaxEventIDs))
+		return
+	}
+	end := s.eventLogEnd
+	if len(query.IDs) > 0 {
+		end = s.namedEventsEnd
+	}
+	through, err := end(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -53,11 +65,16 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.After
 	}
 	arguments := []any{after, through}
-	statement := core.EventLogSelect + ` where e.id > $1 and e.id <= $2` + publicEventCondition
+	selection := ` where e.id > $1 and e.id <= $2`
 	if positions.Before != nil {
 		arguments = append(arguments, *positions.Before)
-		statement += ` and e.id < $3`
+		selection += ` and e.id < $3`
 	}
+	if len(query.IDs) > 0 {
+		arguments = append(arguments, query.IDs)
+		selection += fmt.Sprintf(` and e.id = any($%d)`, len(arguments))
+	}
+	statement := core.EventLogSelect + selection + publicEventCondition
 	caller := s.RequestReader(r)
 	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, arguments)
 	if err != nil {
@@ -76,4 +93,15 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
+}
+
+func (s *Server) eventLogEnd(ctx context.Context) (int64, error) {
+	return s.SinceHorizon(ctx, core.ReferencesSinceWait)
+}
+
+func (s *Server) namedEventsEnd(ctx context.Context) (int64, error) {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return math.MaxInt64, nil
+	}
+	return s.newestEventIDAtTheCut(ctx)
 }
