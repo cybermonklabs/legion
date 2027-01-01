@@ -209,8 +209,8 @@ func (r *run) begin(ctx context.Context, store *stores.Store, now stores.Compare
 		}
 	}
 	r.stores, r.request, r.sessions, r.named, r.failed = now, request, len(uncopied)+len(left), named, 0
-	r.uncopied, r.left, r.ordered, r.unnamed = uncopied, left, named, nil
-	if named || done == nil || done.RecordsID != now.RecordsID {
+	r.uncopied, r.left, r.ordered, r.unnamed = uncopied, left, named, slices.Clone(duty.Open)
+	if done == nil || done.RecordsID != now.RecordsID {
 		r.unnamed = slices.Concat(uncopied, left)
 	}
 	return true, nil
@@ -400,10 +400,15 @@ func (r *run) mark(ctx context.Context) error {
 			return err
 		}
 	}
-	if len(r.uncopied) > stores.DutyMaxOpen {
+	open := slices.Clone(r.uncopied)
+	for _, session := range duty.Open {
+		if slices.Contains(r.unnamed, session) && !slices.Contains(open, session) {
+			open = append(open, session)
+		}
+	}
+	if len(open) > stores.DutyMaxOpen {
 		return nil
 	}
-	open := slices.Clone(r.uncopied)
 	marked, err := naming(duty.UncopiedFor, stores.Compared{LogID: r.stores.LogID, RecordsID: r.stores.RecordsID})
 	if err != nil {
 		return err
