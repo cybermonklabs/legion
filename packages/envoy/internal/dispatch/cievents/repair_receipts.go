@@ -231,14 +231,6 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 						and exists (select 1 from ci_event_positions
 							where durable = $13 and worker = 0 and stream_epoch = $7)))
 			returning delivery_guid, repo, head_sha, kind, object_id, context, attempt
-		), marked as (
-			update ci_receipt_debts o set delivery_settled_at = clock_timestamp()
-			from (select distinct delivery_guid, repo, head_sha, kind, object_id, context, attempt from settled) s
-			where (o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
-					(s.delivery_guid, s.repo, s.head_sha, s.kind, s.object_id, s.context, s.attempt)
-				and o.stream_epoch <> $7 and o.raw_seq > o.answered_through and o.delivery_settled_at is null
-				and (o.status_created_at is null or ($15::timestamptz is not null
-					and ($15, nullif($16::bigint, 0)) >= (o.status_created_at, coalesce(o.status_id, 0))))
 		)
 		select count(*) from settled`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
