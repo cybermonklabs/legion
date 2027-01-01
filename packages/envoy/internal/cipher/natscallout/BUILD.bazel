@@ -10,6 +10,7 @@ GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
 # keep
 POSTGRES = [
     "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAKeptHoldAnswerDecidesASignInTwoHoursIntoADispatchOutage",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
     "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",

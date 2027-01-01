@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
@@ -16,11 +17,11 @@ var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"\n\n" +
 		"An upload creates or versions an artifact owned by the project, with no issue. Dispatch determines " +
 		fmt.Sprintf("the kind as for an issue upload. A new artifact's name has at most %d bytes, and its reference "+
-			"key <owner>/<slug> at most %d.\n\n", core.MaxNewArtifactNameBytes, core.MaxNewArtifactKeyBytes) +
+			"key <owner>/<slug> at most %d.\n\n", core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes) +
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new " +
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A " +
 		"check block that breaks a ci_check or ci_repo rule gives 400 INVALID_CI_CHECK.\n\n" +
-		core.ArtifactUploadLimitsDescription +
+		ArtifactUploadLimitsDescription +
 		"If a process holds an open room, Dispatch gives 413 CAP_EXCEEDED with the cause and next step. " +
 		"Close the document in all browsers and wait two minutes. An unanswered or refused room question " +
 		"returns 409 DOCUMENT_LIVE and writes nothing. Wait two minutes before uploading again. Another " +
@@ -32,14 +33,14 @@ var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).uploadProjectArtifact(arg0, arg1)
 	},
-	Replay:        core.UploadReplayV1,
+	Replay:        UploadReplayV1,
 	BodyLimit:     core.UploadBodyLimit,
 	Successor:     core.SuccessorIs(http.MethodPost, "/projects/{key}/artifacts"),
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
-		Request: core.JsonArtifactUpload{}, Multipart: true,
-		Advice: core.DocumentWriteAdvice{},
+		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
+		Request: documentkit.JsonArtifactUpload{}, Multipart: true,
+		Advice: DocumentWriteAdvice{},
 	},
 })

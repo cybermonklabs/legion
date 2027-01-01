@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type holdDecisionClock struct{ *clocktest.Fake }
@@ -140,6 +141,53 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	service.Close()
 	require.Equal(t, 1, refusedFor(t, registry, labelMembershipHeld))
 	require.Zero(t, refusedFor(t, registry, labelBudget))
+}
+
+func TestAKeptHoldAnswerDecidesASignInTwoHoursIntoADispatchOutage(t *testing.T) {
+	t.Parallel()
+	st := personAnswerStore(t)
+	clk := clocktest.New(time.Now())
+	asOf := clk.Now().Add(-2 * time.Hour)
+	for _, row := range []struct {
+		name    string
+		person  string
+		held    bool
+		refusal string
+	}{
+		{name: "not held", person: "ada@example.com"},
+		{name: "held", person: "carol@example.com", held: true, refusal: labelMembershipHeld},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := newSession(t, "ses_outage", 15*time.Minute).saysMember(t, native.TokenMemberFull)
+			s.answer.Person = row.person
+			require.NoError(t, st.KeepPersonAnswer(t.Context(), s.answer.Person, projectaccess.MemberFull, &row.held, asOf, nil, 0))
+			dispatch := projectaccesstest.NewServer(t, nil, nil)
+			dispatch.SetDown(true)
+			access := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			access.UseClock(clk.Now)
+			access.Keep(st, nil, nil)
+			gate := hold.New(hold.Config{Access: access, Clock: clk})
+			base := introspector(s)
+			deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+				answer, err := base(ctx, token)
+				if err != nil {
+					return answer, err
+				}
+				return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+			}}
+
+			decision, err := Decide(t.Context(), deps, nil, s.request(t, "nonce"))
+			if row.refusal != "" {
+				var refused *Refusal
+				require.ErrorAs(t, err, &refused, "the session was admitted")
+				require.Equal(t, row.refusal, refused.Label)
+				require.Equal(t, Decision{}, decision)
+				return
+			}
+			require.NoError(t, err, "the hub refused a session whose person the broker keeps as not held, two hours into the Dispatch outage")
+			require.Equal(t, sessionAnswer(t, s), decision.Grant)
+		})
+	}
 }
 
 func keptBy(keeper projectaccess.Keeper, url string) *projectaccess.Client {

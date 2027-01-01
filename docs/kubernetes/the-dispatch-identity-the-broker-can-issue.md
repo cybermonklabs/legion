@@ -259,13 +259,13 @@ Without that setting the daemon's boot refuses a configured `dispatch_url` (`rea
 A tmux Oh My Pi pane trades for a token of its own Oh My Pi session under the subject token type `urn:envoy:params:oauth:token-type:pane-session`, which the exchange admits only under the registration its daemon wrote for that session and the pane's key (`POST /v1/oauth/exchange/pane-sessions`); the token names the person and the project of the daemon machine's entry and never `legion-status`.
 A tmux Claude Code pane presents the bearer `dispatch_token_file` names, and a tmux daemon's own calls present the token it trades.
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
-Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
+Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/core/requestkit/broker_token.go`).
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
 The one exception is a private project that the token does not name, or that the person it acts for does not see.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
 A Legion daemon's own token, which holds `legion-status`, writes in the private project it names whether or not its entry's person sees that project.
 It is refused there while that person does not see the project if the write goes by the id of an ask, a comment, a message, a result or a document, or creates an issue other than its project's outage issue.
-On a route classed as a project's write, Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
+On a route classed as a project's write, Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/usecases/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named`, `public` or `deploys`: a job's token and a deploy entry's token write under their session, for their service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
 Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes; the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how the other routes refuse it, and how a token that carries a cut reads.
@@ -336,7 +336,7 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   - A request that asks gets no word in three cases: for an actor's token, for a person on a broker that has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain, and for a machine that writes with an enrolled key where the session's name belongs to a machine that no exchange entry lists and no pane registration names its person.
     The broker then logs the session's name and the reason.
 
-  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
+  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the last answer of Dispatch that the broker keeps about them is `full`, however old it is.
   A trade that does not ask for the word is not refused for this.
 
   The word stands until its token ends, and a sign-in at the hub takes it as the token has it.

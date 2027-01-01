@@ -132,6 +132,369 @@ terminal fail "$event_package" "$event_name" >"$work/events-failed"
 select_event "$work/events-failed" refuse
 terminal pass "$event_package" "$event_name/sub" >"$work/events-subtest"
 select_event "$work/events-subtest" refuse
+
+# The pass arm's go-failures.txt: each failed test's output block from the script log, and each
+# failed build and failed package from go test's -json events.
+failures=$root/scripts/e2e/daemon-dispatch-skew-go-failures.sh
+dependency=github.com/sjawhar/legion/daemon/internal/leakguard
+event() { printf '{"Time":"2026-12-31T00:00:09Z","Action":"%s","Package":"%s"%s}\n' "$1" "$event_package" "${2:-}"; }
+output() { event output ",\"Output\":\"$1\\n\""; }
+build_output() { printf '{"ImportPath":"%s","Action":"build-output","Output":"%s\\n"}\n' "$1" "$2"; }
+record_has() {
+  local name=$1 events=$2 got
+  shift 2
+  got=$(bash "$failures" "$work/script-$name.log" "$events") || { echo "the failure record exited $? for $name" >&2; exit 1; }
+  for want in "$@"; do
+    [[ $got == *"$want"* ]] || { printf 'the failure record of %s lacks %s:\n%s\n' "$name" "$want" "$got" >&2; exit 1; }
+  done
+  printf '%s\n' "$got"
+}
+record_empty() {
+  local name=$1 events=$2 got
+  got=$(bash "$failures" "$work/script-$name.log" "$events") || { echo "the failure record exited $? for $name" >&2; exit 1; }
+  [[ -z $got ]] || { printf 'the failure record of %s is not empty:\n%s\n' "$name" "$got" >&2; exit 1; }
+}
+missing_mod='github.com/reearth/ygo@v1.49.5 (replaced by github.com/cybermonklabs/ygo@v1.55.1-legion.33): reading file:///proxy/github.com/cybermonklabs/ygo/@v/v1.55.1-legion.33.mod: no such file or directory'
+tab=$'\t'
+# Run 3's shape: go could not load the package, so no test ran, and the script log holds no failed test,
+# only go's package output, which the skew script copies there as text.
+printf '# %s\ninternal/leakguard/credentials.go:14:2: %s\nFAIL\t%s [setup failed]\nSUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\n' \
+  "$event_package" "$missing_mod" "$event_package" >"$work/script-setup.log"
+{
+  build_output "$dependency" "# $event_package"
+  build_output "$dependency" "internal/leakguard/credentials.go:14:2: $missing_mod"
+  printf '{"ImportPath":"%s","Action":"build-fail"}\n' "$dependency"
+  event start
+  output "FAIL\\t$event_package [setup failed]"
+  event fail ",\"Elapsed\":0,\"FailedBuild\":\"$dependency\""
+} >"$work/events-setup"
+# With no events file, go's package summary line in the script log stands in for the events.
+record_has setup "$work/no-events" "FAIL${tab}$event_package [setup failed]"
+setup=$(record_has setup "$work/events-setup" "FAIL${tab}$event_package [setup failed]" "$missing_mod" \
+  "=== package $event_package failed, at the build of $dependency" "=== build of $dependency failed")
+printf '%s\n' "$setup"
+[[ ${setup%%$'\n'*} == "FAILED package $event_package, at the build of $dependency" ]] ||
+  { echo 'the failure record of a setup failure does not start with its one-line summary' >&2; exit 1; }
+# The log's copy of go's FAIL line does not list the package a second time.
+[[ $(grep -cFx "FAIL${tab}$event_package [setup failed]" <<<"$setup") == 1 ]] ||
+  { echo 'the failure record of a setup failure lists its FAIL line twice' >&2; exit 1; }
+cp "$work/script-setup.log" "$work/script-build.log"
+{
+  build_output "$event_package [$event_package.test]" "# $event_package [$event_package.test]"
+  build_output "$event_package [$event_package.test]" 'internal/daemon/skew_test.go:3:1: undefined: gone'
+  printf '{"ImportPath":"%s [%s.test]","Action":"build-fail"}\n' "$event_package" "$event_package"
+  event start
+  output "FAIL\\t$event_package [build failed]"
+  event fail ",\"Elapsed\":0,\"FailedBuild\":\"$event_package [$event_package.test]\""
+} >"$work/events-build"
+record_has build "$work/events-build" "FAIL${tab}$event_package [build failed]" 'skew_test.go:3:1: undefined: gone'
+cp "$work/script-setup.log" "$work/script-bare.log"
+{
+  event start
+  event run ",\"Test\":\"$event_name\""
+  event output ",\"Test\":\"$event_name\",\"Output\":\"--- PASS: $event_name (3.10s)\\n\""
+  terminal pass "$event_package" "$event_name"
+  output 'panic: a goroutine outlived its test'
+  output "FAIL\\t$event_package\\t0.01s"
+  event fail ',"Elapsed":0.01'
+} >"$work/events-bare"
+bare=$(record_has bare "$work/events-bare" "=== package $event_package failed" 'panic: a goroutine outlived its test' \
+  "FAIL${tab}$event_package${tab}0.01s")
+printf '%s\n' "$bare"
+[[ $bare != *'--- PASS'* ]] || { echo 'the failure record of a bare package failure holds a passing test' >&2; exit 1; }
+printf 'SUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n' >"$work/script-pass.log"
+{
+  event start
+  terminal pass "$event_package" "$event_name"
+  output 'ok'
+  event pass ',"Elapsed":4.0'
+} >"$work/events-pass"
+record_empty pass "$work/events-pass"
+# A package that printed lines that start with FAIL and a tab, and then passed, did not fail, also when
+# the script log holds its copy of those lines.
+printf 'FAIL\tcheckpoint\nFAIL\t%s\t0.01s\nSUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n' \
+  "$event_package" >"$work/script-pass-lines.log"
+{
+  event start
+  output "FAIL\\tcheckpoint"
+  output "FAIL\\t$event_package\\t0.01s"
+  event pass ',"Elapsed":4.0'
+} >"$work/events-pass-lines"
+record_empty pass-lines "$work/events-pass-lines"
+# A stream that stopped before go's terminal event still keeps the package's FAIL line.
+cp "$work/script-setup.log" "$work/script-cut.log"
+head -n 5 "$work/events-setup" >"$work/events-cut"
+record_has cut "$work/events-cut" "=== package $event_package failed" "FAIL${tab}$event_package [setup failed]"
+printf '=== output of failed %s\n    skew_test.go:9: wrong version\n=== end of %s\nRESULT %s FAIL\n' \
+  "$event_name" "$event_name" "$event_name" >"$work/script-test.log"
+{
+  event start
+  terminal fail "$event_package" "$event_name"
+  output FAIL
+  event fail ',"Elapsed":4.0'
+} >"$work/events-test"
+record_has test "$work/events-test" "=== output of failed $event_name" 'skew_test.go:9: wrong version' "RESULT $event_name FAIL" \
+  "=== package $event_package failed"
+# Each block keeps the first and the last 30 lines of its body, and the one-line summaries come first.
+{
+  printf '=== output of failed %s\n' "$event_name"
+  for ((line = 1; line <= 100; line++)); do printf '    long test line %s.\n' "$line"; done
+  printf '=== end of %s\nRESULT %s FAIL\n' "$event_name" "$event_name"
+} >"$work/script-long.log"
+{
+  for ((line = 1; line <= 100; line++)); do build_output "$dependency" "long build line $line."; done
+  printf '{"ImportPath":"%s","Action":"build-fail"}\n' "$dependency"
+  event start
+  terminal fail "$event_package" "$event_name"
+  output "FAIL\\t$event_package\\t4.0s"
+  event fail ',"Elapsed":4.0'
+} >"$work/events-long"
+long=$(record_has long "$work/events-long" "RESULT $event_name FAIL" "FAILED package $event_package" \
+  "FAILED build of $dependency" "=== build of $dependency failed" 'long build line 1.' 'long build line 30.' \
+  'long build line 71.' 'long build line 100.' "=== end of build of $dependency" "=== output of failed $event_name" \
+  'long test line 1.' 'long test line 30.' 'long test line 71.' 'long test line 100.' "=== end of $event_name")
+printf '%s\n' "$long"
+for left_out in 'long build line 31.' 'long build line 70.' 'long test line 31.' 'long test line 70.'; do
+  [[ $long != *"$left_out"* ]] || { echo "the failure record kept $left_out, which its block should leave out" >&2; exit 1; }
+done
+[[ $long == *'… 40 lines left out'*'… 40 lines left out'* ]] ||
+  { echo 'the failure record does not say that each long block left out 40 lines' >&2; exit 1; }
+[[ ${long%%$'\n'*} == "RESULT $event_name FAIL" ]] ||
+  { echo 'the failure record does not start with its one-line summaries' >&2; exit 1; }
+# Events that do not account for the package give way to the script log's copy of go's FAIL line:
+# an empty events file, one of text alone, and one with go's start event alone.
+: >"$work/events-empty"
+record_has setup "$work/events-empty" "FAIL${tab}$event_package [setup failed]"
+printf 'FAIL\t%s [setup failed]\n' "$event_package" >"$work/events-text"
+record_has setup "$work/events-text" "FAIL${tab}$event_package [setup failed]"
+event start >"$work/events-start"
+record_has setup "$work/events-start" "FAIL${tab}$event_package [setup failed]"
+# A package whose FAIL line the log holds twice gets one line.
+printf 'FAIL\t%s [setup failed]\nFAIL\t%s [setup failed]\nSUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\n' \
+  "$event_package" "$event_package" >"$work/script-twice.log"
+twice=$(record_has twice "$work/events-start" "FAIL${tab}$event_package [setup failed]")
+[[ $(grep -cFx "FAIL${tab}$event_package [setup failed]" <<<"$twice") == 1 ]] ||
+  { echo 'the failure record lists a FAIL line twice that the log holds twice' >&2; exit 1; }
+# When go test exited 0, the log's lines that look like go's FAIL lines are a passing test's output.
+cp "$work/script-pass-lines.log" "$work/script-pass-text.log"
+record_empty pass-text "$work/no-events"
+record_empty pass-text "$work/events-start"
+
+# The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
+# each pack's module tree, the Go environment, and the arm's go-failures.txt and go-test-stderr.txt.
+live_go=$root/scripts/e2e/daemon-dispatch-skew-live-go.sh
+live=$work/live
+bash "$make_pack" "$work/src" "$second" "$work/second.pack"
+for tree_dir in daemon-modules dispatch-modules 'comma,modules'; do
+  mkdir -p "$live/$tree_dir/example.com/m/@v"
+  : >"$live/$tree_dir/example.com/m/@v/v1.0.0.zip"
+done
+mkdir -p "$live/empty-modules"
+printf '%s %s\n' "$commit" "$tree" >"$live/daemon-commit"
+printf '%s %s\n' "$second" "$second_tree" >"$live/dispatch-commit"
+# live_go_env <name> <daemon-modules> <daemon-commit-file> <dispatch-modules> [<daemon-pinned-commit>]
+live_go_env() {
+  local name=$1
+  git init -q --template= --object-format=sha1 "$live/repo-$name"
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$live_go"
+    add_pack_proxy daemon "$live/repo-$name" "$work/good.pack" "${5:-$commit}" "$tree" "$live/$2" "$live/$3" "$live/sources-$name"
+    add_pack_proxy dispatch "$live/repo-$name" "$work/second.pack" "$second" "$second_tree" "$live/$4" "$live/dispatch-commit" \
+      "$live/sources-$name"
+    export_go_env "$live/go-$name" "$live/sources-$name"
+    env | LC_ALL=C sort | grep -E '^GO(PROXY|FLAGS|SUMDB|ENV|TOOLCHAIN|MODCACHE|CACHE|PATH|WORK)='
+  ) >"$live/env-$name" 2>&1
+}
+live_go_env good daemon-modules daemon-commit dispatch-modules ||
+  { printf 'the Go side refused the right packs and trees:\n' >&2; cat "$live/env-good" >&2; exit 1; }
+cat "$live/env-good"
+want_env=$(printf '%s\n' "GOCACHE=$live/go-good/cache" 'GOENV=off' 'GOFLAGS=-modcacherw -mod=readonly' \
+  "GOMODCACHE=$live/go-good/modcache" "GOPATH=$live/go-good/path" \
+  "GOPROXY=file://$live/daemon-modules,file://$live/dispatch-modules" 'GOSUMDB=off' 'GOTOOLCHAIN=local' 'GOWORK=')
+[[ $(grep -E '^GO' "$live/env-good") == "$want_env" ]] ||
+  { printf 'the Go environment is not the daemon tree, then the Dispatch tree, offline:\n%s\n' "$want_env" >&2; exit 1; }
+grep -Fx "skew pack: 1 module zips for commit $second, from its own go.work, go.work.sum, go.mod and go.sum files, in $live/dispatch-modules" \
+  "$live/sources-good"
+live_refused() {
+  local name=$1 want=$2
+  shift 2
+  if live_go_env "$name" "$@"; then printf 'the Go side accepted %s:\n' "$name" >&2; cat "$live/env-$name" >&2; exit 1; fi
+  grep -F -- "$want" "$live/env-$name" || { printf 'the Go side refused %s without %s:\n' "$name" "$want" >&2; cat "$live/env-$name" >&2; exit 1; }
+  ! grep -q '^GOPROXY=' "$live/env-$name" || { echo "the Go side set GOPROXY for $name" >&2; exit 1; }
+}
+live_refused swapped-commit "fail: the Go modules of daemon-pack come from '$second $second_tree', not from commit $commit tree $tree" \
+  daemon-modules dispatch-commit dispatch-modules
+live_refused no-zip "fail: $live/empty-modules, the Go modules of daemon-pack, holds no module zip" \
+  empty-modules daemon-commit dispatch-modules
+live_refused comma 'or its path holds a character that a GOPROXY file URL would split or decode' \
+  'comma,modules' daemon-commit dispatch-modules
+live_refused wrong-pin "fail: cannot import daemon-pack at commit $second tree $tree" \
+  daemon-modules daemon-commit dispatch-modules "$second"
+mkdir -p "$live/kept"
+printf 'go: downloading example.com/m v1.0.0\nconnecting to postgres://postgres:fixturepassword@192.0.2.2:5432/postgres\n' >"$live/stderr"
+(
+  # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+  fail() { printf 'fail: %s\n' "$*"; exit 1; }
+  # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+  source "$live_go"
+  keep_go_output "$work/script-setup.log" "$live/stderr" "$live/kept" "$work/events-setup"
+) || { echo 'keep_go_output failed on the setup failure' >&2; exit 1; }
+cat "$live/kept/go-failures.txt" "$live/kept/go-test-stderr.txt"
+[[ $(head -n 1 "$live/kept/go-failures.txt") == "FAILED package $event_package, at the build of $dependency" ]] ||
+  { echo "the arm's go-failures.txt does not start with the setup failure from go test's events" >&2; exit 1; }
+grep -Fx "FAIL${tab}$event_package [setup failed]" "$live/kept/go-failures.txt"
+[[ $(<"$live/kept/go-test-stderr.txt") == 'connecting to postgres://postgres:[redacted]@192.0.2.2:5432/postgres' ]] ||
+  { echo "the arm's go-test-stderr.txt keeps a go: downloading line or the password" >&2; exit 1; }
+# A record of more than 400 lines keeps its first 400 and counts the rest.
+for ((build = 1; build <= 20; build++)); do
+  for ((line = 1; line <= 100; line++)); do build_output "example.com/b$build" "build $build line $line."; done
+  printf '{"ImportPath":"example.com/b%s","Action":"build-fail"}\n' "$build"
+done >"$work/events-many"
+(
+  # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+  fail() { printf 'fail: %s\n' "$*"; exit 1; }
+  # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+  source "$live_go"
+  keep_go_output "$work/script-pass.log" "$live/stderr" "$live/kept" "$work/events-many"
+) || { echo 'keep_go_output failed on 20 failed builds' >&2; exit 1; }
+[[ $(wc -l <"$live/kept/go-failures.txt") == 401 && $(head -n 1 "$live/kept/go-failures.txt") == 'FAILED build of example.com/b1' &&
+  $(sed -n 20p "$live/kept/go-failures.txt") == 'FAILED build of example.com/b9' &&
+  $(tail -n 1 "$live/kept/go-failures.txt") =~ ^…\ [0-9]+\ more\ lines\ of\ the\ failure\ record\ left\ out$ ]] ||
+  { printf "the arm's go-failures.txt of 20 failed builds is not its first 400 lines and a count:\n" >&2; head -n 25 "$live/kept/go-failures.txt" >&2; exit 1; }
+
+
+# Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
+# fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.
+module_files=$root/scripts/e2e/daemon-dispatch-skew-pack-module-files.sh
+module_proxy=$root/bazel/go/module-proxy.sh
+pinned=$root/bazel/tools/go-module-pinned.sh
+goroot=$(GOENV=off GOTOOLCHAIN=local go env GOROOT) || { echo 'the go tool is not on PATH' >&2; exit 1; }
+go=$goroot/bin/go
+# Each go command below gets its own scratch module cache, so no build reads modules an earlier one fetched.
+go_env() {
+  local dir=$work/gohome/$1
+  mkdir -p "$dir/home"
+  export HOME=$dir/home GOPATH=$dir/path GOMODCACHE=$dir/modcache GOCACHE=$dir/cache GOENV=off GOTOOLCHAIN=local \
+    GOWORK='' GOFLAGS=-modcacherw GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE='' CGO_ENABLED=0 GOPROXY=$2
+}
+module_zip() {
+  local proxy=$1 version=$2 dir=$1/example.com/skewdep/@v
+  mkdir -p "$dir"
+  printf 'module example.com/skewdep\n\ngo 1.22\n' >"$dir/$version.mod"
+  printf '{"Version":"%s","Time":"2026-12-31T00:00:00Z"}\n' "$version" >"$dir/$version.info"
+  printf '%s\n' "$version" >>"$dir/list"
+  python3 -I - "$dir/$version.zip" "example.com/skewdep@$version" "$version" <<'PY'
+import sys, zipfile
+out, prefix, version = sys.argv[1:]
+body = 'package skewdep\n\nfunc Version() string { return "%s" }\n' % version
+if version == "v1.2.0":
+    body += '\nfunc OnlyInTwo() bool { return true }\n'
+with zipfile.ZipFile(out, "w") as z:
+    z.writestr(prefix + "/go.mod", "module example.com/skewdep\n\ngo 1.22\n")
+    z.writestr(prefix + "/skewdep.go", body)
+PY
+}
+# upstream stands in for the module proxy; main-like holds only v1.1.0, as main's tree lacks the version a pack pins.
+module_zip "$work/upstream" v1.1.0
+module_zip "$work/upstream" v1.2.0
+module_zip "$work/main-like" v1.1.0
+mkdir -p "$work/gowrap/bin"
+printf '#!/usr/bin/env bash\nGOROOT=%q GOPROXY=file://%q GOSUMDB=off exec %q "$@"\n' "$goroot" "$work/upstream" "$go" >"$work/gowrap/bin/go"
+chmod +x "$work/gowrap/bin/go"
+
+git init -q --template= --object-format=sha1 "$work/modsrc"
+mkdir -p "$work/modsrc/app" "$work/modsrc/testdata/x"
+printf 'go 1.22\n\nuse ./app\n' >"$work/modsrc/go.work"
+: >"$work/modsrc/go.work.sum"
+printf 'module example.com/app\n\ngo 1.22\n\nrequire example.com/skewdep v1.2.0\n' >"$work/modsrc/app/go.mod"
+printf 'package main\n\nimport "example.com/skewdep"\n\nfunc main() { println(skewdep.Version(), skewdep.OnlyInTwo()) }\n' >"$work/modsrc/app/main.go"
+# A module outside go.work, which no build of the commit reads: go 1.99 fails any download in it.
+printf 'module example.com/fixture\n\ngo 1.99\n' >"$work/modsrc/testdata/x/go.mod"
+(go_env tidy "file://$work/upstream" && cd "$work/modsrc/app" && GOWORK=off "$go" mod tidy)
+grep -q '^example.com/skewdep v1.2.0 h1:' "$work/modsrc/app/go.sum" || { echo 'go mod tidy pinned no example.com/skewdep v1.2.0' >&2; exit 1; }
+git -C "$work/modsrc" add -A
+git -C "$work/modsrc" commit -qm modules
+mod_commit=$(git -C "$work/modsrc" rev-parse HEAD)
+mod_tree=$(git -C "$work/modsrc" rev-parse 'HEAD^{tree}')
+bash "$make_pack" "$work/modsrc" "$mod_commit" "$work/modules.pack"
+awk '$1 == "example.com/skewdep" && $2 == "v1.2.0" {$3 = "h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="} {print}' \
+  "$work/modsrc/app/go.sum" >"$work/go.sum.wrong"
+cp "$work/go.sum.wrong" "$work/modsrc/app/go.sum"
+git -C "$work/modsrc" commit -qam 'wrong sum'
+wrong_commit=$(git -C "$work/modsrc" rev-parse HEAD)
+wrong_tree=$(git -C "$work/modsrc" rev-parse 'HEAD^{tree}')
+bash "$make_pack" "$work/modsrc" "$wrong_commit" "$work/wrong-sum.pack"
+
+made=$(TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$mod_tree" "$work/modfiles" "$go" "$import_pack")
+[[ $made == "$mod_commit $mod_tree" ]] || { echo "the module files came from '$made', not commit $mod_commit tree $mod_tree" >&2; exit 1; }
+[[ -f $work/modfiles/go.work && -f $work/modfiles/go.work.sum && -f $work/modfiles/app/go.mod && -f $work/modfiles/app/go.sum ]] ||
+  { echo 'the module files lack go.work, go.work.sum, app/go.mod or app/go.sum' >&2; exit 1; }
+[[ ! -e $work/modfiles/testdata ]] || { echo 'the module files hold a go.mod that go.work does not use' >&2; exit 1; }
+[[ ! -e $work/modfiles/app/main.go ]] || { echo 'the module files hold a source file' >&2; exit 1; }
+TMPDIR=$work bash "$module_proxy" "$work/gowrap/bin/go" "$pinned" "$work/modfiles" "$work/modtree" 'skew pack fixture'
+[[ -f $work/modtree/example.com/skewdep/@v/v1.2.0.zip && ! -e $work/modtree/example.com/skewdep/@v/v1.1.0.zip ]] ||
+  { echo 'the module tree lacks v1.2.0 or holds v1.1.0, which the pack does not pin' >&2; exit 1; }
+skew_build() {
+  local name=$1 proxy=$2
+  rm -rf -- "$work/build"
+  git init -q --template= --object-format=sha1 "$work/build" &&
+    bash "$import_pack" "$work/build" "$work/modules.pack" "$mod_commit" "$mod_tree" >/dev/null &&
+    git -C "$work/build" -c advice.detachedHead=false checkout -q "$mod_commit" || return 1
+  (go_env "$name" "$proxy" && cd "$work/build/app" && GOFLAGS='-modcacherw -mod=readonly' "$go" build -o "$work/build/app.bin" .)
+}
+# GOPROXY as the launcher sets it, two trees: here the first lacks the pinned version, so go falls back
+# to the second, the pack's own tree.
+skew_build pack "file://$work/main-like,file://$work/modtree" ||
+  { echo 'the pack did not build from its own module tree' >&2; exit 1; }
+# Control: main's tree alone, as the skew test read it before.
+if skew_build main "file://$work/main-like" 2>"$work/main-build.err"; then
+  echo 'the pack built from a tree that lacks the version its go.sum pins' >&2
+  exit 1
+fi
+grep -F 'example.com/skewdep/@v/v1.2.0.mod: no such file or directory' "$work/main-build.err" ||
+  { printf 'the build from the main-like tree failed another way:\n' >&2; cat "$work/main-build.err" >&2; exit 1; }
+TMPDIR=$work bash "$module_files" "$work/wrong-sum.pack" "$wrong_commit" "$wrong_tree" "$work/wrongfiles" "$go" "$import_pack" >/dev/null
+if TMPDIR=$work bash "$module_proxy" "$work/gowrap/bin/go" "$pinned" "$work/wrongfiles" "$work/wrongtree" 'skew pack fixture' \
+  2>"$work/wrong-sum.err"; then
+  echo 'module-proxy.sh fetched a module whose download does not match its go.sum' >&2
+  exit 1
+fi
+grep -F 'app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match' "$work/wrong-sum.err" ||
+  { printf 'module-proxy.sh refused the wrong sum without naming its pin:\n' >&2; cat "$work/wrong-sum.err" >&2; exit 1; }
+if TMPDIR=$work bash "$module_files" "$work/good.pack" "$commit" "$tree" "$work/nofiles" "$go" "$import_pack" 2>"$work/no-work.err"; then
+  echo 'the module files of a commit with no go.work were accepted' >&2
+  exit 1
+fi
+grep -F "skew pack modules: $commit has no go.work" "$work/no-work.err"
+if TMPDIR=$work bash "$module_files" "$work/extra-history.pack" "$commit" "$tree" "$work/twofiles" "$go" "$import_pack" 2>"$work/two.err"; then
+  echo 'the module files of a pack with two commits were accepted' >&2
+  exit 1
+fi
+grep -F 'holds 2 commits, not 1' "$work/two.err"
+if TMPDIR=$work bash "$module_files" "$work/missing-blob.pack" "$commit" "$tree" "$work/blobfiles" "$go" "$import_pack" 2>"$work/blob.err"; then
+  echo 'the module files of a pack that lacks a blob of its commit were accepted' >&2
+  exit 1
+fi
+grep -F "missing object ?$blob" "$work/blob.err"
+[[ ! -e $work/blobfiles ]] || { echo 'the module files of an incomplete pack were written' >&2; exit 1; }
+# A complete pack of another commit, or of the pinned commit under another tree, is refused before any download.
+if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$commit" "$tree" "$work/otherfiles" "$go" "$import_pack" 2>"$work/other.err"; then
+  echo 'the module files of a pack of another commit than the pinned one were accepted' >&2
+  exit 1
+fi
+grep -F "holds commit $mod_commit, not the pinned commit $commit" "$work/other.err"
+if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$tree" "$work/otherfiles" "$go" "$import_pack" 2>"$work/other-tree.err"; then
+  echo 'the module files of a pack whose commit has another root tree than the pinned one were accepted' >&2
+  exit 1
+fi
+grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
+[[ ! -e $work/otherfiles ]] || { echo 'the module files of a pack of another commit or tree were written' >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
+printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, and kept the first and last 30 lines of each long block\n'
+printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, and the first 400 lines and a count of a longer record\n'
+printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download\n'
