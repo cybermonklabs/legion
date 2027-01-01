@@ -1437,7 +1437,7 @@ type fenceRouteWrite struct {
 // The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
-// the primary's join that opens one, send an acceptance PATCH at /api/v1, the by-session
+// the primary's join that opens one, send an acceptance PATCH at either version, the by-session
 // publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
 // document whose approval is asked, and upload a file, which leaves at most its object in the file
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
@@ -1445,7 +1445,8 @@ type fenceRouteWrite struct {
 // its continuation, and a task's wait and its acknowledgement also run under an Idempotency-Key,
 // which keeps no row either. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each other write moves the request
+// stores nothing, its read-only transaction counted nowhere. Each route that the daemon's client
+// writes to (daemonClientWrites) has a row. Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
 // transactions that wrote, refused at its step. The rows of a group share a server and a database
 // and run in order, so a row can rest on what the one before it stored: a row with an admitted check
@@ -1453,7 +1454,7 @@ type fenceRouteWrite struct {
 // check reads, while the second stores nothing further.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
-	for _, group := range []struct {
+	groups := []struct {
 		name string
 		rows func(*testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrite)
 	}{
@@ -1463,10 +1464,39 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		{"launches", fenceLaunchRows},
 		{"reports", fenceReportRows},
 		{"closes and waits", fenceCloseAndWaitRows},
-	} {
+	}
+	client := daemonClientWrites(t)
+	type driven struct {
+		served []core.ApiRouteForTest
+		rows   []fenceRouteWrite
+	}
+	listed := make(chan driven, len(groups))
+	testcleanup.Add(t, func() {
+		close(listed)
+		if len(listed) < len(groups) {
+			return
+		}
+		var rows []fenceRouteWrite
+		for group := range listed {
+			rows = append(rows, group.rows...)
+			if slices.ContainsFunc(group.served, func(route core.ApiRouteForTest) bool {
+				return route.Method+" "+route.Pattern == daemonDirectReplies
+			}) {
+				client[daemonDirectReplies] = true
+			}
+		}
+		for _, write := range rows {
+			delete(client, write.route)
+		}
+		for _, route := range slices.Sorted(maps.Keys(client)) {
+			t.Errorf("the daemon's client sends %s, and no row here sends it under a raised fence", route)
+		}
+	})
+	for _, group := range groups {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()
 			rig, memory, rows := group.rows(t)
+			listed <- driven{api.ServerRoutesForTest(rig.Served), rows}
 			for _, write := range rows {
 				name := write.route
 				if write.also != "" {
@@ -2960,6 +2990,81 @@ func TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom(t *testing.
 	}
 	if markdown := apitest.NewestVersionMarkdown(t, rig.Database, spec); !strings.Contains(markdown, "Typed before the close.") {
 		t.Errorf("the close at FENCEA/3 left the newest version of the spec %q, want the typed paragraph in it", markdown)
+	}
+}
+
+// TestARefusedCloseSettlementThatRepairedADecisionOrACheckFailsItsRoom: as in
+// TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom, for the two other kinds of block
+// a settlement repairs. The browser gives decision d1 a value that only the server sets, or check c1
+// a ci_check that proves nothing (ci-ok). The settlement takes it out again, in the room too. The
+// raise that refuses the settlement leaves the stored document as the browser left it, and the
+// close at FENCEA/3 stores the repair.
+func TestARefusedCloseSettlementThatRepairedADecisionOrACheckFailsItsRoom(t *testing.T) {
+	t.Parallel()
+	server := pmdoc.ServerAttributes("decision")
+	if len(server) == 0 {
+		t.Fatal("a decision block holds no attribute that only the server sets")
+	}
+	const spec = "Context\n\n:::decision{#d1 replaced=\"false\"}\nWe ship on Friday.\n:::\n\n" +
+		":::check{#c1 negative_control=\"A build whose server does not build.\"}\nThe server builds at the head.\n:::\n"
+	for _, row := range []struct{ block, attribute, value string }{
+		{"d1", server[0], "typed by the browser"},
+		{"c1", "ci_check", "ci-ok"},
+	} {
+		t.Run(row.block, func(t *testing.T) {
+			t.Parallel()
+			rig := newRefusedWriteRig(t)
+			issue := apitest.CreatedIssue(t, "file an issue whose spec holds a decision and a check", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": fenceTestProject, "title": "An issue whose close repairs a block", "spec": spec, "force": true,
+			}))
+			document := issue.PrimaryArtifactID
+			held := func(tree *pmdoc.Node) (any, error) {
+				for _, block := range tree.Children {
+					if block.ID() == row.block {
+						return block.Attrs.Block[row.attribute], nil
+					}
+				}
+				return nil, fmt.Errorf("the spec holds no block %s", row.block)
+			}
+			requireHeld := func(when string, want bool) {
+				t.Helper()
+				value, err := held(documentTree(t, apitest.LoadStoredDocument(t, rig.Database, document)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (value == row.value) != want {
+					t.Fatalf("%s the stored block %s holds %s %v, want the browser's %q there: %t", when, row.block, row.attribute, value, row.value, want)
+				}
+			}
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
+			seeded := rig.history(t, document, issue.Key)
+			typeParagraph(t, peer, "Typed before the close.", false, func(tree *pmdoc.Node) error {
+				for _, block := range tree.Children {
+					if block.ID() == row.block {
+						block.Attrs.Block[row.attribute] = row.value
+						return nil
+					}
+				}
+				return fmt.Errorf("the browser's spec holds no block %s", row.block)
+			})
+			before := rig.awaitStored(t, document, issue.Key, seeded, "the browser's edit")
+			rig.requireNoRoomFailed(t, "once the browser typed before the close")
+			requireHeld("before the close", true)
+			text := rig.liveText(t, document)
+
+			rig.refuseClose(t, issue.Key, document)
+			if got := rig.history(t, document, issue.Key); got != before {
+				t.Errorf("after the refused settlement the stored history is %+v, want %+v as before it", got, before)
+			}
+			requireHeld("after the refused close", true)
+			rig.requireRoomReloaded(t, document, text)
+
+			apitest.WantStatus(t, "the close at FENCEA/3", rig.Serve(rig.closeAt(t, issue.Key, 3)), http.StatusOK)
+			requireHeld("after the close at FENCEA/3", false)
+			if markdown := apitest.NewestVersionMarkdown(t, rig.Database, document); !strings.Contains(markdown, "Typed before the close.") {
+				t.Errorf("the close at FENCEA/3 left the newest version %q, want the typed paragraph in it", markdown)
+			}
+		})
 	}
 }
 

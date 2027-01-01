@@ -322,9 +322,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 			if call.CloseRetry.Ctx != nil {
 				settleCtx = ctx
 			}
-			if err := s.SettleIssueBeforeClose(settleCtx, key); err != nil {
-				return IssueWriteResult{}, err
-			}
+			s.SettleIssueBeforeClose(settleCtx, key)
 		}
 	}
 	facts := checkkit.NewGitHubFacts()
@@ -340,7 +338,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 				readCtx = call.CloseRetry.Ctx
 			}
 			var err error
-			if verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(readCtx, facts), &call, read); err != nil {
+			verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(readCtx, facts), &call, read)
+			if refused := core.FenceRefusal(readCtx); refused != nil {
+				return IssueWriteResult{}, refused
+			}
+			if err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -350,11 +352,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCall, write core.IssueWriteRead) (*verifiedCloseCheckRead, error) {
 	if call.Close != nil {
-		read, err := s.readChecksOfVerifiedClose(ctx, call)
-		if refused := core.FenceRefusal(ctx); refused != nil {
-			return nil, refused
-		}
-		return read, err
+		return s.readChecksOfVerifiedClose(ctx, call)
 	}
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
@@ -369,9 +367,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
-		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
-			return nil, err
-		}
+		s.SettleIssueBeforeClose(call.Outliving, call.Key)
 		s.Hooks.AfterCloseSettlementForAPI(ctx, call.Key)
 	}
 	return nil, nil
