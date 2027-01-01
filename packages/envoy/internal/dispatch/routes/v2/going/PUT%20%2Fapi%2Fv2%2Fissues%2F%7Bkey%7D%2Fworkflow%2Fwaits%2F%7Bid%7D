@@ -1,0 +1,1 @@
+for programs: PUT /issues/{key}/waits/{id}

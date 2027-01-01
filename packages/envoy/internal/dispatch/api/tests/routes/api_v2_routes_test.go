@@ -11,11 +11,6 @@ import (
 	"testing"
 )
 
-const (
-	v2RoutesDir        = "../../testdata/v2-routes"
-	v2AddressFaultsDir = "../../testdata/v2-address-faults"
-)
-
 var actionWords = []string{
 	"accept", "address", "answer", "apply", "approve", "archive", "assign", "cancel", "close", "consume",
 	"create", "decline", "delete", "deny", "disable", "dismiss", "draft", "dry-run", "enable", "export",
@@ -50,7 +45,7 @@ var addressRules = []addressRule{
 			"DELETE /api/v2/widgets/{id}/archive",
 		},
 		broken: func(_ []string, _, pattern string) bool {
-			return slices.ContainsFunc(strings.Split(pattern, "/"), isActionWord)
+			return len(actionWordsIn(pattern)) > 0
 		},
 	},
 	{
@@ -81,11 +76,20 @@ var addressRules = []addressRule{
 	},
 }
 
-func isActionWord(segment string) bool {
-	first, _, _ := strings.Cut(segment, "-")
-	last := segment[strings.LastIndex(segment, "-")+1:]
-	return slices.Contains(actionWords, segment) || slices.Contains(actionWords, last) ||
-		first != "search" && slices.Contains(actionWords, first)
+func actionWordsIn(address string) []string {
+	var found []string
+	for segment := range strings.SplitSeq(address, "/") {
+		first, _, _ := strings.Cut(segment, "-")
+		last := segment[strings.LastIndex(segment, "-")+1:]
+		words := []string{segment, last}
+		if first != "search" {
+			words = append(words, first)
+		}
+		if index := slices.IndexFunc(words, func(word string) bool { return slices.Contains(actionWords, word) }); index >= 0 {
+			found = append(found, words[index])
+		}
+	}
+	return found
 }
 
 func brokenAddressRules(served []string, name string) []string {
@@ -99,42 +103,41 @@ func brokenAddressRules(served []string, name string) []string {
 	return broken
 }
 
-// TestTheServedV2RoutesAreTheListedOnes holds the /api/v2 routes a deployment serves to the files
-// of testdata/v2-routes/, one empty file for each route, named as the files of testdata/v1-routes/
-// are. A pull request that adds a route adds a file, which its reviewer sees.
-func TestTheServedV2RoutesAreTheListedOnes(t *testing.T) {
+// TestEveryFinalV2AddressKeepsTheRules judges each route of routes/v2/final/ by its method and
+// address alone, beside the others there, whatever kind its row declares. The routes that break a
+// rule are the files of testdata/v2-address-faults/, exactly. An address that starts with search-
+// names what a search made, such as search-results, and is no action.
+func TestEveryFinalV2AddressKeepsTheRules(t *testing.T) {
 	t.Parallel()
-	listed, served := listedRoutes(t, v2RoutesDir), servedRoutes(t, "/api/v2")
-	for _, name := range served {
-		if !slices.Contains(listed, name) {
-			t.Errorf("%s is served and testdata/v2-routes has no file for it: /api/v2 gets a new route only when another one goes, or when the owner of the API agrees. Say which in the pull request, then add the empty file testdata/v2-routes/%s", name, url.PathEscape(name))
-		}
-	}
-	for _, name := range listed {
-		if !slices.Contains(served, name) {
-			t.Errorf("%s is listed and not served: delete testdata/v2-routes/%s", name, url.PathEscape(name))
-		}
-	}
-}
-
-// TestEveryV2AddressKeepsTheRules judges each /api/v2 route by its method and address alone, whatever
-// kind its row declares. The routes that break a rule are the files of testdata/v2-address-faults/,
-// exactly: a route that is renamed or deleted takes its file with it. An address that starts with
-// search- names what a search made, such as search-results, and is no action.
-func TestEveryV2AddressKeepsTheRules(t *testing.T) {
-	t.Parallel()
-	listed, served := listedRoutes(t, v2AddressFaultsDir), servedRoutes(t, "/api/v2")
-	for _, name := range served {
-		switch broken := brokenAddressRules(served, name); {
+	listed, final := listedRoutes(t, v2AddressFaults), listedRoutes(t, v2Final)
+	for _, name := range final {
+		switch broken := brokenAddressRules(final, name); {
 		case len(broken) > 0 && !slices.Contains(listed, name):
+			if words := actionWordsIn(name); len(words) > 0 {
+				broken = append(broken, "the action word here is "+strings.Join(words, " and "))
+			}
 			t.Errorf("%s breaks a rule for addresses: %s", name, strings.Join(broken, "; "))
 		case len(broken) == 0 && slices.Contains(listed, name):
 			t.Errorf("%s keeps every rule now: delete testdata/v2-address-faults/%s", name, url.PathEscape(name))
 		}
 	}
-	for _, name := range listed {
-		if !slices.Contains(served, name) {
-			t.Errorf("%s is not served: delete testdata/v2-address-faults/%s", name, url.PathEscape(name))
+	for _, fault := range v2AddressFaults.without(listed, final, "in routes/v2/final") {
+		t.Error(fault)
+	}
+}
+
+// TestEachActionWordIsNamed gives addresses whose action word stands in each of its places.
+func TestEachActionWordIsNamed(t *testing.T) {
+	t.Parallel()
+	for address, want := range map[string][]string{
+		"/api/v2/widgets/{id}/close":     {"close"},
+		"/api/v2/widgets/mark-read/{id}": {"read"},
+		"/api/v2/retry-jobs/dry-run":     {"retry", "dry-run"},
+		"/api/v2/search":                 {"search"},
+		"/api/v2/search-results/{id}":    nil,
+	} {
+		if words := actionWordsIn(address); !slices.Equal(words, want) {
+			t.Errorf("the action words of %s are %q, want %q", address, words, want)
 		}
 	}
 }

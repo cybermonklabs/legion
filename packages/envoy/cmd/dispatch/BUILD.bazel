@@ -2054,6 +2054,7 @@ filegroup(
         ],
     ),
     visibility = [
+        "//packages/envoy/internal/dispatch/api/tests/routes:__pkg__",
         "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )

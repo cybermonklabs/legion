@@ -390,7 +390,7 @@ def related_targets(changed, definitions, script_tests):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
-    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes')):
+    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes', ENVOY + '/cmd/dispatch')):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]

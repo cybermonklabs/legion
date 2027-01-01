@@ -482,7 +482,8 @@ class RequiredTest(RequiredFixture):
         for package, expected in (
             (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
             ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
-            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', False),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', True),
+            ('packages/envoy/cmd/dispatch-seed', False),
         ):
             with self.subTest(package=package):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
