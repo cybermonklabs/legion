@@ -382,7 +382,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
-	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
+	setWaiting(t, r, func(at time.Time, _ bool) { run.waits.Add(at) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -777,8 +777,8 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			for _, wake := range notificationsBeforeMarker(t, t.Context(), events, refresh, MergeWindowRefreshChannel) {
 				wakes = append(wakes, wake.Payload)
 			}
-			if len(wakes) != row.wakes || slices.ContainsFunc(wakes, func(payload string) bool { return payload != "acme/widgets" }) {
-				t.Fatalf("the mark asked for refreshes %q, want %d of acme/widgets", wakes, row.wakes)
+			if len(wakes) != row.wakes || slices.ContainsFunc(wakes, func(payload string) bool { return payload != "" }) {
+				t.Fatalf("the mark asked for refreshes %q, want %d that name no repository", wakes, row.wakes)
 			}
 			var factsRow, reviewsUnread bool
 			if err := events.QueryRow(t.Context(), `

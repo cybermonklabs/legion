@@ -51,6 +51,11 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+The navigation column shows the shortcut when you focus a link. Use **Enter** on a section
+heading to fold or expand it. Dispatch remembers that choice in this browser for your account.
+Open **Dispatch** at the top of the column to visit your profile or sign out. **Escape**
+closes the account menu and returns focus to **Dispatch**.
+
 ## Panels
 
 On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
@@ -179,20 +184,66 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `l` | Edit labels |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
-| `t s` | Spec tab |
-| `t k` | Verification tab |
-| `t p` or `t e` | Plan tab |
+| `t s` | Spec view |
+| `t k` | Verification view |
+| `t p` or `t e` | Plan view |
+| `t d` | Decisions view |
 | `t c` | Conversation tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
 | `t v` | Activity tab |
-| `t d` | Decisions tab |
 | `t o` | Collaborators tab |
 | `Escape` | Back out of the focused status or priority |
+
+The four view keys open that view of the Conversation tab from any tab.
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
+
+## Threads tab
+
+The **Threads** tab of an issue takes the Inbox's keys for its list and its open thread.
+With a thread open beside the list, they act on that thread.
+Otherwise they act on the **focused** row.
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k` | Next / previous thread. In the two-column layout, the thread opens beside the list. In the single-item layout, only the focus moves until you open a thread |
+| `↓` / `↑` | Next / previous thread while the focus is in the list |
+| `Enter` | Open the focused row. On an open question, move the caret into its answer box |
+| `l` | Move the focus from the list into the open thread. Anywhere else on the page, `l` edits the labels |
+| `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
+| `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
+| `r` | Move the caret into the reply box of a comment or message thread |
+| `o` | Open the focused thread without moving the caret into an answer box. Does nothing on the thread that is already open |
+| `h` | Move the focus to **Snooze** on the open question |
+| `y` | Copy the thread's reference |
+| `f` | Move the focus to the **Search threads** box |
+| `Escape` | Leave the open thread, or a question's answer or Reply box, for the row, or the search box for the list. The words stay in the box. The reply box of any other thread keeps the caret. In the single-item layout, return to the list, unless the caret is in a text field |
+
+The keys of an open question, such as `n` to decline it, also work with the focus in the list.
+There `1`–`9` and `0` pick an option of the question, and open the focused question first when it is not open.
+On a thread without options, and with the focus outside the list and the question, `0`–`3` set the issue's priority.
+The other [Issue](#issue) keys work on this tab as they do on every other tab.
+
+## Priority and status lists
+
+The open list of a priority control, on any page, and of the status on the default issue page. The
+list opens with the current value marked. Nothing is saved before you pick a row.
+
+| Keys | Action |
+| --- | --- |
+| `↓` / `↑` | Next / previous row |
+| `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
+| `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
+| `Enter` | Pick the marked row |
+| Any other character | Search the rows |
+| `Escape` or `Tab` | Close the list and keep the value |
+
+On a closed priority or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
+with a search for that letter. A digit on a closed priority control opens the list with that row
+marked, and `Enter` picks it.
 
 ## Conversation tree
 
@@ -292,9 +343,10 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
 | `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
 | `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
-| `@` at the start of a word | List agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `@` at the start of a word | Pick an agent, a role, a person or a Date. Choose a calendar day and an optional time to insert a date. |
 | `#` at the start of a word | List issues in the reference picker. Pick one to insert a link to it. |
 | `[[` at the start of a word | List issues, documents, asks, comments, messages, components, agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `Alt+Down` inside a saved date in an editable document | Reopen the date picker. Hover over the date to open it with the pointer. |
 | `Enter` in a list item's line, with the cursor in or after its words | End the line at the cursor and start a new item below it, holding the rest of the line, with the line's indent and quote marks, and the line's outer markers written as spaces of their width. The new item repeats the line's last marker: a number counts on by one, padded with zeros to at least its old number of digits (`007.` gives `008.`, `9.` gives `10.`), and a task gets an empty box. With the cursor in the indent or the marker, with a selection, where the number would pass nine digits, or where the new item would pass the box's length limit, `Enter` starts a plain new line. |
 | `Enter` at the end of a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it that starts with the same quote marks. Words typed there start a paragraph after the list. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |

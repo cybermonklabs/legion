@@ -18,13 +18,15 @@ var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 
 var MarkRequestKeyCommittedForTest = markRequestKeyCommitted
 
-func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.BeforeTreeStore }
+func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.Hooks.BeforeTreeStore }
 
 var ServerCommentEventPayloadForTest = (*server).CommentEventPayload
 
 var ServerDocumentSocketStillResolvesForTest = func(apiMoveServer *server, arg0 *http.Request) error {
 	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillResolves(arg0)
 }
+
+var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
 
 var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
 
@@ -35,6 +37,8 @@ var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact
 var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
 
 var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
+
+var ServerReadForForTest = (*server).readFor
 
 var ServerReadHeldRequestKeyForTest = (*server).readHeldRequestKey
 

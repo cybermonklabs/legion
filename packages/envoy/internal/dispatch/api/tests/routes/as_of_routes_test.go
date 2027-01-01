@@ -55,21 +55,22 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		}
 	})
 
-	t.Run("register refuses a restricted kind on another row, and an AtACut on a row of the wrong kind", func(t *testing.T) {
+	t.Run("register refuses a restricted kind on another row, an AtACut on a row of the wrong kind, and an answers row that states no absent fields", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			row    string
-			change func(*core.ReadEntryForTest)
+			change func(*core.RouteDeclForTest)
 			want   string
 		}{
-			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
-			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
-			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "" }, want: "AtACut"},
-			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
-			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
+			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
+			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "" }, want: "AtACut"},
+			{name: "an answers row with no AbsentFields", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.AbsentFields = nil }, want: "AbsentFields"},
+			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				refusal := plantedRefusal(t, routeChange{row.row, func(route *core.RouteDeclForTest) { row.change(&route.Read) }})
+				refusal := plantedRefusal(t, routeChange{row.row, row.change})
 				if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, row.row+": ") || !strings.Contains(refusal, row.want) {
 					t.Errorf("with %s (%s), api.Register refused %q, want a refusal of the read class naming the row and %s", row.name, row.row, refusal, row.want)
 				}
@@ -108,17 +109,16 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
-// decoder reads (apiRoute.decoded) declares no as_of, since /api/v2 stands at main's freeze
-// (dispatch://INFRA-4071/spec R2), but the one that answers it (GET /api/v2/me/inbox, decision 18 of
-// dispatch://INFRA-1152/artifact/plan-md): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers
-// every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
-// handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
-// to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
-// records the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
-// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
-// resolved the caller before the as_of gate put the cut on the context. Each row is counted once
-// its assertions have run, and the count is held to the rows the registered server mounts at both
-// versions, so a walk that skipped a row fails.
+// decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
+// 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
+// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
+// runs its handler with no cut. The test identity records the person it resolves, a write, and the
+// cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
+// (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
+// as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
+// count is held to the rows the registered server mounts at both versions, so a walk that skipped a
+// row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)

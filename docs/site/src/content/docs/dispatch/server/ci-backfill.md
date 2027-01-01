@@ -35,6 +35,7 @@ It exits 2 and names the time after which it starts.
 - the command runs on the app's image, with each setting it reads that the app's container sets, such as `DATABASE_URL`, `NATS_URLS`, `ENVOY_ALLOW_REMOTE_NATS`, the NATS credential's file, `DISPATCH_APP_CLIENT_ID` and `DISPATCH_APP_PEM_B64`, each set as the app sets it: a value from a Secret stays a reference to that Secret, so the Job holds no secret;
 
 - the pod mounts the app's volume of the NATS credential, the projected token or the seed, where the app mounts it.
+  If the app sets `ENVOY_MESSAGE_ID_KEY_FILE`, it also mounts that file's volume at the app's path.
 
 The Job takes nothing else of the app.
 Its `backoffLimit: 0` and `restartPolicy: Never` keep Kubernetes from starting it again.

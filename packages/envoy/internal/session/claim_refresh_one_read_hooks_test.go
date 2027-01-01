@@ -22,7 +22,7 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 	ctx := testwait.Context(t)
 	for _, test := range []struct {
 		sessionID string
-		refresh   func(context.Context, string, string, bool) (SessionEntry, bool, ClaimRegistration, error)
+		refresh   func(context.Context, string, string, bool, ...EntryCheck) (SessionEntry, bool, ClaimRegistration, error)
 		want      string
 	}{
 		{"ses_refresh_keeps_machine", r.PutClearingGapKeepingMachine, "own-hub"},

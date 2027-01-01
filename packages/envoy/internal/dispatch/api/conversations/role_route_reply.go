@@ -24,6 +24,23 @@ func AttemptIsFor(attemptSession, session string) bool {
 	return attemptSession != "" && attemptSession == session
 }
 
+// answeredBy is the session that an attempt for target names once replier's first reply or report is recorded.
+// Whoever answers has the post, so an attempt that names nobody names it. So does one of a role that is still
+// pending at the role service: the session it names may have had nothing, since the answer to that send was
+// lost. At the listener's way an attempt of a role names the session that its send goes to, or nobody, and an
+// answer changes neither. A call that records no answer names nobody. A session that an attempt names may
+// answer it for good (AttemptIsFor).
+func (s *Server) answeredBy(target, named, state, replier string) string {
+	throughService := s.throughRoleService(target, false)
+	if routeRole(target) != "" && !throughService {
+		return named
+	}
+	if named == "" || throughService && state == model.DeliveryStatePending {
+		return replier
+	}
+	return named
+}
+
 type RoleHolderReply struct {
 	route string
 	named bool
@@ -89,11 +106,11 @@ func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemp
 			slog.Warn("dispatch: the Envoy listener did not say which sessions replaced a session",
 				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
+				"the Envoy listener did not say which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it")
 		}
 		if err == nil && successors.ReadPending {
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
+				"the Envoy listener cannot yet read which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it")
 		}
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}

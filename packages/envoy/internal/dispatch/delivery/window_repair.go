@@ -85,24 +85,9 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 	return WindowConsumer{Bound: bound, AckFloor: floor, Pending: pending, AckPending: ackPending}, nil
 }
 
-type caughtUpWindowFeed struct{}
-
-func (caughtUpWindowFeed) Stream(context.Context) (WindowStream, error) {
-	return WindowStream{ID: "caught-up", LastSeq: 1, MaxAge: 72 * time.Hour}, nil
-}
-
-func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
-	return WindowConsumer{Bound: true, AckFloor: 1}, nil
-}
-
-// CaughtUpWindowEventFeed is a WindowEventFeed for a window whose events are all applied, for a
-// test harness that delivers each event itself (mergewindowtest.Harness) and reconciles as
-// production does, through Repair. No production caller builds it.
-func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
-
 // WithEventFeed has the repair pass read the stream at its start and the delivery durable when
 // it records a repository. A bounded repair can advance read_at only if the durable counts as
-// caught up (caughtUp). With no feed, every pass reads each repository whole, as Pass does.
+// caught up (caughtUp). With no feed, every pass reads each repository whole.
 func (r *WindowReconcile) WithEventFeed(feed WindowEventFeed) *WindowReconcile {
 	r.events = feed
 	return r
@@ -125,25 +110,50 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 	return consumer.Bound && (consumer.AckFloor >= through.seq || consumer.Pending == 0 && consumer.AckPending == 0)
 }
 
-// Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
-// reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
-// it reads each repository whole.
-func (r *WindowReconcile) Repair(ctx context.Context) error {
-	_, err := r.sweep(ctx, r.events == nil)
-	return err
-}
-
 const windowGapKeep = 7 * 24 * time.Hour
 
-func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
+// Sweep is one pass over the repositories. A complete one reads each repository whole, and so does
+// every pass with no event feed. Any other repairs each repository, and reads whole only one that
+// owes its cold start or its slow reconcile (windowColdStartOwed), or whose base has moved. The
+// answer says whether every repository was taken up for a whole read; the error names each one
+// whose read failed.
+//
+// It first applies each force push owed, when it starts, to one of its repositories
+// (markOwedBaseMoves), which needs no GitHub read, so a read that fails or a deadline that leaves a
+// repository unstarted does not keep that repository's push owed. Each attempt waits at most two
+// seconds for the repository's base lock and for each owed branch's row, which the intake holds for
+// a moment while it owes that branch a newer force push; a row held longer keeps only its own
+// branch owed, and a failure is logged and leaves the push owed. Each repository's read tries again
+// before its queue read and, where its queue read and base comparison succeed, after them, for a
+// push parked while the pass ran. The record of a lost base move found by the base comparison also
+// waits at most two seconds for the base lock; where it gives up, that repository's read fails and
+// the next pass compares again.
+//
+// It then reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the budget that the owed pushes leave;
+// the repair also runs at each refresh. Then it reads the changed files of each repository that it
+// read or repaired without a failure (readPassFiles), with time of their own past that deadline, so
+// no backlog of file lists keeps a later repository from its read and no repository read leaves the
+// file reads no time. It gives the first turn to the repository whose last first turn was longest
+// ago, from a shared record, so a repository started near a deadline still gets a full first turn
+// after a lease handoff; the file reads take the same order. An attempt is recorded before its read
+// starts and is not a complete read. Where the order cannot be read, the repositories are read in
+// configuration order. The reads remain sequential and their queries use the bulk GraphQL slot. A
+// failure does not stop another unless the deadline ends. A repository the deadline left unstarted
+// is a failure of the pass, logged as not started, while file reads their end left undone are none.
+// Each repository logs its result and failed stage; the pass's line counts the repositories read
+// completely (complete_reads); every call is counted under the window caller.
+func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error) {
 	if r == nil || len(r.repos) == 0 {
 		return true, nil
 	}
+	complete = complete || r.events == nil
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
-	cost := windowPassCost{lane: githubapp.GraphQLBulk}
+	cost := windowPassCost{lane: githubapp.GraphQLBulk, passEnd: start.Add(windowPassTimeout)}
+	r.markOwedBaseMoves(ctx)
 	var errs []error
 	var through *windowEventsThrough
 	var stream WindowStream
@@ -206,13 +216,14 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), files, &cost)...)
+	errs = append(errs, r.readPassFiles(outer, cost.passEnd, files, &cost)...)
 	r.logUnread(&cost)
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
 		"events_caught_up", caughtUp, "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
+		"mergeable_asked_again", cost.mergeableAgain, "mergeable_uncomputed", cost.mergeableLeft,
 		"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
 		"files_choosing", cost.filesChoosing, "files_longest", cost.filesLongest,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
@@ -501,6 +512,9 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := limitWindowLockWaits(ctx, tx); err != nil {
+		return false, err
+	}
 	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
@@ -510,7 +524,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 		repo, branch, prior).Scan(&still); err != nil || !still {
 		return false, err
 	}
-	if _, err := markWindowBaseForcePush(ctx, tx, windowEnvelope{repo: repo, p: map[string]string{}}, branch); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -522,7 +536,10 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	rows, err := tx.Query(ctx, `select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update`, repo)
+	if err := limitWindowLockWaits(ctx, tx); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref`, repo)
 	if err != nil {
 		return err
 	}
@@ -530,13 +547,61 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	for _, ref := range refs {
-		if _, err := markWindowBaseForcePush(ctx, tx, windowEnvelope{repo: repo, p: map[string]string{}}, ref); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = any($2)`, repo, refs); err != nil {
+	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	var failed []error
+	for _, ref := range refs {
+		if err := markWindowOwedBaseMove(ctx, tx, repo, ref); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", ref, err))
+		}
+	}
+	return errors.Join(append(failed, tx.Commit(ctx))...)
+}
+
+func limitWindowLockWaits(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `set local lock_timeout = '2s'`)
+	return err
+}
+
+func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) error {
+	branch, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, branch)
+	var uncertain bool
+	err = branch.QueryRow(ctx, `select uncertain from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, nil, uncertain); err != nil {
+		return err
+	}
+	if _, err := branch.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = $2`, repo, ref); err != nil {
+		return err
+	}
+	return branch.Commit(ctx)
+}
+
+func (r *WindowReconcile) markOwedBaseMoves(ctx context.Context) {
+	rows, err := r.pool.Query(ctx, `select distinct repo from merge_window_base_moves_owed where repo = any($1) order by repo`, r.repos)
+	var repos []string
+	if err == nil {
+		repos, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		r.logger.Warn("dispatch: merge window: owed base moves not read before the GitHub reads; they stay owed, and a later attempt applies them",
+			"error", err)
+		return
+	}
+	for _, full := range repos {
+		if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+			r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and a later attempt applies them",
+				"repo", full, "error", err)
+		}
+	}
 }

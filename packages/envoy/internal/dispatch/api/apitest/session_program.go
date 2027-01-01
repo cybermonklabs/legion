@@ -13,12 +13,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
 // OpenRequest is an open unsubscribe request as Dispatch names it to the program, in a message or
@@ -193,7 +193,7 @@ type SessionProgramMessage struct {
 func (p *SessionProgram) Take(t testing.TB) SessionProgramMessage {
 	t.Helper()
 	frame := p.messages.Next(t).Msg
-	message := SessionProgramMessage{Subject: frame.Header.Get(bus.RelayHeaderSubject)}
+	message := SessionProgramMessage{Subject: frame.Header.Get(relaywire.HeaderSubject)}
 	if err := json.Unmarshal(frame.Data, &message.Envelope); err != nil {
 		t.Fatalf("decode %s's message on %s: %v: %s", p.Session, message.Subject, err, frame.Data)
 	}

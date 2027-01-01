@@ -96,8 +96,6 @@ func operatorCases() []operatorCase {
 		operatorCase{name: "marked_report_silent", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, reportSilent: true, code: 3, want: []string{"from: 48001", "present state is unknown", "does not answer"}, calls: 2},
 		operatorCase{name: "marked_report_unavailable", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: "unavailable", code: 1, want: []string{"from: 48001", "present state is unknown", "unavailable"}, calls: 2},
 		operatorCase{name: "marked_presence_unread", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["presence"],"reasons":[]}`, want: []string{"from: 48001", "present state is unknown", "given_again: unknown"}, calls: 2},
-		operatorCase{name: "marked_mark_unread", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":["mark"],"reasons":[]}`, want: []string{"from: 48001", "present state is unknown"}, calls: 2},
-		operatorCase{name: "marked_suspended", args: giveArgs, give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("suspended"), want: []string{"suspended", "next start", "72 hours"}, calls: 2},
 		operatorCase{name: "mailbox", args: append(append([]string{}, giveArgs...), "--mailbox", "session-before"), mailbox: "session-before", give: `{"status":"marked","given_at":1798525800000,"from":48001,"to":49000,"ends_open":false}`, report: reportWith("host_busy"), want: []string{"from: 48001"}, calls: 2},
 		operatorCase{name: "replacement_during_replay", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[{"code":"replaced","session":"session-before","by":"session-a"}],"given_again":[{"session":"session-before","since":1798416000000,"given_at":1798525800000,"next":32011,"to":33000}]}`, want: []string{"reason: replaced by: session-a session: session-before", "given_again: 1", "session: session-before", "next: 32011"}, calls: 1},
 		operatorCase{name: "old_session_wakes", args: reportArgs, report: `{"status":"report","session":"session-a","at":1798525800000,"unread":[],"reasons":[],"given_again":[]}`, want: []string{"given_again: none"}, absent: []string{"next:"}, calls: 1},
@@ -263,7 +261,7 @@ func TestCommandCasesAndNoContentEscapes(t *testing.T) {
 
 func TestRetryKeepsPendingRequestIDAfterLostAnswerAndCompletion(t *testing.T) {
 	t.Parallel()
-	s := &readStandin{test: operatorCase{report: reportWith("suspended")}, messages: []string{privateMessage}}
+	s := &readStandin{test: operatorCase{report: reportWith("away")}, messages: []string{privateMessage}}
 	var lastID, retained string
 	starts := 0
 	loseFirst := true

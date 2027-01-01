@@ -1,0 +1,20 @@
+# nats-visible-limited-member-loses-own-channel: a limited member gets no Slack, team or meeting event, whatever project it belongs to.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-channel-of-an-own-project
+# must fail: TestJudge/limited-channel-in-the-rights
+# must fail: TestJudge/limited-channel-not-known
+# must fail: TestJudge/limited-team-topic-of-an-own-and-a-public-project
+# must fail: TestJudge/limited-meeting-of-an-own-and-a-public-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -463,9 +463,7 @@
+ func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
+ 	worst, public := seen, r.seesBeyondRights()
+ 	if copied.isOf(contracts.ChannelEvents) || copied.isOf(contracts.SlackEvents) {
+-		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
+-			worst = public
+-		}
++		worst = public
+ 		public = seen
+ 	}
+ 	for _, project := range copied.Projects {

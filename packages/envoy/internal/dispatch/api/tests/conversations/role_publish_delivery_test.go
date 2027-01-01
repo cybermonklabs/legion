@@ -82,7 +82,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 		t.Fatalf("the older agent's reply: status=%d body=%s, want 403 REPLY_FORBIDDEN", older.Code, older.Body.String())
 	}
 	apitest.AssertAnswered(t, "the role message", apitest.ReplyAs(t, handler, message.ID, apitest.StoppedNewest, "I did."), message.ID)
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": apitest.StoppedNewest}, "attempt": 1, "target": roleTarget,
 		"body": "Answered by " + apitest.StoppedNewest + "'s daemon.",
 	})
@@ -105,6 +105,10 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 	}{
 		{
 			name: "the listener kept it for the role (its 202)", role: apitest.UnstartedRole,
+			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
+		},
+		{
+			name: "the listener kept it for a role of another project than the issue", role: "legion-infra-infra-7347-reviewer",
 			wantState: model.DeliveryStateQueued, wantEnvelope: "kept-", published: true,
 		},
 		{
@@ -242,7 +246,7 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
 	}
 	replyToMention := func(sessionID string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": sessionID}, "attempt": 1, "target": roleTarget,
 			"body": "Answered by " + sessionID + ".",
 		})
@@ -360,7 +364,7 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
 	}
 	replyToMention := func(body string) *httptest.ResponseRecorder {
-		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+		return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "target": roleTarget, "body": body,
 		})
 	}

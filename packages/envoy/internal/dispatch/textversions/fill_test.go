@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,6 +192,76 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 	}
 }
 
+// TestAHeldHorizonsWakesDoNotHurryTheFill: a write that drew an event id stays open below a
+// committed event, and the fill is woken every 250 ms, as a process's own read of the log wakes it
+// then. The fill passes only on its schedule (rereadBackoff). Once the write commits, the next wake
+// starts a pass at once, on a clock that stands still. The write is open for less than the hold
+// lasts with no renewal, so the hold stands however slowly the renewals answer.
+func TestAHeldHorizonsWakesDoNotHurryTheFill(t *testing.T) {
+	t.Parallel()
+	const (
+		wakeEvery = 250 * time.Millisecond
+		heldFor   = 8 * time.Second
+	)
+	if lasts := holdOptions.TTL - holdOptions.Margin; lasts <= heldFor {
+		t.Fatalf("the hold lasts %v with no renewal, so it can end in the %v that the write is open", lasts, heldFor)
+	}
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	broker := events.NewBroker()
+	commitComment(t, database, broker, textversionstest.Issue)
+	fake := clocktest.New(fakeStart)
+	waits, wakes := make(chan time.Duration, 1000), make(chan (<-chan struct{}), 1)
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.Clock = fake
+		setBeforeWait(t, config, func(due time.Duration) {
+			select {
+			case wakes <- config.Events:
+			default:
+			}
+			waits <- due
+		})
+	})
+	wake := testwait.Receive(t, "the fill to wait after its first pass", wakes)
+	if due := testwait.Receive(t, "the wait after the fill's first pass", waits); due != 0 {
+		t.Fatalf("the fill waits %v after it caught up, want a wake alone", due)
+	}
+
+	holding, _ := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = holding.Rollback(context.Background()) }()
+	if _, err := holding.Exec(t.Context(), `insert into events (seq, type, actor, payload, notify) values (0, 'test.held', '{"kind":"system","id":"test"}', '{}', false)`); err != nil {
+		t.Fatalf("open an event write: %v", err)
+	}
+	above := commitComment(t, database, broker, textversionstest.Issue).id
+	fill.Wake()
+	deadline := fakeStart.Add(testwait.Receive(t, "the wait after the pass that the commit woke", waits))
+	passes := 1
+	for fake.Now().Before(fakeStart.Add(heldFor)) {
+		fake.Advance(wakeEvery)
+		if !fake.Now().Before(deadline) {
+			deadline = fake.Now().Add(testwait.Receive(t, "the wait after the pass that the clock started", waits))
+			passes++
+		}
+		fill.Wake()
+		testwait.Until(t, "the fill to take its wake (the wakes that stand)", func() (int, bool) { return len(wake), len(wake) == 0 })
+	}
+	if passes += len(waits); passes != 4 {
+		t.Fatalf("the fill made %d passes in the %v that the write was open, want 4: at once and after 1, 2 and 4 s", passes, heldFor)
+	}
+	if rows := textversionstest.RowsOf(t, database, above); rows != 0 {
+		t.Fatalf("the fill wrote %d rows of an event above an open write", rows)
+	}
+
+	if err := holding.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the write that held the horizon: %v", err)
+	}
+	fill.Wake()
+	testwait.Until(t, "the rows of the event that the horizon passed, with the clock standing still", func() (int, bool) {
+		rows := textversionstest.RowsOf(t, database, above)
+		return rows, rows == 1
+	})
+}
+
 func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -286,6 +357,85 @@ func TestTheFillStartsAgainAfterTheEventLogIsReset(t *testing.T) {
 	}
 }
 
+// TestAFillUnderWhichTheEventLogIsResetWritesAnEventThatWasOpen: the event log is reset after the
+// first pass of a fill has read the old log's horizon. When the fill goes on, the new log has grown
+// past that horizon while its first event is still open. The fill writes that event's rows once it
+// commits. The first reset takes the log's lock, and the second waits for no reader.
+func TestAFillUnderWhichTheEventLogIsResetWritesAnEventThatWasOpen(t *testing.T) {
+	t.Parallel()
+	for _, window := range []struct {
+		name, reset string
+		stopAt      func(t *testing.T, database *store.Store, fill *filler, stop func())
+	}{
+		{"truncated before the first batch", `truncate events restart identity cascade`,
+			func(_ *testing.T, _ *store.Store, fill *filler, stop func()) {
+				fill.pause = func(context.Context) error {
+					stop()
+					return nil
+				}
+			}},
+		{"deleted between the first batch's check of the log and its read", `delete from events; alter sequence events_id_seq restart`,
+			func(t *testing.T, database *store.Store, fill *filler, stop func()) {
+				gate := storetest.NewStatementGate()
+				gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == readEventsQuery },
+					func(context.Context, *pgx.Conn) { stop() })
+				fill.pool = storetest.TracedStore(t, database, gate).Pool
+			}},
+	} {
+		t.Run(window.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			textversionstest.SeedIssue(t, database)
+			seedOtherIssue(t, database)
+			broker := events.NewBroker()
+			var old int64
+			for range 3 {
+				old = commitComment(t, database, broker, otherIssue).id
+			}
+			ctx := t.Context()
+			fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+			stopped, goOn := make(chan struct{}), make(chan struct{})
+			window.stopAt(t, database, fill, sync.OnceFunc(func() {
+				close(stopped)
+				select {
+				case <-goOn:
+				case <-ctx.Done():
+				}
+			}))
+			filled := make(chan error, 1)
+			go func() { filled <- fill.toHorizon(ctx) }()
+			testwait.Receive(t, "the fill to stop with the old log's horizon read", stopped)
+
+			if _, err := database.Pool.Exec(ctx, window.reset); err != nil {
+				t.Fatalf("reset the event log: %v", err)
+			}
+			open := beginComment(t, database)
+			low := appendComment(t, open.tx, broker, textversionstest.Issue, open.startedAt)
+			ids := []int64{low}
+			for ids[len(ids)-1] <= old {
+				ids = append(ids, commitComment(t, database, broker, otherIssue).id)
+			}
+			if low >= old {
+				t.Fatalf("the new log's open event is %d, want it below the old log's horizon %d", low, old)
+			}
+			close(goOn)
+			testwait.Eventually(t, "the fill to end its pass or to wait for the open write", func() bool {
+				return len(filled) > 0 || fill.horizon.Lag() > 0
+			})
+			if err := open.tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the write that stayed open: %v", err)
+			}
+			if err := testwait.Receive(t, "the fill to reach the horizon", filled); err != nil {
+				t.Fatalf("the fill the reset fell in: %v", err)
+			}
+			if err := fill.toHorizon(ctx); err != nil {
+				t.Fatalf("the fill after it: %v", err)
+			}
+			textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
+		})
+	}
+}
+
 func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -297,7 +447,7 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 	}
 	ctx := t.Context()
 	holder := uuid.New()
-	hold, err := duty.TryHold(ctx, database.Pool, fillHoldName, holder, holdOptions)
+	hold, err := duty.TryHold(ctx, database.Pool, HoldName, holder, holdOptions)
 	if err != nil || hold == nil {
 		t.Fatalf("take the fill's hold: %v, %v", hold, err)
 	}
@@ -313,7 +463,7 @@ func TestAFillThatLostItsHoldWritesNothing(t *testing.T) {
 		if err := hold.Lapse(ctx); err != nil {
 			t.Fatalf("let the fill's hold lapse: %v", err)
 		}
-		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		taken, err := duty.TryHold(ctx, database.Pool, HoldName, uuid.New(), holdOptions)
 		if err != nil || taken == nil {
 			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
 		}
@@ -829,7 +979,7 @@ func writeSpecVersion(t *testing.T, database *store.Store, broker *events.Broker
 func takeFillHold(t *testing.T, database *store.Store) uuid.UUID {
 	t.Helper()
 	holder := uuid.New()
-	hold, err := duty.TryHold(t.Context(), database.Pool, fillHoldName, holder, holdOptions)
+	hold, err := duty.TryHold(t.Context(), database.Pool, HoldName, holder, holdOptions)
 	if err != nil || hold == nil {
 		t.Fatalf("take the fill's hold: %v, %v", hold, err)
 	}

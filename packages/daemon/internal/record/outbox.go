@@ -134,6 +134,12 @@ func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
 }
 
+// KeptForRole reports whether a row of kind k is a message about the work of one role that waits an hour for a session
+// to hold it.
+func (k OutboxKind) KeptForRole() bool {
+	return k == OutboxKindHookPrompt || k == OutboxKindPhaseEnded || k == OutboxKindCapPrompt
+}
+
 type LaneKey struct {
 	Issue string
 	Lane  OutboxLane
@@ -201,7 +207,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
-	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-merged", "pr-closed-unmerged", "pull-request-missing", MessageRefusedNotice,
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -214,7 +220,7 @@ var validNoticeKinds = []NoticeKind{
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
+	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
 	ClosedCheckFailedNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
@@ -226,17 +232,10 @@ const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:                   ClassWake,
-	SlotFreeNotice:                 ClassWake,
-	TodoNotice:                     ClassWake,
 	TickNotice:                     ClassWake,
-	ParkedDecisionNotice:           ClassWake,
-	ProjectPausedNotice:            ClassWake,
-	ProjectResumedNotice:           ClassWake,
 	PodWaitHeldNotice:              ClassWake,
-	ArchitectStalledNotice:         ClassWake,
 	TreeStalledNotice:              ClassWake,
-	IntakeGaveUpNotice:             ClassWake,
+	ArchitectStalledNotice:         ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,
 	UpdateStalledNotice:            ClassWake,
@@ -331,10 +330,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := struct {
-			Notice
-			Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
-		}{}
+		value := StoredNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
