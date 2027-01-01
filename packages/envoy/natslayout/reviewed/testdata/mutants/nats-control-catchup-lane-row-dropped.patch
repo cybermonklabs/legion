@@ -1,11 +1,9 @@
-# nats-control-catchup-lane-row-dropped: the family table loses the lane notifications.envoy.control.catchup.>, so the control store's capture is no longer covered.
+# nats-control-catchup-lane-row-dropped: the family table loses the lane notifications.envoy.control.catchup.>.
 # package: ./natslayout/reviewed/
 # must fail: TestCatchupsRecordsHaveTheirRows
-# package: ./natslayout/verify/
-# must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -200,14 +200,6 @@
+@@ -259,14 +259,6 @@
      "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
    },
    {
@@ -14,7 +12,7 @@
 -    "except": [],
 -    "class": "never-joins",
 -    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
--    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+-    "capture_account": { "first-hold": "", "containment": "" }
 -  },
 -  {
      "pattern": "notifications.envoy.control.catchup.visibility",

@@ -264,7 +264,7 @@
     "except": [],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+    "capture_account": { "first-hold": "", "containment": "" }
   },
   {
     "pattern": "notifications.envoy.control.catchup.visibility",
@@ -272,7 +272,7 @@
     "except": [],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+    "capture_account": { "first-hold": "", "containment": "" }
   },
   {
     "pattern": "notifications.envoy.control.catchup.witness",
@@ -280,7 +280,7 @@
     "except": [],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+    "capture_account": { "first-hold": "", "containment": "" }
   },
   {
     "pattern": "notifications.envoy.agentinput.cut",

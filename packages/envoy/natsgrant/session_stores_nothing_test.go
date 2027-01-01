@@ -19,7 +19,6 @@ var (
 		bus.Stream:               bus.StreamCarriedSubjects(),
 		native.MailboxStream:     {"notifications.envoy.mailbox.>"},
 		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
-		topology.ControlStream:   {"notifications.envoy.control.>"},
 	}
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )

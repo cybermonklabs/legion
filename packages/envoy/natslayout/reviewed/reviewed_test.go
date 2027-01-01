@@ -294,18 +294,18 @@ func rowExcludesBarrier(families []Family, pattern, barrierPattern string) error
 }
 
 // Catch-up's records have their rows, written here as literals: the pair in the notification
-// stream, and the control pair with their lane in the control store, each a never-joining family
-// whose one writer is catch-up's storage identity, writing from CATCHUP_STORE at each step, and
-// captured in the account that holds its stream; and the route-exclusion rows cover each of the four
-// records, holding the control lane itself, so no record of the lane is left to a literal row.
+// stream, and the control pair with their lane, which no stream captures, each a never-joining
+// family whose one writer is catch-up's storage identity, writing from CATCHUP_STORE at each step;
+// and the route-exclusion rows cover each of the four records, holding the control lane itself, so
+// no record of the lane is left to a literal row.
 func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	const lane = "notifications.envoy.control.catchup.>"
 	captured := map[string]map[string]string{
 		"notifications.envoy.catchup.visibility":         {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
 		"notifications.envoy.catchup.witness":            {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
-		"notifications.envoy.control.catchup.>":          {"first-hold": "JETSTREAM", "containment": "STORE"},
-		"notifications.envoy.control.catchup.visibility": {"first-hold": "JETSTREAM", "containment": "STORE"},
-		"notifications.envoy.control.catchup.witness":    {"first-hold": "JETSTREAM", "containment": "STORE"},
+		"notifications.envoy.control.catchup.>":          {"first-hold": "", "containment": ""},
+		"notifications.envoy.control.catchup.visibility": {"first-hold": "", "containment": ""},
+		"notifications.envoy.control.catchup.witness":    {"first-hold": "", "containment": ""},
 	}
 	for pattern, accounts := range captured {
 		family, ok := familyOf(Families(), pattern)
