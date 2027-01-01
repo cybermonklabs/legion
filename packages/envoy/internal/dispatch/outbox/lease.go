@@ -284,6 +284,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	// None of these carries the publisher's marker below: a connection one of them holds must
 	// never count as one the publisher holds.
 	wg.Go(func() { o.listen(ctx) })
+	if o.deps.RunRankOrders != nil {
+		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
+	}
 	if o.deps.Events != nil {
 		wg.Go(func() { o.wakeOnLog(ctx) })
 	} else {
@@ -598,7 +601,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	stopRankOrders := o.startRankOrders(ctx, hold)
+	stopRankOrders := func() {}
 	o.endReplacedSessions(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher != nil {
