@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { relativeTimeLabel } from "../../components/list/relative-time";
-import { AskBlockCard } from "../doc/AskBlockCard";
+import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { askStateLabel } from "./AskHeader";
@@ -248,17 +248,7 @@ test("a decision block with no ask row shows one header with the fields its attr
       urgency: "high",
     }),
   };
-  const view = renderCard(
-    <AskBlockCard
-      ask={undefined}
-      detached
-      host={host}
-      inBody={false}
-      owner={undefined}
-      readOnly
-      rowResolution={false}
-    />
-  );
+  const view = renderCard(<TextAskBlockCard host={host} />);
   try {
     const drawn = header(section);
     expect(drawn.dataset.askUrgency).toBe("high");

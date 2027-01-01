@@ -71,6 +71,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
+import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -92,6 +93,7 @@ import {
   ASK_MENU_WORDS,
 } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
+import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { CardAskHeader } from "./CardAskHeader";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
@@ -456,8 +458,9 @@ export function AskBody({
     rewrite,
     root,
   });
-  const { draft, original } = rewriting;
+  const { draft, original, shownRewrite } = rewriting;
   const boxSlot = useContext(BlockInstructionsSlot);
+  const blockQuestionSlot = useContext(BlockQuestionSlot);
   const instructionsBox =
     rewriting.instructions === undefined ? null : (
       <RewriteInstructionsBox
@@ -475,7 +478,6 @@ export function AskBody({
         text={rewriting.instructions.text}
       />
     );
-  const shownRewrite = rewriting.badge.rewrite;
   const ruleLine =
     isApproval ||
     rewriting.running ||
@@ -490,12 +492,82 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const host: "card" | "document" = inBlock ? "document" : "card";
-  const onCard = host === "card";
-  const ownWording = onCard ? (original?.body ?? draft) : (draft ?? original?.body);
-  const drafting = onCard && (rewriting.running || rewriting.revealing);
-  const questionBox = useGrowingBox(drafting, onCard && ownWording !== undefined);
-  const optionsBox = useGrowingBox(drafting, drafting);
+  const active = completed === null && displayedAsk.state === "open";
+  const questionSlot = inBlock && active ? (blockQuestionSlot?.slot ?? null) : null;
+  const originalTree =
+    original === undefined ? undefined : displayedAsk.rewrite?.original.body_tree;
+  const ownWording = original?.body ?? draft;
+  const drafting = rewriting.running || rewriting.revealing;
+  const questionBox = useGrowingBox(
+    !inBlock && (drafting || draft !== undefined),
+    !inBlock && ownWording !== undefined
+  );
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const growing = active && rewriting.running;
+  const placement = useBlockQuestionPlacement({
+    ask: displayedAsk,
+    draft: rewriting.blockDraft,
+    editor: questionSlot === null ? undefined : blockQuestionSlot?.editorQuestion,
+    growing,
+    original,
+    reducedMotion,
+    rewrite: shownRewrite,
+    root,
+    runAt: rewriting.runAt,
+    slot: questionSlot,
+  });
+  const optionWording = original ?? placement.optionWording;
+  const optionsBox = useGrowingBox(!inBlock && drafting, !inBlock && drafting);
+  const decisionQuestion =
+    questionSlot === null ||
+    (placement.wording === undefined && placement.savedQuestion === undefined)
+      ? null
+      : createPortal(
+          <>
+            {placement.wording === undefined ? null : (
+              <div
+                aria-busy={growing || undefined}
+                aria-live="polite"
+                data-ask-question=""
+                data-ask-wording="shown"
+                ref={placement.ref}
+              >
+                <div className="flow-root">
+                  {renderText({
+                    markdown: placement.wording,
+                    source,
+                    surface: "ask-card-question",
+                    tree: originalTree,
+                  })}
+                </div>
+              </div>
+            )}
+            {placement.savedQuestion === undefined ? null : (
+              <div
+                aria-live={placement.showSaved ? "polite" : undefined}
+                data-ask-question={placement.showSaved ? "" : undefined}
+                data-ask-saved-question=""
+                data-ask-wording={
+                  placement.showSaved ? (placement.saved ? "saved" : "shown") : undefined
+                }
+                hidden={!placement.showSaved}
+                key={`${placement.savedQuestion.runAt}:${placement.savedQuestion.snapshot}`}
+                ref={placement.showSaved ? placement.ref : undefined}
+              >
+                {renderText({
+                  inheritBlockProse: true,
+                  keepsPlace: false,
+                  markdown: placement.savedQuestion.words,
+                  onCurrentRendered: placement.onSavedRendered,
+                  source,
+                  surface: "ask-card-question",
+                })}
+              </div>
+            )}
+          </>,
+          questionSlot,
+          displayedAsk.id
+        );
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
@@ -936,7 +1008,7 @@ export function AskBody({
               focusReasonOnShow.current = requiresReason(option.label);
               selectRealOption(option.label);
             }}
-            option={original === undefined ? option : originalOption(option, original)}
+            option={optionWording === undefined ? option : originalOption(option, optionWording)}
             palette={palette}
             quiet={outline}
             renderText={renderText}
@@ -1013,7 +1085,9 @@ export function AskBody({
       {answerFailure !== null ? (
         <QueryError
           message={answerFailure.message}
-          onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          onRetry={
+            answerFailure.retryable ? () => submitGuard.retryLast("answer", mutation) : undefined
+          }
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (
@@ -1037,7 +1111,7 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast(clarification)}
+          onRetry={() => submitGuard.retryLast("ask back", clarification)}
           retrying={questionBackOut}
         />
       )}
@@ -1066,27 +1140,28 @@ export function AskBody({
     source,
     surface: "ask-card-question",
     tree:
-      ownWording === undefined && blockQuestion === undefined
+      originalTree ??
+      (ownWording === undefined && blockQuestion === undefined
         ? displayedAsk.question_tree
-        : undefined,
+        : undefined),
   });
   const questionClass = framed
     ? `text-sm leading-5 touch-floor:leading-6 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
     : `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const question =
-    inBlock && ownWording === undefined ? null : (
+    inBlock && (questionSlot !== null || ownWording === undefined) ? null : (
       <div
-        aria-busy={drafting || undefined}
-        aria-live={onCard ? "polite" : undefined}
+        aria-busy={(!inBlock && drafting) || undefined}
+        aria-live={inBlock ? undefined : "polite"}
         className={`min-w-0 basis-full ${questionClass}`}
         data-ask-card-words={inBlock ? undefined : ""}
         data-ask-header={framed && !inBlock ? "" : undefined}
         data-ask-question=""
-        data-ask-wording={onCard ? (ownWording === undefined ? "saved" : "shown") : undefined}
-        ref={onCard ? questionBox : undefined}
+        data-ask-wording={inBlock ? undefined : ownWording === undefined ? "saved" : "shown"}
+        ref={inBlock ? undefined : questionBox}
         {...questionHeading}
       >
-        {onCard ? <div className="flow-root">{questionText}</div> : questionText}
+        {inBlock ? questionText : <div className="flow-root">{questionText}</div>}
       </div>
     );
   const about = (
@@ -1191,7 +1266,7 @@ export function AskBody({
       {approvalFoot !== undefined ||
       options === null ||
       (framed && isApproval && !approvalAwaits) ? null : (
-        <div className={outline ? "mt-1" : "mt-3"} ref={optionsBox}>
+        <div className={outline ? "mt-1" : "mt-3"} ref={inBlock ? undefined : optionsBox}>
           {options}
         </div>
       )}
@@ -1225,7 +1300,7 @@ export function AskBody({
     </>
   );
 
-  return (
+  const controls = (
     <div
       className="@container/ask-body"
       data-ask-answering=""
@@ -1243,5 +1318,11 @@ export function AskBody({
         </div>
       )}
     </div>
+  );
+  return (
+    <>
+      {decisionQuestion}
+      {controls}
+    </>
   );
 }
