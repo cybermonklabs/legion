@@ -50,8 +50,11 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 		return rows
 	}
 
-	t.Run("every input there", func(t *testing.T) {
+	t.Run("every input there and no message table", func(t *testing.T) {
 		database := open(t)
+		if _, err := database.Pool.Exec(ctx, `drop table if exists messages cascade`); err != nil {
+			t.Fatal(err)
+		}
 		outcome, err := search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 		if err != nil || outcome.MissingInputs != "" {
 			t.Fatalf("the pass with every input there returned %+v, %v", outcome, err)
@@ -66,7 +69,6 @@ func TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone(t *testi
 		{"document_search.search", `drop table document_search cascade`, ""},
 		{"comments.search", `alter table comments drop column search cascade`, ""},
 		{"asks.search", `alter table asks drop column search cascade`, ""},
-		{"messages.search", `alter table messages drop column search cascade`, ""},
 		{"search_term_queue.old_search", `drop table search_term_queue cascade`, "search_term_queue"},
 		{"search_term_stats.ndoc", `drop table search_term_stats cascade`, "search_term_stats"},
 		{"search_term_totals.snapshot", `drop table search_term_totals cascade`, "search_term_totals"},
