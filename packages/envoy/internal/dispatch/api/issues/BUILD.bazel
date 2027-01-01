@@ -277,6 +277,7 @@ go_library(
         "text_scopes.go",
         "timeline.go",
         "timeline_child_plan.go",
+        "timeline_child_status.go",
         "timeline_descendants.go",
         "timeline_done.go",
         "timeline_estimates.go",

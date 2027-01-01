@@ -245,17 +245,26 @@ func TestIssueTimelineEstimateRatioExcludesAuthorOnlyIssue(t *testing.T) {
 func TestIssueTimelineEstimateRatioKeepsFactsAfterHistoryTimeout(t *testing.T) {
 	t.Parallel()
 	var historyErr error
+	var childHistoryReads int
 	trace := &apitest.SweepQueryTrace{
 		Match: func(ctx context.Context, sql string) bool {
-			return ctx.Value(apitest.CountedRead{}) == true && strings.Contains(sql, "with started as materialized")
+			return ctx.Value(apitest.CountedRead{}) == true &&
+				(strings.Contains(sql, "with started as materialized") || strings.Contains(sql, "/* timeline child status marks */"))
 		},
-		End: func(_ string, data pgx.TraceQueryEndData) {
-			historyErr = data.Err
+		End: func(sql string, data pgx.TraceQueryEndData) {
+			if strings.Contains(sql, "/* timeline child status marks */") {
+				childHistoryReads++
+			} else {
+				historyErr = data.Err
+			}
 		},
 	}
 	tour := testserver.NewRouteTourTracing(t, trace)
 	issue := tour.Issue(t)
 	project := tour.ProjectOf(t, issue)
+	apitest.CreateIssue(t, tour.Handler, map[string]string{
+		"project": project, "parent": issue.Key, "title": "Child with optional status history",
+	}, "alice")
 	start := apitest.DatabaseClock(t, tour.Database).Add(-24 * time.Hour)
 	seedTimelineEstimatePlan(t, tour, issue, start.Add(-time.Hour), 60, 60, 60, 60, 60)
 	for task := 1; task <= 5; task++ {
@@ -280,6 +289,9 @@ func TestIssueTimelineEstimateRatioKeepsFactsAfterHistoryTimeout(t *testing.T) {
 	if string(before["signs_incomplete"]) == "true" {
 		t.Fatal("the control timeline marked complete history as unavailable")
 	}
+	if childHistoryReads != 1 || wantTimelineChildSpans(t, before) != "[]" {
+		t.Fatalf("healthy child history ran %d statements, child_issues = %s", childHistoryReads, before["child_issues"])
+	}
 
 	apitest.SeedExec(t, tour.Database, "delay only the optional estimate's plan version query",
 		`alter table artifact_versions rename to timeline_estimate_versions;
@@ -297,11 +309,26 @@ func TestIssueTimelineEstimateRatioKeepsFactsAfterHistoryTimeout(t *testing.T) {
 	if string(after["estimate_ratio"]) != "null" || string(after["signs_incomplete"]) != "true" {
 		t.Errorf("after history timeout estimate_ratio = %s, signs_incomplete = %s", after["estimate_ratio"], after["signs_incomplete"])
 	}
+	if childHistoryReads != 1 || wantTimelineChildSpans(t, after) != "null" {
+		t.Errorf("estimate timeout must exhaust the child's shared history budget, ran %d child history statements, child_issues = %s",
+			childHistoryReads, after["child_issues"])
+	}
 	for _, field := range []string{"issue_key", "due_date", "closed_at", "tasks", "omitted_tasks", "outputs"} {
 		if before[field] == nil || !reflect.DeepEqual(before[field], after[field]) {
 			t.Errorf("history timeout changed %s from %s to %s", field, before[field], after[field])
 		}
 	}
+}
+
+func wantTimelineChildSpans(t *testing.T, body map[string]json.RawMessage) string {
+	t.Helper()
+	var children []struct {
+		Spans json.RawMessage `json:"spans"`
+	}
+	if err := json.Unmarshal(body["child_issues"], &children); err != nil || len(children) != 1 {
+		t.Fatalf("want one child issue, got %s (%v)", body["child_issues"], err)
+	}
+	return string(children[0].Spans)
 }
 
 func createTimelineEstimateIssue(t *testing.T, tour *testserver.RouteTour, project string) apitest.TourIssue {

@@ -31,7 +31,7 @@ func timelineGeneratedTaskLabel(task workflowstore.PlanTask, previousLabel, titl
 
 func timelineChildPlanTasks(child timelineChildIssue, history workflowstore.IssuePlans, selected *workflowstore.MadePlan,
 	doc *timelineChildPlanDocument, excluded map[string]bool, generated map[string]bool) []timelineTask {
-	roster := issueTimeline{IssueKey: child.key}
+	roster := issueTimeline{IssueKey: child.Key}
 	if doc != nil && doc.readable {
 		suppressed := make(map[string]bool)
 		for _, block := range doc.Blocks {
@@ -71,7 +71,7 @@ func timelineChildPlanTasks(child timelineChildIssue, history workflowstore.Issu
 	}
 	for _, task := range selected.Plan.Tasks {
 		if generated[task.ID] {
-			label := timelineGeneratedTaskLabel(task, labels[task.ID], child.title, len(generated) == 1)
+			label := timelineGeneratedTaskLabel(task, labels[task.ID], child.Title, len(generated) == 1)
 			roster.Tasks = append(roster.Tasks, timelineStoredPlanTask(task, label))
 		}
 	}

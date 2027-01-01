@@ -5,6 +5,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "child_issues": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineChildIssue"
+      },
+      "type": "array"
+    },
     "closed_at": {
       "format": "date-time",
       "type": [
@@ -32,6 +38,9 @@
     "issue_key": {
       "type": "string"
     },
+    "omitted_child_issues": {
+      "type": "integer"
+    },
     "omitted_tasks": {
       "type": "integer"
     },
@@ -42,7 +51,7 @@
       "type": "array"
     },
     "signs_incomplete": {
-      "description": "At least one optional timeline calculation could not be read within the shared read budget or failed.",
+      "description": "At least one estimate or early sign calculation failed or ran out of the shared read budget.",
       "type": "boolean"
     },
     "tasks": {
@@ -59,6 +68,8 @@
     "closed_at",
     "tasks",
     "omitted_tasks",
+    "child_issues",
+    "omitted_child_issues",
     "estimate_ratio",
     "outputs"
   ],

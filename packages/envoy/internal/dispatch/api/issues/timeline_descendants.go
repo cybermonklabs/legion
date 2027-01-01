@@ -21,15 +21,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const timelineTaskLimit = 1000
+const (
+	timelineTaskLimit       = 1000
+	timelineChildIssueLimit = 1000
+)
 
 type timelineChildIssue struct {
-	key, title, status string
-	closedAt           *time.Time
+	Key      string                    `json:"key"`
+	Parent   string                    `json:"parent"`
+	Title    string                    `json:"title"`
+	Status   string                    `json:"status"`
+	ClosedAt *time.Time                `json:"closed_at" required:"true"`
+	Tasks    int                       `json:"tasks" required:"true"`
+	Spans    []timelineChildStatusSpan `json:"spans" nullable:"true" required:"true"`
 }
 
 var timelineChildIssues = `
-	select i.key, i.title, i.status, i.closed_at
+	select i.key, i.parent_key, i.title, i.status, i.closed_at
 	from ` + refs.VisibleIssuesUnder("$1", "$2", "$3") + ` subtree join issues i on i.key = subtree.key
 	where i.key <> $1
 	order by i.closed_at is not null or i.status = 'done', i.key`
@@ -59,7 +67,7 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	}
 	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (timelineChildIssue, error) {
 		var child timelineChildIssue
-		err := row.Scan(&child.key, &child.title, &child.status, &child.closedAt)
+		err := row.Scan(&child.Key, &child.Parent, &child.Title, &child.Status, &child.ClosedAt)
 		return child, err
 	})
 	if err != nil || len(children) == 0 {
@@ -67,7 +75,7 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	}
 	keys := make([]string, 0, len(children))
 	for _, child := range children {
-		keys = append(keys, child.key)
+		keys = append(keys, child.Key)
 	}
 	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
 	if err != nil {
@@ -102,22 +110,47 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	if err != nil {
 		return err
 	}
-	for _, child := range children {
-		tasks := timelineChildPlanTasks(child, plans[child.key], selected[child.key], documents[child.key], excluded, generated[child.key])
+	for i := range children {
+		child := &children[i]
+		tasks := timelineChildPlanTasks(*child, plans[child.Key], selected[child.Key], documents[child.Key], excluded, generated[child.Key])
+		child.Tasks = len(tasks)
 		for _, task := range tasks {
 			if len(answer.Tasks) >= timelineTaskLimit {
 				answer.OmittedTasks++
 				continue
 			}
-			task.IssueKey, task.IssueStatus = child.key, child.status
+			task.IssueKey, task.IssueStatus = child.Key, child.Status
 			task.TaskStateKnown = new(false)
-			if child.status == "done" {
-				task.IssueClosedAt = child.closedAt
+			if child.Status == "done" {
+				task.IssueClosedAt = child.ClosedAt
 			}
 			answer.Tasks = append(answer.Tasks, task)
 		}
 	}
+	slices.SortFunc(children, compareTimelineChildren)
+	limit := min(len(children), timelineChildIssueLimit)
+	answer.ChildIssues, answer.OmittedChildIssues = children[:limit], len(children)-limit
 	return nil
+}
+
+func compareTimelineChildren(a, b timelineChildIssue) int {
+	aClosed := a.ClosedAt != nil || a.Status == "done"
+	bClosed := b.ClosedAt != nil || b.Status == "done"
+	switch {
+	case aClosed != bClosed:
+		if aClosed {
+			return 1
+		}
+		return -1
+	case a.ClosedAt != nil && b.ClosedAt != nil:
+		return cmp.Or(b.ClosedAt.Compare(*a.ClosedAt), cmp.Compare(a.Key, b.Key))
+	case a.ClosedAt != nil:
+		return -1
+	case b.ClosedAt != nil:
+		return 1
+	default:
+		return cmp.Compare(a.Key, b.Key)
+	}
 }
 
 type timelineChildPlanDocument struct {

@@ -30,18 +30,20 @@ import (
 )
 
 type issueTimeline struct {
-	IssueKey        string                 `json:"issue_key"`
-	AsOf            time.Time              `json:"as_of"`
-	DueDate         *string                `json:"due_date" format:"date"`
-	ClosedAt        *time.Time             `json:"closed_at" required:"true"`
-	Tasks           []timelineTask         `json:"tasks" nullable:"false"`
-	OmittedTasks    int                    `json:"omitted_tasks" required:"true"`
-	EstimateRatio   *timelineEstimateRatio `json:"estimate_ratio" required:"true"`
-	SignsIncomplete bool                   `json:"signs_incomplete,omitempty" description:"At least one optional timeline calculation could not be read within the shared read budget or failed."`
-	Outputs         []timelineOutput       `json:"outputs" nullable:"false"`
+	IssueKey           string                 `json:"issue_key"`
+	AsOf               time.Time              `json:"as_of"`
+	DueDate            *string                `json:"due_date" format:"date"`
+	ClosedAt           *time.Time             `json:"closed_at" required:"true"`
+	Tasks              []timelineTask         `json:"tasks" nullable:"false"`
+	OmittedTasks       int                    `json:"omitted_tasks" required:"true"`
+	ChildIssues        []timelineChildIssue   `json:"child_issues" nullable:"false"`
+	OmittedChildIssues int                    `json:"omitted_child_issues" required:"true"`
+	EstimateRatio      *timelineEstimateRatio `json:"estimate_ratio" required:"true"`
+	SignsIncomplete    bool                   `json:"signs_incomplete,omitempty" description:"At least one estimate or early sign calculation failed or ran out of the shared read budget."`
+	Outputs            []timelineOutput       `json:"outputs" nullable:"false"`
 }
 
-const issueTimelineSignsBudget = time.Second
+const issueTimelineOptionalBudget = time.Second
 
 type timelineTask struct {
 	Key             string           `json:"key"`
@@ -83,7 +85,8 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := issueTimeline{IssueKey: key, Tasks: []timelineTask{}, Outputs: []timelineOutput{}}
+	answer := issueTimeline{IssueKey: key, Tasks: []timelineTask{}, ChildIssues: []timelineChildIssue{}, Outputs: []timelineOutput{}}
+	factsRead := false
 	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
@@ -104,28 +107,52 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 		if err := answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title, issueDoneAt); err != nil {
 			return err
 		}
+		factsRead = true
+		deadline := time.Now().Add(issueTimelineOptionalBudget)
 		var ratio *timelineEstimateRatio
-		if err := answer.readOptionalSigns(ctx, tx, func(q store.Queryer) error {
+		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)
 			ratio = estimate
 			return readErr
-		}); err != nil {
+		})
+		answer.SignsIncomplete = !complete
+		if err != nil {
 			return err
 		}
-		if !answer.SignsIncomplete {
+		if complete {
 			answer.EstimateRatio = ratio
+		}
+		if len(answer.ChildIssues) == 0 {
+			return nil
+		}
+		var spans [][]timelineChildStatusSpan
+		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
+			var err error
+			spans, err = readTimelineChildSpans(ctx, q, answer.ChildIssues)
+			return err
+		}); err != nil {
+			return err
+		} else if complete {
+			for i := range answer.ChildIssues {
+				answer.ChildIssues[i].Spans = spans[i]
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return
+		if !factsRead {
+			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+			return
+		}
+		slog.WarnContext(r.Context(), "dispatch: issue timeline optional snapshot failed", "issue", key, "error", err)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (answer *issueTimeline) readOptionalSigns(ctx context.Context, q pgx.Tx, read func(store.Queryer) error) error {
-	deadline := time.Now().Add(issueTimelineSignsBudget)
+func (answer *issueTimeline) readOptionalTimeline(ctx context.Context, q pgx.Tx, deadline time.Time, read func(store.Queryer) error) (bool, error) {
+	if time.Until(deadline) < time.Millisecond {
+		return false, nil
+	}
 	readErr, restoreErr := documentkit.ReadOnSavepoint(ctx, q, func(tx pgx.Tx) error {
 		err := read(timelineSignsQueryer{tx: tx, deadline: deadline})
 		if err == nil && time.Until(deadline) <= 0 {
@@ -134,13 +161,12 @@ func (answer *issueTimeline) readOptionalSigns(ctx context.Context, q pgx.Tx, re
 		return err
 	})
 	if restoreErr != nil {
-		return errors.Join(readErr, restoreErr)
+		return false, errors.Join(readErr, restoreErr)
 	}
 	if readErr != nil {
-		answer.SignsIncomplete = true
 		slog.WarnContext(ctx, "dispatch: issue timeline optional read failed", "issue", answer.IssueKey, "error", readErr)
 	}
-	return nil
+	return readErr == nil, nil
 }
 
 type timelineSignsQueryer struct {
