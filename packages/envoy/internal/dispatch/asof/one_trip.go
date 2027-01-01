@@ -2,6 +2,7 @@ package asof
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,6 +42,21 @@ func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *p
 
 func (d decorator) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	return d.inner.SendTxBatchUnnamed(ctx, tx, batch)
+}
+
+func (d decorator) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Duration, sql string, args []any, open ...int) (*store.PlannedStatement, error) {
+	t, ok := tx.(*cutTx)
+	if !ok {
+		if cut, past := CutFrom(ctx); past {
+			return nil, &RefusedAtCutError{Method: "PlanTxStatement on a transaction opened with no cut", Cut: cut}
+		}
+		return d.inner.PlanTxStatement(ctx, tx, bound, sql, args, open...)
+	}
+	text, err := Bind(sql, t.cut)
+	if err != nil {
+		return nil, err
+	}
+	return d.inner.PlanTxStatement(ctx, t.Tx, bound, text, args, open...)
 }
 
 func bindOneTrip(batch *pgx.Batch, cut Cut) (*pgx.Batch, error) {

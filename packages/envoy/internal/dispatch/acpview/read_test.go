@@ -350,27 +350,21 @@ func TestEarlierRowsMayTakeLongerThanTheRequestAllows(t *testing.T) {
 	}
 }
 
-type waitingContext struct {
-	context.Context
-	waits func()
-}
-
-func (c waitingContext) Done() <-chan struct{} {
-	c.waits()
-	return c.Context.Done()
-}
-
 func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
 	t.Parallel()
 	const stay = 5
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn...)
-	held := make(chan struct{})
+	var held chan struct{}
+	var refusal error
 	var dials atomic.Int32
 	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		dials.Add(1)
 		select {
 		case <-held:
+			if refusal != nil {
+				return nil, refusal
+			}
 			return l.dial(ctx, sessionID)
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -387,29 +381,50 @@ func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
 	open := func(ctx context.Context) <-chan answer {
 		answers := make(chan answer, 1)
 		go func() {
-			frame, err := source.Replay(waitingContext{ctx, sync.OnceFunc(func() { waits <- struct{}{} })}, dispatchSession)
+			frame, err := source.Replay(testwait.WaitedOn(ctx, func() { waits <- struct{}{} }), dispatchSession)
 			answers <- answer{string(frame), err}
 		}()
 		testwait.Receive(t, "a viewer to wait for the join", waits)
 		return answers
 	}
-	leaving, leave := context.WithCancel(t.Context())
-	defer leave()
-	left := open(leaving)
-	var stayed []<-chan answer
-	for range stay {
-		stayed = append(stayed, open(t.Context()))
+	// The viewer that leaves stops waiting and gets leftWith: that the session is still being connected to, or
+	// why the join before failed. The join goes on for the viewers that stay.
+	join := func(leftWith error) (stayed []answer) {
+		t.Helper()
+		held = make(chan struct{})
+		dials.Store(0)
+		leaving, leave := context.WithCancel(t.Context())
+		defer leave()
+		left := open(leaving)
+		var staying []<-chan answer
+		for range stay {
+			staying = append(staying, open(t.Context()))
+		}
+		leave()
+		if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, leftWith) {
+			t.Errorf("the viewer that left got %.300s, %v, want %v", got.frame, got.err, leftWith)
+		}
+		close(held)
+		for _, answers := range staying {
+			stayed = append(stayed, testwait.Receive(t, "the answer of a viewer that stayed", answers))
+		}
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%d viewers at once cost %d connections, want 1", 1+stay, n)
+		}
+		return stayed
 	}
-	leave()
-	// The viewer that left stops waiting and is told the session is still being connected to; the join goes on
-	// for the viewers that stayed.
-	if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, agentstream.ErrConnecting) {
-		t.Errorf("the viewer that left got %.300s, %v, want the answer that the join goes on", got.frame, got.err)
+
+	refusal = errors.New("the agent's machine refused the connection")
+	for _, got := range join(agentstream.ErrConnecting) {
+		if !errors.Is(got.err, refusal) {
+			t.Errorf("a viewer that stayed for a join that failed got %.300s, %v, want the join's error", got.frame, got.err)
+		}
 	}
-	close(held)
-	for _, answers := range stayed {
-		if got := testwait.Receive(t, "the answer of a viewer that stayed", answers); got.err != nil || !strings.Contains(got.frame, "Two files.") {
-			t.Errorf("a viewer that stayed got %.300s, %v, want the conversation", got.frame, got.err)
+	failed := refusal
+	refusal = nil
+	for _, got := range join(failed) {
+		if got.err != nil || !strings.Contains(got.frame, "Two files.") {
+			t.Errorf("a viewer that came after the failed join got %.300s, %v, want the conversation", got.frame, got.err)
 		}
 	}
 	// A viewer that comes once the join has ended finds its connection and dials nothing.
@@ -417,7 +432,7 @@ func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
 		t.Errorf("a join beside a standing connection: %v", err)
 	}
 	if n := dials.Load(); n != 1 {
-		t.Errorf("%d viewers at once cost %d connections, want 1", 1+stay, n)
+		t.Errorf("a join beside a standing connection cost %d connections more, want none", n-1)
 	}
 }
 
