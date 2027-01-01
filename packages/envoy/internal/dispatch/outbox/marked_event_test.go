@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -195,10 +197,27 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 
 func makePayloadUnreadable(t *testing.T, database *store.Store, eventID int64) {
 	t.Helper()
-	tag, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":1e400}'::jsonb where id = $1`, eventID)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("make the payload of event %d unreadable: %d rows, %v", eventID, tag.RowsAffected(), err)
+	var kind string
+	var payload map[string]json.RawMessage
+	if err := database.Pool.QueryRow(t.Context(), `select type, payload from events where id = $1`, eventID).Scan(&kind, &payload); err != nil {
+		t.Fatalf("read the payload of event %d: %v", eventID, err)
 	}
+	for _, member := range slices.Sorted(maps.Keys(payload)) {
+		stored := payload[member]
+		payload[member] = json.RawMessage(`[7]`)
+		unreadable, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("encode the payload of event %d: %v", eventID, err)
+		}
+		if _, err := model.DecodeEventPayload(kind, unreadable); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), `update events set payload = $2 where id = $1`, eventID, unreadable); err != nil {
+				t.Fatalf("make the payload of event %d unreadable: %v", eventID, err)
+			}
+			return
+		}
+		payload[member] = stored
+	}
+	t.Fatalf("the payload of %s event %d decodes whichever member has a wrong type", kind, eventID)
 }
 
 func listedTypes() []string {
