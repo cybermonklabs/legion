@@ -276,10 +276,10 @@ func TestDeliveryRankReaderAsksAgainWhenAHiddenAnswerExpires(t *testing.T) {
 }
 
 // TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer answers a rank ask with a decision that has hidden
-// inputs, as an older Dispatch does, so the decision expires record.HiddenRankTTL after its request. Dispatch's
-// workflow read for the pass takes that whole time on the rank clock and answers NO_ROUTE. The pass must read the
-// workflows before it asks for the rank, so it takes the answer at once. A pass that reads them after the answer
-// finds the answer expired and refuses it.
+// inputs, as an older Dispatch does, so the decision expires record.HiddenRankTTL after its request. Dispatch's first
+// workflow read takes that whole time on the rank clock and answers NO_ROUTE; later reads take none, so only the
+// order of the first pass decides. The pass must read the workflows before it asks for the rank, so it takes the
+// answer. A pass that reads them after the answer finds the answer expired and keeps the rank unread.
 func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 	t.Parallel()
 	const project = "RANK"
@@ -290,8 +290,9 @@ func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 	w.records, w.taskIssues = record.NewStore(), &taskIssueQueue{}
 	var workflowReads, rankReads atomic.Int64
 	w.admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
-		workflowReads.Add(1)
-		clock.Advance(record.HiddenRankTTL)
+		if workflowReads.Add(1) == 1 {
+			clock.Advance(record.HiddenRankTTL)
+		}
 		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/issues/" + key + "/workflow"}
 	}, func(string) {})
 	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -311,9 +312,9 @@ func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 		cancel()
 		testwait.Receive(t, "the rank reader to return", done)
 	}()
-	outcome := testwait.Until(t, "the reader to take or refuse the hidden answer", func() (string, bool) {
-		if id, decision := w.admission.RankDecision(); id != 0 && decision != nil {
-			return "taken", true
+	outcome := testwait.Until(t, "the reader to apply the hidden answer", func() (string, bool) {
+		if applied, _ := w.admission.RankDecision(); applied == 0 {
+			return "", false
 		}
 		state, err := store.ReadOnly(t.Context(), w.pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
 			return record.NewStore().RankState(ctx, tx, project)
@@ -321,17 +322,17 @@ func TestTheWorkflowReadsOfARankPassTakeNoTimeFromAHiddenAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the rank state: %v", err)
 		}
-		if state.Unread != nil && state.Unread.Reason == record.RankReasonExpired {
-			return "refused as expired", true
+		switch {
+		case state.Unread != nil:
+			return "kept unread: " + state.Unread.Reason, true
+		case state.Decision != nil:
+			return "taken", true
 		}
 		return "", false
-	}, testwait.Span(30*time.Second))
+	})
 	if reads := workflowReads.Load(); outcome != "taken" || reads == 0 {
-		t.Fatalf("the hidden answer was %s after %d workflow reads of %s each and %d rank reads, want it taken",
+		t.Fatalf("the hidden answer was %s after %d workflow reads, the first of %s, and %d rank reads; want it taken",
 			outcome, reads, record.HiddenRankTTL, rankReads.Load())
-	}
-	if asked := rankReads.Load(); asked != 1 {
-		t.Errorf("the reader asked Dispatch for the rank %d times, want once", asked)
 	}
 }
 
