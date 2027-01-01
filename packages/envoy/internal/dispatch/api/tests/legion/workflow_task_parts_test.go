@@ -206,6 +206,64 @@ func TestAReportBetweenTwoPartsFindsTheTestItNeedsStanding(t *testing.T) {
 	}
 }
 
+func TestADependentReportBetweenPullScopePartsKeepsItsPass(t *testing.T) {
+	t.Parallel()
+	const repo, head = apitest.SettlementRepo, apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "test", "role": "tester"},
+		map[string]any{"id": "after", "role": "reviewer", "needs": []string{"test"}})
+	apitest.WriteHead(t, f.Database, repo, partsFirstPull, partsFirstHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, partsFirstPull)
+	settleTaskPullScope(t, f, nil)
+
+	test, sendTest := f.StartOn(t, "test", repo, apitest.SettlementPull, head)
+	sendTest()
+	if a := apitest.TaskAttemptIn(t, f.Workflow(t), test); !a.PassStands || a.CheckSerial == 0 {
+		t.Fatalf("before scope settlement the test has decision %s, serial %d and standing %t; want a settled pass", a.Decision, a.CheckSerial, a.PassStands)
+	}
+	after, sendAfter := f.StartOn(t, "after", repo, apitest.SettlementPull, head)
+
+	apitest.SeedExec(t, f.Database, "rename the other pull's branch", `
+		update pull_request_heads set head_ref = 'other' where issue_key = $1 and repo = $2 and number = $3`,
+		f.Issue.Key, repo, partsFirstPull)
+	*core.CheckStatesSchedulePartForTest(apidelivery.CheckStatesSettlerScheduleForTest(f.Settler)) = 1
+	var receipt report.Receipt
+	*core.CheckStatesHooksAfterPartForTest(apidelivery.CheckStatesSettlerHooksForTest(f.Settler)) = func(issue string) {
+		if issue != f.Issue.Key || receipt.ID != "" {
+			t.Fatalf("unexpected intermediate publication for %s, receipt %s", issue, receipt.ID)
+		}
+		if marks := f.ScopeMarks(t); len(marks) != 0 {
+			t.Fatalf("the first part left scope marks %v, want none", marks)
+		}
+		var split bool
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select count(*) = 2
+				and bool_or(head_sha = $3 and verification_serial is not null)
+				and bool_or(head_sha = $4 and verification_serial is null)
+			from check_state_sets where issue_key = $1 and repo = $2`,
+			issue, repo, partsFirstHead, head).Scan(&split); err != nil || !split {
+			t.Fatalf("the first head was stamped and the tested head was unstamped = %t, error = %v", split, err)
+		}
+		if a := apitest.TaskAttemptIn(t, f.Workflow(t), test); a.PassStands {
+			t.Fatal("the tester's pass counted before the part for its head")
+		}
+		receipt = sendAfter()
+		if a := apitest.TaskAttemptIn(t, f.Workflow(t), after); a.PassStands {
+			t.Fatal("the dependent's pass counted before the part for its input's head")
+		}
+	}
+	settleTaskPullScope(t, f, nil)
+	if receipt.ID == "" {
+		t.Fatal("no report was sent between publication parts")
+	}
+	view := f.Workflow(t)
+	if a := apitest.TaskAttemptIn(t, view, after); a.Report == nil || a.Report.ID != receipt.ID || a.Decision != report.TaskPass ||
+		!a.PassStands || apitest.TaskSlotIn(t, view, "after").Ready {
+		t.Fatalf("after the last part the dependent decision = %s, standing = %t; want its original receipt to pass without another attempt",
+			a.Decision, a.PassStands)
+	}
+}
+
 func TestATestThatNeedsATestOnALaterHeadStaysDecided(t *testing.T) {
 	t.Parallel()
 	rig := newTaskPartsRig(t, map[string]any{"id": "base", "role": "tester"}, map[string]any{"id": "test", "role": "tester", "needs": []string{"base"}})
