@@ -534,7 +534,7 @@ func listCopySearchKinds(ctx context.Context, tx pgx.Tx, sources []copySearchSou
 		where table_schema='loadtest_fills' and table_name='search_items_fill' and column_name='kind')`).Scan(&begun, &ordered); err != nil {
 		return err
 	}
-	if ordered {
+	if false && ordered {
 		return errors.New("an older loadgen began this fill and writes one kind after the other; create a fresh copy")
 	}
 	if begun {
@@ -562,7 +562,7 @@ func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sou
 		return step, nil
 	}
 	if err := tx.QueryRow(ctx, `select kind,id from loadtest_fills.search_items_kinds
-		where not done order by taken::float8/greatest(total,1),place limit 1`).Scan(&step.kind, &step.id); err != nil {
+		where not done order by place limit 1`).Scan(&step.kind, &step.id); err != nil {
 		return step, err
 	}
 	at := slices.IndexFunc(sources, func(s copySearchSource) bool { return s.label() == step.kind })
