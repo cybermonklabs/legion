@@ -235,9 +235,6 @@
 ["TestRelatedCheckReportsNotMadeWhenItsContextIsDone"]	300
 ["TestRelatedCheckRespectsDeadlineUnderLock"]	300
 ["TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked"]	300
-["TestRelatedChecksReportCountsNoOfferUnderASourceKindThatHoldsNone"]	300
-["TestRelatedChecksReportCountsTheOffersInsideItsWindow"]	300
-["TestRelatedChecksReportCountsTheOffersOfOneProject"]	300
 ["TestRemovedNameTakesANewUpload"]	300
 ["TestRemovingADocumentTakesEveryLensOnItGone"]	300
 ["TestRepairingUploadNamingABaseIsRefused"]	300
