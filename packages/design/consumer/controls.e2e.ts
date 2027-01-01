@@ -195,14 +195,16 @@ for (const width of [1440, 390]) {
     const corners = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'main [data-row]:not([data-row="small"]) > button, main [data-row="disclosure"] button'
+          'main [data-row]:not([data-row="small"]) > :is(a, button), main [data-row="disclosure"] button'
         ),
       ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
         radius: getComputedStyle(button).borderTopLeftRadius,
       }))
     );
-    expect(corners.map(({ name }) => name)).toContain("Details");
+    expect(corners.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["Back to the list", "Details"])
+    );
     expect(corners.length).toBeGreaterThan(10);
     expect(
       [...corners, ...fieldsDrawn].filter(({ radius }) => radius !== "6px").map(({ name }) => name)
@@ -778,6 +780,20 @@ for (const scheme of SCHEMES) {
     await expect(triangle).toHaveCSS("color", roles["text-muted"] ?? "no such role");
   });
 }
+
+test("loading bars pulse, and stand still for a reader who asks for less motion", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const motions = () =>
+    page
+      .getByTestId("loading-bars")
+      .locator("> *")
+      .evaluateAll((bars) => bars.map((bar) => getComputedStyle(bar).animationName));
+  expect(await motions()).toEqual(["pulse", "pulse", "pulse"]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await motions()).toEqual(["none", "none", "none"]);
+});
 
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);

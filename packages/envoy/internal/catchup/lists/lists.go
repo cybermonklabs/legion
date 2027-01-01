@@ -138,7 +138,8 @@ type State struct {
 	// be written, and where only the stored bytes show that the write stands: another replica can have written the same.
 	Wrote bool
 
-	ask Ask
+	ask              Ask
+	recordMayBeNewer bool
 }
 
 // Why is the reason of a writing, in the word of the copy.
