@@ -629,7 +629,7 @@ func TestASessionThatTakesARoleIsJudgedAgainAtItsNextRegistration(t *testing.T) 
 		{"while the clean-up judges it", func(rig *sidesRig, t *testing.T, older, newer string) {
 			rig.takes(t, newer, sidesHolder, sidesPrivate)
 			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, cleanupStep{call: 2, then: func() {
-				requireStatus(t, rig.release(t, older, sidesHolder, "epoch-1", sidesPrivate), http.StatusOK, "the session's own release")
+				requireStatus(t, rig.release(t, newer, sidesHolder, "epoch-1", sidesPrivate), http.StatusOK, "the session's own release")
 				rig.takes(t, newer, sidesHolder, later)
 			}})
 		}},

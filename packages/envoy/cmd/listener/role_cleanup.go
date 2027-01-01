@@ -277,10 +277,10 @@ func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role str
 	}
 	read, err := d.leaseAtService(ctx, &caller, role)
 	switch {
+	case errors.Is(err, errRoleNotAllowed), err == nil && (read.Holder == nil || read.Holder.Session != hold.sessionID):
+		return 0, true, nil
 	case err != nil:
 		return 0, false, err
-	case read.Holder == nil || read.Holder.Session != hold.sessionID:
-		return 0, true, nil
 	}
 	_, err = d.releaseAtService(ctx, caller, role, read.HolderEpoch, read.HolderEpoch, false)
 	d.lists.forget()
