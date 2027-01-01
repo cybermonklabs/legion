@@ -11,13 +11,102 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type heldSeedDocs struct {
+	docs.API
+	reached, resume chan struct{}
+}
+
+func (held heldSeedDocs) SeedText(ctx context.Context, artifact, markdown string, actor model.Actor) (docs.Stored, error) {
+	held.reached <- struct{}{}
+	<-held.resume
+	return held.API.SeedText(ctx, artifact, markdown, actor)
+}
+
+func takeFreeProjectRow(t *testing.T, tx pgx.Tx, project, when string) {
+	t.Helper()
+	if _, err := tx.Exec(testwait.Context(t), `select 1 from projects where key = $1 for no key update nowait`, project); err != nil {
+		t.Errorf("%s, another write takes the row of %s, as a feed to its controller does: %v", when, project, err)
+	}
+}
+
+func beginFeed(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	tx, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("begin the other write: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func TestANewIssueKeepsItsProjectsRowFreeWhileItWorksOnItsSpec(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateTestProject(t, handler, "TEAM")
+	apitest.PublishControllers(t, database, "TEAM")
+	since := newestEventID(t, database)
+	deps := api.ServerDepsForTest(served)
+	held := heldSeedDocs{API: deps.Docs, reached: make(chan struct{}, 1), resume: make(chan struct{})}
+	deps.Docs = held
+
+	answered := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEAM", "title": "A new issue", "spec": "# Plan\n\nThe work.\n"}, "alice")
+	testwait.Receive(t, "the new issue to work on its spec", held.reached)
+	other := beginFeed(t, database)
+	var written []string
+	if err := other.QueryRow(t.Context(), `select coalesce(array_agg(query), '{}') from pg_stat_activity
+		where datname = current_database() and backend_xid is not null and state like 'idle in transaction%'`).Scan(&written); err != nil {
+		t.Fatalf("read the transactions that have an id: %v", err)
+	}
+	if len(written) > 0 {
+		t.Errorf("while the new issue works on its spec, a transaction has an id after %q, want none", written)
+	}
+	takeFreeProjectRow(t, other, "TEAM", "while the new issue works on its spec")
+	if err := other.Rollback(t.Context()); err != nil {
+		t.Fatalf("end the other write: %v", err)
+	}
+	close(held.resume)
+	apitest.RequireTaken(t, "the new issue", apitest.AwaitResponse(t, answered), http.StatusCreated)
+	if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
+		t.Error("the new issue told TEAM's controller nothing, so it never needed the project's row")
+	}
+}
+
+func TestANewIssueWaitsForItsBlockersProjectWithoutItsOwnProjectsRow(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "ABOVE", "TEAM")
+	apitest.PublishControllers(t, database, "ABOVE", "TEAM")
+	for _, title := range []string{"An issue", "The blocker"} {
+		apitest.RequireTaken(t, "create an issue of ABOVE", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": "ABOVE", "title": title, "priority": 2}, "alice"), http.StatusCreated)
+	}
+	since := newestEventID(t, database)
+	other := beginFeed(t, database)
+	takeFreeProjectRow(t, other, "ABOVE", "before the new issue")
+
+	var answered <-chan *httptest.ResponseRecorder = apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEAM", "title": "A new issue", "priority": 1, "blocked_by": []string{"ABOVE-2"}}, "alice")
+	awaitWaiting(t, database, "the new issue to wait for the row of ABOVE", 1)
+	takeFreeProjectRow(t, other, "TEAM", "while the new issue waits for the row of ABOVE")
+	if err := other.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the other write: %v", err)
+	}
+	apitest.RequireTaken(t, "the new issue", apitest.AwaitResponse(t, answered), http.StatusCreated)
+	if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
+		t.Error("the new issue told TEAM's controller nothing, so it never needed the row of TEAM")
+	}
+}
 
 func awaitWaiting(t *testing.T, database *store.Store, what string, want int) (atLock int) {
 	t.Helper()
@@ -34,11 +123,7 @@ func awaitWaiting(t *testing.T, database *store.Store, what string, want int) (a
 
 func holdFeedRow(t *testing.T, database *store.Store, project string, owners ...store.Owner) pgx.Tx {
 	t.Helper()
-	holder, err := database.Pool.Begin(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("begin the other write: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	holder := beginFeed(t, database)
 	if err := store.LockOwners(t.Context(), holder, owners...); err != nil {
 		t.Fatalf("lock the owners of the other write: %v", err)
 	}
@@ -152,6 +237,45 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 			}
 			for i, answer := range answers {
 				apitest.RequireTaken(t, "the close of "+issues[i], apitest.AwaitResponse(t, answer), http.StatusOK)
+			}
+		})
+	}
+}
+
+func TestAnIssueWriteWaitsForAnotherProjectsRowWithoutItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, write := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"a priority and a blocker", map[string]any{"priority": 1, "blocked_by": []string{"ABOVE-1", "ABOVE-2"}}},
+		{"a close", map[string]any{"status": "done"}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "ABOVE", "TEAM")
+			apitest.PublishControllers(t, database, "ABOVE", "TEAM")
+			for _, planted := range []map[string]any{
+				{"project": "ABOVE", "title": "An issue", "priority": 2},
+				{"project": "ABOVE", "title": "A second issue", "priority": 2},
+				{"project": "TEAM", "title": "A blocked issue", "priority": 2, "blocked_by": []string{"ABOVE-1"}},
+			} {
+				apitest.RequireTaken(t, "create an issue", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", planted, "alice"), http.StatusCreated)
+			}
+			since := newestEventID(t, database)
+			other := beginFeed(t, database)
+			takeFreeProjectRow(t, other, "ABOVE", "before the write")
+
+			answered := apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEAM-1", write.body, "alice")
+			awaitWaiting(t, database, write.name+" to wait for the row of ABOVE", 1)
+			takeFreeProjectRow(t, other, "TEAM", "while the write waits for the row of ABOVE")
+			if err := other.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the other write: %v", err)
+			}
+			apitest.RequireTaken(t, write.name, apitest.AwaitResponse(t, answered), http.StatusOK)
+			if feeds := feedsSince(t, database, since)["TEAM"]; len(feeds) == 0 {
+				t.Error("the write told TEAM's controller nothing, so it never needed the row of TEAM")
 			}
 		})
 	}

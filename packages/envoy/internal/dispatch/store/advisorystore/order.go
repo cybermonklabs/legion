@@ -31,10 +31,14 @@ package advisorystore
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a create and a board move only try their issue rank keys, after their
-// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; and the priority
-// members' lock comes after every
-// lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
-// it at the commit and each boot fill's batch takes no other. A duty lease comes first: a pass
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; the priority
+// members' lock comes after every lock a transaction takes before its commit, since the deferred
+// triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
+// takes no other; and the locks of the sessions and then of the people of person_nodes come after
+// that one and after the lock of a command bar item, which its guards take at the commit
+// (going_copies_lock), since the deferred trigger that takes them runs behind every other deferred
+// trigger (person_nodes_settle) and each batch of their fill takes one person's lock with no other.
+// A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
 // tries it, as a unit of a duty that tries it for its transaction alone does first
 // (duty.TryTransactionLease). The migration runner's key comes next: the runner holds it,
@@ -134,6 +138,8 @@ var Order = []string{
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,
+	PersonNodesSession.Name,
+	PersonNodesPerson.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,
 	MigrationRun.Name,
