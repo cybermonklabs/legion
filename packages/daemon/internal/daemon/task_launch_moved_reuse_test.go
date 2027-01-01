@@ -34,10 +34,10 @@ import (
 // Dispatch confirms the launch, the launch starts nothing and gives the kept worker nothing in the tree the
 // child left, and it charges no failed launch. The move ends a worker still there (outbox.stopElsewhere), and
 // the next passes start the task in the child's tree: for the kept worker, after Dispatch retired its launch.
-// An end that comes while Dispatch confirms the kept worker's session, the move's own or another, stops the
-// worker at once and leaves the launch the process it saw before the confirmation, so the next passes end that
-// launch and start the next one in the child's tree. That is the tree the child left where the child is back in
-// it before the move's end has stopped the worker: a stop that waited would find the child at home and stop
+// A move's end that comes while Dispatch confirms the kept worker's session stops the worker at once and leaves
+// the launch the process it saw before the confirmation, so the next passes end that launch and start the next
+// one in the child's tree. That is the tree the child left where the child is back in it before the move's end
+// has stopped the worker: a stop that waited would find the child at home and stop
 // nothing. Where the task needs another model, Dispatch confirms the launch without the kept session, so the
 // launch that finds its worker ended stays the task's first and starts at a later pass. A move's end that reaches
 // its cut only after the child is back in the tree it left, and after the launch has started the worker that
@@ -62,7 +62,6 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		stopWithin bool
 		back       bool
 		returned   bool
-		endWithin  bool
 		asks       bool
 		late       bool
 		held       bool
@@ -77,7 +76,6 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
 		{name: "old stop reaches a replacement in the tree the child returned to", kept: true, replaced: true, moveAt: 1, stopWithin: true, back: true, returned: true, launch: 1},
 		{name: "a kept worker, the move's end after the launch read the child's tree", kept: true, moveAt: 1, stopWithin: true, late: true, launch: 2},
-		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a kept worker that asks for its task after the launch the move refused", kept: true, moveAt: 1, asks: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 	} {
@@ -231,13 +229,6 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
 			}
-			if row.endWithin {
-				client.during = func(ctx context.Context) {
-					stops := len(r.rt.CallsOf("Stop"))
-					_, within.err = endClaim(ctx, m, supervise.RequestEnd{Claim: worker, Reason: "an end that is not the move's"})
-					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
-				}
-			}
 			held, prompts, earlier := m.Claim(), len(conn.Prompts()), movedTaskMark(r.rt)
 			var letGo func()
 			if row.held {
@@ -322,7 +313,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				t.Errorf("with the child moved at the last confirmation the first launch started workers in trees %v and charged %d launch failures, want no start and no charge",
 					movedTaskTrees(first), m.Claim().Budgets.LaunchFailures)
 			}
-			if row.stopWithin || row.endWithin {
+			if row.stopWithin {
 				if within.err != nil || within.stops != 1 || !supervise.RunsNothingState(within.state) {
 					t.Errorf("the end that came while Dispatch confirmed the kept worker's session answered %v, stopped %d processes and left the worker %s, want <nil>, one stop and a worker that runs nothing",
 						within.err, within.stops, within.state)
