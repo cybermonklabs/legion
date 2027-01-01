@@ -57,8 +57,8 @@ function errorOf(answer: Answer): string {
 }
 
 function movedTo(answer: Answer, status: string): Answer {
-  const issue = answer.body.issue as Record<string, unknown>;
-  const entries = answer.body.changed as StatusChangeEntry[];
+  const issue = answer.body["issue"] as Record<string, unknown>;
+  const entries = answer.body["changed"] as StatusChangeEntry[];
   return {
     status: answer.status,
     body: {
@@ -123,7 +123,7 @@ function summary(row: Row) {
 }
 
 function details(row: Row) {
-  const template = changed.body.issue as Record<string, unknown>;
+  const template = changed.body["issue"] as Record<string, unknown>;
   return {
     ...template,
     key: row.key,
@@ -417,7 +417,7 @@ describe("dispatch issue-update closes with a reason", () => {
   test("a close whose final PATCH Dispatch keeps answering 503 ISSUE_CHECKS_CHANGED says the reason was posted", async () => {
     const message = "The inputs to the release check keep changing. Try the close again.";
     patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
-    noteRecipients = dryRun.body.write_recipients;
+    noteRecipients = dryRun.body["write_recipients"];
 
     const { code, stdout } = await runOnRetryClock(close);
 
@@ -489,7 +489,7 @@ describe("dispatch issue-update closes with a reason", () => {
       status: 409,
       body: { code: "ISSUE_CHECKS_NOT_PASSING", error: message, changed: [] },
     };
-    noteRecipients = dryRun.body.write_recipients;
+    noteRecipients = dryRun.body["write_recipients"];
 
     const { code, stdout } = await run([...close, "--include-children"]);
 
