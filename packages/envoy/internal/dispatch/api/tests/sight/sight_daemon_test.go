@@ -283,9 +283,6 @@ func (j *sightJudge) rowsOfHidden(route core.ApiRouteForTest, call apitest.Sight
 	}
 	name := sightRouteName(route)
 	body := j.pastDirect(j.pastReceived(name, pastSentProject(j.t, name, call, response)))
-	if name == "GET /api/v2/issues/{key}/constraints" {
-		body = "null"
-	}
 	rows := apitest.CountMarkers(j.witnesses, call, body)
 	maps.DeleteFunc(rows, func(marker string, _ int) bool { return slices.Contains(call.Sent, marker) })
 	return rows
