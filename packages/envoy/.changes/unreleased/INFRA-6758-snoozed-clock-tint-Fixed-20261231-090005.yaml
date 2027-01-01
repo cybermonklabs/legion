@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the card head, Un-snooze has the tint of a control that is on at every width, also where it shows its words, and keeps that tint under the pointer. In a narrow head, where it shows only its clock, it no longer looks like the clock of an item that is not snoozed.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758
