@@ -733,7 +733,7 @@ func recordStep(t *testing.T, schema string, serve func(database *store.Store) h
 		t.Fatal(err)
 	}
 	var written bytes.Buffer
-	rec := &sideBySideRecording{world: sidebyside.World{Name: "writes"}, lines: json.NewEncoder(&written), database: database.Pool,
+	rec := &sideBySideRecording{world: sidebyside.World{Name: "writes"}, lines: json.NewEncoder(&written), database: apitest.ConnectOwn(t, database),
 		settle: func(*testing.T) {}}
 	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
