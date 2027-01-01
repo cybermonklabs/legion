@@ -69,9 +69,11 @@ test("an unexpected writer exit keeps the saved generation, reports failure, and
 });
 
 test("a writer that exits 0, as it does after a stop request, records no failure; a killed one does", async () => {
+  // The supervisor sees only how each child ends, so a shell stands in for the writer: it starts in
+  // milliseconds, where a second Bun process takes most of a second on a loaded machine.
   const cases = [
-    { command: "process.exit(0)", recorded: false },
-    { command: "process.kill(process.pid, 'SIGKILL')", recorded: true },
+    { command: "exit 0", recorded: false },
+    { command: "kill -KILL $$", recorded: true },
   ];
   for (const { command, recorded } of cases) {
     const path = join(await temp(), "model.sqlite");
@@ -90,7 +92,7 @@ test("a writer that exits 0, as it does after a stop request, records no failure
             // The service's stop arrives after the supervisor handled the first exit.
             if (starts === 2) lifetime.abort();
             return Bun.spawn({
-              cmd: [process.execPath, "-e", starts === 1 ? command : "await Bun.stdin.text()"],
+              cmd: ["/bin/sh", "-c", starts === 1 ? command : "exec cat"],
               stdin: "pipe",
               stdout: "ignore",
               stderr: "ignore",
