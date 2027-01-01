@@ -81,29 +81,24 @@ func TestGonePodRestartsLeaveOnlyItsRoleUnmeasured(t *testing.T) {
 	}
 }
 
-// TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance: two Deployments of 2 replicas each, at
-// the default pools' 87 and 123 connections a pod, roll with 5 pods each (2 new, 1 surge, 2 old in
-// their grace period): 5 × 87 + 5 × 123 = 1,050 connections, past the 628 the instance leaves
-// Dispatch (800 less 165, 3 and 4), so the sizing says the roll does not fit; at pool sizes that
-// bring the pods to 40 and 60 connections it is 500 and fits; and a role whose boot line was not
-// read leaves the roll unproven.
-func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
+func TestTheWorstRollFitsAtTwoAPIPodsAndNotAtThree(t *testing.T) {
 	t.Parallel()
-	role := func(name string, max, perPod int) reportSizingRole {
-		return sizeRole(sizingRoleReading{Deployment: name, CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(float64(max - 1)), ConnectionsPerPod: &perPod})
+	role := func(name string, roles []string, max, perPod int) reportSizingRole {
+		return sizeRole(sizingRoleReading{Deployment: name, Roles: roles, CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(float64(max - 1)), ConnectionsPerPod: &perPod})
 	}
-	defaults := worstRoll([]reportSizingRole{role("dispatch", 2, 87), role("dispatch-worker", 2, 123)})
-	if defaults.Connections != 1050 || defaults.Budget != 628 || defaults.Fits {
-		t.Errorf("the default pools' roll: %d connections against %d, fits %t; want 1050 against 628, not fitting", defaults.Connections, defaults.Budget, defaults.Fits)
-	}
-	if len(defaults.Terms) != 2 || defaults.Terms[0].Pods != 5 || defaults.Terms[1].Pods != 5 {
-		t.Errorf("the roll's terms %+v, want 5 pods of each", defaults.Terms)
-	}
-	if smaller := worstRoll([]reportSizingRole{role("dispatch", 2, 40), role("dispatch-worker", 2, 60)}); smaller.Connections != 500 || !smaller.Fits {
-		t.Errorf("the smaller pools' roll: %d connections, fits %t; want 500, fitting", smaller.Connections, smaller.Fits)
+	api := func(max int) reportSizingRole { return role("dispatch", []string{"api", "rooms"}, max, 81) }
+	worker := role("dispatch-worker", []string{"worker"}, 2, 145)
+	for _, c := range []struct {
+		apiPods, connections int
+		fits                 bool
+	}{{2, 6*81 + 5*145, true}, {3, 8*81 + 5*145, false}} {
+		got := worstRoll([]reportSizingRole{api(c.apiPods), worker})
+		if got.Connections != c.connections || got.Budget != 1277 || got.Fits != c.fits {
+			t.Errorf("%d API pods: %d connections against %d, fits %t; want %d against 1277, fits %t", c.apiPods, got.Connections, got.Budget, got.Fits, c.connections, c.fits)
+		}
 	}
 	unread := sizeRole(sizingRoleReading{Deployment: "dispatch-worker", CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(1.0)})
-	if partial := worstRoll([]reportSizingRole{role("dispatch", 2, 40), unread}); partial.Fits || len(partial.Missing) != 1 {
+	if partial := worstRoll([]reportSizingRole{api(2), unread}); partial.Fits || len(partial.Missing) != 1 {
 		t.Errorf("a roll with a role whose boot line was not read: fits %t, missing %v; want not fitting, the worker missing", partial.Fits, partial.Missing)
 	}
 }
@@ -255,8 +250,8 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 	if r := rep.Sizing.Roles[0]; r.Replicas == nil || *r.Replicas != 3 || *r.AutoscalerMax != 4 {
 		t.Errorf("the API's counts: replicas %v, maximum %v; want 3 and 4", shown(r.Replicas), shown(r.AutoscalerMax))
 	}
-	if w := rep.Sizing.WorstRoll; w == nil || w.Connections != 9*87+5*123 || w.Fits {
-		t.Errorf("the worst roll %+v, want 9 × 87 + 5 × 123 = %d, not fitting", w, 9*87+5*123)
+	if w := rep.Sizing.WorstRoll; w == nil || w.Connections != 10*87+5*123 || w.Fits {
+		t.Errorf("the worst roll %+v, want 10 × 87 + 5 × 123 = %d, not fitting", w, 10*87+5*123)
 	}
 	md := renderReportMarkdown(rep)
 	if !strings.Contains(md, "| dispatch | api,rooms | 2 | 2 / 4Gi | 3.00 / 6.00 | 75% |") {
