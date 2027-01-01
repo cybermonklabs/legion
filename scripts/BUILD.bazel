@@ -546,6 +546,7 @@ DELIVERY_INTENTS_CASES = [
     "native-running",
     "native-stopped",
     "native-private",
+    "native-role",
 ]
 
 # keep
