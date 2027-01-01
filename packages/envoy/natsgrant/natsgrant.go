@@ -121,7 +121,7 @@ func Presence() []string {
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
-// hold no call of the successors. Edge narrows the selection writes (edgeSelectionWrites), holds no
+// hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create and no call on the waiting items, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
@@ -155,6 +155,8 @@ func Presence() []string {
 // through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -239,9 +241,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     (relay_socket.go) publishes the receipt its client sends there;
 //   - the resume lane (bus.SessionResumeSubjectPrefix): where a deleted session consumer stopped;
 //   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
-//     role subjects. At this head only a role subject's exception goes there: a failed delivery's
-//     report, or an unheld role's refusal. No listener publishes an exception for an agent
-//     subject (cmd/listener's isControlTopic covers the role subjects alone);
+//     role subjects;
 //   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix), with exactly one
 //     session token after the prefix.
 //
@@ -385,7 +385,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
 //     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
-//     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
+//     bucket write reaches every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
@@ -439,7 +439,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
-			publish = append(publish, edgeSelectionWrites(machineID)...)
+			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
 			publish = append(publish, entry)
 		}
@@ -450,13 +450,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
-}
-
-func edgeSelectionWrites(machineID string) []string {
-	return []string{
-		kvSubjects + consumernames.SessionBucket + ".*",
-		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
-	}
 }
 
 func KVWrite(bucket string) []string {
@@ -504,7 +497,9 @@ func ListenerState(machineID string) []string {
 	return keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
+		bus.ListenerStandbyPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
+		bus.ListenerRenewalFailurePrefix(durable)+"*",
 	)
 }
 
@@ -666,7 +661,7 @@ func DispatchOutboxInbox(machineID string) string {
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// takeover lane (bus.TakeoverSubjectPrefix), and every public wake subject (named below),
 // since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
@@ -914,7 +909,7 @@ func Host(machineID string) Permissions {
 	return built(Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
 	})
 }
@@ -1442,8 +1437,9 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the two grants that hold it, RoleStorage
-// and RoleService, with the same lists in the same order, and in no other grant.
+// where p has none. It passes over LoginSubject in exactly the grants that hold it, RoleStorage,
+// RoleService and CatchupAnswer, with the allows of their builders in the same order and at least
+// their denies, and in no other grant.
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false

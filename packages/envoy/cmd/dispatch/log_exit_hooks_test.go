@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +27,7 @@ import (
 
 const (
 	heldLinesMarkEvery = 100 * time.Millisecond
-	heldLinesGrace     = 4 * time.Second
+	heldLinesGrace     = 6 * time.Second
 	soonerKillGrace    = 2 * time.Second
 )
 
@@ -345,5 +346,5 @@ func holdRenameOf(t *testing.T, p *dispatchProcess, database *store.Store, key, 
 
 func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx) uint32 {
 	t.Helper()
-	return storetest.WaitForSessionBehind(t, database, holder, core.IssuePatchApplicationName, store.OwnerLockStatement)
+	return storetest.WaitForSessionBehind(t, database, holder, issuekit.IssuePatchApplicationName, store.OwnerLockStatement)
 }

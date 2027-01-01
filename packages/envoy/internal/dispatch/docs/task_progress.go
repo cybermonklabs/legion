@@ -521,10 +521,9 @@ var taskProgressLimits = taskProgressBounds{
 	idle:        taskProgressIdleTimeout,
 }
 
-func (b taskProgressBounds) beginQuery() string {
+func (b taskProgressBounds) settings() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
-		"begin isolation level read committed",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
 		"set local lock_timeout = " + millis(b.lock),
@@ -540,7 +539,7 @@ func (s *Service) runTaskProgressTransaction(
 	defer cancel()
 	record := s.taskProgressTest.taskProgressSeams.recordTransaction(phase, page)
 	defer func() { record.afterEnd(err) }()
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: bounds.beginQuery()})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}

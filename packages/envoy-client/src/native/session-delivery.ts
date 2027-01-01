@@ -67,15 +67,15 @@ export function movedStore(turn: Turn): void {
 
 export function countAtHost(
   turn: Turn,
-  copies: readonly { readonly message_id: string; readonly seq: bigint }[]
+  copies: readonly { readonly message_id?: string; readonly seq: bigint }[]
 ): void {
   const { mailbox, putAside, row } = turn.state;
   const isAtHost = (id: string): boolean =>
     mailbox.identities.get(id)?.completed === "host" ||
     putAside.has(id) ||
     row.entries.some(({ key, since }) => key === id && since !== undefined);
-  for (const { message_id, seq } of copies)
-    if (seq > turn.state.atHost && isAtHost(message_id)) update(turn, { atHost: seq });
+  for (const { message_id: id, seq } of copies)
+    if (seq > turn.state.atHost && id !== undefined && isAtHost(id)) update(turn, { atHost: seq });
 }
 
 export function restore(turn: Turn, store: string, pages: number): void {
@@ -302,7 +302,13 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
   else if (!turnsAway(turn, item)) {
     const { mailbox, putAside, hostPause } = turn.state;
     const id = item.mail.message_id;
-    const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);
+    const isUnfinished = (key: string): boolean => {
+      const known = mailbox.identities.get(key);
+      return known !== undefined && known.completed === undefined;
+    };
+    const held = [...putAside].filter(
+      ([key, since]) => turn.now < since + PUT_OFF_MS || isUnfinished(key)
+    );
     update(turn, {
       putAside: new Map(held).set(id, turn.now),
       row: putBefore(result.row, result.taken.index, (other) => "gap" in other),
@@ -338,5 +344,11 @@ export function give(turn: Turn): void {
         ? { kind: "gap", gap: item.gap, ...(item.followsSlept ? { followsSlept: true } : {}) }
         : item.item,
   });
-  if ("mail" in item && item.mail.seq > turn.state.atHost) update(turn, { atHost: item.mail.seq });
+  if ("mail" in item) {
+    const { message_id: id } = item.mail;
+    countAtHost(
+      turn,
+      turn.state.mailbox.passed.filter(({ message_id }) => message_id === id)
+    );
+  }
 }

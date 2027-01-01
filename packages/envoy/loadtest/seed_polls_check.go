@@ -45,19 +45,9 @@ func awaitPollsSettled[T any](ctx context.Context, pending []T, settled func(T) 
 func awaitPollsBlockAsks(ctx context.Context, a *api, specs []pollsBlockSpecPlan) (map[blockAskKey]string, error) {
 	found := map[blockAskKey]string{}
 	err := awaitPollsSettled(ctx, specs, func(bs pollsBlockSpecPlan) (bool, error) {
-		res := a.callRetry(ctx, http.MethodGet, "/api/v1/issues/"+bs.issue.Key+"/asks?state=all", who{}, nil)
-		if !res.ok() {
-			return false, fmt.Errorf("list asks on %s: %d %s %v", bs.issue.Key, res.status, trunc(res.body), res.err)
-		}
-		var asks []struct {
-			ID            string  `json:"id"`
-			BlockID       *string `json:"block_id"`
-			BlockArtifact *struct {
-				ID string `json:"id"`
-			} `json:"block_artifact"`
-		}
-		if err := json.Unmarshal(res.body, &asks); err != nil {
-			return false, fmt.Errorf("decode asks on %s: %w", bs.issue.Key, err)
+		asks, err := readList[pollsBlockAsk](ctx, a, "/api/v2/issues/"+bs.issue.Key+"/asks?state=all", who{})
+		if err != nil {
+			return false, fmt.Errorf("list asks on %s: %w", bs.issue.Key, err)
 		}
 		matched := 0
 		for _, q := range bs.questions {
@@ -79,26 +69,26 @@ func awaitPollsBlockAsks(ctx context.Context, a *api, specs []pollsBlockSpecPlan
 	return found, nil
 }
 
-type pollsQuestionMapAnswer struct {
-	Document  string `json:"document"`
-	Questions []struct {
-		BlockID   string `json:"block_id"`
-		Ask       string `json:"ask"`
-		Reference string `json:"reference"`
-	} `json:"questions"`
+type pollsBlockAsk struct {
+	ID            string  `json:"id"`
+	BlockID       *string `json:"block_id"`
+	BlockArtifact *struct {
+		ID string `json:"id"`
+	} `json:"block_artifact"`
+}
+
+type pollsQuestion struct {
+	BlockID string `json:"question_block_id"`
+	Ask     string `json:"id"`
 }
 
 func awaitPollsCopyTuples(ctx context.Context, a *api, copyDocs []pollsCopyDoc) error {
 	return awaitPollsSettled(ctx, copyDocs, func(cd pollsCopyDoc) (bool, error) {
-		res := a.callRetry(ctx, http.MethodGet, "/api/v1/references/questions?kind=artifact&id="+cd.ArtifactID, who{person: seedPerson}, nil)
-		if !res.ok() {
-			return false, fmt.Errorf("read question map of copy %s (%s): %d %s %v", cd.IssueKey, cd.ArtifactID, res.status, trunc(res.body), res.err)
+		questions, err := readList[pollsQuestion](ctx, a, "/api/v2/asks?source=artifact:"+cd.ArtifactID, who{person: seedPerson})
+		if err != nil {
+			return false, fmt.Errorf("read question map of copy %s (%s): %w", cd.IssueKey, cd.ArtifactID, err)
 		}
-		var qm pollsQuestionMapAnswer
-		if err := json.Unmarshal(res.body, &qm); err != nil {
-			return false, fmt.Errorf("decode question map of copy %s: %w", cd.ArtifactID, err)
-		}
-		for _, q := range qm.Questions {
+		for _, q := range questions {
 			if q.BlockID == cd.BlockID {
 				if q.Ask != cd.SourceAskID {
 					return false, fmt.Errorf("copy doc %s on %s settled block %s to own ask %s instead of copying %s",
@@ -124,6 +114,24 @@ type pollsAnswersResp struct {
 	} `json:"items"`
 }
 
+func pollsListedIDs(ctx context.Context, a *api, path string) (map[string]bool, error) {
+	type listed struct {
+		ID string `json:"id"`
+	}
+	rows, err := readList[listed](ctx, a, path, who{})
+	if err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row.ID == "" {
+			return nil, fmt.Errorf("GET %s: a row with no id", path)
+		}
+		present[row.ID] = true
+	}
+	return present, nil
+}
+
 func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSeed) ([]pollsSessionWindow, error) {
 	wantBlockAsks := 0
 	for _, bs := range plan.blockSpecs {
@@ -134,18 +142,9 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	g.SetLimit(pollsWorkers)
 	for _, bs := range plan.blockSpecs {
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+bs.issue.Key+"/asks?state=all", who{}, nil)
-			if !res.ok() {
-				return fmt.Errorf("read back asks on %s: %d %s %v", bs.issue.Key, res.status, trunc(res.body), res.err)
-			}
-			var asks []struct {
-				BlockID       *string `json:"block_id"`
-				BlockArtifact *struct {
-					ID string `json:"id"`
-				} `json:"block_artifact"`
-			}
-			if err := json.Unmarshal(res.body, &asks); err != nil {
-				return fmt.Errorf("decode asks on %s: %w", bs.issue.Key, err)
+			asks, err := readList[pollsBlockAsk](gctx, a, "/api/v2/issues/"+bs.issue.Key+"/asks?state=all", who{})
+			if err != nil {
+				return fmt.Errorf("read back asks on %s: %w", bs.issue.Key, err)
 			}
 			n := 0
 			for _, ask := range asks {
@@ -176,19 +175,9 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	g.SetLimit(pollsWorkers)
 	for _, ch := range ps.ReplyChains {
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+ch.IssueKey+"/comments", who{}, nil)
-			if !res.ok() {
-				return fmt.Errorf("read back comments on %s: %d %s %v", ch.IssueKey, res.status, trunc(res.body), res.err)
-			}
-			var comments []struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(res.body, &comments); err != nil {
-				return fmt.Errorf("decode comments on %s: %w", ch.IssueKey, err)
-			}
-			present := make(map[string]bool, len(comments))
-			for _, c := range comments {
-				present[c.ID] = true
+			present, err := pollsListedIDs(gctx, a, "/api/v2/issues/"+ch.IssueKey+"/comments")
+			if err != nil {
+				return fmt.Errorf("read back comments on %s: %w", ch.IssueKey, err)
 			}
 			for _, cid := range ch.CommentIDs {
 				if !present[cid] {
@@ -217,22 +206,14 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 			wantID = ps.UnanchoredAsks[i]
 		}
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+ak.issue.Key+"/asks?state=all", who{}, nil)
-			if !res.ok() {
-				return fmt.Errorf("read back ask on %s: %d %s %v", ak.issue.Key, res.status, trunc(res.body), res.err)
+			present, err := pollsListedIDs(gctx, a, "/api/v2/issues/"+ak.issue.Key+"/asks?state=all")
+			if err != nil {
+				return fmt.Errorf("read back ask on %s: %w", ak.issue.Key, err)
 			}
-			var asks []struct {
-				ID string `json:"id"`
+			if !present[wantID] {
+				return fmt.Errorf("read back ask %s on %s: missing", wantID, ak.issue.Key)
 			}
-			if err := json.Unmarshal(res.body, &asks); err != nil {
-				return fmt.Errorf("decode asks on %s: %w", ak.issue.Key, err)
-			}
-			for _, row := range asks {
-				if row.ID == wantID {
-					return nil
-				}
-			}
-			return fmt.Errorf("read back ask %s on %s: missing", wantID, ak.issue.Key)
+			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
@@ -247,24 +228,14 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	for i, m := range plan.messages {
 		wantID := ps.QmapMessage[i]
 		g.Go(func() error {
-			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+m.issue.Key+"/messages", who{}, nil)
-			if !res.ok() {
-				return fmt.Errorf("read back messages on %s: %d %s %v", m.issue.Key, res.status, trunc(res.body), res.err)
+			present, err := pollsListedIDs(gctx, a, "/api/v2/issues/"+m.issue.Key+"/messages")
+			if err != nil {
+				return fmt.Errorf("read back messages on %s: %w", m.issue.Key, err)
 			}
-			var msgs []struct {
-				Message struct {
-					ID string `json:"id"`
-				} `json:"message"`
+			if !present[wantID] {
+				return fmt.Errorf("read back message %s on %s: missing", wantID, m.issue.Key)
 			}
-			if err := json.Unmarshal(res.body, &msgs); err != nil {
-				return fmt.Errorf("decode messages on %s: %w", m.issue.Key, err)
-			}
-			for _, row := range msgs {
-				if row.Message.ID == wantID {
-					return nil
-				}
-			}
-			return fmt.Errorf("read back message %s on %s: missing", wantID, m.issue.Key)
+			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
@@ -285,7 +256,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		for _, idx := range remaining {
 			w := plan.fullWindows[idx]
 			g.Go(func() error {
-				path := fmt.Sprintf("/api/v1/agents/%s/answers?max_chars=%d", w.sessionID, pollsAnswersMaxChars)
+				path := fmt.Sprintf("/api/v2/agents/%s/answers?max_chars=%d", w.sessionID, pollsAnswersMaxChars)
 				res := a.callRetry(gctx, http.MethodGet, path, who{}, nil)
 				if !res.ok() {
 					return fmt.Errorf("read answers for %s: %d %s %v", w.sessionID, res.status, trunc(res.body), res.err)
@@ -356,7 +327,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	g.SetLimit(pollsWorkers)
 	for _, sid := range plan.emptySessions {
 		g.Go(func() error {
-			path := fmt.Sprintf("/api/v1/agents/%s/answers?max_chars=%d", sid, pollsAnswersMaxChars)
+			path := fmt.Sprintf("/api/v2/agents/%s/answers?max_chars=%d", sid, pollsAnswersMaxChars)
 			res := a.callRetry(gctx, http.MethodGet, path, who{}, nil)
 			if !res.ok() {
 				return fmt.Errorf("read empty answers for %s: %d %s %v", sid, res.status, trunc(res.body), res.err)

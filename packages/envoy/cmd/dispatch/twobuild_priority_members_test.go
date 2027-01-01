@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -206,7 +207,7 @@ type censusReport interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, graphcensus.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
+func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
 	return func(t *testing.T, builds *twoBuilds, after string) {
 		t.Helper()
 		report, err := census(context.Background(), builds.database.Pool)

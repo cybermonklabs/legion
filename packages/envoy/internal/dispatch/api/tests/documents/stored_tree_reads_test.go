@@ -289,6 +289,11 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "A reply, so alice's Inbox has the thread.", "reply_to": apitest.DecodeBody[model.Comment](t, rooted).ID,
 	})
+	ledger := strings.Repeat("The **ledger** is one table, and each page reads it. ", 12)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "ledgers.md", ":::callout{#ledger kind=\"note\" title=\"\"}\n"+ledger+"\n:::\n")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md",
+		":::decision{#one shaped=\"dispatch://"+issue.Key+"/artifact/ledgers-md#b-ledger\"}\nKeep one ledger.\n:::\n")
+	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitBackgroundWrites(t, served)
 	rowsOf := func() int {
 		t.Helper()
@@ -306,12 +311,15 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	if after := rowsOf(); after != before {
 		t.Errorf("the two reads left %d text_trees rows, want the %d before them", after, before)
 	}
+	decisions := apitest.TreesRequest(t, handler, "/api/v2/issues/"+issue.Key+"/decisions", true)
+	testserver.AwaitBackgroundWrites(t, served)
 	for _, read := range []struct {
 		name, textPath, treePath, whole string
 		response                        *httptest.ResponseRecorder
 	}{
 		{"a backlink's excerpt", "edges.0.excerpt.text", "edges.0.excerpt.text_tree", question, references},
 		{"an Inbox row's subject", "rows.0.subject", "rows.0.subject_tree", strings.TrimSpace(root), replies},
+		{"the target of a decision's link", "items.0.links.0.to.text", "items.0.links.0.to.text_tree", strings.TrimSpace(ledger), decisions},
 	} {
 		raw, held := apitest.ValueAt(t, read.response, read.textPath)
 		var text string

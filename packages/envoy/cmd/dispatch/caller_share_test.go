@@ -160,8 +160,12 @@ func TestAStoppingServerLogsTheShareLinesOfEachMinuteThatEndsBeforeItExits(t *te
 			service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 			stopped := make(chan error, 1)
 			go func() {
-				_, err := serveUntilStopped(ctx, signal, stopProgressOn(t, clock.Real()), bootConfig{HTTPDrain: quickHTTPDrain}, server, startServing(t.Context(), signal, server, listener), service, database.Pool,
-					func(time.Time) {}, []stopStep{{"delivery intakes", waitIntakes}}, deregister, nil, nil, nil)
+				_, err := serveUntilStopped(ctx, signal, startServing(t.Context(), signal, server, listener), nil, func(time.Time) {}, shutdownPlan{
+					progress: stopProgressOn(t, clock.Real()),
+					server:   server, documents: service, pool: database.Pool,
+					intakes: &intakeJoin{steps: []stopStep{{"intakes", waitIntakes}}}, stopAdmission: func() {},
+					running: noneRunning, deregister: deregister, httpDrain: quickHTTPDrain, probes: shutdownProbes(0),
+				})
 				stopped <- err
 			}()
 			spend()

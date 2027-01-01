@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -112,7 +113,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if read.On == nil || *read.On != row.on {
 				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
 			}
-			kind, id, ok := core.DecodeNodeAddressForTest(row.on)
+			kind, id, ok := graphkit.DecodeNodeAddressForTest(row.on)
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
@@ -125,13 +126,15 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		})
 	}
 
-	_, resultID, _ := core.DecodeNodeAddressForTest(result.on)
-	added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+result.owner+apitest.NodePath(resultLens.Address, "findings"),
-		map[string]any{"text": "The check passed on the expected commit."}, "alice")
-	if added.Code != http.StatusCreated {
-		t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
-	}
+	_, resultID, _ := graphkit.DecodeNodeAddressForTest(result.on)
+	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+		added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+			routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),
+			map[string]any{"text": "The check passed on the expected commit."}, "alice")
+		if added.Code != http.StatusCreated {
+			t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
+		}
+	})
 	onResultLens := rig.Lenses(resultLens.Address, "alice")
 	if onResultLens.Lens == nil || onResultLens.Lens.On == nil || *onResultLens.Lens.On != result.on {
 		t.Fatalf("reading the lens on a result directly answered on=%v, want %s", onResultLens.Lens, result.on)
@@ -158,16 +161,14 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		http.StatusNotFound, "NOT_FOUND", "person/alice")
 
 	beforeResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
-	for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
-		moved := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-			"/api/v1/issues/"+result.owner+apitest.NodePath(result.on, "state"), map[string]any{"state": state}, "alice")
-		apitest.RequireRefusedNaming(t, "a move of the result to "+state, moved, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
-			refs.ResultNodeKind, result.on, graphstore.StateLive, state)
-	}
-	settled := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+result.owner+apitest.NodePath(result.on, "settle"), map[string]any{}, "alice")
-	apitest.RequireRefusedNaming(t, "settling a result", settled, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
-		refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
+	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+		for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
+			apitest.RequireRefusedNaming(t, "a move of the result to "+state, routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice"),
+				http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
+		}
+		apitest.RequireRefusedNaming(t, "settling a result", routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
+			http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
+	})
 
 	afterResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
 	if !reflect.DeepEqual(afterResult, beforeResult) {

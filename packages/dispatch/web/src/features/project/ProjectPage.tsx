@@ -1,14 +1,23 @@
-import { Button } from "@legion/design/ui";
+import { Button, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
+import { ApiError } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
+import {
+  focusLost,
+  focusOnHeldControlLanding,
+  focusOnMount,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
@@ -48,6 +57,7 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
+import { type FinishedIssuePage, ProjectFinishedIssues } from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -59,12 +69,74 @@ const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: 
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
+  { id: "finished", label: "Finished" },
   { id: "access", label: "Access" },
 ];
 
 type IssueView = "list" | "board";
 
 export function ProjectPage(): ReactNode {
+  const address = usePageAddress();
+  const route = parseProjectPath(address.pathname, address.search);
+  if (route?.kind === "finished") {
+    return <FinishedProjectPage key={route.project} project={route.project} />;
+  }
+  return <ProjectPageContent />;
+}
+
+function FinishedProjectPage({ project }: { project: string }): ReactNode {
+  const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const pageChange = useRef<{ press: WritePress } | null>(null);
+  const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
+    const change = pageChange.current;
+    if (heading === null || change === null) return;
+    queueMicrotask(() => {
+      if (!heading.isConnected || pageChange.current !== change) return;
+      pageChange.current = null;
+      if (focusLost() || focusOnHeldControlLanding(change.press, heading)) focusOnMount(heading);
+    });
+  }, []);
+  const options = projectPlansQuery(project, request.offset);
+  const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
+  const denied =
+    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
+  useDocumentTitle("Finished · Dispatch", !denied && !query.isSuccess);
+  if (denied) {
+    return <NotFoundPage />;
+  }
+  if (query.isSuccess) {
+    return (
+      <ProjectPageContent
+        finishedPages={{
+          page: query.data,
+          setOffset: (offset) => {
+            pageChange.current = { press: pressOfWrite() };
+            setRequest({ id: crypto.randomUUID(), offset });
+          },
+        }}
+        focusHeading={focusHeading}
+      />
+    );
+  }
+  if (query.isError) {
+    return (
+      <QueryError
+        message="Could not load this project's finished issues."
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
+      />
+    );
+  }
+  return <p className={textMutedOnCanvas}>Loading project…</p>;
+}
+
+function ProjectPageContent({
+  finishedPages,
+  focusHeading,
+}: {
+  finishedPages?: FinishedIssuePage;
+  focusHeading?: (heading: HTMLHeadingElement | null) => void;
+}): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -94,7 +166,14 @@ export function ProjectPage(): ReactNode {
     ...projectAsksWaitingCountQuery(projectKey ?? ""),
     enabled: human && projectKey !== undefined,
   }).data;
-  const projects = useQuery(projectsQuery());
+  const projects = useQuery({
+    ...projectsQuery(),
+    refetchOnMount: (query) =>
+      finishedPages !== undefined &&
+      query.state.data?.some(({ key }) => key === projectKey) === false
+        ? "always"
+        : true,
+  });
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
@@ -146,7 +225,10 @@ export function ProjectPage(): ReactNode {
   if (standaloneAccess) {
     return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
   }
-  if (projects.isPending) {
+  if (
+    projects.isPending ||
+    (finishedPages !== undefined && project === undefined && projects.isFetching)
+  ) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
   if (projects.isError) {
@@ -197,6 +279,8 @@ export function ProjectPage(): ReactNode {
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+            ref={focusHeading}
+            tabIndex={focusHeading === undefined ? undefined : -1}
             title={project.name}
           >
             {project.name}
@@ -256,28 +340,22 @@ export function ProjectPage(): ReactNode {
               ))}
             </fieldset>
             {issueView === "board" ? (
-              <button
+              <ToolbarButton
                 aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  showEdges ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
+                label={showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
                 onClick={() => setShowEdges(!showEdges)}
-                type="button"
-              >
-                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
-              </button>
+                size="compact"
+                tone={showEdges ? "pressed" : "quiet"}
+              />
             ) : null}
             {issueView === "board" ? (
-              <button
+              <ToolbarButton
                 aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  lanes ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
+                label={lanes ? "Hide lanes" : "Show lanes"}
                 onClick={() => setLanes(!lanes)}
-                type="button"
-              >
-                {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
+                size="compact"
+                tone={lanes ? "pressed" : "quiet"}
+              />
             ) : null}
           </div>
         ) : null}
@@ -337,6 +415,18 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "access" ? (
           <ProjectAccessPanel key={route.project} project={route.project} />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "finished"}
+        aria-labelledby="project-finished-tab"
+        className="mt-3"
+        hidden={activeTab !== "finished"}
+        id="project-finished-panel"
+        role="tabpanel"
+      >
+        {activeTab === "finished" && finishedPages !== undefined ? (
+          <ProjectFinishedIssues {...finishedPages} />
         ) : null}
       </div>
     </section>

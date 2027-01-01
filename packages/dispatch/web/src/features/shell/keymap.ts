@@ -15,6 +15,7 @@ export type KeymapScope =
   | "agent-live"
   | "answers"
   | "ask"
+  | "threads"
   | "tree";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
@@ -228,7 +229,7 @@ export const PANEL_ATTRIBUTE = "data-anchored-panel";
 const IN_PANEL = `[${PANEL_ATTRIBUTE}]`;
 export const WAITING_PANEL_ATTRIBUTE = "data-waiting-panel";
 const WAITING_PANEL = `[${WAITING_PANEL_ATTRIBUTE}]`;
-const LIST_TRIGGER = '[aria-haspopup="listbox"]';
+export const LIST_TRIGGER = '[aria-haspopup="listbox"]';
 
 const COMMIT_ON_BLUR_TYPES: Record<string, true> = {
   email: true,
@@ -282,6 +283,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
     return false;
   }
   return target.tagName === "SELECT" || target.matches(LIST_TRIGGER);
+}
+
+const PAGE_KEY_TAKERS = "input, [role='checkbox']";
+
+export function takesPageKeys(element: Element | null): boolean {
+  return element?.matches(PAGE_KEY_TAKERS) === true;
 }
 
 export interface KeymapOptions {

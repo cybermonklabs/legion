@@ -179,21 +179,19 @@ const answerHeld = time.Second
 // A write that waits on a lock through a deployment's stop grace, released heldUntil (27 s) in,
 // after the exit deadline, commits and answers 200 before the shutdown returns.
 //
-// The write is a title change through the server's router, on the server a process serves
-// (processServer), and it waits on the issue's owner lock that another transaction holds
-// (holdRenameOf). The shutdown is serveUntilStopped with a deployment's boot configuration on a
-// fake clock: the HTTP drain (11 s), the document service's budget, which ends at the exit
-// deadline (25 s), and its wait for an outbox still stopping, also at the exit deadline. The fake
-// starts heldUntil before the real clock, so the exit deadline that serveUntilStopped arms for the
-// NATS exit (the router's ArmExit) and the lease exit (Pool.ArmLeaseExit) has passed on the real
-// clock too. The test waits out none of the 30 s.
+// The title change uses the same HTTP server as a process (startupState.httpServer) and waits
+// on the issue's owner lock in another transaction (holdRenameOf). The shutdown uses the
+// deployment's budgets on a fake clock: an 11 s HTTP drain and 14 s for the document service,
+// with the outbox wait bounded by the same 25 s exit deadline. The fake starts heldUntil
+// before the real clock, so the NATS and lease exit deadlines have also passed on the real
+// clock when the test releases the lock.
 //
 // A bound on the real clock ends a wait on a deployment where the fake clock does not reach it:
 // heldWriteBounds reads, where the write's lock statement starts, the statement_timeout,
 // lock_timeout and transaction_timeout in force and its context's deadline, and each must be
-// absent or outlast heldUntil. So must the write deadline on the write's connection at its
-// answer's first byte: the test's listener records each SetWriteDeadline, which is how net/http
-// applies the server's WriteTimeout and how a handler's http.ResponseController sets one.
+// absent or outlast heldUntil. The test's listener records the write deadline before the
+// first response header reaches the HTTP boundary. The boundary starts its whole-answer
+// budget at header commitment, after the request has finished waiting on the lock.
 //
 // The order is read from one counter, not from two clocks: the handler takes a number once it
 // returns, the shutdown once it returns. The write's answer waits at its first byte for answerHeld
@@ -222,7 +220,9 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	router, background := routes.New(appCtx, app.MountAPI, roles.All)
 	var order, returnedAt atomic.Int64
 	front := &heldAnswer{order: &order, answering: make(chan struct{}), release: make(chan struct{})}
-	server := processServer(front.wrap(dispatchHandler(router, metrics.New(), served, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)), nil)
+	state := &startupState{boot: boot, met: metrics.New()}
+	handler := dispatchHandler(router, state.met, served, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+	server := state.httpServer(front.wrap(handler), nil)
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		sigterm()
@@ -261,9 +261,13 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	shutdownStarted.Store(true)
 	go func() {
 		defer close(shutdownReturned)
-		stopAt, stopErr = serveUntilStopped(lifetime, sigterm, progress, bootConfig{}, server, serveErr, documentService, served.Pool,
-			func(exitDeadline time.Time) { armed = exitDeadline; background.ArmExit(exitDeadline) },
-			[]stopStep{{"background work of the API", background.Wait}}, func() {}, nil, outboxStopping, nil)
+		stopAt, stopErr = serveUntilStopped(lifetime, sigterm, serveErr, nil,
+			func(exitDeadline time.Time) { armed = exitDeadline; background.ArmExit(exitDeadline) }, shutdownPlan{
+				progress: progress, server: server, documents: documentService, pool: served.Pool,
+				background:    []stopStep{{"background work of the API", background.Wait}},
+				stopAdmission: background.Stop, running: background.Running, deregister: func() {},
+				outboxStopped: outboxStopping, probes: shutdownProbes(0),
+			})
 		returnedAt.Store(order.Add(1))
 	}()
 	fake.AwaitArmedAt(t, "the HTTP drain's bound", began.Add(httpDrainBeforeDocuments))
