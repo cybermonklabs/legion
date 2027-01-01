@@ -162,7 +162,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) ReferenceRead {
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	sub, pattern, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	accesslog.NoteMemberRoute(ctx, pattern)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {
@@ -175,7 +176,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
 			}
 		}
-		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
+		accesslog.Member(r, strings.TrimPrefix(pattern, http.MethodGet+" "), sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
 	}
 	return ReferenceRead{
 		Read:       read,
@@ -204,7 +205,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 	if single, taken := singleReadOf(pattern); !taken || !single.carriedBy(target.Query()) {
 		return nil, "", referenceReadRefusal(r, read)
 	}
-	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
+	return sub, pattern, nil
 }
 
 func servesReadVersion(r *http.Request, readPath string) bool {
