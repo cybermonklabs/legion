@@ -176,7 +176,7 @@ func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testi
 			}
 			checks := []string{"k5", "k6"}
 			for _, check := range checks {
-				result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.MergeCommit)
+				result := testserver.RecordAfterMerge(t, rig.StepHandler(t), rig.Issue, check, "tester", "pass", apitest.MergeCommit)
 				if tc.stored != "" {
 					apitest.SeedExec(t, rig.Database, "the repository name the result row holds",
 						`update check_results set commit_repo = $2 where id = $1::uuid`, result, tc.stored)
