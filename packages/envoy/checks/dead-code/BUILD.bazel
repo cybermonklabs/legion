@@ -57,7 +57,7 @@ _PENDING = [
     "cmd/dispatch",
     "internal/dispatch/routes",
     # keep: api
-    # keep: unused copies of the writes' rules (capability_*.go): do not edit them unless they stop the build
+    # keep: what only the capability check called; the next changes delete it, so do not edit it unless it stops the build
     "internal/dispatch/api/core",
     "internal/dispatch/api/core/requestkit",
     "internal/dispatch/api/going",
