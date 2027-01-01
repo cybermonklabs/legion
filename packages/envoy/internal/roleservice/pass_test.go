@@ -315,8 +315,9 @@ func TestAReceiptThatLandsWhileThePassEndsItsCopyDecidesHowTheCopyEnds(t *testin
 	}
 }
 
-// Two copies wait, and the outcome of the first cannot be read: a release with other fields of the outcome
-// wrote it. A page passes over that copy, whose end nobody can know, and hands out the second one.
+// Two copies wait, and the outcome of the first cannot be read: the release before this one wrote it, without
+// the sequence and the time of the end. A page passes over that copy, whose end nobody can know, and hands out
+// the second one.
 func TestAnOutcomeThatCannotBeReadHidesOnlyItsOwnCopy(t *testing.T) {
 	s := newPassScene(t)
 	a := agent("ses_a")
@@ -327,7 +328,8 @@ func TestAnOutcomeThatCannotBeReadHidesOnlyItsOwnCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.world.Outcomes.Write(t.Context(), first, []byte(`{"field_of_another_release":true}`), record.Revision); err != nil {
+	earlier := []byte(`{"v":1,"result":"stored","reason":null,"holder":null,"mailbox":"mailbox-1","ended":null}`)
+	if _, err := s.world.Outcomes.Write(t.Context(), first, earlier, record.Revision); err != nil {
 		t.Fatal(err)
 	}
 	held := native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.claims("reviewer", a.Session, native.RoleClaimModeSoft)}

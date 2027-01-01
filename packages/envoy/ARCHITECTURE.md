@@ -4007,7 +4007,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The call whose delete removes the copy counts its end, once, and a delete whose answer is lost counts nothing.
   A read hands out no message that its age may end by another clock, 20 seconds before its 72 hours are over, and no message whose end stands.
   It judges the age again as it answers, and a replica whose clock is more than 10 seconds from the store's hands out nothing.
-  So a read hands out a message only while no end stands for it, and at least 20 seconds before its age can end it.
+  So a read hands out a message only while no end stands for it, and 20 seconds before its 72 hours are over by the read's clock, before a pass on any clock within 10 seconds of the store's can end it.
   A holder delivers a message before it sends its receipt, so the promise ends at the write of the end: a receipt that comes after the end of the age belongs to a message that was delivered and whose sender hears that it expired.
   A sender that sends a confirmed message again within 72 hours of its end hears its first answer, or that it was stored where that answer was lost.
   A copy that such a send stored after the end goes without a second notice.
