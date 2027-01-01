@@ -9,8 +9,10 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1313,6 +1315,83 @@ func TestTheReplayLogsEachListThatItReads(t *testing.T) {
 			t.Errorf("the list of %s is logged %d times, want once: %v", name, listed[name], sortedKeys(listed))
 		}
 	}
+}
+
+func (c targetCopy) hold(t *testing.T, table string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := c.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	if _, err := tx.Exec(ctx, "lock table public."+table+" in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+func (c targetCopy) untilListsWait(t *testing.T, want string) {
+	t.Helper()
+	testwait.Until(t, want+" connections that read lists to wait for a held table", func() (string, bool) {
+		waiting := c.value(t, `select count(*)::text from pg_stat_activity where datname = current_database() and application_name = 'lists' and wait_event_type = 'Lock'`)
+		return waiting, waiting == want
+	})
+}
+
+func (c targetCopy) loadLists(t *testing.T, mounts ...string) <-chan error {
+	t.Helper()
+	var routes []mixRoute
+	for _, mount := range mounts {
+		routes = append(routes, targetRoute(mount, accesslog.KindSession, landing))
+	}
+	s, loaded := targetCheckSetup(t, routes...), make(chan error, 1)
+	named, err := url.Parse(c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := named.Query()
+	query.Set("application_name", "lists")
+	named.RawQuery = query.Encode()
+	go func() {
+		_, err := loadMixPools(context.Background(), named.String(), s)
+		loaded <- err
+	}()
+	return loaded
+}
+
+func TestTheListsOfAStepAreReadOverSeveralConnections(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	issues := c.hold(t, "issues")
+	loaded := c.loadLists(t, sortedKeys(mixTargetSpecs)...)
+	c.untilListsWait(t, strconv.Itoa(mixListConnections))
+	if err := issues.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the lists of the copy", loaded); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAListThatFailsEndsTheOthersAtOnce(t *testing.T) {
+	t.Parallel()
+	const threads = "PUT /api/v1/me/threads/{id}/read"
+	c := writeTargetCopy(t)
+	c.hold(t, "issues")
+	broken := c.hold(t, "user_threads")
+	if _, err := broken.Exec(context.Background(), `alter table public.user_threads rename column dismissed_at to gone`); err != nil {
+		t.Fatal(err)
+	}
+	loaded := c.loadLists(t, editCommentMount, claimMount, threads)
+	c.untilListsWait(t, "4")
+	if err := broken.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the failure of one list", loaded); err == nil || !strings.Contains(err.Error(), threads) {
+		t.Errorf("the lists ended with %v, want the failure of the list of %s", err, threads)
+	}
+	c.untilListsWait(t, "0")
 }
 
 func TestReplayDirectPersonalCommentEditsKeepTheirTokenOwner(t *testing.T) {

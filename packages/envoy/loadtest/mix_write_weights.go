@@ -7,13 +7,13 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -106,6 +106,7 @@ func (kinds mixKindDraw) record() []mixWriteKind {
 type mixWriteWeights struct {
 	kinds        map[string]mixKindDraw
 	people       []string
+	converting   sync.Mutex
 	converted    []string
 	changes      *mixChangeDifferences
 	commentTexts int
@@ -178,49 +179,57 @@ func (l *mixWeighedLoad) targets(ctx context.Context, kind *mixWeighedKind, spec
 	return nil
 }
 
-func loadMixWriteWeights(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
-	w := &mixWriteWeights{kinds: map[string]mixKindDraw{}}
-	for _, login := range p.people {
-		if dispatchtext.IsPersonLogin(login) {
-			w.people = append(w.people, login)
-		}
-	}
+var mixKindReads = map[string]func(l *mixWeighedLoad, ctx context.Context) (mixKindDraw, error){
+	mixCommentRoute:       (*mixWeighedLoad).comments,
+	mixCommentEditRoute:   (*mixWeighedLoad).commentEdits,
+	mixIssueUploadRoute:   func(l *mixWeighedLoad, ctx context.Context) (mixKindDraw, error) { return l.uploads(ctx, false) },
+	mixProjectUploadRoute: func(l *mixWeighedLoad, ctx context.Context) (mixKindDraw, error) { return l.uploads(ctx, true) },
+	mixIssueChangeRoute:   (*mixWeighedLoad).issueChanges,
+	mixAnswerRoute:        (*mixWeighedLoad).answers,
+	mixMarkdownRoute:      func(l *mixWeighedLoad, ctx context.Context) (mixKindDraw, error) { return l.conversions(ctx, false) },
+	mixFileMarkdownRoute:  func(l *mixWeighedLoad, ctx context.Context) (mixKindDraw, error) { return l.conversions(ctx, true) },
+}
+
+func (w *mixWriteWeights) reads(p *mixPools, s *mixSetup) []mixListRead {
 	_, from, to := s.uploadWindow()
-	for _, e := range s.entries {
-		mount := e.Method + " " + e.Route
-		if _, held := w.kinds[mount]; held || e.oneProject {
-			continue
-		}
-		l := &mixWeighedLoad{conn: conn, pools: p, weights: w, setup: s, entry: e, from: from, to: to}
-		var kinds mixKindDraw
-		var err error
-		done := s.listing("the kinds of a day's " + mount)
-		switch mount {
-		case mixCommentRoute:
-			kinds, err = l.comments(ctx)
-		case mixCommentEditRoute:
-			kinds, err = l.commentEdits(ctx)
-		case mixIssueUploadRoute, mixProjectUploadRoute:
-			kinds, err = l.uploads(ctx, mount == mixProjectUploadRoute)
-		case mixIssueChangeRoute:
-			kinds, err = l.issueChanges(ctx)
-		case mixAnswerRoute:
-			kinds, err = l.answers(ctx)
-		case mixMarkdownRoute, mixFileMarkdownRoute:
-			kinds, err = l.conversions(ctx, mount == mixFileMarkdownRoute)
-		default:
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", mount, err)
-		}
-		done(len(kinds))
-		if len(kinds) > 0 {
-			w.kinds[mount] = kinds
+	var reads []mixListRead
+	mounts, entries := s.entriesByMount(func(e *mixEntry) bool { return !e.oneProject && mixKindReads[e.Method+" "+e.Route] != nil })
+	for _, mount := range mounts {
+		name := "the kinds of a day's " + mount
+		reads = append(reads, mixListRead{name, func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			for _, e := range entries[mount] {
+				done := s.listing(name)
+				kinds, err := mixKindReads[mount](&mixWeighedLoad{conn: conn, pools: p, weights: w, setup: s, entry: e, from: from, to: to}, ctx)
+				if err != nil {
+					return nil, fmt.Errorf("the weights of the writes: %s: %w", mount, err)
+				}
+				done(len(kinds))
+				if len(kinds) > 0 {
+					return func() {
+						p.holdKinds(mount, kinds)
+						w.kinds[mount] = kinds
+					}, nil
+				}
+			}
+			return nil, nil
+		}})
+	}
+	return reads
+}
+
+// holdKinds names the kinds of a route's writes for which the lists of other reads hold nothing.
+func (p *mixPools) holdKinds(mount string, kinds mixKindDraw) {
+	switch {
+	case mixUploads[mount] && len(p.uploadSizes) == 0:
+		kinds[0].notSent = "the copy holds no file version of that day"
+	case mount == mixAnswerRoute:
+		pool := p.targets[mount]
+		for _, kind := range kinds {
+			if pool == nil || !slices.ContainsFunc(pool.held, kind.spec.fit) {
+				kind.notSent = mixNoTargetHeld
+			}
 		}
 	}
-	p.weights = w
-	return nil
 }
 
 func (d *mixDrawer) correlateWeighed(r *rand.Rand, e *mixEntry, req *mixRequest) (*mixTarget, map[string]string, map[string]string, int, string) {

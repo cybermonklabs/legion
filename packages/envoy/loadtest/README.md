@@ -513,7 +513,7 @@ only the restore Job reads the dump bucket.
 the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
 A campaign's `-prewarm-at`, and `--prewarm-at` of `shape`, count from the start of a restart step's warm-up.
-`loadgen run` first makes its lists from the copy, 20 to 40 minutes at ten times: `cluster.sh` waits up to 3,600 s for them, then stops the run and fails the step with no load sent.
+`loadgen run` first makes its lists from the copy, over 8 connections (over one, they took 20 to 40 minutes at ten times): `cluster.sh` waits up to 3,600 s for them, then stops the run and fails the step with no load sent.
 Both are refused unless they are more than the warm-up and less than the warm-up and `-prewarm-duration` together: 35m fits a warm-up of 30m and a window of 30m, 20m does not.
 The run waits for the step's window and restarts as far into it as the value is past the warm-up, 5 minutes for 35m, however long the load's set-up before the warm-up took.
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.

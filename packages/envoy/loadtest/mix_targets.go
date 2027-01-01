@@ -494,26 +494,40 @@ func (d *mixDrawer) replicate(r *rand.Rand, spec mixTargetSpec, src string) stri
 
 func (s *mixSetup) targetSources() int { return max(1, mixPoolLimit/max(1, s.copy.Multiple)) }
 
-func loadMixTargets(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+func mixTargetReads(p *mixPools, s *mixSetup) []mixListRead {
 	owners := map[string]string{}
-	for _, e := range s.entries {
-		mount := e.Method + " " + e.Route
-		spec, ok := mixTargetSpecs[mount]
-		if !ok || p.targets[mount] != nil {
-			continue
+	specOf := func(e *mixEntry) (spec mixTargetSpec, sources int, ok bool) {
+		if e.correlation == correlateVersion {
+			return mixVersionSpec, holeSpread(e.source.Keys, mixVersionSpec.hole).Distinct, true
 		}
-		pool, err := loadMixTargetPool(ctx, conn, p, s, e, spec, s.targetSources())
-		if err != nil {
-			return fmt.Errorf("%s: %w", mount, err)
-		}
-		if pool != nil {
-			if spec.sole {
-				pool.owners, pool.mount = owners, mount
-			}
-			p.targets[mount] = pool
-		}
+		spec, ok = mixTargetSpecs[e.Method+" "+e.Route]
+		return spec, s.targetSources(), ok
 	}
-	return nil
+	mounts, entries := s.entriesByMount(func(e *mixEntry) bool {
+		_, _, ok := specOf(e)
+		return ok
+	})
+	var reads []mixListRead
+	for _, mount := range mounts {
+		reads = append(reads, mixListRead{"the targets of " + mount, func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			for _, e := range entries[mount] {
+				spec, sources, _ := specOf(e)
+				pool, err := loadMixTargetPool(ctx, conn, p, s, e, spec, sources)
+				if err != nil {
+					return nil, fmt.Errorf("the targets of %s: %w", mount, err)
+				}
+				if pool == nil {
+					continue
+				}
+				if spec.sole {
+					pool.owners, pool.mount = owners, mount
+				}
+				return func() { p.targets[mount] = pool }, nil
+			}
+			return nil, nil
+		}})
+	}
+	return reads
 }
 
 const (

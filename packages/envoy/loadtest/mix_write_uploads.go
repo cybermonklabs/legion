@@ -74,9 +74,6 @@ func (l *mixWeighedLoad) uploads(ctx context.Context, project bool) (mixKindDraw
 		{name: mixKindNewDocument, day: newDocuments},
 		{name: mixKindNewVersion, day: uploaded},
 	}
-	if len(l.pools.uploadSizes) == 0 {
-		kinds[0].notSent = "the copy holds no file version of that day"
-	}
 	if err := l.newDocuments(ctx, kinds[1], project); err != nil {
 		return nil, err
 	}
@@ -341,6 +338,8 @@ func keepsAsks(asked []string, body mixEditBody) (bool, error) {
 
 func (l *mixWeighedLoad) conversions(ctx context.Context, file bool) (mixKindDraw, error) {
 	w := l.weights
+	w.converting.Lock()
+	defer w.converting.Unlock()
 	if w.converted == nil {
 		form, err := versionForm(ctx, l.conn)
 		if err != nil {
