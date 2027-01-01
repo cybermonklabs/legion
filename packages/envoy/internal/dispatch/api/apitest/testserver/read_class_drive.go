@@ -297,8 +297,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/events/log":               {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
 	"GET /api/v1/credential-requests":      {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},
 	"GET /api/v1/credential-grants":        {Target: "/api/v1/credential-grants?approver=me", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
-	"GET /api/v1/machine-logins":           {Target: "/api/v1/machine-logins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
-	"GET /api/v1/signins":                  {Target: "/api/v1/signins", FromMemory: apitest.NoBroker, Status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {Target: "/api/v1/credentials/capabilities", FromMemory: apitest.NoBroker},
 	"GET /api/v1/artifacts/_test/rooms":    {Target: "/api/v1/artifacts/_test/rooms", FromMemory: apitest.TestHookRead},
 	"GET /api/v1/artifacts/_test/room-faults": {Target: "/api/v1/artifacts/_test/room-faults",

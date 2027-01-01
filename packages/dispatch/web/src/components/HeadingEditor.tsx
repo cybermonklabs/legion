@@ -1,8 +1,7 @@
 import { InlineTextarea, type InlineTextareaProps } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
-
-import { takeNormalized } from "../features/conversation/textarea-edit";
-import { useTextareaHistory } from "../features/conversation/textarea-history";
+import { useTextareaHistory } from "../hooks/textarea-history";
+import { takeNormalized } from "../lib/textarea-edit";
 import { focusWithinBorder, textPrimaryOnSurface } from "../theme/classes";
 import { borderTransparent, textareaBorderTransparent } from "../theme/shell-classes";
 
