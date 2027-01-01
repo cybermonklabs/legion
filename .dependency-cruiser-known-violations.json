@@ -643,12 +643,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx",
-    "to": "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/features/conversation-tree/kept-lines.ts",
     "to": "packages/dispatch/web/src/features/conversation-tree/tree-lines.ts",
     "owner": "INFRA-7732"
