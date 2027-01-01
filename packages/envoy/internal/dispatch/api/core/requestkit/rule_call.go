@@ -28,7 +28,7 @@ func (s *Server) CallerOf(r *http.Request) (core.RuleCaller, error) {
 	return caller, nil
 }
 
-func stepActingPerson(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (model.Actor, error) {
+func StepActingPerson(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (model.Actor, error) {
 	if err := core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}); err != nil {
 		return model.Actor{}, err
 	}

@@ -11,13 +11,13 @@ import (
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
-const BodyNoneForTest = bodyNone
+const BodyNoneForTest = BodyNone
 
 var CallerRuleAuthForTest = CallerRuleAuth
 
 var CallerRuleScopesForTest = CallerRuleScopes
 
-func HandlerRefusalCodeForTest(v *HandlerRefusal) string { return v.code }
+func HandlerRefusalCodeForTest(v *HandlerRefusal) string { return v.Code }
 
 type HandlerRefusalFieldsForTest struct {
 	Code    string
@@ -46,7 +46,7 @@ const ListAnswerCacheBytesForTest = ListAnswerCacheBytes
 var MountRowForTest = MountRow
 
 func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *HandlerRefusal {
-	return &HandlerRefusal{code: f.Code, Message: f.Message, Status: f.Status}
+	return &HandlerRefusal{Code: f.Code, Message: f.Message, Status: f.Status}
 }
 
 func NewHubClockOfForTest(f HubClockOfFieldsForTest) *HubClockOf {

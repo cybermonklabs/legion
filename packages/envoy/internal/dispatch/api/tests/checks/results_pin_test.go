@@ -466,16 +466,16 @@ func TestAResultWaitsForItsOwedIndex(t *testing.T) {
 			caller := rig.Class(t, "browser")
 			owner := "/api/v1/issues/" + apitest.WriteIssueTitled
 			uploads := resultIndexUploadHandler(t, rig.BrokerTokenRig, caller)
-			document := apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecksReworded).Artifact.ID
+				document := apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecksReworded).Artifact.ID
 			apitest.RequireIndexedAt(t, rig.Database, document, 1)
 			if carry {
 				apitest.WriteHeadOf(t, rig.Database, "acme/result-index", 701, apitest.WriteIssueTitled, apitest.PrEventOf("opened", apitest.FormerA, 0))
 				source := rig.Serve(caller.Request(t, http.MethodPost, "/api/v2/issues/"+apitest.WriteIssueTitled+"/results",
-					apitest.ResultBody("k1", "pass", apitest.FormerA, nil)))
-				apitest.RequireTaken(t, "record the carry's source pass", source, http.StatusCreated)
+						apitest.ResultBody("k1", "pass", apitest.FormerA, nil)))
+					apitest.RequireTaken(t, "record the carry's source pass", source, http.StatusCreated)
 				apitest.WriteHeadOf(t, rig.Database, "acme/result-index", 701, apitest.WriteIssueTitled, apitest.PushOf(apitest.FormerA, apitest.NewHeadCommit, 10))
 			}
-			apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks)
+				apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks)
 			apitest.RequireIndexedAt(t, rig.Database, document, 2)
 			apitest.UploadDocument(t, uploads, owner, "verification.md",
 				siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
@@ -525,12 +525,12 @@ func TestAResultOfAHiddenCheckWithAnOwedIndexIsRefused(t *testing.T) {
 		`update issues set parent_key = $2 where key = $1`, apitest.WriteIssueTitled, apitest.WriteIssuePrivate)
 	owner := "/api/v1/issues/" + apitest.WriteIssuePrivate
 	uploads := resultIndexUploadHandler(t, rig.BrokerTokenRig, rig.Class(t, "browser"))
-	document := apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks).Artifact.ID
+		document := apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks).Artifact.ID
 	apitest.RequireIndexedAt(t, rig.Database, document, 1)
 	apitest.UploadDocument(t, uploads, owner, "verification.md",
 		siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
 	if indexed := apitest.BlockIndexVersion(t, rig.Database, document); indexed != nil {
-		t.Fatalf("private block index stands at v%d, want it owed", *indexed)
+			t.Fatalf("private block index stands at v%d, want it owed", *indexed)
 	}
 	hidden := testserver.UnseenCredentialClass(t, apitest.PrivateTestProject, rig.BrokerTokenRig)
 	limited, holder := rig.Class(t, "project-scoped"), testserver.NewBrokerCaller(t)

@@ -235,7 +235,7 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		return false
 	}
 	defer tx.Rollback(ctx)
-	root, err := followableThread(ctx, tx, core.RequestAPIVersion(r), comment.ID, sessionID, follow)
+	root, err := FollowableThread(ctx, tx, core.RequestAPIVersion(r), comment.ID, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -276,7 +276,7 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	return true
 }
 
-func followableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {
+func FollowableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {
 	root, askID, err := ThreadRootOf(ctx, q, commentID)
 	switch {
 	case err != nil:

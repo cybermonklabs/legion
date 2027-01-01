@@ -157,7 +157,7 @@ func RefuseSupersededCIResult(ctx context.Context, q core.Queryer, check Resolve
 	return nil
 }
 
-func (s *Server) requireStoredCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
+func (s *Server) RequireStoredCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
 	recorded, err := cievents.Read(ctx, q, tested.Repo, tested.Head)
 	return (&Server{Server: s.Server}).RequireEventCIAbsence(ctx, q, check, tested, recorded, err)
 }

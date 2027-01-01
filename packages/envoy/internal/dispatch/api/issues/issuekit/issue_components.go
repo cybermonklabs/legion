@@ -75,7 +75,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*core.ComponentsInput, erro
 }
 
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input core.ComponentsInput) error {
-	if err := componentsInputRefusal(ctx, tx, project, input); err != nil {
+	if err := ComponentsInputRefusal(ctx, tx, project, input); err != nil {
 		return err
 	}
 	if input.Mode == "inherit" {
@@ -105,7 +105,7 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 	return nil
 }
 
-func componentsInputRefusal(ctx context.Context, q core.Queryer, project string, input core.ComponentsInput) error {
+func ComponentsInputRefusal(ctx context.Context, q core.Queryer, project string, input core.ComponentsInput) error {
 	if input.Mode != "explicit" {
 		return nil
 	}

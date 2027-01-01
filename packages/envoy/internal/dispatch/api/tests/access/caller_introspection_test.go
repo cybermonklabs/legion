@@ -370,7 +370,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				" and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
 			rig.Broker.Says("read-only", apitest.ReadOnlyToken(caller.Jkt))
 			for _, named := range []string{"POST /api/v2/issues", "POST /api/v1/issues", "GET /api/v2/agents/a-session/stream/history"} {
-				method, path, _ := strings.Cut(named, " ")
+					method, path, _ := strings.Cut(named, " ")
 				response := rig.Serve(caller.Presenting(t, method, path, "read-only", nil))
 				if why := apitest.NotTheGatesRefusal(response, "READ_ONLY_TOKEN", ""); why != "" {
 					t.Errorf("%s %s, want 403 READ_ONLY_TOKEN", named, why)

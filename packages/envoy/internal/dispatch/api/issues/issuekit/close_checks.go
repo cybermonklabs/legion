@@ -56,10 +56,10 @@ func (input StatusChangeInput) proposedCloseBasis(status string) (*core.CloseBas
 	if err != nil {
 		return nil, err
 	}
-	return newCloseBasisEdit(input.ExternalLinks, repo, namesRepo, parent, namesParent)
+	return NewCloseBasisEdit(input.ExternalLinks, repo, namesRepo, parent, namesParent)
 }
 
-func newCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool, parent *string, namesParent bool) (*core.CloseBasisEdit, error) {
+func NewCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool, parent *string, namesParent bool) (*core.CloseBasisEdit, error) {
 	if links == nil && !namesRepo && !namesParent {
 		return nil, nil
 	}
@@ -222,7 +222,7 @@ func (s *Server) readCloseChecksUnderSchema(
 	if err != nil {
 		return nil, err
 	}
-	read, err := s.startCloseCheckRead(ctx, pool, key, edit)
+	read, err := s.StartCloseCheckRead(ctx, pool, key, edit)
 	if err != nil || read == nil || read.BasisRefused || read.Inputs.Artifact == "" {
 		return read, err
 	}
@@ -262,7 +262,7 @@ func (s *Server) readCloseChecksUnderSchema(
 	return read, nil
 }
 
-func (s *Server) startCloseCheckRead(ctx context.Context, q core.Queryer, key string, edit *core.CloseBasisEdit) (*core.CloseCheckRead, error) {
+func (s *Server) StartCloseCheckRead(ctx context.Context, q core.Queryer, key string, edit *core.CloseBasisEdit) (*core.CloseCheckRead, error) {
 	if _, open, err := core.IssueStatus(ctx, key, core.PooledOwnerRead(q)); err != nil || !open {
 		return nil, err
 	}
@@ -274,7 +274,7 @@ func (s *Server) startCloseCheckRead(ctx context.Context, q core.Queryer, key st
 	moves, _, err := s.proposedCloseBasis(ctx, q, key, inputs, edit)
 	if err != nil {
 		if errors.Is(err, refs.ErrIssueRepoTooDeep) && edit != nil && edit.Parent != nil {
-			parentErr := refuseParentTooDeep(ctx, q, key, *edit.Parent)
+			parentErr := RefuseParentTooDeep(ctx, q, key, *edit.Parent)
 			var refusal *apicode.Refused
 			if errors.As(parentErr, &refusal) && refusal.Code == apicode.ParentTooDeep {
 				read.BasisRefused = true

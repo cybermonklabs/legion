@@ -24,7 +24,7 @@ func normalizeIssueAdvances(ids []string) ([]string, error) {
 	return slices.Compact(ids), nil
 }
 
-func ownAdvances(entries []model.IssueAdvance) []string {
+func OwnAdvances(entries []model.IssueAdvance) []string {
 	ids := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.Inherited {
@@ -34,8 +34,8 @@ func ownAdvances(entries []model.IssueAdvance) []string {
 	return ids
 }
 
-// refuseAdvancesRevision is the revision rule of a PATCH carrying `advances`, decided against
-func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids []string) error {
+// RefuseAdvancesRevision is the revision rule of a PATCH carrying `advances`, decided against
+func RefuseAdvancesRevision(held []string, revision int64, carried *int64, ids []string) error {
 	if carried != nil {
 		if *carried != revision {
 			return core.Errorf(apicode.AdvancesRevision,
@@ -66,14 +66,14 @@ func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids [
 func writeIssueAdvances(
 	ctx context.Context, tx pgx.Tx, issue string, held, ids []string, actor model.Actor, at time.Time,
 ) error {
-	if err := requireIssueForAdvances(ctx, tx, issue); err != nil {
+	if err := RequireIssueForAdvances(ctx, tx, issue); err != nil {
 		return err
 	}
 	for _, id := range ids {
 		if slices.Contains(held, id) {
 			continue
 		}
-		if err := requireLivePriority(ctx, tx, id); err != nil {
+		if err := RequireLivePriority(ctx, tx, id); err != nil {
 			return err
 		}
 		if err := prioritystore.Advance(ctx, tx, issue, id, actor, at); err != nil {
@@ -91,7 +91,7 @@ func writeIssueAdvances(
 	return nil
 }
 
-func requireIssueForAdvances(ctx context.Context, q core.Queryer, issue string) error {
+func RequireIssueForAdvances(ctx context.Context, q core.Queryer, issue string) error {
 	var exists bool
 	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -100,7 +100,7 @@ func requireIssueForAdvances(ctx context.Context, q core.Queryer, issue string) 
 	return err
 }
 
-func requireLivePriority(ctx context.Context, q core.Queryer, id string) error {
+func RequireLivePriority(ctx context.Context, q core.Queryer, id string) error {
 	node, held, err := prioritystore.Read(ctx, q, id)
 	if err != nil {
 		return err

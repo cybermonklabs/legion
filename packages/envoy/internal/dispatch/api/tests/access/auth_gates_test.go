@@ -347,7 +347,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			return apitest.PushTestRequest(t, rig.Handler, http.MethodPost, apitest.PushSubscriptionsPath, person, apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
 		}},
 		{What: "a person's create under a parent, behind a blocker", Gate: "core.SeenIssueKeys", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v1/issues", child("By a person"))},
-		{What: "a credential's create under a parent, behind a blocker", Gate: "issuekit.readCreateParent", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
+		{What: "a credential's create under a parent, behind a blocker", Gate: "issuekit.ReadCreateParent", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
 		{What: "a credential's create in its project", Gate: "core.ProjectVisibility", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.Key, "title": "Alone", "force": true})},
 		{What: "a person's read of the coverage of an issue with children", Gate: "documentkit.seenDescendants", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/issues/"+parent+"/coverage", nil)},

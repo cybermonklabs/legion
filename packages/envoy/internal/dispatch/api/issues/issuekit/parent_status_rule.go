@@ -25,7 +25,7 @@ type IssueWritePlan struct {
 	Steps []core.IssueWriteStep `json:"-" dispatch:"private"`
 }
 
-func issueWritePlanOfPatch(call core.IssueWriteCall, read core.IssueWriteRead, before model.Issue) IssueWritePlan {
+func IssueWritePlanOfPatch(call core.IssueWriteCall, read core.IssueWriteRead, before model.Issue) IssueWritePlan {
 	var status *string
 	if call.Fields.Status != nil {
 		status = &read.Status

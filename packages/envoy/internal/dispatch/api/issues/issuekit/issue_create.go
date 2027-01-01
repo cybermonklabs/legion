@@ -70,7 +70,7 @@ type CreateIssueInput struct {
 	waits     core.IssueWaitsInput
 	// Advances is the priorities the new issue advances, a list of priority ids. A create
 	// carries the whole list and no revision, and is never refused for it: the issue holds no
-	// relation yet, so there is no read to be answering (refuseAdvancesRevision).
+	// relation yet, so there is no read to be answering (RefuseAdvancesRevision).
 	Advances   []string        `json:"advances"`
 	External   string          `json:"external"`
 	Force      bool            `json:"force"`
@@ -85,7 +85,7 @@ type CreateIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
-func (input CreateIssueInput) seededSpec() string {
+func (input CreateIssueInput) SeededSpec() string {
 	if input.Spec == nil || strings.TrimSpace(*input.Spec) == "" {
 		return ""
 	}
@@ -124,19 +124,19 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	actor := caller.Actor
-	create, err := s.readIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
+	create, err := s.ReadIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if create.existing != "" {
-		s.answerExistingExternalCreate(w, r, input, create.external, create.existing, actor)
+	if create.Existing != "" {
+		s.answerExistingExternalCreate(w, r, input, create.external, create.Existing, actor)
 		return
 	}
 	input.Title = create.title
-	waits, blockers, advances, assignee := create.waits, create.waits.Targets, create.advances, create.assignee
-	parentKey, labels, priority := create.parentKey, create.labels, create.priority
-	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
+	waits, blockers, advances, assignee := create.Waits, create.Waits.Targets, create.Advances, create.assignee
+	parentKey, labels, priority := create.ParentKey, create.labels, create.Priority
+	components, componentsProvided, repo, dueDate := create.Components, create.ComponentsProvided, create.repo, create.dueDate
 	callerProject, external := caller.CallerProject, create.external
 	spec := ""
 	if input.Spec != nil {
@@ -225,7 +225,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if changesGraph {
 		MarkDependencyWrite(r.Context())
 	}
-	markdown := input.seededSpec()
+	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
 	var ledger *docs.Ledger
@@ -279,7 +279,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		parentProject, parentAssignee, boardParent = "", nil, ""
 		if parentKey != "" {
-			parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
+			parentProject, parentAssignee, err = ReadCreateParent(r.Context(), tx, callerProject, parentKey)
 			if err == nil {
 				err = trees.Hold(r.Context(), []string{parentKey})
 			}
@@ -287,7 +287,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if err := createParentStatusConflict(r.Context(), tx, s.Deps.ParentStatusRule, parentKey); err != nil {
+			if err := CreateParentStatusConflict(r.Context(), tx, s.Deps.ParentStatusRule, parentKey); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -353,7 +353,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			} else {
 				boardParent = parentKey
 			}
-			if err := refuseParentTooDeep(r.Context(), tx, "", parentKey); err != nil {
+			if err := RefuseParentTooDeep(r.Context(), tx, "", parentKey); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -637,7 +637,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if !recordInTx {
 		graphkit.Of(s.Server).RecordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.seededSpec() != "" {
+	if advice != nil && input.SeededSpec() != "" {
 		advice.DocumentBlocks = documentkit.DocumentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
@@ -677,7 +677,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 // parent again here, under the locks, as RefuseUnseenDependencies asked before them, and this read
 // is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTie, parent string) (string, *string, error) {
+func ReadCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTie, parent string) (string, *string, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var project string
 	var assignee *string
@@ -700,7 +700,7 @@ func readCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTi
 	return project, assignee, nil
 }
 
-func createParentStatusConflict(ctx context.Context, q core.Queryer, rule core.ParentStatusRule, parentKey string) error {
+func CreateParentStatusConflict(ctx context.Context, q core.Queryer, rule core.ParentStatusRule, parentKey string) error {
 	if !rule.On() {
 		return nil
 	}
@@ -827,10 +827,10 @@ func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, r
 	if err != nil {
 		return "", err
 	}
-	return key, externalProjectRefusal(ctx, q, ref, key, project)
+	return key, ExternalProjectRefusal(ctx, q, ref, key, project)
 }
 
-func externalProjectRefusal(ctx context.Context, q core.Queryer, ref, key, project string) error {
+func ExternalProjectRefusal(ctx context.Context, q core.Queryer, ref, key, project string) error {
 	var ownerProject string
 	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
 		return fmt.Errorf("read the project of %s, which holds %s: %w", key, ref, err)

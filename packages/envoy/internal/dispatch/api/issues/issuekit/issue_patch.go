@@ -47,7 +47,7 @@ import (
 
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
-func issueSequenceRefusal(expected *int64, before model.Issue, step bool) error {
+func IssueSequenceRefusal(expected *int64, before model.Issue, step bool) error {
 	if expected == nil || *expected == int64(before.LastSeq) {
 		return nil
 	}
@@ -57,7 +57,7 @@ func issueSequenceRefusal(expected *int64, before model.Issue, step bool) error 
 	return core.ErrIssueChanged()
 }
 
-func closedIssueWriteRefusal(call core.IssueWriteCall, read core.IssueWriteRead, before model.Issue) (core.ClosedIssueFields, error) {
+func ClosedIssueWriteRefusal(call core.IssueWriteCall, read core.IssueWriteRead, before model.Issue) (core.ClosedIssueFields, error) {
 	if before.ClosedAt == nil {
 		return 0, nil
 	}
@@ -68,7 +68,7 @@ func closedIssueWriteRefusal(call core.IssueWriteCall, read core.IssueWriteRead,
 	return fields, nil
 }
 
-func (s *Server) patchStatusRights(
+func (s *Server) PatchStatusRights(
 	ctx context.Context, q core.Queryer, call core.IssueWriteCall, before model.Issue, plan IssueWritePlan, provenSessions bool,
 	labels []string, labelsAfter *[]string, reopen core.PatchReopenDecision, read core.IssueWriteRead,
 ) (statusAuthorization, bool, error) {
@@ -262,7 +262,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	}
 	read.Targets = read.Waits
 	if input.NeedsAdd != nil {
-		read.Targets = needsAddWaits(read.BlockerAdds)
+		read.Targets = NeedsAddWaits(read.BlockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
 	if (callerProject.Tied() || core.ViewerHidesRows(ctx)) && (read.ParentKey != "" || len(read.Targets.Targets) > 0) {
@@ -306,10 +306,10 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	key, p0 := call.Key, read.P0()
 	readsChecks := read.OrdinaryClose()
 	if readsChecks {
-		if err := probeEqualMove(ctx, pool, call); err != nil {
+		if err := ProbeEqualMove(ctx, pool, call); err != nil {
 			return IssueWriteResult{}, err
 		}
-		if err := refuseP0BeforeSettlement(ctx, pool, call.Writer, key, p0); err != nil {
+		if err := RefuseP0BeforeSettlement(ctx, pool, call.Writer, key, p0); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if !call.Close.NeedsManagingParent() {
@@ -359,7 +359,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *core.IssueWriteCal
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
 	}
-	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.Repo, write.RepoProvided, write.Parent, write.ParentProvided)
+	edit, err := NewCloseBasisEdit(call.Fields.ExternalLinks, write.Repo, write.RepoProvided, write.Parent, write.ParentProvided)
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +490,7 @@ func (s *Server) PrepareIssueWrite(
 	if err := s.nameIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
-	rankPlan, err := planBoardMove(ctx, tx, call)
+	rankPlan, err := PlanBoardMove(ctx, tx, call)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -582,7 +582,7 @@ func (s *Server) PrepareIssueWrite(
 	if err := core.RefuseMissingIssue(ctx, tx, key); err != nil {
 		return IssueWriteResult{}, err
 	}
-	var move priorityMove
+	var move PriorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
 		if move, err = ReadPriorityMove(ctx, tx, key, p0); err != nil {
@@ -725,7 +725,7 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
+	if err := IssueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
 		return IssueWriteResult{}, err
 	}
 	if err := legionkit.CheckIssueAdmission(ctx, tx, call, before); err != nil {
@@ -766,7 +766,7 @@ func (s *Server) PrepareIssueWrite(
 		if read.ParentAbsent {
 			return IssueWriteResult{}, parentNotFound(*parent)
 		}
-		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
+		if err := ValidateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -779,7 +779,7 @@ func (s *Server) PrepareIssueWrite(
 		return IssueWriteResult{}, core.Errorf(apicode.ParentContended,
 			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
 	}
-	fields, err := closedIssueWriteRefusal(call, read, before)
+	fields, err := ClosedIssueWriteRefusal(call, read, before)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -800,7 +800,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	blockersMoved, err := blockerChangeOf(ctx, tx, callerProject, before, read)
+	blockersMoved, err := BlockerChangeOf(ctx, tx, callerProject, before, read)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -808,7 +808,7 @@ func (s *Server) PrepareIssueWrite(
 	if changesBlockers {
 		needsChange = &blockersMoved
 	}
-	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
+	labels, labelsAfter, labelsMerged, err := PatchLabelsOf(call, read, before)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -818,8 +818,8 @@ func (s *Server) PrepareIssueWrite(
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !core.StringPointersEqual(before.Parent, afterParent)
-	plan := issueWritePlanOfPatch(call, read, before)
-	statusAuthority, labelController, err := s.patchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
+	plan := IssueWritePlanOfPatch(call, read, before)
+	statusAuthority, labelController, err := s.PatchStatusRights(ctx, tx, call, before, plan, provenSessions, labels, labelsAfter, reopen, read)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -827,14 +827,14 @@ func (s *Server) PrepareIssueWrite(
 		return IssueWriteResult{}, err
 	}
 	if input.RefuseOpenForeignChildren {
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject, status); err != nil {
+		if err := RefuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject, status); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
 	var heldAdvances []string
 	if input.Advances != nil {
-		heldAdvances = ownAdvances(before.Advances)
-		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
+		heldAdvances = OwnAdvances(before.Advances)
+		if err := RefuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -951,7 +951,7 @@ func (s *Server) PrepareIssueWrite(
 		Opened:   restored.Restored,
 	})
 	if input.ExternalLinks != nil {
-		if err := refuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
+		if err := RefuseTakenExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -983,11 +983,11 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	return prepared(func() (IssueWriteResult, error) {
-		p0Role, err := recheckPatchP0(ctx, tx, core.LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
+		p0Role, err := RecheckPatchP0(ctx, tx, core.LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
-		if statusAuthority, err = recheckStatusController(ctx, tx, lockProjectStatusControllerMatch, call.Writer, before, reopen, statusAuthority, labelController); err != nil {
+		if statusAuthority, err = RecheckStatusController(ctx, tx, lockProjectStatusControllerMatch, call.Writer, before, reopen, statusAuthority, labelController); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
@@ -1026,8 +1026,8 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		if statusAuthority.managingResume {
-			if err := requireRunnableChild(ctx, tx, key); err != nil {
+		if statusAuthority.ManagingResume {
+			if err := RequireRunnableChild(ctx, tx, key); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1554,7 +1554,7 @@ func replacementLabelLimit(own string) labelLimit {
 	}
 }
 
-func patchLabelsOf(call core.IssueWriteCall, read core.IssueWriteRead, before model.Issue) (labels []string, after *[]string, merged, err error) {
+func PatchLabelsOf(call core.IssueWriteCall, read core.IssueWriteRead, before model.Issue) (labels []string, after *[]string, merged, err error) {
 	input := call.Fields
 	own := ownRepoLabel(before.Labels, before.ExternalLinks)
 	labels = read.Labels
@@ -1717,9 +1717,9 @@ func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return nil
 }
 
-// refuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub
+// RefuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub
 // link reservations, and an issue may retain any exact spelling it already holds.
-func refuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, existing, links []model.ExternalLink) error {
+func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -1779,7 +1779,7 @@ func refuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
+// transaction holds its id. RefuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))

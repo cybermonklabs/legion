@@ -843,7 +843,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 	var input documentkit.ArtifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
-		input, err = formUploadInput(body, v2Upload(r))
+		input, err = FormUploadInput(body, v2Upload(r))
 	} else {
 		input, err = documentkit.JsonUploadInput(body)
 	}
@@ -897,7 +897,7 @@ type ArtifactUploadV2 struct {
 	Version  model.Version          `json:"version"`
 }
 
-func formUploadInput(body documentkit.JsonArtifactUpload, file *core.UploadFile) (documentkit.ArtifactUploadInput, error) {
+func FormUploadInput(body documentkit.JsonArtifactUpload, file *core.UploadFile) (documentkit.ArtifactUploadInput, error) {
 	switch {
 	case body.Primary != nil:
 		return documentkit.ArtifactUploadInput{}, core.Errorf(apicode.ArtifactInput, "primary is fixed at issue creation")

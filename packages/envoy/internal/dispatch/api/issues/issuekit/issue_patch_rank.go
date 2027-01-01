@@ -61,7 +61,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCal
 	if move == nil {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
-	trimRankNeighbours(move)
+	TrimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
 		viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
 		if err != nil {
@@ -92,7 +92,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCal
 	}
 }
 
-func trimRankNeighbours(move *core.RankInput) {
+func TrimRankNeighbours(move *core.RankInput) {
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
 			*neighbour = strings.TrimSpace(*neighbour)
@@ -100,7 +100,7 @@ func trimRankNeighbours(move *core.RankInput) {
 	}
 }
 
-func probeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) error {
+func ProbeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) error {
 	move := call.Fields.Rank
 	if move == nil {
 		return nil
@@ -112,7 +112,7 @@ func probeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
-func planBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (boardrank.Plan, error) {
+func PlanBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil

@@ -39,7 +39,7 @@ func legionLabelRefusal(key string) error {
 	return core.Errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
 }
 
-func recheckStatusController(
+func RecheckStatusController(
 	ctx context.Context, q core.Queryer, matches func(context.Context, core.Queryer, core.IssueWriter, string) (bool, error), writer core.IssueWriter,
 	before model.Issue, reopen core.PatchReopenDecision, authority statusAuthorization, labelController bool,
 ) (statusAuthorization, error) {
@@ -67,7 +67,7 @@ func recheckStatusController(
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 	repeatParkNoop                        bool
-	managingResume                        bool
+	ManagingResume                        bool `json:"-" dispatch:"private"`
 	parkRole                              string
 }
 
@@ -279,9 +279,9 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 		if err := requireManagingParentPark(ctx, q, step, session, after.ArchitectOn); err != nil {
 			return statusAuthorization{}, err
 		}
-		authorization.managingResume = true
+		authorization.ManagingResume = true
 		if !attribute {
-			return authorization, requireRunnableChild(ctx, q, step.Key)
+			return authorization, RequireRunnableChild(ctx, q, step.Key)
 		}
 	case (statusProtected || managingStart) && !reopenGate:
 		if err := refuseAgentStatus(ctx, q, step, status, before, after, session); err != nil {
@@ -379,10 +379,10 @@ func (s *Server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 		return err
 	}
 	defer q.Rollback(ctx)
-	return s.unauthorizedCloseRefusal(ctx, q, call, read)
+	return s.UnauthorizedCloseRefusal(ctx, q, call, read)
 }
 
-func (s *Server) unauthorizedCloseRefusal(ctx context.Context, q core.Queryer, call core.IssueWriteCall, read core.IssueWriteRead) error {
+func (s *Server) UnauthorizedCloseRefusal(ctx context.Context, q core.Queryer, call core.IssueWriteCall, read core.IssueWriteRead) error {
 	status := "done"
 	step := core.IssueWriteStep{Key: call.Key, StatusAfter: &status, Reparent: read.ParentProvided, ParentAfter: read.Parent}
 	var before []string

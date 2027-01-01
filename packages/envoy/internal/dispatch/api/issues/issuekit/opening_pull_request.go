@@ -58,7 +58,7 @@ func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string)
 }
 
 func (s *Server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {
-	if err := externalProjectRefusal(r.Context(), s.Deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
+	if err := ExternalProjectRefusal(r.Context(), s.Deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

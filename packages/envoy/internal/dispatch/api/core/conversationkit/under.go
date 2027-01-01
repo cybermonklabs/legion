@@ -63,7 +63,7 @@ func (s *Server) UnderReaderOf(ctx context.Context, caller model.Actor) (model.A
 	return reader.Reader(), nil
 }
 
-func commentRespondsToInput(owner core.Owner, input core.CommentInput) error {
+func CommentRespondsToInput(owner core.Owner, input core.CommentInput) error {
 	if input.RespondsTo == nil {
 		return nil
 	}
@@ -86,7 +86,7 @@ func commentRespondsToInput(owner core.Owner, input core.CommentInput) error {
 	return nil
 }
 
-func commentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
+func CommentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
 	if input.RespondsTo == nil {
 		return input, nil
 	}
@@ -98,10 +98,10 @@ func commentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor,
 		return input, responds.refuseUnder(*input.Under)
 	}
 	input.Under = &responds.parentAddress
-	return commentUnderInput(owner, input)
+	return CommentUnderInput(owner, input)
 }
 
-func commentUnderInput(owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
+func CommentUnderInput(owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
 	if input.After != nil && input.Under == nil {
 		return input, core.Errorf(apicode.InvalidComment, "after places the comment among the nodes under its under: send under with it")
 	}
@@ -161,7 +161,7 @@ func commentUnderPlace(ctx context.Context, q store.Queryer, reader model.Actor,
 	return place, nil
 }
 
-func commentTreePlace(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (*underPlace, *respondsTo, error) {
+func CommentTreePlace(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (*underPlace, *respondsTo, error) {
 	issue := core.Deref(owner.IssueKey)
 	place, err := commentUnderPlace(ctx, q, reader, issue, input.Under)
 	if err != nil {

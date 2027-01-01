@@ -14,9 +14,9 @@ import (
 // LayerJudgement is what one layer answers a call before it is made. undecided says that only the
 // call itself finds the answer, or that a row the call names is missing or unreadable to its caller.
 type LayerJudgement struct {
-	Refusal   error           `json:"-" dispatch:"private"`
+	Refusal         error            `json:"-" dispatch:"private"`
 	Undecided bool            `json:"-" dispatch:"private"`
-	Marked    context.Context `json:"-" dispatch:"private"`
+	Marked          context.Context  `json:"-" dispatch:"private"`
 }
 
 func RouteUsesControllerRule(route core.ApiRoute) bool {

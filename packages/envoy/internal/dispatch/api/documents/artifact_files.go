@@ -30,7 +30,7 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	if kind == "doc" || s.Deps.Files == nil {
 		return true
 	}
-	if err := s.refuseUploadBeforeItsObject(r.Context(), s.Deps.Store.Pool, target, input, kind); err != nil {
+	if err := s.RefuseUploadBeforeItsObject(r.Context(), s.Deps.Store.Pool, target, input, kind); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -44,7 +44,7 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
-func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q core.Queryer, target core.ArtifactTarget, input documentkit.ArtifactUploadInput, kind string) error {
+func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer, target core.ArtifactTarget, input documentkit.ArtifactUploadInput, kind string) error {
 	name := input.Name
 	if target.IssueKey == nil && target.Session == "" {
 		if _, err := s.LoadProject(ctx, q, target.Project); err != nil {
@@ -73,7 +73,7 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 		if err != nil {
 			return err
 		}
-		return fileBaseRefusal(kind, name, input.Precondition, standing)
+		return FileBaseRefusal(kind, name, input.Precondition, standing)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}

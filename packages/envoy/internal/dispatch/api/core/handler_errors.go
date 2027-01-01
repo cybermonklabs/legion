@@ -324,7 +324,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
+	// (RefuseOpenForeignChildren in issue_parent.go).
 	var open OpenForeignChildrenError
 	if errors.As(err, &open) {
 		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {

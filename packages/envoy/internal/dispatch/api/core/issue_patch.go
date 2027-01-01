@@ -30,14 +30,14 @@ type UpdateIssueInput struct {
 	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
 	NeedsAdd      *[]string             `json:"needs_add"`
 	NeedsRemove   *[]string             `json:"needs_remove"`
-	// may change at most one relation (refuseAdvancesRevision).
+	// may change at most one relation (RefuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`
 	Components       json.RawMessage `json:"components"`
 	Repo             json.RawMessage `json:"repo"`
 	DueDate          json.RawMessage `json:"due_date"`
 	Actor            *model.Actor    `json:"actor"`
-	// while a child of another project is open (refuseOpenForeignChildren). The Legion daemon's
+	// while a child of another project is open (RefuseOpenForeignChildren). The Legion daemon's
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 

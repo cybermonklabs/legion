@@ -110,7 +110,7 @@ func ValidateCommentMentions(input core.CommentInput, body []text.Located) (stri
 	return delivery, parties, nil
 }
 
-func commentTurnRefusal(input core.CommentInput, askThread bool) error {
+func CommentTurnRefusal(input core.CommentInput, askThread bool) error {
 	if input.Turn == nil {
 		return nil
 	}
@@ -127,14 +127,14 @@ func commentTurnRefusal(input core.CommentInput, askThread bool) error {
 	return nil
 }
 
-func commentBodyRefusal(input core.CommentInput) error {
+func CommentBodyRefusal(input core.CommentInput) error {
 	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
 		return core.Errorf(apicode.InvalidComment, "comment body is required")
 	}
 	return nil
 }
 
-func commentClosedWrite(input core.CommentInput) core.ClosedWrite {
+func CommentClosedWrite(input core.CommentInput) core.ClosedWrite {
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	if input.Suggestion != nil {
 		return core.RefusedWhenClosed
@@ -205,7 +205,7 @@ func (s *Server) ReplayComment(w http.ResponseWriter, r *http.Request, point cor
 	s.WriteRefreshed(w, r, http.StatusCreated, stored, core.ReplayedComment{Comment: hydrated[0], JoinedThread: point.JoinedThread, Under: point.Under})
 }
 
-func (s *Server) normalizeCommentThreadTarget(
+func (s *Server) NormalizeCommentThreadTarget(
 	ctx context.Context,
 	q core.Queryer,
 	who model.Actor,
@@ -468,12 +468,12 @@ type commentPlace struct {
 }
 
 func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader model.Actor, owner core.Owner, input core.CommentInput) (commentPlace, error) {
-	under, responds, err := commentTreePlace(ctx, tx, reader, owner, input)
+	under, responds, err := CommentTreePlace(ctx, tx, reader, owner, input)
 	if err != nil {
 		return commentPlace{}, err
 	}
 	place := commentPlace{responds: responds}
-	if place.thread, place.repair, err = s.normalizeCommentThreadTarget(ctx, tx, actor, owner, input); err != nil {
+	if place.thread, place.repair, err = s.NormalizeCommentThreadTarget(ctx, tx, actor, owner, input); err != nil {
 		return commentPlace{}, err
 	}
 	place.thread.Under = under
@@ -543,7 +543,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	if err := commentBodyRefusal(input); err != nil {
+	if err := CommentBodyRefusal(input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -555,11 +555,11 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := commentRespondsToInput(owner, input); err != nil {
+	if err := CommentRespondsToInput(owner, input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	input, err := commentUnderInput(owner, input)
+	input, err := CommentUnderInput(owner, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -571,7 +571,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		}
 		pool, err := s.ReadyPool()
 		if err == nil {
-			input, err = commentRespondsTo(r.Context(), pool, reader, owner, input)
+			input, err = CommentRespondsTo(r.Context(), pool, reader, owner, input)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -600,7 +600,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	input, actor, visibility, delivery, parties := validated.Input, validated.Actor, validated.Visibility, validated.Delivery, validated.Parties
 	mentionTargets := parties.Targets
 	isSuggestion := input.Suggestion != nil
-	write := commentClosedWrite(input)
+	write := CommentClosedWrite(input)
 	if len(mentionTargets) > 0 {
 		if err := s.RefuseOwnerBeforeLocking(r.Context(), owner, write); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -648,7 +648,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			return
 		}
 	}
-	if err := commentTurnRefusal(input, threadTarget.AskID != nil); err != nil {
+	if err := CommentTurnRefusal(input, threadTarget.AskID != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -767,7 +767,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	if replyRoot != nil {
 		root := *replyRoot
-		if replyReopensRoot(root) {
+		if ReplyReopensRoot(root) {
 			if err := core.QueueExec(ledger, `
 				update comments
 				set resolved = false, resolved_by = null, resolved_at = null
@@ -1013,7 +1013,7 @@ func (s *Server) QueuePreparedIssueComment(
 	return created, comment.Body, err
 }
 
-func replyReopensRoot(root model.Comment) bool {
+func ReplyReopensRoot(root model.Comment) bool {
 	decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
 	return root.Resolved && !decided
 }

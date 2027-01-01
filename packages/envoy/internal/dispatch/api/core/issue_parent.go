@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// would put an issue deeper is refused (refuseParentTooDeep), so it bounds every recursive issue
+// would put an issue deeper is refused (RefuseParentTooDeep), so it bounds every recursive issue
 const ParentDepthCap = refs.IssueDepthCap
 
 var ParentDepthCapSQL = strconv.Itoa(ParentDepthCap)
@@ -131,14 +131,14 @@ type ForeignChildOpen struct {
 	Private bool   `json:"-" dispatch:"private"`
 }
 
-// /api/v2/issues/{key} answer an acceptance write that refuseOpenForeignChildren refuses, naming
+// /api/v2/issues/{key} answer an acceptance write that RefuseOpenForeignChildren refuses, naming
 type ForeignChildOpenError struct {
 	Code   string             `json:"code"`
 	Error  string             `json:"error"`
 	Issues []ForeignChildOpen `json:"issues"`
 }
 
-// OpenForeignChildrenError is refuseOpenForeignChildren's refusal, which the route answers with
+// OpenForeignChildrenError is RefuseOpenForeignChildren's refusal, which the route answers with
 type OpenForeignChildrenError struct {
 	Issue    string             `json:"-" dispatch:"private"`
 	Children []ForeignChildOpen `json:"-" dispatch:"private"`

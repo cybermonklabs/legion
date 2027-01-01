@@ -16,7 +16,7 @@ const (
 	AsOfUnset = core.AsOfUnset
 
 	//go:fix inline
-	bodyNone = core.BodyNone
+	BodyNone = core.BodyNone
 
 	//go:fix inline
 	SightUnset = core.SightUnset

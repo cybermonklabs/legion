@@ -640,14 +640,14 @@ type scopeDenial struct {
 func requireOneScopeDenial(t *testing.T, who string, write testserver.UnreadableRowWrite, denials ...scopeDenial) {
 	t.Helper()
 	want := write.CodeName(apicode.ProjectScope)
-	_, first := apitest.UnreadableRowRefusal(denials[0].call)
+	_, first := apitest.UnreadableRowRefusal(denials[0].Call)
 	for _, denial := range denials {
-		code, message := apitest.UnreadableRowRefusal(denial.call)
-		if denial.call.Code != http.StatusForbidden || code != want {
-			t.Errorf("%s, of %s: the call answered %d %s, want 403 %s", who, denial.what, denial.call.Code, strings.TrimSpace(denial.call.Body.String()), want)
+		code, message := apitest.UnreadableRowRefusal(denial.Call)
+		if denial.Call.Code != http.StatusForbidden || code != want {
+			t.Errorf("%s, of %s: the call answered %d %s, want 403 %s", who, denial.What, denial.Call.Code, strings.TrimSpace(denial.Call.Body.String()), want)
 		}
 		if message != first {
-			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.what, message, denials[0].what, first)
+			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.What, message, denials[0].What, first)
 		}
 	}
 }

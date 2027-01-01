@@ -810,11 +810,11 @@ func TestAServiceTokenWritesNothing(t *testing.T) {
 	for _, service := range []string{judgeFixtureService, publisherFixtureService} {
 		t.Run(service, func(t *testing.T) {
 			class, want := f.Class(service), serviceTokenRefusal(t, f.rig.Served, service)
-			apitest.RequireTaken(t, service+" reads the API document", f.rig.Serve(class.Request(t, http.MethodGet, requestkit.OpenAPIV2Path, nil)), http.StatusOK)
+				apitest.RequireTaken(t, service+" reads the API document", f.rig.Serve(class.Request(t, http.MethodGet, requestkit.OpenAPIV2Path, nil)), http.StatusOK)
 			for _, issue := range []string{public, private, apitest.MissingIssue} {
 				call := rig.MakeCall(t, class, "dispatch_issue_update", map[string]any{"issue": issue, "title": renamed}, nil)
-				var refused apitest.RefusalAnswer
-				if err := json.Unmarshal([]byte(call.Body), &refused); err != nil {
+			var refused apitest.RefusalAnswer
+			if err := json.Unmarshal([]byte(call.Body), &refused); err != nil {
 					t.Fatalf("the PATCH of %s answered %d %s, which is no refusal: %v", issue, call.Status, call.Body, err)
 				}
 				if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: call.Status, Code: refused.Code, Message: refused.Error})); got != want {

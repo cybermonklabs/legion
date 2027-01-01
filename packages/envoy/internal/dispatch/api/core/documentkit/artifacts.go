@@ -58,9 +58,9 @@ type ArtifactUploadInput struct {
 	ContentType  string                  `json:"-" dispatch:"private"`
 	Summary      string                  `json:"-" dispatch:"private"`
 	Supplied     *model.Actor            `json:"-" dispatch:"private"`
-	blank        bool
-	File         bool `json:"-" dispatch:"private"`
-	FilePicker   bool `json:"-" dispatch:"private"`
+	Blank        bool                    `json:"-" dispatch:"private"`
+	File         bool                    `json:"-" dispatch:"private"`
+	FilePicker   bool                    `json:"-" dispatch:"private"`
 }
 
 type JsonArtifactUpload struct {
@@ -141,7 +141,7 @@ func JsonUploadInput(body JsonArtifactUpload) (ArtifactUploadInput, error) {
 		ContentType:  "text/markdown; charset=utf-8",
 		Summary:      strings.TrimSpace(body.Summary),
 		Supplied:     body.Actor,
-		blank:        blank,
+		Blank:        blank,
 	}, nil
 }
 
@@ -299,12 +299,12 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 	if err != nil {
 		return UploadDestination{}, err
 	}
-	destination, err := s.uploadDestinationOf(ctx, tx, target, input.Name, kind)
+	destination, err := s.UploadDestinationOf(ctx, tx, target, input.Name, kind)
 	if err != nil {
 		return UploadDestination{}, err
 	}
-	if input.blank {
-		if refusal := blankUploadRefusal(destination, input.Name, kind); refusal != nil {
+	if input.Blank {
+		if refusal := BlankUploadRefusal(destination, input.Name, kind); refusal != nil {
 			return UploadDestination{}, refusal
 		}
 	}
@@ -319,7 +319,7 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 			return UploadDestination{}, err
 		}
 	}
-	if err := firstUploadTokenRefusal(destination, input.Name, input.Precondition); err != nil {
+	if err := FirstUploadTokenRefusal(destination, input.Name, input.Precondition); err != nil {
 		return UploadDestination{}, err
 	}
 	destination.Project, destination.IssueStatus = project, issueStatus
@@ -345,7 +345,7 @@ func (destination UploadDestination) Standing() model.Version {
 	return model.Version{}
 }
 
-func (s *Server) uploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (UploadDestination, error) {
+func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (UploadDestination, error) {
 	artifact, err := s.FindArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -388,7 +388,7 @@ func (s *Server) uploadDestinationOf(ctx context.Context, q core.Queryer, target
 	return UploadDestination{Artifact: artifact, Converted: true, Role: role}, nil
 }
 
-func blankUploadRefusal(destination UploadDestination, name, kind string) error {
+func BlankUploadRefusal(destination UploadDestination, name, kind string) error {
 	switch {
 	case destination.Created && destination.Role != nil:
 		return createRoleNameRefusal(name, destination.Slug, *destination.Role)
@@ -400,7 +400,7 @@ func blankUploadRefusal(destination UploadDestination, name, kind string) error 
 	return blankWriteToADocumentThatExists(name, destination.Artifact)
 }
 
-func firstUploadTokenRefusal(destination UploadDestination, name string, precondition *model.EditPrecondition) error {
+func FirstUploadTokenRefusal(destination UploadDestination, name string, precondition *model.EditPrecondition) error {
 	if (destination.Created || destination.Converted) && precondition != nil {
 		return UploadNoTokenRefusal(name)
 	}
@@ -1298,7 +1298,7 @@ func createRoleNameRefusal(name, slug, role string) error {
 		name, slug, role)
 }
 
-// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
+// The places that refuse an upload ask it before they compare kinds (RefuseUploadBeforeItsObject,
 func FileUnderRoleNameRefusal(target core.ArtifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil

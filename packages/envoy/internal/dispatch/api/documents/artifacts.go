@@ -335,7 +335,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input docum
 		return
 	}
 	input.Summary = pmdoc.LineFeeds(input.Summary)
-	kind, storedType, err := uploadKind(input, target)
+	kind, storedType, err := UploadKind(input, target)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -344,7 +344,7 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input docum
 	s.storeArtifact(w, r, input, actor, kind, target, answer)
 }
 
-func uploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarget) (kind, storedType string, err error) {
+func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarget) (kind, storedType string, err error) {
 	if input.Name == "" {
 		return "", "", core.InputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
 	}
@@ -402,7 +402,7 @@ func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) core
 	return body
 }
 
-func fileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
+func FileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
 	switch {
 	case base == nil:
 		return nil
@@ -592,7 +592,7 @@ func (s *Server) storeArtifact(
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
 		repaired = written.Repaired
 	} else {
-		if err := fileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing()); err != nil {
+		if err := FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing()); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

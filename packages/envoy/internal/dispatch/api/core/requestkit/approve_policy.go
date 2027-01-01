@@ -157,11 +157,11 @@ func (s *Server) GateApproveOnlyAskAnswer(route core.ApiRoute, next http.Handler
 
 func askKind(ctx context.Context, q core.Queryer, id string) (string, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	facts, err := askFacts(ctx, q, id)
+	facts, err := AskFacts(ctx, q, id)
 	return facts.Kind, err
 }
 
-func askFacts(ctx context.Context, q core.Queryer, id string) (asks.Facts, error) {
+func AskFacts(ctx context.Context, q core.Queryer, id string) (asks.Facts, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return asks.Facts{}, pgx.ErrNoRows
 	}

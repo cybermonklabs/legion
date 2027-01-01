@@ -348,10 +348,10 @@ func ValidateCreateMessage(input *core.CreateMessageInput) (string, error) {
 		return "", err
 	}
 	input.Body = body
-	return validateMessageRouting(input)
+	return ValidateMessageRouting(input)
 }
 
-func validateMessageRouting(input *core.CreateMessageInput) (string, error) {
+func ValidateMessageRouting(input *core.CreateMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
 		return "", err

@@ -17,5 +17,5 @@
 -		return
 -	}
  	actor := caller.Actor
- 	create, err := s.readIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
+ 	create, err := s.ReadIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
  	if err != nil {

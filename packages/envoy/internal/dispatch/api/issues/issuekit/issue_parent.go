@@ -58,7 +58,7 @@ func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err er
 	return adds, removes, nil
 }
 
-func needsAddWaits(adds []string) core.IssueWaitsInput {
+func NeedsAddWaits(adds []string) core.IssueWaitsInput {
 	return core.IssueWaitsInput{Targets: adds, Provided: true, Field: core.BlockedByMember}
 }
 
@@ -216,7 +216,7 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func validateIssueParent(ctx context.Context, q core.Queryer, key string, caller core.ProjectTie, parent string) error {
+func ValidateIssueParent(ctx context.Context, q core.Queryer, key string, caller core.ProjectTie, parent string) error {
 	if parent == key {
 		return core.Errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
@@ -240,11 +240,11 @@ func validateIssueParent(ctx context.Context, q core.Queryer, key string, caller
 			return core.Errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
-	return refuseParentTooDeep(ctx, q, key, parent)
+	return RefuseParentTooDeep(ctx, q, key, parent)
 }
 
-// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
-func refuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent string) error {
+// RefuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
+func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent string) error {
 	var above, below int
 	if err := q.QueryRow(ctx, `
 		with recursive up as (
@@ -279,10 +279,10 @@ func refuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent stri
 		"moving %s under %s would put the deepest issue under it %s below its root; an issue sits at most %d links below its root", child, parent, depth, core.ParentDepthCap)
 }
 
-// refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
+// RefuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
 // another project is open: a close to done waits for each such child to be done, and a sign-off to
 // retro for each to be done or in icebox. The refusal lists the children the caller may see.
-func refuseOpenForeignChildren(ctx context.Context, q core.Queryer, key, project string, caller core.ProjectTie, status string) error {
+func RefuseOpenForeignChildren(ctx context.Context, q core.Queryer, key, project string, caller core.ProjectTie, status string) error {
 	closed := []string{"done"}
 	if status != "done" {
 		closed = append(closed, "icebox")
@@ -336,10 +336,10 @@ func waitsOfParent(child, parent string) [2]waitPath {
 
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, removed []string) error {
 	targets := waits.Targets
-	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
+	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
 		return err
 	}
-	if err := assertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, targets); err != nil {
+	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, targets); err != nil {
 		return err
 	}
 	if err := core.RemoveBlockers(ctx, tx, issue, removed); err != nil {
@@ -358,7 +358,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, iss
 	return err
 }
 
-func refuseBlockedByTargets(ctx context.Context, q core.Queryer, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput) error {
+func RefuseBlockedByTargets(ctx context.Context, q core.Queryer, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput) error {
 	targets := waits.Targets
 	if slices.Contains(targets, issue) {
 		return waits.SelfRefused(issue)
@@ -379,7 +379,7 @@ func refuseBlockedByTargets(ctx context.Context, q core.Queryer, issue, project 
 	return nil
 }
 
-func assertBlockersLeaveNoWaitPath(ctx context.Context, q core.Queryer, holder treelocks.Holder, issue string, targets []string) error {
+func AssertBlockersLeaveNoWaitPath(ctx context.Context, q core.Queryer, holder treelocks.Holder, issue string, targets []string) error {
 	return assertNoWaitPath(ctx, q, holder, deliveriesOf(targets), workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
 }
 
@@ -397,7 +397,7 @@ func walkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Hold
 	}
 }
 
-func blockerChangeOf(ctx context.Context, q core.Queryer, caller core.ProjectTie, before model.Issue, read core.IssueWriteRead) (core.IssueNeedsChange, error) {
+func BlockerChangeOf(ctx context.Context, q core.Queryer, caller core.ProjectTie, before model.Issue, read core.IssueWriteRead) (core.IssueNeedsChange, error) {
 	if !read.Waits.Provided && !read.ChangesBlockers {
 		return core.IssueNeedsChange{}, nil
 	}
@@ -431,10 +431,10 @@ func mergeNeeds(seen, adds, removes []string) (core.IssueNeedsChange, error) {
 }
 
 func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, adds core.IssueWaitsInput, change core.IssueNeedsChange) error {
-	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
+	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
 		return err
 	}
-	if err := assertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, change.Added); err != nil {
+	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, change.Added); err != nil {
 		return err
 	}
 	if err := core.RemoveBlockers(ctx, tx, issue, change.Removed); err != nil {

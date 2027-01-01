@@ -86,7 +86,7 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []core.RouteAnswer{
-			// over an open child of another project (refuseOpenForeignChildren).
+			// over an open child of another project (RefuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},

@@ -13,7 +13,7 @@ import (
 
 type HandlerRefusal struct {
 	Status        int    `json:"-" dispatch:"private"`
-	code, Message string `json:"-" dispatch:"private"`
+	Code, Message string `json:"-" dispatch:"private"`
 }
 
 func (s *Server) HandlerRefusalOf(r *http.Request, err error) HandlerRefusal {
@@ -25,7 +25,7 @@ func (s *Server) HandlerRefusalOf(r *http.Request, err error) HandlerRefusal {
 	var body core.ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
 		code, _, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.InternalError)
-		return HandlerRefusal{Status: http.StatusInternalServerError, code: code, Message: err.Error()}
+		return HandlerRefusal{Status: http.StatusInternalServerError, Code: code, Message: err.Error()}
 	}
-	return HandlerRefusal{Status: answer.Status, code: body.Code, Message: body.Error}
+	return HandlerRefusal{Status: answer.Status, Code: body.Code, Message: body.Error}
 }

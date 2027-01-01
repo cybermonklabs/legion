@@ -7,9 +7,9 @@ package issuekit
 
 var AllowedProjectLoginForTest = AllowedProjectLogin
 
-var ReadCreateParentForTest = readCreateParent
+var ReadCreateParentForTest = ReadCreateParent
 
-var ValidateIssueParentForTest = validateIssueParent
+var ValidateIssueParentForTest = ValidateIssueParent
 
 var WriteBlockedByForTest = writeBlockedBy
 

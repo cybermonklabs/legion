@@ -19,116 +19,116 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type issueCreate struct {
-	waits              core.IssueWaitsInput
-	advances           []string
+type IssueCreate struct {
+	Waits              core.IssueWaitsInput `json:"-" dispatch:"private"`
+	Advances           []string             `json:"-" dispatch:"private"`
 	assignee           *string
 	title              string
-	parentKey          string
+	ParentKey          string `json:"-" dispatch:"private"`
 	external           issueCreationExternal
-	existing           string
+	Existing           string `json:"-" dispatch:"private"`
 	labels             []string
-	priority           *int
-	components         *core.ComponentsInput
-	componentsProvided bool
+	Priority           *int                  `json:"-" dispatch:"private"`
+	Components         *core.ComponentsInput `json:"-" dispatch:"private"`
+	ComponentsProvided bool                  `json:"-" dispatch:"private"`
 	repo               *string
 	dueDate            *string
 }
 
-func (s *Server) readIssueCreate(ctx context.Context, q core.Queryer, caller core.IssueWriter, input CreateIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
-	var create issueCreate
+func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller core.IssueWriter, input CreateIssueInput, outage bool, warn func(string, ...string)) (IssueCreate, error) {
+	var create IssueCreate
 	var err error
-	if create.waits, err = resolveIssueWaits(input.waits); err != nil {
-		return issueCreate{}, err
+	if create.Waits, err = resolveIssueWaits(input.waits); err != nil {
+		return IssueCreate{}, err
 	}
-	if create.advances, err = normalizeIssueAdvances(input.Advances); err != nil {
-		return issueCreate{}, err
+	if create.Advances, err = normalizeIssueAdvances(input.Advances); err != nil {
+		return IssueCreate{}, err
 	}
 	if input.Unassigned {
 		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
-			return issueCreate{}, err
+			return IssueCreate{}, err
 		}
 		if create.assignee != nil {
-			return issueCreate{}, core.Errorf(apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
+			return IssueCreate{}, core.Errorf(apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
 		}
 	}
 	create.title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	if input.Parent != nil {
-		create.parentKey = strings.TrimSpace(*input.Parent)
+		create.ParentKey = strings.TrimSpace(*input.Parent)
 	}
 	if input.External != "" {
 		if input.Project == "" {
-			return issueCreate{}, core.InputErrorf("project", apicode.InvalidIssue, "project is required when external is set")
+			return IssueCreate{}, core.InputErrorf("project", apicode.InvalidIssue, "project is required when external is set")
 		}
 		if create.external, err = parseIssueCreationExternal(input.External); err != nil {
-			return issueCreate{}, err
+			return IssueCreate{}, err
 		}
 	}
 	callerProject := caller.CallerProject
 	if core.ProjectKeyPattern.MatchString(input.Project) {
 		if err := core.RequireCreateProject(ctx, q, caller.Caller, callerProject, input.Project); err != nil {
-			return issueCreate{}, err
+			return IssueCreate{}, err
 		}
 	}
-	if (callerProject.Tied() || core.ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.Targets) > 0) {
-		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.waits, create.parentKey); err != nil {
-			return issueCreate{}, err
+	if (callerProject.Tied() || core.ViewerHidesRows(ctx)) && (create.ParentKey != "" || len(create.Waits.Targets) > 0) {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.Waits, create.ParentKey); err != nil {
+			return IssueCreate{}, err
 		}
 	}
 	if input.External != "" {
 		existing, err := resolveIssueRefOn(ctx, q, create.external.reference)
 		if err == nil {
-			create.existing = existing
+			create.Existing = existing
 			return create, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return issueCreate{}, err
+			return IssueCreate{}, err
 		}
 		if create.title == "" {
 			create.title = input.External
 		}
 	}
 	if !core.ProjectKeyPattern.MatchString(input.Project) {
-		return issueCreate{}, core.InputErrorf("project", apicode.InvalidIssue, "%s", core.ProjectKeyProblem("project", input.Project))
+		return IssueCreate{}, core.InputErrorf("project", apicode.InvalidIssue, "%s", core.ProjectKeyProblem("project", input.Project))
 	}
 	if create.title == "" {
-		return issueCreate{}, core.InputErrorf("title", apicode.InvalidIssue, "title is required")
+		return IssueCreate{}, core.InputErrorf("title", apicode.InvalidIssue, "title is required")
 	}
 	if length := text.Units16(create.title); length > contracts.IssueTitleMax {
-		return issueCreate{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
+		return IssueCreate{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
 	}
 	if warn != nil {
 		warn("labels", input.Labels...)
 	}
 	if create.labels, err = normalizeIssueLabels(input.Labels); err != nil {
-		return issueCreate{}, err
+		return IssueCreate{}, err
 	}
-	if create.priority, _, err = parseIssuePriority(input.Priority); err != nil {
-		return issueCreate{}, err
+	if create.Priority, _, err = parseIssuePriority(input.Priority); err != nil {
+		return IssueCreate{}, err
 	}
 	if !outage {
-		if _, err := RefuseP0WithoutScope(ctx, q, caller, input.Project, create.priority, nil); err != nil {
-			return issueCreate{}, err
+		if _, err := RefuseP0WithoutScope(ctx, q, caller, input.Project, create.Priority, nil); err != nil {
+			return IssueCreate{}, err
 		}
 	}
-	if create.parentKey != "" && create.priority == nil {
-		if _, err := RefuseNewChildP0WithoutScope(ctx, q, caller, input.Project, create.parentKey); err != nil {
-			return issueCreate{}, err
+	if create.ParentKey != "" && create.Priority == nil {
+		if _, err := RefuseNewChildP0WithoutScope(ctx, q, caller, input.Project, create.ParentKey); err != nil {
+			return IssueCreate{}, err
 		}
 	}
 	if !input.Unassigned {
 		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
-			return issueCreate{}, err
+			return IssueCreate{}, err
 		}
 	}
-	if create.components, create.componentsProvided, err = parseIssueComponents(input.Components); err != nil {
-		return issueCreate{}, err
+	if create.Components, create.ComponentsProvided, err = parseIssueComponents(input.Components); err != nil {
+		return IssueCreate{}, err
 	}
 	if create.repo, _, err = core.ParseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
-		return issueCreate{}, err
+		return IssueCreate{}, err
 	}
 	if create.dueDate, _, err = parseIssueDueDate(input.DueDate); err != nil {
-		return issueCreate{}, err
+		return IssueCreate{}, err
 	}
 	return create, nil
 }

@@ -87,7 +87,7 @@ func markParkUnchanged(payload *model.IssueEventPayload) {
 	}
 }
 
-func requireRunnableChild(ctx context.Context, q core.Queryer, key string) error {
+func RequireRunnableChild(ctx context.Context, q core.Queryer, key string) error {
 	var blocked bool
 	err := q.QueryRow(ctx, `select exists (
 		select from issue_links l join issues i on i.key = l.target_key
