@@ -97,6 +97,7 @@ import { buildMachinePath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { AnchoringHold } from "../shell/native-anchoring";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -1230,6 +1231,19 @@ interface ListWindow {
   height: number;
 }
 
+function useWindowPlaceAfterShrink(height: number): void {
+  const [anchoring] = useState(() => new AnchoringHold());
+  const heightBefore = useRef(height);
+  useLayoutEffect(() => {
+    if (height < heightBefore.current) {
+      anchoring.hold(document.documentElement);
+      anchoring.releaseAfterRendering();
+    }
+    heightBefore.current = height;
+  }, [anchoring, height]);
+  useEffect(() => () => anchoring.release(), [anchoring]);
+}
+
 /**
  * The window over `keys` (`features/delivery/lib/rowWindow.ts`), measured as it is drawn, with
  * `kept` the items drawn wherever they have scrolled to.
@@ -1313,6 +1327,7 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
     scrollTop: view.scrollTop,
     viewportHeight: view.viewportHeight,
   });
+  useWindowPlaceAfterShrink(list.height);
   return { containerRef, drawn: list.drawn, height: list.height, tops: list.tops };
 }
 
