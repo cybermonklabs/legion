@@ -99,6 +99,8 @@ A workload session presents its token for that service's audience and names its 
 Each service verifies the token against its own issuers (signature by the issuer's published keys, `iss`, its own audience, `exp` and `nbf`), reads the account from the account claim and the workload from the instance claim, and reads the account's entry and the session's assignment.
 The proof must be signed by the key whose thumbprint the assignment names: Envoy checks it as `decideSession` checks a broker token's connection proof (`VerifyConnectionProof`), and the listener and Dispatch as `VerifyHeld` checks a broker token's DPoP proof.
 A person's account gives the session of that person, as a pod's session of that person is given, with no approval right. A project's account gives a session held to that one project, with no person and no service.
+At Envoy the session's authority, from which its context id, its role sends and its rights on the native path follow, is for a person's account the one a person's pod's token states with no projects: scope `person`, owner `theorem-session`, `on_behalf_of` `person:<login>`.
+For a project's account it is scope `named` with the one project, owner `legion-<project token>` as for a session of that project's Legion daemon, and `on_behalf_of` the account's principal, `project:<KEY>`.
 
 | Refusal | Dispatch | Envoy's listener (log reason) | Envoy's NATS refusal label |
 | --- | --- | --- | --- |

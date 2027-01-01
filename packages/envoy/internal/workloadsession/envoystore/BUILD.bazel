@@ -21,11 +21,13 @@ go_test(
     deps = [
         ":envoystore",
         "//packages/envoy/internal/cipher/ends",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/workloadsession",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/testpool",
         "@com_github_stretchr_testify//require",
     ],

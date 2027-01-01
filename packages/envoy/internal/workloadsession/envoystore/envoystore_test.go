@@ -15,12 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/internal/workloadsession/envoystore"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -373,11 +375,20 @@ func TestAWorkloadSignsInByItsOwnTokenFromTheRecord(t *testing.T) {
 			record, err := sessions.Admits(ctx, answer)
 			require.NoError(t, err)
 			require.Equal(t, answer.Workload.Record, record)
+			stated, err := native.DecodeTokenAnswer(answer.Authority)
+			require.NoError(t, err)
+			_, err = stated.ContextID(row.session)
+			require.NoError(t, err)
 			if row.session == personal.Session {
 				require.Equal(t, person, answer.Person)
+				pod, err := oauthwire.Authority(oauthwire.Claims{Person: person, ProjectScope: oauthwire.ProjectScopePerson, PersonPod: true}, nil)
+				require.NoError(t, err)
+				require.Equal(t, string(pod), string(answer.Authority))
 			} else {
 				require.Equal(t, []string{"EXAMPLE"}, answer.Projects)
 				require.Empty(t, answer.Person)
+				require.Equal(t, []string{"EXAMPLE"}, stated.Projects)
+				require.Equal(t, project.Principal, stated.OnBehalfOf)
 			}
 		})
 	}

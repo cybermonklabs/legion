@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Sessions signs workload sessions in from the service's own issuers and store, as a Verifier's
@@ -94,8 +96,10 @@ func (s *Sessions) Verify(ctx context.Context, token string) (Workload, error) {
 // key the assignment names, so the caller's proof is checked against that key, and names the
 // assignment it was admitted under, which Admits holds each request to.
 //
-// A person's account answers a session of the person, as a person's pod's session is answered; a
-// project's account answers a session held to the one project, with no person and no service.
+// A person's account answers a session of the person, as a person's pod's session is answered, with
+// the authority a person's pod's token states; a project's account answers a session held to the one
+// project, with no person and no service, whose authority names the project's principal and the
+// project's Legion owner.
 // The answer holds for at most oauthwire.MaxValidFor, and never past the token's expiry.
 func (s *Sessions) Introspect(ctx context.Context, token, session string) (oauthwire.Introspection, error) {
 	workload, err := s.Verify(ctx, token)
@@ -136,8 +140,11 @@ func (s *Sessions) Introspect(ctx context.Context, token, session string) (oauth
 	}
 	if person := account.Person(); person != "" {
 		answer.Person, answer.ProjectScope = person, oauthwire.ProjectScopePerson
+		answer.Authority, _ = oauthwire.Authority(oauthwire.Claims{Person: person, ProjectScope: answer.ProjectScope, PersonPod: true}, nil)
 	} else {
 		answer.ProjectScope, answer.Projects = oauthwire.ProjectScopeNamed, []string{account.Project()}
+		answer.Authority, _ = native.EncodeTokenAnswer(native.TokenAnswer{Scope: answer.ProjectScope, Projects: answer.Projects,
+			Owner: "legion-" + legionclaim.ProjectToken(account.Project()), OnBehalfOf: account.Principal})
 	}
 	return answer, nil
 }
