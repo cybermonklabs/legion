@@ -393,7 +393,7 @@ func TestARestartGoesByItsLastReadBeforeItsDelete(t *testing.T) {
 			waitForAckPending(t, there, session, 1)
 
 			follows := func(filters ...string) {
-				if err := there.UpdateFilter(ctx, session, filters); err != nil {
+				if _, err := there.UpdateFilter(ctx, session, filters); err != nil {
 					t.Fatalf("set the topics %v at the other listener: %v", filters, err)
 				}
 			}
