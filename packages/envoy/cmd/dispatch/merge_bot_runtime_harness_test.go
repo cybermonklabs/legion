@@ -141,6 +141,7 @@ type runtimeScenario struct {
 	BazelOOM                  string
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
+	RedAgain                  bool
 	Members                   int
 	Stacked                   bool
 	Gates                     map[int]bool

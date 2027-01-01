@@ -11,6 +11,12 @@ import (
 
 const StagingStallAfter = 30 * time.Minute
 
+// StagingRunLimit is how long the bot waits for the GitHub run of a sent staging push to complete:
+// 6 hours, when GitHub stops a job on its own runners (spec, the wait for the end of CI on a test
+// branch). A push whose run did not complete by then, or that the bot never saw complete, stalls.
+// The build service's Jobs have limits of their own.
+const StagingRunLimit = 6 * time.Hour
+
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
@@ -38,6 +44,9 @@ func stagingStallReason(s Staging, now time.Time) string {
 	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
+	}
+	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.CompletedAt.IsZero() && now.Sub(push.SentAt) >= StagingRunLimit {
+		return "the staging push's run did not complete within 6 hours of the push"
 	}
 	return ""
 }

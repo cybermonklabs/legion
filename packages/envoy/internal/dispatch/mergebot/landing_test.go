@@ -68,10 +68,12 @@ type landingGitHub struct {
 	// sets them, for the staging's verdict and the landing's proof alike; checksHook, where set,
 	// answers in their place at each read, so that a test can change the checks between the
 	// verdict and the proof of one step. Where the test sets none, the stand-in's own checks
-	// answer (stagingReads.ChecksAt). checksReadAt lists the commits ChecksAt read.
+	// answer (stagingReads.ChecksAt). checksErr, where set and where it answers an error, fails
+	// each read with that error. checksReadAt lists the commits ChecksAt read.
 	stagingChecks   map[string][]mergebot.StagingCheck
 	stagingStatuses map[string][]mergewindow.CommitStatus
 	checksHook      func(sha string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus)
+	checksErr       func() error
 	checksReadAt    []string
 }
 
@@ -265,9 +267,14 @@ func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) 
 func (g *landingGitHub) ChecksAt(ctx context.Context, repo string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	g.mu.Lock()
 	g.checksReadAt = append(g.checksReadAt, sha)
-	set, hook := g.stagingChecks != nil || g.stagingStatuses != nil, g.checksHook
+	set, hook, fail := g.stagingChecks != nil || g.stagingStatuses != nil, g.checksHook, g.checksErr
 	runs, statuses := slices.Clone(g.stagingChecks[sha]), slices.Clone(g.stagingStatuses[sha])
 	g.mu.Unlock()
+	if fail != nil {
+		if err := fail(); err != nil {
+			return nil, nil, err
+		}
+	}
 	switch {
 	case hook != nil:
 		runs, statuses = hook(sha)

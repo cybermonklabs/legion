@@ -116,6 +116,8 @@ func checksOfJobs(run int64, sha string, jobs []mergebot.RunJob) ([]mergebot.Sta
 	return checks, []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
 }
 
+// ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), the newest check run
+// of each name from each App at sha, the largest id, and the statuses there, of names alone.
 func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	g.mu.Lock()
 	g.checksAsked = append(g.checksAsked, slices.Clone(names))
@@ -124,7 +126,12 @@ func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names
 	if !set {
 		checks, statuses = g.jobsAsChecks(ctx, sha)
 	}
-	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool { return !slices.Contains(names, check.Name) })
+	all := slices.Clone(checks)
+	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool {
+		return !slices.Contains(names, check.Name) || slices.ContainsFunc(all, func(other mergebot.StagingCheck) bool {
+			return other.Name == check.Name && other.App == check.App && other.ID > check.ID
+		})
+	})
 	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
 	return checks, statuses, nil
 }
@@ -580,21 +587,53 @@ func TestMergeBotStagingTakesOnlyTheRunOnItsOwnRef(t *testing.T) {
 		t.Fatalf("wrong run %+v", got)
 	}
 }
+// The run-level end of a later attempt does not decide a staging: the checks of its list at the
+// staging commit do, the newest of each name, of whichever attempt made it (spec R21). Each case
+// holds a check run of ci-ok from each attempt of the push run, whose attempt 2 GitHub ended
+// with success, and requires a verdict.
 func TestMergeBotStagingIgnoresAReRunAttempt(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.noRuns = true
-	r.step(t)
-	s := r.first(t)
-	r.g.noRuns = false
-	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 2, Completed: true, Conclusion: "success"}, Branch: s.Pushes[0].Ref}}
-	r.g.jobs[100] = redStagingJobs()
-	r.step(t)
-	if got := r.first(t); got.Verdict == mergebot.StagingPassed {
-		t.Fatal("rerun changed verdict")
-	}
-	if r.first(t).Pushes[0].Run != 100 {
-		t.Fatal("original run identity lost")
+	for _, row := range []struct {
+		name          string
+		second        string
+		passed        bool
+		readFailureOf int64
+	}{
+		{name: "a_failed_later_attempt_is_red", second: "failure", readFailureOf: 12},
+		{name: "a_passed_later_attempt_passes", second: "success", passed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.noRuns = true
+			r.step(t)
+			s := r.first(t)
+			r.g.noRuns = false
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 2, Completed: true, Conclusion: "success"}, Branch: s.Pushes[0].Ref}}
+			r.g.jobs[100] = redStagingJobs()
+			r.g.attemptFailures = map[int]map[int64]mergebot.RunFailures{2: {100: {}}}
+			r.atStagingCommit([]mergebot.StagingCheck{check(11, mergebot.CIOKCheck, actionsApp, "failure"), check(12, mergebot.CIOKCheck, actionsApp, row.second),
+				check(2, "pr-title", actionsApp, "success")}, verdictStatus)
+			r.g.actionsRuns = func(ids []int64) []mergebot.GroupRun {
+				if slices.Equal(ids, []int64{12}) {
+					return []mergebot.GroupRun{{ID: 100, Attempt: 2}}
+				}
+				return nil
+			}
+			got := r.steps(t, 4)
+			if got.Pushes[0].Run != 100 {
+				t.Fatalf("original run identity lost: %+v", got)
+			}
+			switch {
+			case row.passed:
+				requirePassed(t, got)
+			default:
+				requireRed(t, got)
+				if _, asked := r.g.asked(); !slices.EqualFunc(asked, [][]int64{{row.readFailureOf}}, slices.Equal) {
+					t.Fatalf("the bot asked for the runs of the check runs %v; want the newest ci-ok's alone, [[%d]]", asked, row.readFailureOf)
+				}
+			}
+		})
 	}
 }
 func TestMergeBotStagingAGreenRunEndsPassed(t *testing.T) {

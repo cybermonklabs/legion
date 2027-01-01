@@ -258,7 +258,9 @@ func (b *Bot) endJudgedRun(ctx context.Context, s Staging, r GroupResult, readCa
 		}
 	}
 	o := DecideGroupOutcome(s, r)
-	if failed && recordCause {
+	// A cause read with no Actions run behind it, where the bot saw no push run, has no run to be
+	// recorded under.
+	if failed && recordCause && o.Record.Run != 0 {
 		if _, err := b.Store.RecordRunCause(ctx, o.Record); err != nil {
 			return false, err
 		}

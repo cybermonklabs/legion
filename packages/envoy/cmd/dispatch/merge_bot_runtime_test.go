@@ -636,9 +636,12 @@ func runtimeRed(t *testing.T) {
 		{runtimeScenario{Name: "missing", Failure: "missing"}, mergebot.StagingSplits},
 		{runtimeScenario{Name: "incomplete", Failure: "incomplete"}, mergebot.StagingSplits},
 		{runtimeScenario{Name: "stale", Failure: "stale"}, mergebot.StagingSplits},
-		// Someone ran the failed run again at the staging commit and it passed: the checks of the
-		// list at that commit are the later attempt's, so the group passes (spec R21).
+		// Someone ran the failed run again at the staging commit and it passed: the first
+		// attempt's check of the list failed there, the later attempt's passed, and the newest
+		// decides, so the group passes (spec R21).
 		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingPassed},
+		// The control: the later attempt failed as the first did, and the group fails.
+		{runtimeScenario{Name: "attempt-two-red", Failure: "one", ReRun: true, RedAgain: true}, mergebot.StagingLeaves},
 	}
 	for _, c := range cases {
 		if !runtimeSelect(t, "red", c.scenario.Name) {
@@ -666,9 +669,16 @@ func runtimeRed(t *testing.T) {
 			if c.verdict == mergebot.StagingSplits {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
 			}
-			if c.scenario.ReRun {
+			if c.scenario.ReRun && !c.scenario.RedAgain {
 				mine := slices.DeleteFunc(slices.Clone(left), func(l mergebot.StagingLeftTold) bool { return l.Staging != s.ID })
 				h.assert("later-attempt-read", "c-branch-checks", nil, len(mine) == 0, mine)
+				h.assert("first-attempt-red", "c-branch-checks", nil, h.sawChecksTurnGreen(s, mergebot.CIOKCheck), s.SHA)
+			}
+			if c.scenario.RedAgain {
+				read := slices.ContainsFunc(h.recorder.all(), func(call runtimeHTTP) bool {
+					return strings.HasPrefix(call.URL, fmt.Sprintf("%s/actions/runs/%d/attempts/2/jobs", runtimeRepoPath, s.Pushes[0].Run)) && call.Status == http.StatusOK
+				})
+				h.assert("later-attempt-failures-read", "c-red", nil, read, s.Pushes)
 			}
 		})
 	}

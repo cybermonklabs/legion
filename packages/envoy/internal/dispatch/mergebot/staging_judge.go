@@ -66,19 +66,22 @@ type causeCache struct {
 }
 
 func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {
-	return stagingCauseOfRuns(ctx, reads, repo, []GroupRun{run}, members, timedOut, cache)
+	return stagingCauseOfRuns(ctx, reads, repo, []GroupRun{run}, nil, members, timedOut, cache)
 }
 
 // stagingCauseOfRuns finds the cause of a red staging from the failed-test files of runs, the
-// Actions run and attempt behind each failed check of its list, read as one run's failures. With no
-// run there is no file, so the cause is unknown. timedOut names a job that ended at its time limit.
-func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs []GroupRun, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {
+// Actions run and attempt behind each failed check of its list, read as one run's failures: of
+// each, the failed jobs behind listed, the check runs of those failed checks (behindChecks). With
+// no run there is no file, so the cause is unknown. timedOut names a job that ended at its time
+// limit.
+func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs []GroupRun, listed []int64, members []QueueEntry, timedOut string, cache *causeCache) (Cause, error) {
 	var failures RunFailures
 	for _, run := range runs {
 		read, err := readRunFailures(ctx, reads, repo, run, cache)
 		if err != nil {
 			return Cause{}, err
 		}
+		read = read.behindChecks(listed)
 		failures.Jobs = append(slices.Clip(failures.Jobs), read.Jobs...)
 		failures.Cancelled = failures.Cancelled || read.Cancelled
 	}
@@ -91,6 +94,27 @@ func stagingCauseOfRuns(ctx context.Context, reads CauseReads, repo string, runs
 		}
 	}
 	return failures.stagingCause(changes, nil, timedOut), nil
+}
+
+// behindChecks keeps, of the failed jobs of one attempt, those whose check runs are among listed,
+// the failed checks of a staging's list (spec R21): another failed job of the attempt, which no
+// listed check is, does not explain its failure. Where a listed check of the attempt is no failed
+// job of its own, it sums up the attempt's other jobs, as ci-ok does (the reader keeps no entry of
+// it), and each failed job counts. Where the attempt holds none of listed, or the reader did not
+// say which check runs it holds, each failed job counts too.
+func (f RunFailures) behindChecks(listed []int64) RunFailures {
+	here := slices.DeleteFunc(slices.Clone(listed), func(id int64) bool { return !slices.Contains(f.CheckRuns, id) })
+	if len(here) == 0 {
+		return f
+	}
+	for _, id := range here {
+		if !slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.CheckRunID == id }) {
+			return f
+		}
+	}
+	// The cached listing stays whole: keep the jobs behind listed in a copy.
+	f.Jobs = slices.DeleteFunc(slices.Clone(f.Jobs), func(job FailedJob) bool { return !slices.Contains(here, job.CheckRunID) })
+	return f
 }
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {

@@ -113,3 +113,110 @@ func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 		t.Fatalf("readable disappearance control did not recover: %+v", got)
 	}
 }
+
+// runListingNotFound is GitHub's answer where the repository has no ci.yaml to list the runs of.
+var runListingNotFound = errors.New("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs: 404 Not Found")
+
+// The checks of a staging's list at its commit decide it where the bot cannot see its push run
+// (spec R21): GitHub cannot list the runs, or lists none. Checks that all passed pass it with no
+// run. A check that failed on the staging's first push fails it. An earlier push of the same
+// commit leaves its checks there, so on a later push only a pass decides without the run.
+func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
+	t.Parallel()
+	t.Run("passed_checks_pass_an_unlisted_run", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
+		r.atStagingCommit(passingChecks(), verdictStatus)
+		if s := r.steps(t, 4); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 1 || s.Pushes[0].Run != 0 {
+			t.Fatalf("staging = %+v; want a pass on the checks of its list with no run bound", s)
+		}
+	})
+	t.Run("passed_checks_pass_with_no_run_listed", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		r.g.noRuns = true
+		r.atStagingCommit(passingChecks(), verdictStatus)
+		if s := r.steps(t, 4); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 1 || s.Pushes[0].Run != 0 {
+			t.Fatalf("staging = %+v; want a pass on the checks of its list with no run listed", s)
+		}
+	})
+	t.Run("a_failed_check_on_the_first_push_fails", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
+		checks := passingChecks()
+		checks[0].Conclusion = "failure"
+		r.atStagingCommit(checks, verdictStatus)
+		requireRed(t, r.steps(t, 4))
+	})
+	t.Run("a_later_push_does_not_read_an_earlier_pushs_end", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		checks := passingChecks()
+		checks[0].Conclusion = "cancelled"
+		r.atStagingCommit(checks, verdictStatus)
+		requireNoResult(t, r.steps(t, 4))
+		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
+		if s := r.steps(t, 3); s.Verdict != "" || len(s.Pushes) != 2 {
+			t.Fatalf("staging = %+v; want the second push to wait, not to end on the first push's cancelled check", s)
+		}
+		r.atStagingCommit(passingChecks(), verdictStatus)
+		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
+			t.Fatalf("staging = %+v; want the second push passed once its checks passed", s)
+		}
+	})
+}
+
+// A push whose runs GitHub cannot list, and whose listed checks have not all passed, waits for the
+// start grace (StagingRunGrace) and both waits for a check (CheckWait) from its push. Then the
+// run has no result, and the bot tests the same commit again, naming the check it waited for.
+func TestStagingAnUnlistedRunHasNoResultAfterBothWaits(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
+	r.atStagingCommit(passingChecks()[:1], verdictStatus)
+	s := r.steps(t, 4)
+	if s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 || s.Pushes[0].SentAt.IsZero() {
+		t.Fatalf("staging = %+v; want a sent push that waits", s)
+	}
+	age := func(minutes int) {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-make_interval(mins => $2) where staging=$1`, s.ID, minutes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(29)
+	if got := r.steps(t, 2); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Cancels) != 0 {
+		t.Fatalf("staging = %+v; want the push to wait within the grace and both waits", got)
+	}
+	age(31)
+	got := r.steps(t, 1)
+	if got.Verdict != "" || len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel || got.Cancels["pr-title"] != 1 {
+		t.Fatalf("staging = %+v; want no result naming pr-title, and the same commit tested again", got)
+	}
+}
+
+// A sent push whose run never completes ends the staging as stalled six hours after its push
+// (StagingRunLimit), and not before.
+func TestStagingASentPushWithNoCompletionStallsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}})
+	s := r.steps(t, 4)
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() || s.Verdict != "" {
+		t.Fatalf("staging = %+v; want a bound run that runs", s)
+	}
+	age := func(interval string) {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$2::interval where staging=$1`, s.ID, interval); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age("5 hours 59 minutes")
+	if got := r.steps(t, 1); got.Verdict != "" {
+		t.Fatalf("staging = %+v; want the run still waited for before its limit", got)
+	}
+	age("6 hours 1 minute")
+	if got := r.steps(t, 1); got.Verdict != mergebot.StagingStalled || got.EndedAt.IsZero() {
+		t.Fatalf("staging = %+v; want the staging ended as stalled at its limit", got)
+	}
+}

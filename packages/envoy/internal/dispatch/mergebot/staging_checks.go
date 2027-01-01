@@ -221,10 +221,12 @@ func (j checksJudgement) LostWork() []string {
 // judgeStagingChecks judges the checks of list at a staging commit from runs, the newest run of each
 // name from each App there, and statuses, the newest status of each context there (spec R21). The
 // bot finds each check by name and App: where the rules take the check from Apps (stagingApps), the
-// newest run of each of those Apps, and no run of another App; else each run and status of its
-// name, of which there is one at least. It reads no job name. success, neutral and skipped pass, and
-// success counts as the list's success; cancelled, stale and startup_failure are no result; a run
-// with no conclusion, or a pending status, still runs; any other conclusion fails.
+// newest run of each of those Apps, and no run of another App; else each run of its name, of which
+// there is one at least or a status. Each status of the name counts beside its runs: GitHub
+// requires each check and status of a required name to pass, so a failed status fails a name whose
+// App's run passed. It reads no job name. success, neutral and skipped pass, and success counts as
+// the list's success; cancelled, stale and startup_failure are no result; a run with no
+// conclusion, or a pending status, still runs; any other conclusion fails.
 func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingCheck, statuses []mergewindow.CommitStatus) checksJudgement {
 	var j checksJudgement
 	wait := func(name string) {
@@ -249,14 +251,14 @@ func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingChe
 					found = append(found, run)
 				}
 			}
-			for _, status := range statuses {
-				if status.Context == name {
-					found = append(found, statusCheck(status))
-				}
+		}
+		for _, status := range statuses {
+			if status.Context == name {
+				found = append(found, statusCheck(status))
 			}
-			if len(found) == 0 {
-				wait(name)
-			}
+		}
+		if len(found) == 0 {
+			wait(name)
 		}
 		failed := false
 		for _, check := range found {

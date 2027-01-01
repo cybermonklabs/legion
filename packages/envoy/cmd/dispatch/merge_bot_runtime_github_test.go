@@ -31,7 +31,7 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	}
 	started := h.day.Add(2 * time.Hour)
 	conclusion := run.Conclusion
-	if attempt > 1 && h.scenario.Failure != "" {
+	if h.laterAttemptPasses(attempt) {
 		conclusion = "success"
 	}
 	path := ".github/workflows/ci.yaml"
@@ -62,6 +62,21 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	return run.ID*100 + int64(i)
 }
 
+// runtimeAttemptIDs is how far apart the ids of one job in two attempts of a run are: each attempt
+// has jobs, and check runs, of its own, the later ones with larger ids, below the next run's.
+const runtimeAttemptIDs = 50
+
+// attemptJobID is the id of the job name, and of its check run, in attempt of run.
+func (h *mergeBotRuntime) attemptJobID(run runtimeRun, name string, attempt int) int64 {
+	return h.jobID(run, name) + int64(max(attempt, 1)-1)*runtimeAttemptIDs
+}
+
+// laterAttemptPasses is whether attempt, a later attempt of a failed push run that someone ran
+// again (ReRun), passes: it does unless the scenario's failure fails it again (RedAgain).
+func (h *mergeBotRuntime) laterAttemptPasses(attempt int) bool {
+	return attempt > 1 && h.scenario.Failure != "" && !h.scenario.RedAgain
+}
+
 func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 	jobs := []any{}
 	names := h.jobNames
@@ -81,7 +96,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 		if strings.HasPrefix(name, "test-") {
 			step = mergebot.FailedTargetsStep
 		}
-		if run.Push > 0 {
+		if run.Push > 0 && !h.laterAttemptPasses(attempt) {
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
 				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == mergebot.CICheck {
 					conclusion = "failure"
@@ -100,16 +115,20 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 				}
 			}
 		}
-		id := h.jobID(run, name)
+		id := h.attemptJobID(run, name, attempt)
 		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		if run.Status == "in_progress" {
+			job["status"], job["conclusion"], job["completed_at"] = "in_progress", nil, nil
+			job["steps"] = []any{map[string]any{"name": step, "status": "in_progress", "conclusion": nil}}
+		}
 		jobs = append(jobs, job)
 	}
 	return jobs
 }
 
-// actionsChecksAt is the check run of each job of each Actions run at sha, at the run's newest
-// attempt: GitHub Actions (App 15368) posts one check run per job, named as the job, with the job's
-// id, status and conclusion.
+// actionsChecksAt is the check run of each job of each attempt of each Actions run at sha: GitHub
+// Actions (App 15368) posts one check run per job of an attempt, named as the job, with the job's
+// id, status and conclusion, and keeps those of the earlier attempts beside the later ones.
 func (h *mergeBotRuntime) actionsChecksAt(sha string) []runtimeCheck {
 	var checks []runtimeCheck
 	for _, id := range sortedRuntimeRunIDs(h.runs) {
@@ -117,18 +136,50 @@ func (h *mergeBotRuntime) actionsChecksAt(sha string) []runtimeCheck {
 		if run.SHA != sha {
 			continue
 		}
-		for _, job := range h.jobs(run, max(run.Attempt, 1)) {
-			item := job.(map[string]any)
-			if run.Attempt > 1 && h.scenario.Failure != "" {
-				// A later attempt of a failed run passes, as its jobs listing says.
-				item["conclusion"] = "success"
+		for attempt := 1; attempt <= max(run.Attempt, 1); attempt++ {
+			for _, job := range h.jobs(run, attempt) {
+				item := job.(map[string]any)
+				conclusion, _ := item["conclusion"].(string)
+				check := runtimeCheck{ID: item["id"].(int64), Name: item["name"].(string), Head: sha, Status: item["status"].(string), Conclusion: conclusion}
+				check.App.ID = 15368
+				checks = append(checks, check)
 			}
-			check := runtimeCheck{ID: item["id"].(int64), Name: item["name"].(string), Head: sha, Status: item["status"].(string), Conclusion: item["conclusion"].(string)}
-			check.App.ID = 15368
-			checks = append(checks, check)
 		}
 	}
 	return checks
+}
+
+// sawChecksTurnGreen is whether the bot read, at the staging commit, a listing of name's check runs
+// that held a failed one of the push run's first attempt and a passed one of its later attempt, the
+// passed one newer: the first attempt was red, and the later one green.
+func (h *mergeBotRuntime) sawChecksTurnGreen(s mergebot.Staging, name string) bool {
+	p := fmt.Sprintf("%s/commits/%s/check-runs", runtimeRepoPath, s.SHA)
+	for _, call := range h.recorder.all() {
+		path, _, _ := strings.Cut(call.URL, "?")
+		if path != p || call.Method != http.MethodGet || call.Status != http.StatusOK {
+			continue
+		}
+		var listing struct {
+			Checks []runtimeCheck `json:"check_runs"`
+		}
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil {
+			continue
+		}
+		var failed, passed int64
+		for _, check := range listing.Checks {
+			switch {
+			case check.Name != name || check.Status != "completed":
+			case check.Conclusion == "failure":
+				failed = max(failed, check.ID)
+			case check.Conclusion == "success":
+				passed = max(passed, check.ID)
+			}
+		}
+		if failed > 0 && passed > failed {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
@@ -213,7 +264,8 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			inputs = []string{"pkg/BUILD.bazel", "pkg/unrelated.go"}
 		}
 		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
-		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
+		// The file is the failed leg's of the run's newest attempt, the one whose check failed last.
+		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.attemptJobID(run, runtimeFailedLeg, run.Attempt), 10), runtimeZip("failed-targets.json", data)
 	}
 	return 0, "", nil
 }
@@ -271,7 +323,10 @@ func (h *mergeBotRuntime) startPushRuns() {
 			run.Attempt = 2
 		}
 		if h.scenario.Scratch {
-			run.Branch = "scratch/x"
+			// A run of the staging commit on another ref, which still runs: the bot does not take
+			// it as its push's run, and its checks at the commit, still running, decide nothing.
+			// (A run there whose listed checks all passed passes the staging, spec R21.)
+			run.Branch, run.Status, run.Conclusion = "scratch/x", "in_progress", ""
 		}
 		h.runs[run.ID] = run
 	}
@@ -505,15 +560,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				}
 			}
 			jobs := h.jobs(run, attempt)
-			if len(parts) > 2 && parts[1] == "attempts" && parts[2] != "1" && h.scenario.Failure != "" {
-				for _, job := range jobs {
-					item := job.(map[string]any)
-					item["status"], item["conclusion"] = "completed", "success"
-					for _, step := range item["steps"].([]any) {
-						step.(map[string]any)["conclusion"] = "success"
-					}
-				}
-			}
 			return encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
 		}
 		if parts[len(parts)-1] == "artifacts" {

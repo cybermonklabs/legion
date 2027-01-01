@@ -61,10 +61,13 @@ type FailedJob struct {
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.
-// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep).
+// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep). CheckRuns is
+// the check run of each job of the attempt, whether it failed or not, where the reader knows them:
+// a staging keeps only the entries behind the failed checks of its list (spec R21).
 type RunFailures struct {
 	Jobs      []FailedJob
 	Cancelled bool
+	CheckRuns []int64
 }
 
 // GroupRun is one workflow run of a merge group's commit: its id, its attempt, whether it
