@@ -51,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +
 			"Otherwise the close gives 503 CLOSE_DEFAULT_BRANCH_UNREAD, which names the failed or pending read and when to ask again, and Dispatch " +
 			"stores no answer to the request_id. A close with a reason, or one that another rule refuses, counts a merge that still waits as " +
-			"undelivered: CLOSE_DELIVERY_MISSING names it. " +
+			"undelivered: CLOSE_DELIVERY_MISSING names it. A failed or pending check is named before a merge that only waits. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. For verified close of an issue with a task plan, each after_merge or default_branch check needs a pass for each applicable delivered merge. " +
