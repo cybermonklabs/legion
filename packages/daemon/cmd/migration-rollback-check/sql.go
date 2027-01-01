@@ -108,7 +108,7 @@ func tableOf(node *pgquery.RangeVar) relation {
 // classifyMigration classifies each statement of a migration. earlier names a refused statement of
 // an earlier migration in the candidate whose effect can last past that migration, or is "".
 func classifyMigration(sql, earlier string) (migration, error) {
-	return classifyMigrationAfter(sql, earlier, nil, nil)
+	return classifyMigrationAfter(sql, earlier, nil, nil, nil)
 }
 
 // classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
@@ -116,8 +116,8 @@ func classifyMigration(sql, earlier string) (migration, error) {
 // result's checked maps each such column after this migration, under its name then, and each column
 // this migration adds with a CHECK to "". existing holds the names of the relations and types that the
 // previous release has in public: those its migrations leave there (previousNames) and those its
-// daemon's Go source gives at run time (runtimeNames).
-func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing map[string]bool) (migration, error) {
+// daemon's Go source gives at run time (runtimeNames), and atRunTime holds the latter.
+func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing, atRunTime map[string]bool) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
 		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
@@ -154,7 +154,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		for _, c := range checks {
 			result.checked[c.column] = ""
 		}
-		part, refusal := classifyStatement(stmt, existing)
+		part, refusal := classifyStatement(stmt, existing, atRunTime)
 		unrecordable := unrecordableChange(stmt)
 		if unrecordable == "" {
 			unrecordable = checkedDefaultChange(stmt, result.checked)
@@ -809,9 +809,11 @@ func statementKind(stmt *pgquery.Node) string {
 // schema and creates a name that the previous release has in public, existing (previousNames and
 // runtimeNames): in public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where
 // PostgreSQL finds a schema before public, such as the role's own, made outside the migrations. A
-// statement that creates or renames a schema, or lets a role search or create in one, refuses with no
-// finding in classifyMigrationAfter (schemaChange).
-func classifyStatement(node *pgquery.Node, existing map[string]bool) (migration, error) {
+// statement in any other form that gives a relation or type in public a name that the previous daemon
+// gives at run time, atRunTime, refuses with a finding too (takesRunTimeName). A statement that creates
+// or renames a schema, or lets a role search or create in one, refuses with no finding in
+// classifyMigrationAfter (schemaChange).
+func classifyStatement(node *pgquery.Node, existing, atRunTime map[string]bool) (migration, error) {
 	var result migration
 	var err error
 	if index := node.GetIndexStmt(); index != nil {
@@ -835,6 +837,9 @@ func classifyStatement(node *pgquery.Node, existing map[string]bool) (migration,
 	default:
 		shadow = fmt.Errorf("creates %s in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema", object)
 	}
+	if shadow == nil {
+		shadow = givesRunTimeName(node, atRunTime)
+	}
 	switch {
 	case shadow == nil:
 		return result, err
@@ -842,6 +847,23 @@ func classifyStatement(node *pgquery.Node, existing map[string]bool) (migration,
 		return result, fmt.Errorf("%w; %w", shadow, err)
 	}
 	return result, shadow
+}
+
+// givesRunTimeName refuses a statement that gives a relation or type in public a name of atRunTime,
+// the names that the previous daemon's Go source gives at run time (runtimeNames), in any form that
+// publicNames reads from the statement alone: a CREATE of a relation or type in public or with no
+// schema, such as a table or an index, or a RENAME TO or SET SCHEMA public. On a database where that
+// daemon has not run yet, such as a fresh one, the name is free, so the statement succeeds, and the
+// daemon then cannot create what it names there, such as an index of claims, and runs without it.
+func givesRunTimeName(node *pgquery.Node, atRunTime map[string]bool) error {
+	given := map[string]bool{}
+	publicNames(node, given, map[[2]string]string{})
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		if atRunTime[name] {
+			return fmt.Errorf("takes the name %s in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own %s", name, name)
+		}
+	}
+	return nil
 }
 
 // unqualifiedCreate returns the name of the table, view or type that a CREATE TABLE, CREATE VIEW, or

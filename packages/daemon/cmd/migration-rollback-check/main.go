@@ -151,7 +151,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing)
+		part, err := classifyMigrationAfter(string(sql), lasting, checked, existing, atRunTime)
 		if lasting == "" && part.lasting != "" {
 			lasting = part.lasting + " in " + filename
 		}
