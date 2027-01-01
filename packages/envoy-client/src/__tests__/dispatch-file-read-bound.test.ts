@@ -236,8 +236,8 @@ beforeAll(() => {
     maxRequestBodySize: API_BYTES * 2,
     fetch: async (request: Request) => {
       const url = new URL(request.url);
-      bodies.push(Buffer.from(await request.arrayBuffer()));
-      requests.push(`${request.method} ${url.pathname}${url.search}`);
+      const index = requests.push(`${request.method} ${url.pathname}${url.search}`) - 1;
+      bodies[index] = Buffer.from(await request.arrayBuffer());
       if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
       return Response.json(
         { code: "TEST_REFUSED", error: "the test server takes no write" },
@@ -279,7 +279,7 @@ async function run(argv: readonly string[], stdinPath: string) {
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
-    return { code, output: stdout + stderr };
+    return { code, stdout, stderr };
   } finally {
     closeSync(stdin);
   }
@@ -296,9 +296,10 @@ describe("the command against a server that records every request", () => {
         const result = await run(["comment", "--issue", "DSP-1", ...given], "/dev/zero");
         expect({
           code: result.code,
-          named: result.output.includes("--body-file") && result.output.includes(BOUND_TEXT),
+          named: result.stdout.includes("- --body-file ") && result.stdout.includes(BOUND_TEXT),
+          stderr: result.stderr,
           requests,
-        }).toEqual({ code: 2, named: true, requests: [] });
+        }).toEqual({ code: 2, named: true, stderr: "", requests: [] });
       });
     }
   }
@@ -321,8 +322,9 @@ describe("the command against a server that records every request", () => {
       "/dev/null"
     );
     expect(result.code).toBe(2);
-    expect(result.output).toContain("--anchor-json-file");
-    expect(result.output).toContain(BOUND_TEXT);
+    expect(result.stdout).toContain("- --anchor-json-file ");
+    expect(result.stdout).toContain(BOUND_TEXT);
+    expect(result.stderr).toBe("");
     expect(requests).toEqual([]);
   });
 
@@ -332,8 +334,9 @@ describe("the command against a server that records every request", () => {
       "/dev/null"
     );
     expect(result.code).toBe(2);
-    expect(result.output).toContain("--content-file");
-    expect(result.output).toContain(OBJECT_TEXT);
+    expect(result.stdout).toContain("- --content-file ");
+    expect(result.stdout).toContain(OBJECT_TEXT);
+    expect(result.stderr).toBe("");
     expect(requests).toEqual([]);
   });
 
@@ -350,9 +353,10 @@ describe("the command against a server that records every request", () => {
       ],
       "/dev/null"
     );
-    expect(result.code, result.output).toBe(2);
-    expect(result.output).toContain("--body-file");
-    expect(result.output).toContain(API_TEXT);
+    expect(result.code, result.stdout).toBe(2);
+    expect(result.stdout).toContain("- --body-file ");
+    expect(result.stdout).toContain(API_TEXT);
+    expect(result.stderr).toBe("");
     expect(requests).toEqual([]);
   });
 
@@ -361,7 +365,8 @@ describe("the command against a server that records every request", () => {
     const whole = join(makeDirectory(), "whole.txt");
     writeFileSync(whole, text);
     const result = await run(["comment", "--issue", "DSP-1", "--body-file", whole], "/dev/null");
-    expect(result.output).not.toContain(BOUND_TEXT);
+    expect(result.stdout).not.toContain(BOUND_TEXT);
+    expect(result.stderr).not.toContain(BOUND_TEXT);
     const sent = bodies[requests.indexOf("POST /api/v1/issues/DSP-1/comments")]?.toString() ?? "{}";
     const request: unknown = JSON.parse(sent);
     const body =
@@ -400,8 +405,21 @@ describe("the command against a server that records every request", () => {
     const result = await run(["plans", "--project", "INFRA", "--since-file", spaces], "/dev/null");
     expect({
       code: result.code,
-      named: result.output.includes("--since-file") && result.output.includes(BOUND_TEXT),
+      named: result.stdout.includes("- --since-file ") && result.stdout.includes(BOUND_TEXT),
+      stderr: result.stderr,
       requests,
-    }).toEqual({ code: 2, named: true, requests: [] });
+    }).toEqual({ code: 2, named: true, stderr: "", requests: [] });
   });
+
+  test.each(["directory", "missing"] as const)(
+    "a %s produces a read refusal only on stdout",
+    async (kind) => {
+      const path = kind === "directory" ? makeDirectory() : join(makeDirectory(), "missing");
+      const result = await run(["comment", "--issue", "DSP-1", "--body-file", path], "/dev/null");
+      expect(result.code).toBe(2);
+      expect(result.stdout).toContain("- --body-file could not read ");
+      expect(result.stderr).toBe("");
+      expect(requests).toEqual([]);
+    }
+  );
 });

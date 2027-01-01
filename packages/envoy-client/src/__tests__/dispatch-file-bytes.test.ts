@@ -21,33 +21,39 @@ interface Recorded {
   readonly bytes: Buffer;
 }
 const requests: Recorded[] = [];
+const contacts: string[] = [];
+const receive = keyedLayer(async (request: Request) => {
+  const { pathname } = new URL(request.url);
+  if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+  const bytes = Buffer.from(await request.arrayBuffer());
+  const text = bytes.toString("utf8");
+  let body: unknown = text === "" ? undefined : text;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  requests.push({ method: request.method, path: pathname, body, bytes });
+  if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+    return Response.json({
+      id: "comment-1",
+      issue_key: "DSP-1",
+      advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
+    });
+  }
+  return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
+});
 const server = Bun.serve({
   port: 0,
-  fetch: keyedLayer(async (request: Request) => {
-    const { pathname } = new URL(request.url);
-    if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
-    const bytes = Buffer.from(await request.arrayBuffer());
-    const text = bytes.toString("utf8");
-    let body: unknown = text === "" ? undefined : text;
-    try {
-      body = JSON.parse(text);
-    } catch {}
-    requests.push({ method: request.method, path: pathname, body, bytes });
-    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
-      return Response.json({
-        id: "comment-1",
-        issue_key: "DSP-1",
-        advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
-      });
-    }
-    return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
-  }),
+  fetch(request) {
+    contacts.push(`${request.method} ${new URL(request.url).pathname}`);
+    return receive(request);
+  },
 });
 afterAll(() => server.stop(true));
 
 let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
+  contacts.length = 0;
   stateDir = makeDirectory();
 });
 
@@ -91,12 +97,12 @@ async function refusedAlike(
   env: Record<string, string | undefined> = omp
 ): Promise<void> {
   const named = `${name}: ${argv.join(" ")}`;
-  requests.length = 0;
+  contacts.length = 0;
   const dry = await run([...argv, "--dry-run"], env, stdin);
   expect(dry, named).toEqual({ code: 1, stdout, stderr: "" });
   const call = await run(argv, env, stdin);
   expect(call, named).toEqual(dry);
-  expect(requests, named).toEqual([]);
+  expect(contacts, named).toEqual([]);
 }
 
 async function commentPostedAsRead(file: string, body: string): Promise<void> {
@@ -283,6 +289,28 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
     expect(outcomes).toEqual(expected);
   });
 
+  test("stored file flags report bad bytes on stdout before contacting Dispatch", async () => {
+    const file = join(stateDir, "bad-text");
+    const inputs = [
+      [Buffer.of(0x61, 0x00, 0x62), "NUL_CHARACTER:"],
+      [Buffer.of(0x61, 0xff, 0x62), "INVALID_UTF8:"],
+    ] as const;
+    for (const [bytes, diagnostic] of inputs) {
+      writeFileSync(file, bytes);
+      for (const { words, field, flag, label } of schemaFileFlags()) {
+        if (label === "result --observed-file") continue;
+        if (label === "api --body-file" && diagnostic === "NUL_CHARACTER:") continue;
+        for (const path of [file, "-"]) {
+          const call = await run([...words, flag, path], omp, bytes);
+          expect(call.code, label).toBe(1);
+          expect(call.stdout, label).toStartWith(`${diagnostic} ${field} `);
+          expect(call.stderr, label).toBe("");
+          expect(contacts, label).toEqual([]);
+        }
+      }
+    }
+  });
+
   test("a file holding a NUL in UTF-8 exits 1 with Dispatch's NUL_CHARACTER, dry run and call alike, and sends nothing: a text, a JSON file, an upload's summary, a search query and an upload's content", async () => {
     const file = join(stateDir, "nul.txt");
     const upload = ["artifact", "--issue", "DSP-1", "--name"];
@@ -307,10 +335,11 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
     const expected: Record<string, unknown> = {};
     for (const [argv, content, field, character] of rows) {
       writeFileSync(file, content);
+      contacts.length = 0;
       requests.length = 0;
       const dry = await run([...argv, "--dry-run"], omp, Buffer.of());
       const call = await run(argv, omp, Buffer.of());
-      const sent = requests.map(({ method, path }) => `${method} ${path}`);
+      const sent = [...contacts];
       seen[argv.join(" ")] = { dry, call, sent };
       const refused = { code: 1, stdout: nul(field, character), stderr: "" };
       expected[argv.join(" ")] = { dry: refused, call: refused, sent: [] };
@@ -329,6 +358,7 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
       code: 0,
       posted: [[...sent]],
     });
+    contacts.length = 0;
 
     writeFileSync(
       file,
@@ -367,7 +397,7 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
         expect(call.code).toBe(1);
         expect(call.stdout).toMatch(diagnostic);
         expect(call.stderr).toBe("");
-        expect(requests).toEqual([]);
+        expect(contacts).toEqual([]);
       }
     }
   });

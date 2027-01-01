@@ -187,24 +187,25 @@ describe("result's observed text, as a CI job sends it", () => {
       const ran = await run([...record, "--reason-file", file]);
       outcomes.push({
         code: ran.code,
-        named: `${ran.stderr}${ran.stdout}`.includes(named),
+        named: ran.stdout.includes(named),
+        stderr: ran.stderr,
         sent: seen.length,
       });
     }
-    expect(outcomes).toEqual(rows.map(() => ({ code: 1, named: true, sent: 0 })));
+    expect(outcomes).toEqual(rows.map(() => ({ code: 1, named: true, stderr: "", sent: 0 })));
   });
 
   test("an observed file one byte past 1,048,576 exits 2, names the flag and the bound, and sends nothing", async () => {
     const log = join(stateDir, "observed-over.txt");
     writeFileSync(log, `=== RUN   TestP\n${"x".repeat(1024 * 1024 - 32 + 1)}--- FAIL: TestP\n`);
     const ran = await run([...record, "--observed-file", log]);
-    const said = `${ran.stderr}${ran.stdout}`;
     expect({
       code: ran.code,
-      flag: said.includes("--observed-file"),
-      bound: said.includes("1,048,576"),
+      flag: ran.stdout.includes("--observed-file"),
+      bound: ran.stdout.includes("1,048,576"),
+      stderr: ran.stderr,
       sent: seen.length,
-    }).toEqual({ code: 2, flag: true, bound: true, sent: 0 });
+    }).toEqual({ code: 2, flag: true, bound: true, stderr: "", sent: 0 });
   });
 });
 
