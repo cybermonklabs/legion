@@ -1319,7 +1319,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return err
 		}
 		a.logOnCommit(ctx, reopenedMemberWaitLine, "issue", stored.Key, "tree", stored.Tree, "reopened", summary.AncestorReopenSeq)
-		return nil
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	readmitted, proven := summary.ReadmissionSeq()
