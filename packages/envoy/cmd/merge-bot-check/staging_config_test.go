@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -81,6 +84,31 @@ func TestActionsConfigRefusesANameTheMergeBotDoesNotRead(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestActionsConfigTakesTheLastFileWhole: --actions-config given twice reads the second file
+// alone. A setting the second file leaves out names nothing; it does not keep the first file's
+// name, so a replay compares the record with the settings given last.
+func TestActionsConfigTakesTheLastFileWhole(t *testing.T) {
+	t.Parallel()
+	full := botActions(t, "", nil)
+	if full["verdictJob"] == nil {
+		t.Fatal("control: the fixture settings name no verdict job to leave out")
+	}
+	partial := botActions(t, "", nil)
+	delete(partial, "verdictJob")
+	fs := flag.NewFlagSet("actions-config", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var o options
+	actionsConfigFlag(fs, &o)
+	if err := fs.Parse([]string{"--actions-config", writeJSON(t, full), "--actions-config", writeJSON(t, partial)}); err != nil {
+		t.Fatal(err)
+	}
+	want := readFixture[stagingConfig](t, "staging", "actions")
+	want.VerdictJob = ""
+	if o.actions == nil || !reflect.DeepEqual(*o.actions, want) {
+		t.Fatalf("settings = %+v; want the second file alone, %+v", o.actions, want)
 	}
 }
 
