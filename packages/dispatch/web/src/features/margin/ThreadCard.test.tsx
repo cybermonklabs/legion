@@ -42,6 +42,7 @@ import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import { useCommentActionQueue } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
+import { useMarginReply } from "./useMarginReply";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -408,6 +409,140 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
     expect(actions).toEqual(["resolve"]);
   } finally {
     idle.unmount();
+  }
+});
+
+test("an expanded text thread can keep its posts visible with Reply closed", async () => {
+  const user = userEvent.setup();
+  const onToggle = jest.fn();
+  const view = renderCard(undefined, {
+    onToggle,
+    reply: {
+      close: () => {},
+      focus: false,
+      isOpen: false,
+      mutationKey: undefined,
+      open: () => undefined,
+      post: undefined,
+    },
+  });
+  try {
+    expect(screen.getByText("Root comment")).toBeVisible();
+    expect(screen.getByText("First reply")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+const NO_HELD_REPLIES: ReadonlySet<string> = new Set();
+
+function AgentThreadCard({ agentThread }: { agentThread: Thread }) {
+  const reply = useMarginReply(agentThread, {
+    expanded: true,
+    held: NO_HELD_REPLIES,
+    named: agentThread.key,
+  });
+  return (
+    <EditableCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      expanded
+      hovered={false}
+      isClosed={false}
+      onAction={() => {}}
+      onEdit={async () => undefined}
+      onOpenReply={() => reply.open(agentThread.key, { mentionAgent: true })}
+      onRetryAction={() => {}}
+      onToggle={reply.close}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      reply={reply}
+      thread={agentThread}
+      viewerLogin="alice"
+    />
+  );
+}
+
+for (const { kept, name, typed } of [
+  { kept: false, name: "that holds only the agent's mention is not kept", typed: "" },
+  { kept: true, name: "with words after the agent's mention is kept", typed: "go on" },
+]) {
+  test(`a cancelled reply ${name}`, async () => {
+    const user = userEvent.setup();
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const agentRoot = comment("root-1", "Root comment", root.created_at, {
+      author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={newQueryClient()}>
+          <AgentThreadCard
+            agentThread={thread({ replies: [], root: { comment: agentRoot, kind: "comment" } })}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      expect(field.value).toBe("[@Reviewer](dispatch://agent/agent-1) ");
+      if (typed !== "") await user.type(field, typed);
+      await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+      expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+      expect(/is kept/.test(screen.getByTestId("margin-comment-root-1").textContent ?? "")).toBe(
+        kept
+      );
+    } finally {
+      view.unmount();
+      listAgents.mockRestore();
+    }
+  });
+}
+
+test("an edit that names an agent leaves the reader's open reply and their focus alone", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const queryClient = newQueryClient();
+  const page = (rootComment: Comment) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AgentThreadCard
+          agentThread={thread({ replies: [], root: { comment: rootComment, kind: "comment" } })}
+        />
+        <textarea aria-label="Foot" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(root));
+  try {
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.type(field, "My answer");
+    const foot = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Foot" });
+    await user.type(foot, "Then ");
+
+    view.rerender(
+      page({
+        ...root,
+        body: "Root comment for the reviewer",
+        edited_at: "2026-09-10T00:02:00Z",
+        mentions: [{ delivery: "steer", session_id: "agent-1", target: "session:agent-1" }],
+      })
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement, "the edit moved the focus").toBe(foot);
+    await user.keyboard("this");
+    expect({
+      foot: foot.value,
+      reply: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+      sameField: screen.getByRole("textbox", { name: "Reply" }) === field,
+    }).toEqual({ foot: "Then this", reply: "My answer", sameField: true });
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
   }
 });
 

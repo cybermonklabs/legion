@@ -1,0 +1,10 @@
+package dedupe
+
+import (
+	"os"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }

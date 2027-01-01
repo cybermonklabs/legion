@@ -146,9 +146,7 @@ test("a session that has read that its records are damaged, and that a person go
   truncateSync(records, size)
   clock.jump()
   await run.until("the session to take mail", run.subscribed)
-  run.send(run.mail("evt-after", "after the repair"))
-  const queued = await run.nextRun()
-  queued.end()
+  expect(await run.relay(run.mail("evt-after", "after the repair"))).toBe("queued")
   const waiting = await waitingItems(codexInboxDirectory(run.state, FIRST))
   expect(waiting.map(({ item }) => item.content)).toEqual([
     expect.stringContaining("Envoy inbound restored"),

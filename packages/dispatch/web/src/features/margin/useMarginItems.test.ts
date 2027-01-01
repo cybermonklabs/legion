@@ -1037,7 +1037,7 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
 });
 
 function RejectButtons({ placements }: { placements: ReadonlyMap<string, MarkPlacement> }) {
-  const { actionFailure, mutateItem } = useMarginItems(
+  const { actionFailures, mutateItem } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
     artifact,
@@ -1045,6 +1045,7 @@ function RejectButtons({ placements }: { placements: ReadonlyMap<string, MarkPla
     new Map(),
     undefined
   );
+  const [actionFailure] = actionFailures.values();
   return createElement(
     "div",
     null,

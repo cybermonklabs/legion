@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "rejections", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentRejectionInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.HeldRejection{},
+			Status: http.StatusOK, Response: HeldRejection{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 				{Status: http.StatusConflict, Body: core.EditLostError{}},
@@ -44,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals: core.DocumentContentRefusals(core.PlanDocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, core.AnchorDocumentMissingRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
-			core.EditLostRefusal, core.DocumentPreconditionRefusal, core.EditPreconditionMalformedRefusal,
+			core.EditLostRefusal, documentkit.DocumentPreconditionRefusal, documentkit.EditPreconditionMalformedRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},
