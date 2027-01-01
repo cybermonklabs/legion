@@ -14,7 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
-func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) {
+// TestARunSavesItsSourcesBeforeItShowsAReadStartAndBeforeItsPlanOnlyWhileTheyWait plans a change
+// whose reads the server leaves unsaved, and one whose reads it saved: the run saves what it read
+// before the first read shows its start, as the server has nothing saved yet, and again just before
+// its plan only where reads wait to be saved.
+func TestARunSavesItsSourcesBeforeItShowsAReadStartAndBeforeItsPlanOnlyWhileTheyWait(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
 		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
@@ -28,8 +32,8 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 		unsaved bool
 		noted   int
 	}{
-		{"the reads wait to be saved", true, 1},
-		{"the server saved every read", false, 0},
+		{"the reads wait to be saved", true, 2},
+		{"the server saved every read", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -70,7 +74,7 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 			if noted != tc.noted {
 				t.Errorf("the run noted what it read %d times, want %d:\n%s", noted, tc.noted, strings.Join(said, "\n"))
 			}
-			if tc.noted == 1 && (said[plan-1] != "step model: "+savedNote || plan-1 < labels) {
+			if tc.unsaved && (said[plan-1] != "step model: "+savedNote || plan-1 < labels) {
 				t.Errorf("the run did not save its last read just before its plan:\n%s", strings.Join(said, "\n"))
 			}
 		})

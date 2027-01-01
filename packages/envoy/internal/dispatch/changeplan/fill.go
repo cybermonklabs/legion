@@ -668,12 +668,18 @@ func (f *filler) issue(key string) (*Issue, bool, error) {
 	if held := f.issues[key]; held != nil {
 		return held, true, nil
 	}
-	issue, found, err := f.source.Issue(f.ctx, key)
-	if err != nil || !found {
+	var found *Issue
+	err := reading(f.ctx, f.writes, "Read "+key, func() (string, error) {
+		issue, held, err := f.source.Issue(f.ctx, key)
+		if err == nil && held {
+			f.issues[key], found = &issue, &issue
+		}
+		return "", err
+	})
+	if err != nil || found == nil {
 		return nil, false, err
 	}
-	f.issues[key] = &issue
-	return &issue, true, f.note("Read " + key)
+	return found, true, nil
 }
 
 func (f *filler) offerValues(field *field) error {
@@ -1007,8 +1013,13 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 	if slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == "limit" }) {
 		query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
 	}
-	raw, found, err := f.source.Read(f.ctx, path, query)
-	if err != nil || !found {
+	var raw json.RawMessage
+	found := false
+	if err := reading(f.ctx, f.writes, "Read "+path, func() (string, error) {
+		var err error
+		raw, found, err = f.source.Read(f.ctx, path, query)
+		return "", err
+	}); err != nil || !found {
 		return nil, nil, nil, err
 	}
 	record := f.itemSchema(list.Answer)
@@ -1045,9 +1056,6 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 			break
 		}
 	}
-	if err := f.note("Read " + path); err != nil {
-		return nil, nil, nil, err
-	}
 	if s.noun == pageNouns["agents"] {
 		return options, records, open, f.markHolder(options)
 	}
@@ -1063,8 +1071,13 @@ func (f *filler) markHolder(options map[string]string) error {
 		return nil
 	}
 	path := f.version() + "/issues/" + url.PathEscape(key)
-	raw, found, err := f.source.Read(f.ctx, path, nil)
-	if err != nil || !found {
+	var raw json.RawMessage
+	found := false
+	if err := reading(f.ctx, f.writes, "Read "+path, func() (string, error) {
+		var err error
+		raw, found, err = f.source.Read(f.ctx, path, nil)
+		return "", err
+	}); err != nil || !found {
 		return err
 	}
 	var issue struct {
@@ -1076,7 +1089,7 @@ func (f *filler) markHolder(options map[string]string) error {
 		} `json:"claim"`
 	}
 	if json.Unmarshal(raw, &issue) != nil || issue.Claim == nil || issue.Claim.Actor.Kind != "session" {
-		return f.note("Read " + path)
+		return nil
 	}
 	holder := issue.Claim.Actor.ID
 	if _, offered := options[holder]; offered {
@@ -1085,7 +1098,7 @@ func (f *filler) markHolder(options map[string]string) error {
 			options[holder] += ", the issue on this page"
 		}
 	}
-	return f.note("Read " + path)
+	return nil
 }
 
 func (f *filler) escapedPath() map[string]string {

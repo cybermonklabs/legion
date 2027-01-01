@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Each read of a plan in the command bar shows its line while it runs, in the present tense ("Reading DEMO-15"), and turns it to the past tense when it ends, as the reads of a question do'
+time: 2027-01-01T06:57:22.000000000Z
+custom:
+  Issue: INFRA-1588

@@ -175,16 +175,18 @@ func (f *filler) edit() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	raw, found, err := f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
-	if err != nil {
+	var raw json.RawMessage
+	found := false
+	if err := reading(f.ctx, f.writes, "Read "+at, func() (string, error) {
+		var err error
+		raw, found, err = f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
+		return "", err
+	}); err != nil {
 		return false, err
 	}
 	var doc document
 	if !found || json.Unmarshal(raw, &doc) != nil {
 		return false, ask("I could not read %s. Which document do you mean?", f.shownOr(name, "that document"))
-	}
-	if err := f.note("Read " + at); err != nil {
-		return false, err
 	}
 	if doc.ID == "" {
 		doc.ID = f.path[name]

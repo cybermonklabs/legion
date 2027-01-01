@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/url"
 	"path"
 	"slices"
@@ -183,8 +184,13 @@ func (f *filler) readList(found *finding, read listRead) error {
 	if slices.ContainsFunc(read.list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == "limit" }) {
 		query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
 	}
-	raw, held, err := f.source.Read(f.ctx, at, query)
-	if err != nil || !held {
+	var raw json.RawMessage
+	held := false
+	if err := reading(f.ctx, f.writes, "Read "+at, func() (string, error) {
+		var err error
+		raw, held, err = f.source.Read(f.ctx, at, query)
+		return "", err
+	}); err != nil || !held {
 		return err
 	}
 	found.read = true
@@ -205,7 +211,7 @@ func (f *filler) readList(found *finding, read listRead) error {
 			break
 		}
 	}
-	return f.note("Read " + at)
+	return nil
 }
 
 func lastPlaceholder(pattern string) string {

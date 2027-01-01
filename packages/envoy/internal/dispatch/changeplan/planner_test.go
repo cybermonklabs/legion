@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 )
 
 type scripted struct {
@@ -25,6 +26,7 @@ type scripted struct {
 	labels  []string
 	scores  map[string]float64
 	notes   *[]string
+	steps   *[]string
 	total   int
 	calls   *int
 	unsure  map[string]bool
@@ -64,9 +66,18 @@ func (s scripted) Read(_ context.Context, path string, _ url.Values) (json.RawMe
 	raw, found := s.reads[path]
 	return json.RawMessage(raw), found, nil
 }
+func (s scripted) Starts(_ context.Context, label string) error {
+	if s.steps != nil {
+		*s.steps = append(*s.steps, "started "+label)
+	}
+	return nil
+}
 func (s scripted) Note(_ context.Context, label string) error {
 	if s.notes != nil {
 		*s.notes = append(*s.notes, label)
+	}
+	if s.steps != nil {
+		*s.steps = append(*s.steps, "ended "+label)
 	}
 	return nil
 }
@@ -617,6 +628,41 @@ func TestAWeakLabelYesBesideAnotherChangeIsDroppedAndAPlainOneAsks(t *testing.T)
 		}
 		if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 			t.Errorf("%q with label_add %.2f plans %s, want %s", tc.words, tc.labelAdd, got, tc.want)
+		}
+	}
+}
+
+// TestEachReadOfAPlanStartsBeforeItEnds plans a change of an issue the words name on the page of
+// another, and reads the steps the planner shows: each read shows its start right before its end,
+// and no line of a read ends that did not start.
+func TestEachReadOfAPlanStartsBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	var steps []string
+	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-7", nil)), yes: map[string]bool{"op:status": true},
+		scores: map[string]float64{"op:status": 1}, choices: map[string]string{"status": "done"}, steps: &steps}
+	planned(t, source, Request{Words: "close DEMO-1", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}, Selected: []string{"DEMO-7"}})
+	for _, want := range [][2]string{{"started Read DEMO-1", "ended Read DEMO-1"}, {"started Read DEMO-7", "ended Read DEMO-7"},
+		{"started Read the selected issues", "ended Read 1 selected issue"}} {
+		started, ended := slices.Index(steps, want[0]), slices.Index(steps, want[1])
+		if started < 0 || ended != started+1 {
+			t.Errorf("the planner's steps are %q, want %q right before %q", steps, want[0], want[1])
+		}
+	}
+	open := ""
+	for _, step := range steps {
+		label, starts := strings.CutPrefix(step, "started ")
+		switch {
+		case starts && open != "":
+			t.Errorf("the read %q starts while %q has not ended: %q", label, open, steps)
+		case starts:
+			open = label
+		case open != "":
+			if running, known := question.RunningLabel(strings.TrimPrefix(step, "ended ")); !known || running == strings.TrimPrefix(step, "ended ") {
+				t.Errorf("the read that started as %q ends as %q, which has no running form", open, step)
+			}
+			open = ""
+		case strings.HasPrefix(step, "ended Read"):
+			t.Errorf("the read %q ends with no start: %q", step, steps)
 		}
 	}
 }
