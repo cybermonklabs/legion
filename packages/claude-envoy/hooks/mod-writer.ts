@@ -114,6 +114,7 @@ interface WatchedRow {
   isRequested?: boolean
   isCarried?: boolean
   isLeft?: boolean
+  isStopped?: boolean
   readonly arrival: Arrival
   readonly content: readonly ModContentBlock[]
   readonly name?: WriteName
@@ -305,7 +306,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let personAppending: Promise<void> | undefined
   const storedPrompts = new Map<string, StoredPrompt>()
   const enteredPrompts = new Map<string, EnteredPrompt>()
-  const appendedRows = new Set<{ readonly text: string }>()
+  const appendedRows = new Set<{ readonly text: string; readonly id: string | undefined }>()
 
   const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
 
@@ -668,6 +669,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     content: readonly ModContentBlock[],
     stored: (answer: SessionAppendResult, during: string | undefined) => Answer,
     isOver?: () => boolean,
+    id?: string,
     waiting?: UnwrittenMessage,
   ): Promise<Answer | undefined> => {
     const run = appending.then(async () => {
@@ -675,7 +677,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const answered = Promise.withResolvers<void>()
       if (waiting !== undefined) unwritten.delete(waiting)
       if (waiting?.personMessageId !== undefined) personAppending = answered.promise
-      const row = { text: contentText(content) }
+      const row = { text: contentText(content), id }
       appendedRows.add(row)
       const during = turn
       try {
@@ -817,6 +819,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           return answer
         },
         () => isWithdrawn() || session !== sessionsEnded,
+        stamp.dispatchMessageId,
         waiting,
       )
       if (stored === undefined) return isWithdrawn() ? WITHDRAWN : FOR_AN_ENDED_SESSION
@@ -869,7 +872,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       .filter(([, { isHeld }]) => isHeld)
       .sort(([, one], [, other]) => one.arrival.order - other.arrival.order)
     for (const [key, row] of rows) {
-      const isOver = (): boolean => session !== sessionsEnded || !watched.has(key)
+      const isOver = (): boolean =>
+        session !== sessionsEnded || row.isStopped === true || !watched.has(key)
       const stamp = messageStamp(row.message)
       const write = async (named?: (uuid: string) => Promise<unknown>): Promise<void> => {
         const { mayStand = false } = row
@@ -881,11 +885,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             if (answer.deny !== undefined || session !== sessionsEnded) return undefined
             if (named === undefined) report(answer, stamp)
             if (!watched.delete(key)) return undefined
+            const id = row.id ?? answer.uuid
+            if (row.isStopped === true) {
+              settleRows([{ ...row, id }], "let go")
+              return answer
+            }
             const place = placeOf(during)
             watched.set(answer.uuid, {
               ...row,
               ...place,
-              id: row.id ?? answer.uuid,
+              id,
               isStored: during === undefined,
               mayStand: mayStand || place.isHeld,
               awaitsAnswer: turn !== undefined && !isAnswered,
@@ -900,6 +909,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             row.mayStand = true
             return false
           },
+          stamp.dispatchMessageId,
         )
         if (named === undefined || stored === undefined) return
         await named(stored.uuid)
@@ -912,6 +922,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       entering = undefined
       if (session !== sessionsEnded) return
       if (result === ENDED) watched.delete(key)
+      else if (row.isStopped === true && watched.delete(key)) settleRows([row], "let go")
     }
   }
 
@@ -1229,6 +1240,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const rows: [string, WatchedRow][] = []
     const inDoubt: WatchedRow[] = []
     const withdrawn = new Set<string>()
+    const saving = new Set([...appendedRows].map(({ id }) => id))
     for (const entry of watched) {
       const [uuid, row] = entry
       if (!row.isOpen || row.turnId !== turnId || row.message.kind !== "person") continue
@@ -1237,11 +1249,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         watched.delete(uuid)
         continue
       }
+      if (row.isHeld && saving.has(row.message.messageId)) {
+        row.isStopped = true
+        continue
+      }
       rows.push(entry)
       withdrawn.add(row.message.messageId)
     }
     settleRows(inDoubt, "let go")
-    for (const id of armed.waiting) withdrawn.add(id)
+    for (const id of armed.waiting) if (!saving.has(id)) withdrawn.add(id)
     for (const waiting of unwritten) {
       if (waiting.personMessageId === undefined) continue
       withdrawWaiting(waiting)
