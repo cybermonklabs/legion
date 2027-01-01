@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -178,7 +178,7 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 	}
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
-		results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
+		results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 	} else {
 		results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 	}
@@ -398,7 +398,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
-	author := threeByte(apiMoveSearch.SearchAuthorMaxForTest)
+	author := threeByte(apisearch.SearchAuthorMaxForTest)
 	searcher := strings.Repeat("s", 255) + "€" + strings.Repeat("t", 42)
 	agent := strings.Repeat("u", 255) + "€" + strings.Repeat("v", 42)
 	if len(searcher) != 300 || len(agent) != 300 {
@@ -435,9 +435,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the worst search answered %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
-	if len(answer.Items) != apiMoveSearch.SearchMaxLimitForTest {
-		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apiMoveSearch.SearchMaxLimitForTest)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
+	if len(answer.Items) != apisearch.SearchMaxLimitForTest {
+		t.Fatalf("the worst search answered %d hits, want %d", len(answer.Items), apisearch.SearchMaxLimitForTest)
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.SearchID)
@@ -447,7 +447,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if record.CallerID != accesslog.ClipID(searcher) || len(record.CallerID) > 256 {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
-	if len(record.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
+	if len(record.ResultIDs) != apisearch.SearchMaxLimitForTest || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
 		record.Filters.Author != author || len(record.Filters.Kinds) != 3 || record.Words != words || record.WordsCut {
 		t.Errorf("the worst record holds %d results, the filters %+v and words cut %v, want every field of the worst search, its words whole",
 			len(record.ResultIDs), record.Filters, record.WordsCut)
@@ -485,14 +485,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest([]string{"issue", "document", "comment"})
+	kinds, known := apisearch.ParseSearchKindsForTest([]string{"issue", "document", "comment"})
 	if !known {
 		t.Fatal("the three kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: exact, Projects: projects, NumberProject: "NUMBERPROJ", Status: longestStatus,
-		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
-	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apiMoveSearch.SearchMaxLimitForTest), Total: apiMoveSearch.SearchMaxLimitForTest, Limit: apiMoveSearch.SearchMaxLimitForTest}
+		Author: author, Since: &from, Until: &to, Kinds: kinds, Limit: apisearch.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer})
+	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, apisearch.SearchMaxLimitForTest), Total: apisearch.SearchMaxLimitForTest, Limit: apisearch.SearchMaxLimitForTest}
 	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
 	if !held {
 		t.Fatal("the named task source has no marker line")
@@ -604,7 +604,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
 			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
-	if len(exactRecord.ResultIDs) != apiMoveSearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
+	if len(exactRecord.ResultIDs) != apisearch.SearchMaxLimitForTest || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 3 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
@@ -1854,8 +1854,8 @@ func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	if records := testserver.SearchRecordsWhere(t, database, "true"); len(records) != 0 {
 		t.Fatalf("the refused insert stored %+v", records)
 	}
-	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apiMoveSearch.SearchRecordFailuresMetricForTest+" 1\n") {
-		t.Fatalf("/metrics reads %s, want %s 1", scraped, apiMoveSearch.SearchRecordFailuresMetricForTest)
+	if scraped := apitest.Scrape(t, registry); !strings.Contains(scraped, apisearch.SearchRecordFailuresMetricForTest+" 1\n") {
+		t.Fatalf("/metrics reads %s, want %s 1", scraped, apisearch.SearchRecordFailuresMetricForTest)
 	}
 }
 

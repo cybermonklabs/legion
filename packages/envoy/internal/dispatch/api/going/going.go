@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -388,7 +387,7 @@ func SweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, apiMoveCore.MaintenanceSweepBatch}, func(id string) error {
+	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, core.MaintenanceSweepBatch}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
 		}
@@ -397,8 +396,8 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 }
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
-	if apiMoveCore.SweepStopped(ctx) {
-		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))
+	if core.SweepStopped(ctx) {
+		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), core.ErrSweepCutoff))
 	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -410,8 +409,8 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	}
 	var failed []error
 	for _, id := range ids {
-		if apiMoveCore.SweepStopped(ctx) {
-			return errors.Join(append(failed, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))...)
+		if core.SweepStopped(ctx) {
+			return errors.Join(append(failed, cmp.Or(ctx.Err(), core.ErrSweepCutoff))...)
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)
