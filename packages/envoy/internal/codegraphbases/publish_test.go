@@ -623,8 +623,8 @@ func TestWithdrawFromExistingIndexCreatesNoIndex(t *testing.T) {
 					t.Error("WithdrawFromExistingIndex changed the original version containing withdrawal and retirement records")
 				}
 				if tc.retryStatus == http.StatusNotFound {
-					if err == nil || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
-						t.Errorf("WithdrawFromExistingIndex returned %v after the retry read returned HTTP 404, want uncertainty about the initialized index", err)
+					if !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
+						t.Errorf("WithdrawFromExistingIndex returned %v after the retry read returned HTTP 404, want ErrObjectIntegrity for the initialized index, not a plain absence or HTTP 412", err)
 					}
 				} else if !errors.Is(err, storage.ErrObjectNotExist) {
 					t.Errorf("WithdrawFromExistingIndex returned %v for a missing index, want storage.ErrObjectNotExist", err)
@@ -687,8 +687,9 @@ func TestPublishPreparedGenerationRefusesMissingIndex(t *testing.T) {
 	for _, name := range []string{"before_upload", "during_index_update"} {
 		t.Run(name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
+			var seeded int64
 			if name == "during_index_update" {
-				seedEmptyObjectTestIndex(fake)
+				seeded = seedEmptyObjectTestIndex(fake)
 				fake.beforeUpload = func(object string) {
 					if object == objectTestIndexName() {
 						delete(fake.live, object)
@@ -703,8 +704,13 @@ func TestPublishPreparedGenerationRefusesMissingIndex(t *testing.T) {
 			t.Cleanup(func() { _ = prepared.Close() })
 			result, _, err := store.PublishPreparedGeneration(t.Context(), objectTestBucket, objectTestRepo, objectTestEngine(), entry, prepared, nil)
 			if name == "during_index_update" {
-				if result != "upload" || err == nil || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
-					t.Fatalf("ordinary publication returned %q, %v after the index it read vanished before its conditional write, want uncertainty about the initialized index", result, err)
+				if result != "upload" || !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
+					t.Fatalf("ordinary publication returned %q, %v after the index it read vanished before its conditional write, want ErrObjectIntegrity for the initialized index, not a plain absence or HTTP 412", result, err)
+				}
+				history := fake.history()
+				write := slices.Index(history, storageTestRequest{"upload", objectTestIndexName(), strconv.FormatInt(seeded, 10)})
+				if write < 0 || !slices.Contains(history[write+1:], storageTestRequest{"media", objectTestIndexName(), ""}) {
+					t.Fatalf("ordinary publication sent %v, want its conditional index write at generation %d and a retry read after it", history, seeded)
 				}
 			} else if result != "upload" || !errors.Is(err, storage.ErrObjectNotExist) {
 				t.Fatalf("ordinary publication accepted a missing index: %q, %v", result, err)
