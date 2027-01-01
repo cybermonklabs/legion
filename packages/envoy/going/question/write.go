@@ -184,6 +184,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	a.sayUncalled()
+	a.sayBarred()
 	a.sayPicturedTitles()
 	refusal, draft, kept, opening := "", "", "", NoAnswer
 	var cutOff going.ProseFault

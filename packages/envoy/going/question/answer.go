@@ -170,6 +170,10 @@ type answer struct {
 	missed       bool
 	missedReads  []string
 	searchMissed bool
+	webHeld      bool
+	meant        map[string]string
+	barred       []projectRead
+	noMeantCall  bool
 	partial      bool
 	degraded     bool
 	notes        []string
@@ -308,25 +312,43 @@ func (a *answer) gather(ctx context.Context) error {
 	if a.look.generalOnly() && (a.searchMissed || a.degraded || !a.look.web && (a.searchMatches() || a.hitsHold(ctx))) {
 		a.look.records = true
 	}
+	if a.look.generalOnly() && a.look.web {
+		if err := a.readProjects(ctx, projectPages); err != nil {
+			return err
+		}
+		if _, err := a.webFirst(ctx); err != nil {
+			return err
+		}
+		a.look.records = len(a.barred) > 0
+	}
 	if a.look.generalOnly() {
-		look := a.look
+		look, projects, read, meant, held := a.look, a.projects, a.projectsRead, a.meant, a.webHeld
 		*a = *newAnswer(a.run, a.request)
-		a.look = look
+		a.look, a.projects, a.projectsRead, a.meant, a.webHeld = look, projects, read, meant, held
 		if err := a.run.Release(ctx, false); err != nil || !look.web {
 			return err
 		}
-		return a.searchWeb(ctx, a.chosenSearchWords())
+		if !held {
+			return a.searchWeb(ctx, a.chosenSearchWords())
+		}
+		return a.readOutside(ctx)
 	}
 	if err := a.run.Release(ctx, true); err != nil {
 		return err
 	}
-	if a.look.web {
-		if err := a.searchWeb(ctx, a.chosenSearchWords()); err != nil {
-			return err
-		}
-	}
 	if err := a.readProjects(ctx, projectPages); err != nil {
 		return err
+	}
+	if a.look.web {
+		search, err := a.webFirst(ctx)
+		if err != nil {
+			return err
+		}
+		if search {
+			if err := a.searchWeb(ctx, a.chosenSearchWords()); err != nil {
+				return err
+			}
+		}
 	}
 	if err := a.readMe(ctx); err != nil {
 		return err
