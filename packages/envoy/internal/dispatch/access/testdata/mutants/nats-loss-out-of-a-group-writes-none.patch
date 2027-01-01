@@ -3,16 +3,12 @@
 # must fail: TestEachWayToLoseAProjectWritesItsNote/a_person_is_taken_out_of_a_group
 --- a/packages/envoy/internal/dispatch/access/groups_testhooks.go
 +++ b/packages/envoy/internal/dispatch/access/groups_testhooks.go
-@@ -130,12 +130,6 @@
- 	if err := accessrule.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
+@@ -127,7 +127,7 @@
  		return model.AccessGroup{}, model.Event{}, err
  	}
--	slices.Sort(listing)
--	for _, project := range listing {
--		if err := noteLostProject(ctx, tx, project, gone); err != nil {
--			return model.AccessGroup{}, model.Event{}, err
--		}
--	}
+ 	slices.Sort(listing)
+-	if err := loseProjects(ctx, tx, listing, gone); err != nil {
++	if err := loseProjects(ctx, tx, listing, gone[:0]); err != nil {
+ 		return model.AccessGroup{}, model.Event{}, err
+ 	}
  	return group, event, nil
- }
- 
