@@ -28,6 +28,7 @@ import {
   api,
   apiErrorCodeIn,
   isFinalGitHubProxyError,
+  isReadRefusal,
   type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
@@ -259,6 +260,11 @@ export const issueQuery = (key: string | undefined, full = false) =>
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+    // A refusal is the server's answer: the issue page leaves the issue at the first one
+    // (`hasNothingToShow` in features/issue/IssuePage.tsx). A retry of a background read waits for
+    // a start from the background budget, behind the retries of every other refused read, so after
+    // a loss of access it would keep the issue on screen for many seconds.
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {

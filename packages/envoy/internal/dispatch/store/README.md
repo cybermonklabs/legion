@@ -12,7 +12,7 @@ Where an open pull request already adds the index that you need, carry its migra
 
 **A migration that makes a table, a partition or a view gives it a class.**
 Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
-`TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds in `public` and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
+`TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds outside PostgreSQL's own schemas and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function, and each generated `create or replace trigger`, with the one that a migrated database holds.
 The triggers of a table are made from its entry.
 After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
@@ -21,7 +21,7 @@ When a pull request that changes this package is ready for review, the required 
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
 `store_generated_sql_test` (`_GENERATED_SQL`) runs the checks that parse or render SQL: the two tests above that compare the triggers with the generator, the checks of the propagation and stamp SQL that the entries render, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
 It runs the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
-`store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableStatesItsClass` and the other tests in its list under the race detector.
+`store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
 **A row whose required source nobody stores is closed, and its trigger never refuses its save.**
@@ -41,6 +41,13 @@ The key fill makes the rows of the sessions and gives them their projects before
 A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_security_awaited_session_test.go`), or a reason why the lack of a row decides nothing.
 The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
+
+**A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
+A message that names no project takes the project of the agent only where its writer may see the agent.
+Where they may not, it stays without a project, and its `parties` hold, beside its writer, `conversation:session:<agent>` and `conversation:project:<project of the agent>`, or the agent's one user where the agent has no project (`row_security_unseen_readers.go`).
+`dispatch_viewer_parties()` gives each reader the same names, so the agent and the readers of its project read the message, and its replies.
+The names begin with `conversation:` because a node of the graph names those whom its reader has to be allowed to see as `session:<id>`.
+`recipient_decided` keeps that the writer could not see the agent, so no later write of the message gives it the agent's project.
 
 **A transaction that deletes a row after the rows below it takes that row for itself first.**
 A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
@@ -280,7 +287,7 @@ In the release of that code, do not drop or rename a table or column, change a c
   Retire them no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
 - A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
   Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
-  Keep the column names, order, types, collations and grants, and list the `security_invoker` view as an asker repository in `table_classes.txt`.
+  Keep the column names, order, types, collations and grants, make it a `security_invoker` view, and mark its entry in `RowSecurityClasses` as a view.
   Test the roll and image rollback with a shipped build that reads the relation, including a read through a prepared statement opened before the migration.
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
 
@@ -304,12 +311,20 @@ Squawk does not read a `do` block or the body of a function, so write each remov
 The reviewer checks that the named release has already shipped.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
-**A migration that adds a table, a partition or a view states its class.**
-Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
-Update `table_classes.txt` in the same pull request.
-Add new relation names, remove names that leave the schema, and update the class when an existing name changes to a view.
-`TestEveryTableStatesItsClass` compares the file with the schema, and `TestTheTwoListsOfClassesAgree` compares it with `RowSecurityClasses` (`row_security_classes.go`).
-If you do not know the class, write `open` in the file and `RowSecurityOpen` in `RowSecurityClasses`: both tests pass, and a comment on #14294 tells those who decide it.
+**A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
+Each line says in one sentence what its table holds, and no two tables hold the same thing.
+Before you add a table, look in that file for one that already holds it.
+If two tables hold one thing, one of them goes.
+The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHolds` compares the file with the schema.
+The test compares words, so only a reader can see that two sentences mean one thing.
+A dropped table also leaves `RowSecurityClasses`.
+If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_content.go`), because those migrations never change.
+
+**A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
+`select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
+In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
+It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
+From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
@@ -729,8 +744,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
-   - Every server runs a release that notes which item each kept answer for an idempotency key came from, and which items a kept refusal names.
-     A refusal without that note counts as readable for 24 hours, and the 24 hours of step 4 cover it only if every server noted the items by the time row security was turned on.
+   - Every server runs a release that judges a kept answer for an idempotency key when it is repeated, because an older one repeats it as it was stored.
 
    - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
      `dispatch_app` may not read these tables, so an older server's lists would answer 500.
@@ -752,7 +766,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
      It asks the database, and names each table once, under one of these reasons:
 
      - A handler still uses it, as its field `ClosedLater` says. A later release closes it, once no handler reads or writes it in a request.
-     - Nobody has decided yet whose rows it holds (`RowSecurityOpen`). Decide its class in `RowSecurityClasses` and in `table_classes.txt`, and bring its policy or take the right away.
+     - Nobody has decided yet whose rows it holds (`RowSecurityOpen`). Decide its class in `RowSecurityClasses`, and bring its policy or take the right away.
      - No class says whose rows they are, as with a table that has no entry or a partition that was detached from its table.
      - Its rows belong to a project or a person, or no request may use it. Bring its policy, or take the right of `dispatch_app` away.
 
@@ -763,10 +777,11 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets: it also waits for 24 hours with row security on.
-   Every route has to meet its time limits for these 24 hours, which no command checks.
+4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets.
    An older transaction that it names has to end first.
    End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+   With row security on, one complete pass of the check that reads every table with rules as a request has to report in production the row that was planted for it, and no other.
+   The times of one busy hour have to stand beside those of the same hour before.
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
