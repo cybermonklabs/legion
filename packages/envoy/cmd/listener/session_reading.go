@@ -267,6 +267,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 	rows := listed
 	for _, candidate := range running {
 		hidden, err := hold.hidesSession(d.sessions, d.known, candidate.SessionID)
+		if query.IDs == nil && errors.Is(err, errRecordUnread) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
