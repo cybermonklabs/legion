@@ -116,14 +116,17 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.taskInputs(*task)
+	inputs, ready := w.taskInputs(*task, false)
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
 	fix := ""
 	replacingUnreported := previous != nil && previous.Report == nil
+	released := w.releasedFix(slot)
 	if replacingUnreported {
 		fix = previous.FixCheck
+	} else if released != nil {
+		fix = released.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
@@ -151,6 +154,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	if replacingUnreported {
 		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
+			return report.TaskGrant{}, false, err
+		}
+	}
+	if released != nil {
+		if err := w.adoptReleasedFix(ctx, tx, released, id); err != nil {
 			return report.TaskGrant{}, false, err
 		}
 	}
@@ -311,6 +319,43 @@ func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.
 	return nil
 }
 
+func (w *TaskWorkflow) releasedFix(slot *TaskSlot) *TaskAttempt {
+	if slot.Attempt != "" {
+		return nil
+	}
+	owner := w.ReleaseOwner(slot)
+	if owner == nil || owner.Report != nil || owner.FixCheck == "" || w.byAttempt[owner.ID].round == "" ||
+		!slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
+			return slices.Contains(r.Members, owner.ID) && slices.Contains(r.Released, owner.ID)
+		}) {
+		return nil
+	}
+	return owner
+}
+
+func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released *TaskAttempt, next string) error {
+	if err := w.linkRound(ctx, tx, next, w.byAttempt[released.ID].round); err != nil {
+		return err
+	}
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		member := slices.Index(r.Members, released.ID)
+		if member < 0 || !slices.Contains(r.Released, released.ID) {
+			continue
+		}
+		r.Members[member] = next
+		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == released.ID })
+		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
+			where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, released.ID, next); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
 		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
@@ -348,14 +393,14 @@ func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
 
 // RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
 func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
-	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true)
+	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true, false)
 }
 
 // PreparedOutsideRegistrationReady permits the original holder to complete the existing launch binding.
 func (w *TaskWorkflow) PreparedOutsideRegistrationReady(a *TaskAttempt, number, readiness int64) bool {
 	latest := w.retainedOutsideLaunch(a, number)
 	return latest != nil && latest.Session == "" && latest.Placement != nil &&
-		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true)
+		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true, false)
 }
 
 func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *AttemptLaunch {
@@ -372,15 +417,18 @@ func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *Atte
 
 // LaunchAllowed reports whether the selected attempt can confirm a launch.
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	return w.launchAllowed(a, false)
+	return w.launchAllowed(a, false, false)
 }
 
-func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool {
+func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
 		return w.retroMayLaunch(a)
+	}
+	if ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
+		return false
 	}
 	if !w.Open && !retainedOutside {
 		return false
@@ -401,7 +449,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	}) {
 		return true
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, replayMerger)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
@@ -410,13 +458,13 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, false)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
-func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptInput, bool) {
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
-		return w.generatedInputs(duty)
+		return w.generatedInputs(duty, replayMerger)
 	}
 	return w.CurrentInputs(task)
 }
@@ -703,26 +751,36 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
 		kept = held.ID
 	}
+	if err := w.releaseSlot(ctx, tx, slot, kept); err != nil {
+		return result, false, err
+	}
+	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+		return result, false, err
+	}
+	result.Launches = recorded
+	return result, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) releaseSlot(ctx context.Context, tx pgx.Tx, slot *TaskSlot, kept string) error {
 	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
 		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
-		return result, false, err
+		return err
 	}
 	for i := range w.FailureRounds {
 		r := &w.FailureRounds[i]
 		if slices.Contains(r.Members, slot.Attempt) && !slices.Contains(r.Released, slot.Attempt) {
 			r.Released = append(r.Released, slot.Attempt)
 			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
-				return result, false, err
+				return err
 			}
 		}
 	}
+	if held := w.Attempt(slot.Attempt); held != nil {
+		held.Current = false
+	}
 	slot.Attempt, slot.ClosedAt = "", nil
 	w.setSlotResultAttempt(slot, kept)
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
-		return result, false, err
-	}
-	result.Launches = recorded
-	return result, true, w.custodyChanged(ctx, tx, slot)
+	return nil
 }
 
 func (w *TaskWorkflow) acceptPersonTaskStop(ctx context.Context, tx pgx.Tx, end LaunchEnd, ended []LaunchEnd, requireBinding bool) error {
@@ -940,11 +998,14 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
+	latest := a.LatestLaunch()
+	replayMerger := GeneratedMerger(a.TaskKey) && latest != nil && latest.Number == launch.Number &&
+		!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil &&
+		latest.Session != "" && latest.Session == launch.Session && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID)
 	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
-	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
+	if !w.launchAllowed(a, false, replayMerger) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
 		return report.Confirmation{}, ErrTaskStale
 	}
-	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
 		return report.Confirmation{}, ErrTaskStale
 	}

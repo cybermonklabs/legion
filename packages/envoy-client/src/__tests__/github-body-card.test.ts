@@ -37,8 +37,8 @@ describe("a GitHub envelope with its body", () => {
     const { envelope: withBodyEnvelope, ...withBodyCard } = withBody;
     const { envelope: withoutEnvelope, ...withoutCard } = without;
     expect(withBodyCard).toEqual(withoutCard);
-    expect(withBodyEnvelope?.github_body).toBe(githubBody);
-    expect(withoutEnvelope?.github_body).toBeUndefined();
+    expect(withBodyEnvelope?.["github_body"]).toBe(githubBody);
+    expect(withoutEnvelope?.["github_body"]).toBeUndefined();
     expect(withBody.content).not.toContain("github_body");
     expect(withBody.content).not.toContain("which the card does not show");
   });
