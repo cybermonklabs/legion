@@ -158,6 +158,40 @@ test("a saved mode that cannot be read is said in words, never as Ask, and a sta
   }
 });
 
+test("the bar reads the saved mode only once it knows that its agent can change things", async () => {
+  let reads = 0;
+  const approvalMode = () => {
+    reads += 1;
+    return Promise.resolve({ mode: "ask" as const });
+  };
+  const off = openBar({ approvalMode, canChange: false });
+  try {
+    await flush();
+    await typeWords(off, ASKED);
+    expect(reads).toBe(0);
+  } finally {
+    off.restore();
+  }
+  let known: () => void = () => undefined;
+  const later = openBar({
+    approvalMode,
+    capabilityAfter: new Promise<void>((resolve) => {
+      known = resolve;
+    }),
+  });
+  try {
+    await flush();
+    expect(reads).toBe(0);
+    known();
+    await flush();
+    expect(reads).toBe(1);
+    await typeWords(later, ASKED);
+    expect(approvals()).toBe("Approvals: Ask");
+  } finally {
+    later.restore();
+  }
+});
+
 test("the level and Auto-review chosen before Enter go with the run, and the mode ends with its conversation", async () => {
   const bar = openBar();
   try {
