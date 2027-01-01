@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,15 +42,15 @@ var _ = declareSettingGroup(settingGroup{
 				"A search that finds every slot held waits up to 2 s for one and then answers by its words alone, marked `degraded: \"embedder_unavailable\"`. "+
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
 				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`, less the %[3]d connections of the background index builds where they also include `worker`. "+
-				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, core.MeaningSlotConnections, store.IndexBuildConnections)},
+				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.IndexBuildConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
 			Description: "Which uploaded text files a search finds by the words in them. `off` writes no file to the search table; `uploads` writes each file whose text Dispatch reads from now on: a new file, a new version, and an older file whose text it has not read yet. That holds from the moment every live process runs with it, and a file uploaded before that moment can stay out until `all`. `all` also writes, one at a time in the background, every text file that the search table lacks, once every live process serves the same build. Dispatch reads and stores the text of files at every value, so `all` later brings in the files that `off` and `uploads` left out. A lower value stops the writes that it leaves out, and files already in the search table can stay there. Read once at boot; any value but `off`, `uploads` or `all` stops the boot."},
 		{Name: searchKeywordListSetting, Default: "`kinds`", Required: "no",
 			Description: fmt.Sprintf("Which keyword list a search of the present ranks. `one` makes one list over every kind that the search asks for: the best %[1]d items that the reader may read, or the best %[2]d of each kind where the search names some of the five kinds, each by its exact score, and of equal scores the newest first. Where the search has a condition or a filter, where its projects hold fewer than %[3]d items, or where a restricted member's search names no project (`DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED`), each kind first gives its best %[2]d by the kind's own word statistics, and the list is made of those, so it then holds at most %[2]d of a kind. `kinds` makes a list of the best %[2]d of each kind and gives the exact score to the best %[4]d of each. "+
-				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. Read once at boot; any other value stops the boot.",
-				core.SearchKeywordListRows, contracts.SearchKindDepth, core.SearchKeywordListWideRows, core.SearchBM25RescoreDepth)},
+				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. To turn `one` on, set it for the `worker` role first, and for the other roles once that worker's first pass has written the keyword indexes out; to turn it off, set the `worker` role last. Only a worker with `one` writes them out often, at 200 saved items or after ten minutes, and one with `kinds` does so at 5,000. Beside such a worker the one list can score a row too low and miss it, such as one that a key fill moved, and it scores up to 5,000 saved rows one by one. Read once at boot; any other value stops the boot.",
+				core.SearchKeywordListRows, contracts.SearchKindDepth, core.SearchKeywordListWideRows, searchkit.SearchBM25RescoreDepth)},
 		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
 			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
@@ -83,12 +84,12 @@ func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 	}
 	slots := cmp.Or(boot.MeaningSlots, core.DefaultMeaningSlots)
 	switch {
-	case slots <= pool/core.MeaningSlotConnections:
+	case slots <= pool/searchkit.MeaningSlotConnections:
 	case boot.MeaningSlots == 0:
 		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the shared pool has",
-			"slots", slots, "connections_per_slot", core.MeaningSlotConnections, "shared_pool", pool)
+			"slots", slots, "connections_per_slot", searchkit.MeaningSlotConnections, "shared_pool", pool)
 	default:
 		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
-			meaningSlotsSetting, slots, core.MeaningSlotConnections, pool, setting), names...)
+			meaningSlotsSetting, slots, searchkit.MeaningSlotConnections, pool, setting), names...)
 	}
 }

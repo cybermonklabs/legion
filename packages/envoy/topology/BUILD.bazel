@@ -41,6 +41,7 @@ go_test(
         "server_sets_test.go",
         "topology_test.go",
         "waiting_items_test.go",
+        "webhook_handled_test.go",
     ],
     deps = [
         ":topology",
@@ -52,6 +53,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],
 )
@@ -71,13 +73,30 @@ go_control_run_test(
 )
 
 # keep
+go_control_run_test(
+    name = "control_webhook_handled_without_its_mark",
+    size = "small",
+    timeout = "short",
+    filter = "TestOnlyTheStoresOfAHubWithAccountsHaveNoMark",
+    library = ":topology",
+    message = "a store that is not made on a hub without accounts",
+    patch = "faults/webhook-handled-without-its-mark.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/topology/faults/"],
-    runs = [":control_fanout_ttl_disabled"],
+    runs = [
+        ":control_fanout_ttl_disabled",
+        ":control_webhook_handled_without_its_mark",
+    ],
 )
 
 exports_files(
