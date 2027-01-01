@@ -40,12 +40,14 @@ This package has no `AGENTS.md`.
   A card that the host gives has one from before the harness queues it, and it ends with the message, or with a second record once the harness has given the card back unseen (`takenBack`).
   Two cards get theirs later: one that the harness takes over where it already waits, and one of Codex, which saves it only where the card could not be taken back.
   A harness that saves one for each card says which of these messages it knows not to have shown, and those come again without the mark (`knowsHandOver`).
+  A harness can save a card that waits long for the agent (`owe` of `show`): the host saves the card's text as `owed` and answers the library, and the card stays with the harness until its line stands.
   Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
   The relay of the same program can still carry out a side question or a command when the path moves, and the program can still hold a person's message that the relay typed.
   The harness names that work with `stillHandling`, and a native copy waits for it and takes its outcome, so nothing is asked, run or answered twice.
   Where the relay gives the work up, the copy is put off, and when it comes again the record decides.
   A person's message that waits in the program from the path before is taken over before Dispatch is asked (`takeOver`), since its line can be written while Dispatch answers.
-  As the path goes back to the relay, the native host gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
+  It can then still wait for an earlier message here, and a Stop or a move back in that time asks the program for it as well.
+  As the path goes back to the relay, the native host lets a Stop that is under way end, gives back what the harness has not begun (`handBack`), and stays open beside the relay only until what it began has ended.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
@@ -336,6 +338,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where the listener does not answer, nothing changes, and the session tries again as for each other failure of its opening.
   Until then `envoy_unsubscribe` is refused, since the session cannot say yet what it follows, and a topic that it took for left would come back.
   Where the listener has no row, the saved topics stay: it deletes the row of a session that is stopped for long, which says nothing about what the agent wanted.
+
+- One function, `heldMessages` (`src/host/held-messages.ts`), tells Dispatch how many of a session's messages wait for its records, for the live agent view: the host says only when each wait starts and ends.
+  A message that waits in the host's serial queue (`queued`) counts too while a message ahead of it in that queue waits for the records, since it cannot pass that message.
+  The delivery coordinator names each of its questions as one to the records or one about the rows of the conversation (`waitsForRecords` in `src/host/record-delivery.ts`), so a host whose conversation lives outside its records counts only the first.
+  The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
+  An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
+  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
+  Its own 0 goes out at once when that last request is a 0 too, and it takes over a 0 that the earlier one still owed.
+  No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
@@ -1507,6 +1518,12 @@ One such reading is enough, since each copy of its page goes into the row or is 
 A session that ends does not, since it leaves its waiting mail to the next program.
 Nor does one in which the loss of a project is open, since a sign-in is still to say which of that mail comes.
 A word that a project is taken away counts as held, since it waits for the host's save and not for a page.
+Where the host handles or refuses a message that lies in two mailboxes, that ends it in each of them that the session still reads, also after the replaced session runs again.
+A refusal waits under its message, and only when it goes does the library choose the copy: the one that the host got, else any other (`numbered` in `session-refusals.ts`).
+A mailbox counts for it only while it is read and a page of this connection has come for it, since another message can have come under an older number.
+Chosen earlier, the mailbox could be gone or read anew by then, and nothing behind the other copy could be confirmed.
+Where no mailbox shows the message, the refusal, or after a new `mailbox_id` its reason alone, stays until a page brings the message again.
+Only an answer for the mailbox that it went to last ends it.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
 One receipt goes for all places.

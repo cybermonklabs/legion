@@ -1427,6 +1427,55 @@ test("an answer that a killed program's relay had saved is sent by the native pa
   ])
 })
 
+const WAITING_CARDS = Array.from({ length: 16 }, (_, index) => `card-${index + 10}`)
+
+async function withOpenCards(count: number) {
+  const machine = await new Machine().create()
+  const run = await startNative({ machine })
+  run.process.startTurn()
+  run.process.harness("wrote it behind a busy reply")
+  const answered: (readonly [string, unknown])[] = []
+  for (const [index, card] of WAITING_CARDS.slice(0, count).entries()) {
+    void run.envoy.library
+      .give(`m-${index}`, agentMail(card))
+      .then((word) => answered.push([card, word]))
+    await until(`the line of ${card}`, async () => (await machine.shown(wordsOf(card))) === 1)
+  }
+  return { ...run, answered }
+}
+
+test("of sixteen cards that wait for a request, the native path answers the eight oldest once they are saved, so that a person's message finds room", async () => {
+  const { answered, machine, process } = await withOpenCards(WAITING_CARDS.length)
+  await until("eight answers", () => answered.length === 8)
+  expect(answered).toEqual(WAITING_CARDS.slice(0, 8).map((card) => [card, "handled"]))
+  expect(await machine.completions()).toEqual([])
+
+  process.harness("writes its row")
+  await until("every answer", () => answered.length === WAITING_CARDS.length)
+  await until(
+    "every record",
+    async () => (await machine.completions()).length === WAITING_CARDS.length,
+  )
+  for (const card of WAITING_CARDS) expect(await machine.shown(wordsOf(card))).toBe(1)
+})
+
+test("after a move back to the relay, a copy that waits for the native path's end counts among the eight open cards", async () => {
+  const { envoy, machine, process } = await withOpenCards(8)
+  await envoy.moveToRelay()
+  await relayOpens(envoy)
+  const answers = WAITING_CARDS.map((card, index) => {
+    const reply = `_INBOX.${card}`
+    const subject = legacyAgentSubject(SESSION)
+    envoy.relay.emitRelay(SESSION, { subject, seq: index + 1, raw: agentMail(card), reply })
+    return envoy.relay.settled(reply)
+  })
+  expect(await Promise.all(answers.slice(0, 8))).toEqual(Array(8).fill("done"))
+
+  process.harness("writes its row")
+  expect(await Promise.all(answers)).toEqual(Array(16).fill("done"))
+  for (const card of WAITING_CARDS) expect(await machine.shown(wordsOf(card))).toBe(1)
+})
+
 test("the cards that the relay saved as a debt show first at a start on the native path", async () => {
   const machine = await new Machine().create()
   const cards = Array.from({ length: 10 }, (_, index) => `card-${index}`)

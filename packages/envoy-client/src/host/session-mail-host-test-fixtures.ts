@@ -394,6 +394,8 @@ export class World {
   knowsHandOver = false;
   savesHandOver = false;
   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
+  takeOver: NonNullable<SessionMailHarness["takeOver"]> = () => undefined;
+  readonly owes = new Map<string, () => Promise<void>>();
   takesBack: "as it is" | "not-known" | "seen" = "as it is";
   readonly askedBackForStop: boolean[] = [];
   takingBack: Promise<void> | undefined;
@@ -784,11 +786,12 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
-      show: (message, begin) => {
+      show: (message, begin, owe) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
         const words =
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
+        if (owe !== undefined) world.owes.set(words, owe);
         const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
         return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
       },
@@ -871,6 +874,7 @@ export class Process {
       knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
       stillHandling: (identity) => world.stillHandling(identity),
+      takeOver: (identity) => world.takeOver(identity),
     };
   }
 }

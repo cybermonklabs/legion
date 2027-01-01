@@ -42,11 +42,16 @@ export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
 
 export interface MailHarnessWays
   extends Pick<SessionMailHarness, "carryOut" | "knowsHandOver" | "mayHaveSeen" | "stopWords"> {
-  readonly card: (message: HostMessage, text: () => Promise<string>) => Placed<DurableEffect>
+  readonly card: (
+    message: HostMessage,
+    text: () => Promise<string>,
+    owe?: () => Promise<void>,
+  ) => Placed<DurableEffect>
   readonly line: (
     identity: HandledIdentity,
     text: () => Promise<string>,
     message?: HostMessage,
+    owe?: () => Promise<void>,
   ) => Placed<DurableEffect>
 }
 
@@ -85,11 +90,11 @@ export function createMailHarness(
   }
 
   return {
-    show(message) {
+    show(message, _begin, owe) {
       const text = () => cardText(message)
       const placed = message.startsTurn
-        ? card(message, text)
-        : line(message.identity, text, message)
+        ? card(message, text, owe)
+        : line(message.identity, text, message, owe)
       listed(message, placed)
       return placed
     },

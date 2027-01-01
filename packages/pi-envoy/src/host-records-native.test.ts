@@ -1739,6 +1739,39 @@ describe("a move from the relay to the native path", () => {
   );
 
   test(
+    "a skill that the native path queued runs, or its person hears that it did not, after two moves in one turn",
+    inRow(async () => {
+      const envoy = new StandInEnvoy("native");
+      const { host } = await start("skill-over-two-moves", envoy);
+      const raw = personMail({ body: "/skill:summary" });
+      host.dispatch.stores(raw);
+      await host.startTurn();
+      void envoy.library.give("m-1", raw).catch(() => undefined);
+      await until(
+        "Oh My Pi to queue the skill",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      await envoy.moveToRelay();
+      await until(
+        "the registration at the listener",
+        rowProbe(() => host.registrations.length > 0)
+      );
+      const [first] = envoy.libraries;
+      await envoy.moveToNative();
+      await until(
+        "the next native path to open",
+        rowProbe(() => envoy.library !== first)
+      );
+
+      const word = envoy.library.give("m-1", raw);
+      await host.endTurn();
+      expect(await word).toMatch(/^handled/);
+      await settle();
+      expect(typedRows(host.journal()).length + host.dispatch.replies.length).toBe(1);
+    })
+  );
+
+  test(
     "the list moves whole, a message that was handled does not come back, and a new one shows",
     inRow(async () => {
       const envoy = new StandInEnvoy("legacy");
