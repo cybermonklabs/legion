@@ -1018,6 +1018,9 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
+	if atCut {
+		store.QueueLocalSetting(first, "join_collapse_limit", "1")
+	}
 	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
 	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := form.Scan(row)
