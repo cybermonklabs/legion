@@ -84,7 +84,7 @@ func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openA
 	if version == core.ApiV2 {
 		codes = apicode.All()
 	}
-	emitter, spec, err := emitOpenAPIDocument(version, routes, openAPIInfo(version), codes, nil)
+	emitter, spec, err := emitOpenAPIDocument(version, routes, openAPIInfo(version), codes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -133,7 +133,6 @@ func emitOpenAPIDocument(
 	routes []core.ApiRoute,
 	info openapi31.Info,
 	codes []apicode.Code,
-	mark func(*openapi31.Operation),
 ) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(reading, routes)
 	for _, body := range bothDirections {
@@ -159,9 +158,6 @@ func emitOpenAPIDocument(
 		operation, err := emitter.operation(route)
 		if err != nil {
 			return nil, nil, err
-		}
-		if mark != nil {
-			mark(operation)
 		}
 		id := *operation.ID
 		if taken, clash := operationIDs[id]; clash {

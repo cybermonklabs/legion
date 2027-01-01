@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -63,27 +66,11 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	}
 	callerProject := caller.CallerProject
 	if ProjectKeyPattern.MatchString(input.Project) {
-		viewer, carried := ViewerFrom(ctx)
-		if !carried {
-			if viewer, err = access.Resolve(ctx, q, caller.Caller); err != nil {
-				return issueCreate{}, err
-			}
-		}
-		if callerProject != "" {
-			private, found, err := ProjectVisibility(ctx, q, input.Project)
-			if err != nil {
-				return issueCreate{}, err
-			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
-				return issueCreate{}, pgx.ErrNoRows
-			}
-		}
-		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			return issueCreate{}, pgx.ErrNoRows
+		if err := requireCreateProject(ctx, q, caller.Caller, callerProject, input.Project); err != nil {
+			return issueCreate{}, err
 		}
 	}
-	if (callerProject != "" || ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
+	if (callerProject.Tied() || ViewerHidesRows(ctx)) && (create.parentKey != "" || len(create.waits.targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
@@ -144,4 +131,52 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 		return issueCreate{}, err
 	}
 	return create, nil
+}
+
+func requireCreateProject(ctx context.Context, q Queryer, caller model.Actor, tie ProjectTie, project string) error {
+	viewer, carried := ViewerFrom(ctx)
+	if !carried {
+		var err error
+		if viewer, err = access.Resolve(ctx, q, caller); err != nil {
+			return err
+		}
+	}
+	if tie.Tied() {
+		private, found, err := ProjectVisibility(ctx, q, project)
+		if err != nil {
+			return err
+		}
+		if !found || !access.CredentialCovers(tie.Credential(viewer, caller.Credential), project, private) {
+			return pgx.ErrNoRows
+		}
+	}
+	if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, project) {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+// AuthorizeStoredIssue holds the replay of a create to the project of the issue it answers, as the
+// create itself is held. The answer is kept under the caller's login, which outlives what its
+// credential reaches.
+func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var issue struct {
+		Project string `json:"project"`
+	}
+	caller, _, admitted := AdmittedCallerOf(r)
+	tie, err := s.CallerProject(r)
+	switch {
+	case err != nil:
+	case !admitted:
+		err = ErrNoAdmittedCaller
+	default:
+		if err = json.Unmarshal(stored, &issue); err == nil {
+			err = requireCreateProject(r.Context(), s.Database(), caller, tie, issue.Project)
+		}
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
 }

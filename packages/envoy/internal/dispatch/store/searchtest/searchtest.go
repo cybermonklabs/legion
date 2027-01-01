@@ -28,7 +28,7 @@ var ExpectedItemsQuery = `
 	           from artifacts a join artifact_versions v on v.artifact_id = a.id
 	          where a.issue_key = i.key and a.is_primary
 	          order by v.number desc limit 1), '')) as text,
-	       coalesce(i.search, ''::tsvector)::text as search
+	       issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))::text as search
 	  from issues i
 	union all
 	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,

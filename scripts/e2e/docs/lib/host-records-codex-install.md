@@ -12,7 +12,7 @@ bash scripts/e2e/lib/host-records-codex-install.sh plugin PACKED_WORK HOME_ROOT 
 
 `cli` requires Linux x64 and agreement between `.codex-pin` and the installer's pinned release.
 It reuses the repository's integrity-checked installer and writes the executable path, reported version, digest and integrity evidence to `cli.json`.
-`pack` uses `codex_build_market` from [lib/codex-host.sh](codex-host.md), then writes marketplace, version, tarball digest and proof-variable forwarding facts to `plugin.json`.
+`pack` uses `codex_build_market` from lib/codex-host.sh, then writes marketplace, version, tarball digest and proof-variable forwarding facts to `plugin.json`.
 It does not patch the manifest.
 
 `plugin` copies the packed marketplace into the private home and installs through the real Codex plugin commands.

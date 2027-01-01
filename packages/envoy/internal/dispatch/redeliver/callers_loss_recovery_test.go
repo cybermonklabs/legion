@@ -358,3 +358,75 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 		})
 	}
 }
+
+func TestASweepWriteWhoseLookupFailedIsLoggedAndMadeByTheNextSweep(t *testing.T) {
+	t.Parallel()
+	failing := func(t *testing.T, h *harness, key string) (*testnats.FailedLookups, func() redeliver.Report) {
+		t.Helper()
+		lookups := testnats.StartFailedLookups(t, testnats.URL(t), stateWrite(key))
+		conn := testnats.Connect(t, lookups.URL())
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("JetStream: %v", err)
+		}
+		state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+		if err != nil {
+			t.Fatalf("open the redelivery state through the relay: %v", err)
+		}
+		return lookups, func() redeliver.Report {
+			t.Helper()
+			sweeper := h.sweeper()
+			sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return state, nil }
+			report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			return report
+		}
+	}
+	t.Run("the cursor", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		lookups, sweep := failing(t, h, "cursor")
+		h.sweptUpToNow()
+		before := h.cursor()
+		h.clock.Advance(time.Minute)
+
+		lookups.Fail()
+		report := sweep()
+		lookups.Mend(t)
+
+		if n := h.logs.count("webhook redelivery cursor not written", "level=WARN", testnats.LookupFailed); n != 1 {
+			t.Fatalf("the sweep whose cursor write's lookup failed logged it %d times at WARN naming %q, want once:\n%s", n, testnats.LookupFailed, h.logs)
+		}
+		if at := h.cursor(); !report.Complete || !at.Equal(before) {
+			t.Fatalf("the sweep whose cursor write's lookup failed answered %+v and left the cursor at %s, want it complete and the cursor still at %s", report, at, before)
+		}
+		sweep()
+		if at := h.cursor(); !at.After(before) {
+			t.Fatalf("the next sweep left the cursor at %s, want it past %s:\n%s", at, before, h.logs)
+		}
+	})
+	t.Run("a claim", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessWithoutRateStore(t)
+		lookups, sweep := failing(t, h, "guid.guid-a")
+		h.sweptUpToNow()
+		failed := h.due("guid-a", "push", http.StatusServiceUnavailable, 0, 3*time.Hour)
+
+		lookups.Fail()
+		report := sweep()
+		lookups.Mend(t)
+
+		if n := h.logs.count("webhook redelivery record not written; the delivery is decided again by the next sweep", "level=ERROR", "guid=guid-a", testnats.LookupFailed); n != 1 {
+			t.Fatalf("the sweep whose claim's lookup failed logged it %d times at ERROR naming %q, want once:\n%s", n, testnats.LookupFailed, h.logs)
+		}
+		if report.Complete || len(h.requests()) != 0 {
+			t.Fatalf("the sweep whose claim's lookup failed answered %+v and asked GitHub for %v, want an incomplete sweep that asked nothing", report, h.requests())
+		}
+		if got := outcome(sweep(), "guid-a"); got != redeliver.Redelivered || !slices.Equal(h.requests(), []int64{failed.ID}) {
+			t.Fatalf("the next sweep: outcome %q, requests %v; want %q and one request of %d", got, h.requests(), redeliver.Redelivered, failed.ID)
+		}
+	})
+}

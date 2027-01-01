@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
@@ -83,7 +86,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"},
+	})
 	process.waitHealthy(t)
 
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
@@ -171,7 +176,72 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
 		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+		"window_membership_repaired",
 	}
+
+	if !t.Run("window_membership_repair", func(t *testing.T) {
+		observeUnrepaired := func(label string) {
+			t.Helper()
+			probeCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			var sample map[string]any
+			h.Record = func(label string, value any) error {
+				sample = value.(map[string]any)
+				t.Logf("%s: %+v", label, sample)
+				cancel()
+				return nil
+			}
+			if _, err := h.Warm(probeCtx, p, label); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Warm returned %v before the membership repair completed; want cancellation after observing not-ready", err)
+			}
+			for _, key := range readyProbes {
+				want := key != "window_membership_repaired"
+				if sample[key] != want {
+					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+				}
+			}
+		}
+		restartWindowMembershipRepair(ctx, t, database)
+		observeUnrepaired("window-membership-unseeded")
+
+		var barrier refs.WindowMembershipBarrier
+		testwait.Eventually(t, "the membership repair to see every earlier writer end", func() bool {
+			drained, err := refs.DrainWindowMembershipWriters(ctx, database.Pool, &barrier, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("drain the earlier window writers: %v", err)
+			}
+			return drained
+		})
+		for seeded := false; !seeded; {
+			batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 10)
+			if err != nil {
+				t.Fatalf("seed the membership debt: %v", err)
+			}
+			seeded = batch.Seeded
+		}
+		owners := []string{document, items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]}
+		var owed int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_window_membership_owed
+			where id = any($1::uuid[])`, owners).Scan(&owed); err != nil || owed != len(owners) {
+			t.Fatalf("the seeded repair owes %d of the fixture's %d owners: %v", owed, len(owners), err)
+		}
+		observeUnrepaired("window-membership-owed")
+
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		defer func() { _ = documents.Shutdown(context.Background()) }()
+		var repair docs.WindowMembershipRepair
+		storetest.CompleteWindowMembership(t, database, func(ctx context.Context) error {
+			_, err := documents.ReconcileWindowMembership(ctx, &repair)
+			return err
+		})
+		h.Record = record
+		if _, err := h.Warm(ctx, p, "window-membership-repaired"); err != nil {
+			t.Fatalf("Warm did not become ready after the real consumer completed the membership repair: %v", err)
+		}
+	}) {
+		return
+	}
+
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
 	for _, row := range []struct {
@@ -382,7 +452,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+		if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 			t.Fatalf("build every partition's graph: %v", err)
 		}
 		var partition string
@@ -391,8 +461,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			where h.inhparent = 'public.meaning_vectors'::regclass order by c.relname limit 1`).Scan(&partition); err != nil {
 			t.Fatalf("find a project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, "drop index "+partition+"_hnsw"); err != nil {
-			t.Fatalf("drop the graph of %s: %v", partition, err)
+		graph := store.MeaningGraphName(partition, "issue")
+		if _, err := database.Pool.Exec(ctx, "drop index "+graph); err != nil {
+			t.Fatalf("drop the issue graph of %s: %v", partition, err)
 		}
 		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -412,9 +483,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
 		}
-		built, err := database.BuildMeaningVectorIndexes(ctx)
-		if err != nil || len(built) != 1 || built[0] != partition+"_hnsw" {
-			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s_hnsw", built, err, partition)
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil || len(built) != 1 || built[0] != graph {
+			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s", built, err, graph)
 		}
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-meaning-vector-graph"); err != nil {
@@ -520,7 +591,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		done := make(chan struct{})
 		wake := make(chan struct{}, 1)
 		deps := legionfacts.Deps{
-			Pool: database.Pool, Build: factsCommit, Horizon: events.NewHorizon(database.Pool),
+			Pool: database.Pool, Changes: delivery.NewChangeMover(running, database.Pool), Build: factsCommit, Horizon: events.NewHorizon(database.Pool),
 			Leases: storetest.Leases(t, database.Pool), Deliveries: wake,
 		}
 		go func() {

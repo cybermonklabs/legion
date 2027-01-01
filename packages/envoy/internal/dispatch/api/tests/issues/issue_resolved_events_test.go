@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -211,7 +212,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 		last = max(last, event.Id)
 	}
 	if last > 0 {
-		for range api.MaxLiveReplayForTest {
+		for range access.MaxLiveReplayForTest {
 			_, event := testserver.NextEvent(t, client, "feed")
 			carried[event.ID] = true
 			if event.ID >= last {
@@ -340,7 +341,7 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 // person's write of the root's priority to 0 answers 200, and each of the 2,600 issues has
 // exactly one new issue.updated, stored with notify false, naming changed [resolved_priority] and
 // carrying resolved_priority 0 from the root, each with the created_at of the root's own event.
-// No time bound is asserted (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md); the write's time is logged for the pull request.
+// No time bound is asserted; the write's time is logged for the pull request.
 func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T) {
 	t.Parallel()
 	const descendants = 2600
@@ -534,8 +535,8 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 		{Key: m, Resolved: new(0), From: r},
 		{Key: mc, Resolved: new(0), From: r},
 	} {
-		read := apitest.ReadResolved(t, handler, want.Key)
-		names.RequireResolvedAs(t, "GET /api/v1/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
+		read := apitest.ReadIssue(t, handler, want.Key, "alice")
+		names.RequireResolvedAs(t, "GET /api/v2/issues/{key} after both writes", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 		event := newest[want.Key]
 		if apitest.PriorityName(event.Payload.ResolvedPriority) != apitest.PriorityName(read.ResolvedPriority) || core.DerefForTest(event.Payload.PriorityFrom) != core.DerefForTest(read.PriorityFrom) {
 			t.Errorf("%s's newest event, its %s, says resolved_priority %s from %s, and its read answers %s from %s: a reader that follows its events holds a priority the tree no longer gives it",

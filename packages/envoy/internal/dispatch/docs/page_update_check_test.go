@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -32,54 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func copyPageDocument(t *testing.T, state []byte, client crdt.ClientID) *crdt.Doc {
-	t.Helper()
-	doc := newDocumentCopy(crdt.WithClientID(client))
-	testcleanup.Add(t, doc.Destroy)
-	if len(state) > 0 {
-		if err := decodeStoredState(doc, state); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return doc
-}
-
-func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
-	t.Helper()
-	element := findElement(fragment, typ)
-	if element == nil {
-		t.Fatalf("fixture has no %s", typ)
-	}
-	return element
-}
-
-func findElement(fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
-	var pending []*crdt.YXmlFragment
-	pending = append(pending, fragment)
-	for len(pending) > 0 {
-		current := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		for _, child := range current.Children() {
-			if element, ok := child.(*crdt.YXmlElement); ok {
-				if element.NodeName == typ {
-					return element
-				}
-				pending = append(pending, &element.YXmlFragment)
-			}
-		}
-	}
-	return nil
-}
-
-func firstPageText(t *testing.T, fragment *crdt.YXmlElement) *crdt.YXmlText {
-	t.Helper()
-	text := crafted.FirstText(&fragment.YXmlFragment)
-	if text == nil {
-		t.Fatal("fixture has no text")
-	}
-	return text
-}
 
 const pageCheckSeed = "Earlier.\n\n:::requirement{#requirement}\nRequired.\n:::\n\n:::check{#check}\nChecked.\n:::\n"
 
@@ -205,20 +159,6 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 	return s, room, a, b, logs
 }
 
-func requirePageStillOpen(t *testing.T, p *statusFramePage) {
-	t.Helper()
-	statuses := len(p.statuses)
-	probe := newDocumentCopy()
-	testcleanup.Add(t, probe.Destroy)
-	m := probe.GetMap("page-check-barrier")
-	update := docspeer.Transact(probe, func(tx *crdt.Transaction) { m.Set(tx, "barrier", true) })
-	p.sendSync(ygsync.EncodeUpdate(update))
-	p.readUntil("page's barrier answer", func() bool { return len(p.statuses) > statuses })
-	if p.statuses[len(p.statuses)-1] != 1 {
-		t.Fatalf("barrier refused: %v", p.statuses)
-	}
-}
-
 func encodeSyncStep2Update(update []byte) []byte {
 	return encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(uint64(ygsync.MsgSyncStep2))
@@ -342,6 +282,54 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 				t.Fatal("refused frame reached the other page")
 			}
 		})
+	}
+}
+
+func TestAPageWritesOnlyItsDocumentsTextAndMarks(t *testing.T) {
+	t.Parallel()
+	const other = "neither the text nor the marks"
+	s, room, page, _, _ := pageCheckRoom(t, "The document's text.")
+	live := s.srv.GetDoc(room)
+	if err := s.srv.Apply(withOwnerVerified(context.Background()), room, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		transact(func(txn *crdt.Transaction) { txn.GetText(other).Insert(txn, 0, "The server's own text.", nil) })
+	}); err != nil {
+		t.Fatalf("write the server's own text: %v", err)
+	}
+	page.readUntil("the server's own text", func() bool { return page.doc.GetText(other).Len() > 0 })
+	whole := crdt.EncodeStateAsUpdateV1(live, nil)
+	writeAs := func(write func(*crdt.Transaction)) func() []byte {
+		return func() []byte { return docspeer.Transact(copyPageDocument(t, whole, 847), write) }
+	}
+	for _, update := range []struct {
+		name  string
+		bytes func() []byte
+		taken bool
+	}{
+		{"text under another name", func() []byte {
+			doc := crdt.New()
+			return docspeer.Transact(doc, func(txn *crdt.Transaction) { txn.GetText("a page's own text").Insert(txn, 0, "x", nil) })
+		}, false},
+		{"more of the server's own text", writeAs(func(txn *crdt.Transaction) { txn.GetText(other).Insert(txn, 0, "x", nil) }), false},
+		{"a deletion in the server's own text", writeAs(func(txn *crdt.Transaction) { txn.GetText(other).Delete(txn, 0, 1) }), false},
+		{"a mark", writeAs(func(txn *crdt.Transaction) { txn.GetMap(marksMapName).Set(txn, "mark", true) }), true},
+		{"a paragraph, with the whole document as the page holds it", func() []byte {
+			doc := copyPageDocument(t, whole, 848)
+			doc.Transact(limitParagraph("The page's paragraph."))
+			return crdt.EncodeStateAsUpdateV1(doc, nil)
+		}, true},
+	} {
+		before, answered := crdt.EncodeStateAsUpdateV1(live, nil), len(page.statuses)
+		page.sendSync(ygsync.EncodeUpdate(update.bytes()))
+		page.readUntil("the answer to "+update.name, func() bool { return len(page.statuses) > answered })
+		if taken := page.statuses[answered] == 1; taken != update.taken {
+			t.Errorf("the room answered %s with %d, want it taken: %t", update.name, page.statuses[answered], update.taken)
+		}
+		if changed := !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(live, nil)); changed != update.taken {
+			t.Errorf("%s changed the room: %t, want %t", update.name, changed, update.taken)
+		}
+	}
+	if got := live.GetText(other).ToString(); got != "The server's own text." {
+		t.Errorf("the server's own text reads %q after the page's updates, want it as the server wrote it", got)
 	}
 }
 
@@ -877,7 +865,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "catch-up batch":
-				_, open, e := s.applyRemoteBatch(room, live, u, nil)
+				_, open, e := s.applyRemoteBatch(room, live, u, nil, 0)
 				if e != nil || !open {
 					t.Fatalf("catch-up batch: open=%t err=%v", open, e)
 				}
@@ -1233,7 +1221,7 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 			})
 			live := copyPageDocument(t, state, 822)
 			count := 0
-			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), nil, func(crdt.InsertedItem) { count++ }))
+			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), nil, &serviceSeams{pageCheckJudged: func(crdt.InsertedItem) { count++ }}))
 			if e := crdt.ApplyUpdateV1(live, u, "page"); e != nil {
 				t.Fatal(e)
 			}
@@ -1443,9 +1431,9 @@ func sizeHoldRows() []struct {
 
 func requireSizeCreated(t *testing.T) {
 	t.Helper()
-	size := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"}
-	if versions, declared := size.Versions(); !declared || versions.CreatableSince > pmdoc.SchemaVersion() {
-		t.Fatalf("this build, at block schema %d, does not create %s (%+v)", pmdoc.SchemaVersion(), size, versions)
+	attributes, _ := pmdoc.BlockTypeAttributes("plan_task")
+	if size, declared := attributes.Lookup("size"); !declared || size.CreatableSince > pmdoc.SchemaVersion() {
+		t.Fatalf("this build, at block schema %d, does not create the size of a plan_task (%+v)", pmdoc.SchemaVersion(), size)
 	}
 }
 

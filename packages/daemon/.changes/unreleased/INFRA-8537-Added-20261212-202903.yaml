@@ -7,8 +7,7 @@ body: |-
   are given up, swept, replayed and discarded as the other consumers' are. Under a
   `daemon/-/*` entry of the NATS auth service it needs no new grant. Under a `daemon/-/-` entry,
   first move the broker to an Envoy release that lists `legion-go-<project>-kept` in its scoped
-  grant: without it the daemon does not start. Under `consumer_names: fresh` it takes a fresh
-  physical name at each creation, as the other durables do. The daemon applies each notice
+  grant: without it the daemon does not start. The daemon applies each notice
   once by its whole `Nats-Msg-Id`, also when it is delivered again after a restart. For a notice of
   its outbox to an architect, `expired` and `recipient_refused` end that notice with no copy and one
   warning, `outbox notice ended undelivered: Envoy reported it <reason>`; any other reason is logged

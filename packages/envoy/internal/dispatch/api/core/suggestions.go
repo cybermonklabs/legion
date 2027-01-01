@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -102,6 +103,12 @@ func notMadeSuggestions(text string) *displaymodel.Suggestions {
 	return &displaymodel.Suggestions{Outcome: RelatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
+// ReplayedSuggestions are the suggestions of a repeat that a recovery point answers: the related-item
+// check of the first answer ran after its write, and nothing keeps its result.
+func ReplayedSuggestions() *displaymodel.Suggestions {
+	return notMadeSuggestions("this repeats a write whose answer was lost, and Dispatch does not keep the related-item check of that answer")
+}
+
 func (s *Server) DecisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),
@@ -120,7 +127,7 @@ func (s *Server) DecisionBlockChecks(
 	})
 	checks := make([]displaymodel.DecisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
-	var running sync.WaitGroup
+	var running duty.Work
 	for index, block := range blocks {
 		source := suggestionSource{kind: "decision_block", blockID: block.ID, actor: actor}
 		if artifact.IssueKey != nil {
@@ -211,7 +218,7 @@ func (s *Server) startRelatedEmbedding(ctx context.Context, text string) *relate
 	clk := s.Clock()
 	embedCtx, stop := context.WithCancel(ctx)
 	embedding := &relatedEmbedding{done: make(chan struct{}), stop: stop}
-	s.GoReadWorker(func() {
+	if !s.GoReadWorker(func() {
 		defer close(embedding.done)
 		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 		defer slot.release()
@@ -221,7 +228,10 @@ func (s *Server) startRelatedEmbedding(ctx context.Context, text string) *relate
 		embedding.mark(&embedding.called, clk.Now())
 		embedding.vector, embedding.err = s.embedQuery(embedCtx, text)
 		embedding.mark(&embedding.answered, clk.Now())
-	})
+	}) {
+		embedding.err = ErrShuttingDown
+		close(embedding.done)
+	}
 	return embedding
 }
 
@@ -400,7 +410,7 @@ func (s *Server) RunRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.GoReadWorker(func() {
+	if !s.GoReadWorker(func() {
 		var stage relatedStage
 		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
 			pick.chose(relatedTerms{}, stage.err)
@@ -409,7 +419,10 @@ func (s *Server) RunRelatedCheck(
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
-	})
+	}) {
+		pick.chose(relatedTerms{}, ErrShuttingDown)
+		keyword <- relatedStage{err: ErrShuttingDown}
+	}
 
 	meaningAllowance := min(cmp.Or(s.MeaningBound, relatedMeaningAllowance), allowance)
 	defer input.embedding.end()
@@ -448,11 +461,14 @@ func (s *Server) RunRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan relatedStage, 1)
-		s.GoReadWorker(func() {
+		if !s.GoReadWorker(func() {
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.embedding, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
-		})
+		}) {
+			meaning = nil
+			reason = RelatedReasonMeaningFailed
+		}
 	}
 
 	select {
@@ -599,7 +615,7 @@ func (s *Server) RelatedMeaningStage(
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
 		leg = &crossProjectLeg{started: s.Clock().Now()}
-		s.GoReadWorker(func() {
+		if !s.GoReadWorker(func() {
 			results, err := s.RelatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer, leg)
 			leg.took = s.Clock().Now().Sub(leg.started)
 			if err != nil {
@@ -608,7 +624,10 @@ func (s *Server) RelatedMeaningStage(
 					"reason", crossProjectDropWords[leg.reason], "error", err)
 			}
 			cross <- results
-		})
+		}) {
+			leg.reason = CrossProjectReadFailed
+			cross <- nil
+		}
 	}
 	select {
 	case <-pick.matched:
@@ -729,7 +748,7 @@ func (s *Server) relatedKeywordSearch(
 	ctx context.Context, project, text, title string, exclusion relatedExclusion, excluded []string, trees bool,
 	pick *relatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, relatedTermReadOptions)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
@@ -740,7 +759,7 @@ func (s *Server) relatedKeywordSearch(
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, viewer, dropUnheldTerms)
 	pick.chose(picked, err)
 	switch {
 	case err != nil:
@@ -753,7 +772,7 @@ func (s *Server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees)
+	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees, nil)
 }
 
 type relatedMatches struct {
@@ -812,6 +831,7 @@ func (s *Server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
+	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -833,13 +853,43 @@ func (s *Server) relatedMeaningSearch(
 	}
 	identity := s.Deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, meaning...)
+	if fill != fillNotDone {
+		scope := SearchParameters{Project: project, Viewer: viewer, Clock: s.Clock()}.withStatementArms()
+		queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+		if err != nil {
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
+		}
+		vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
+		response, err := s.RelatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
+		return response, viewer, err
+	}
+	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, nil, meaning...)
 	return response, viewer, err
+}
+
+func (s *Server) runRelatedMeaningQueue(
+	ctx context.Context, tx pgx.Tx, fill fillState, parameters SearchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
+) (*meaningQueue, error) {
+	bound, _ := s.SearchBounds(ctx)
+	clock := parameters.boundClock()
+	deadline := clock.Now().Add(bound)
+	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
+	queue.fillUnread = fill == fillUnread
+	if err := queue.join(ctx, tx, vector); err != nil {
+		return nil, err
+	}
+	if causes := queue.degraded(); len(causes) > 0 {
+		return nil, fmt.Errorf("the meaning half left slices out: %s", strings.Join(causes, ", "))
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
+		return nil, err
+	}
+	return queue, nil
 }
 
 func (s *Server) RelatedSearch(
 	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	matches relatedMatches, excluded []string, trees bool, meaning ...any,
+	matches relatedMatches, excluded []string, trees bool, vectors []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -857,6 +907,7 @@ func (s *Server) RelatedSearch(
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
+	args = append(args, vectors...)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1083,20 +1134,23 @@ func (s *Server) retryRecord(request context.Context, err error, write func(cont
 		s.Log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.Detached.Go(func() {
+	if !s.Detached.Go(func() {
 		defer s.RelatedRecordRetrying.Add(-1)
 		ctx, cancel := s.Clock().WithTimeout(store.WithFenceStep(s.Lifetime, store.FenceStepOf(request)), RelatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.Log().Warn(message, logged(err)...)
 		}
-	})
+	}) {
+		s.RelatedRecordRetrying.Add(-1)
+		s.Log().Warn(message, logged(err)...)
+	}
 }
 
 // ExecRecord runs one statement that records what a request did, in a transaction of its own
-// without the caller's step before the commit. The fence's step of a daemon's write still runs.
+// aside from the request (store.AsideFromRequest). The fence's step of a daemon's write still runs.
 func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return err
 	}
@@ -1108,7 +1162,7 @@ func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) 
 }
 
 func (s *Server) insertRelatedChecks(ctx context.Context, checks []asks.RelatedCheck) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}
@@ -1145,7 +1199,7 @@ func (s *Server) persistSuggestions(ctx context.Context, source suggestionSource
 	}
 	batch := &pgx.Batch{}
 	asks.QueueSuggestions(batch, storedSource(source), offered)
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		slog.Warn("dispatch: write suggestion not recorded", "error", err)
 		return

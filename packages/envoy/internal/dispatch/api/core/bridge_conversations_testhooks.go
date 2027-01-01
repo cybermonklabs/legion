@@ -128,10 +128,6 @@ func LiveSocketOverflowedFuncForTest(v *LiveSocket) func() bool { return v.overf
 
 const LiveSocketQueueForTest2 = LiveSocketQueue
 
-var LiveSocketSetWaitForTest = (*LiveSocketSet).Wait
-
-func LiveSocketSetWaitFuncForTest(v *LiveSocketSet) func() { return v.Wait }
-
 func LiveSocketStopReadDeadlineFuncForTest(v *LiveSocket) func() { return v.StopReadDeadline }
 
 const LiveSocketWriteWaitForTest = liveSocketWriteWait
@@ -174,7 +170,11 @@ func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
+var ServerSendSystemFrameForTest = (*Server).sendSystemFrame
+
 type ShapedMessageForTest = ShapedMessage
+
+var SideQuestionFrameForTest = sideQuestionFrame
 
 type SubscriberForTest = Subscriber
 

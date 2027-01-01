@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -94,7 +95,7 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	<-expired.Done()
 
 	suggestions := api.ServerRelatedCheckForTest(srv, expired, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-		Project: "ANY", Text: "a title that would otherwise search", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+		Project: "ANY", Text: "a title that would otherwise search", Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: "ANY-1"}),
 	}))
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
@@ -206,12 +207,7 @@ func suggestionsBehindLock(
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	testcleanup.Add(t, callStore.Pool.Close)
-	conn, err := callStore.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
-	}
-	callPID := conn.Conn().PgConn().PID()
-	conn.Release()
+	callPID := apitest.SingleConnectionBackend(t, context.Background(), callStore)
 
 	callDeps := deps
 	callDeps.Store = callStore
@@ -231,7 +227,7 @@ func suggestionsBehindLock(
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answered <- api.ServerRelatedCheckForTest(srv, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer),
-			*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: text, Source: source, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+			*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: text, Source: source, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	}()
 	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
 		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want its allowance to end while it waits", s, table)
@@ -454,7 +450,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 	match := apitest.CreateSuggestionIssue(t, handler, map[string]any{
 		"project": "PDOC", "title": "Pick a transport for the billing service public API",
 	})
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/PDOC/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/PDOC/artifacts", map[string]any{
 		"name": "roadmap.md", "content": "# Roadmap\n\nPlanning notes.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {
@@ -465,7 +461,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
 		"question": "Should the billing service public API use REST or GraphQL?",
 	}, "alice")
 	if response.Code != http.StatusCreated {

@@ -1,8 +1,14 @@
 package cmdtest
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,3 +44,45 @@ func TestProcessOutputSnapshotSignalsWritesAndExit(t *testing.T) {
 		t.Fatal("the output observer woke without a write or an exit")
 	}
 }
+
+const refusesToExitEnv = "CMDTEST_REFUSES_TO_EXIT"
+
+func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *testing.T) {
+	t.Parallel()
+	const run = "^TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks$"
+	switch os.Getenv(refusesToExitEnv) {
+	case "process":
+		signal.Ignore(syscall.SIGTERM)
+		fmt.Printf("the first line\n%s", strings.Repeat("a line between them\n", giveUpLimit/len("a line between them\n")))
+		refuseToExit()
+	case "wait":
+		cmd := exec.Command(os.Args[0], "-test.run="+run)
+		cmd.Env = append(os.Environ(), refusesToExitEnv+"=process")
+		p := Start(t, "the process", cmd)
+		p.WaitForOutput(t, "the last line")
+		p.Terminate(t)
+		p.WaitExit(dueNow{t}, "SIGTERM")
+	default:
+		stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, run, "TEST_TOTAL_SHARDS=", refusesToExitEnv+"=wait")
+		if err == nil {
+			t.Fatalf("the wait for an exit that does not come passed:\n%s", stdout)
+		}
+		for _, want := range []string{"gave up waiting for the process to exit after SIGTERM", "the last line", "cmdtest.refuseToExit", "(exit status 2)"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("the wait that gave up does not print %q:\n%s\nstderr:\n%s", want, stdout, stderr)
+			}
+		}
+		if strings.Contains(stdout, "the first line") {
+			t.Errorf("the wait that gave up prints the start of the output, so a longer output would lose its end:\n%s", stdout)
+		}
+	}
+}
+
+func refuseToExit() {
+	fmt.Println("the last line")
+	time.Sleep(time.Hour)
+}
+
+type dueNow struct{ *testing.T }
+
+func (d dueNow) Deadline() (time.Time, bool) { return testwait.DeadlineGivingUpAt(time.Now()), true }

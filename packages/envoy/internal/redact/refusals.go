@@ -69,6 +69,7 @@ var refusalTemplates = []string{
 	"Refused: this pod's registration for session '{session}' is bound to another key; a role trades only for its own session.",
 	"Refused: this pod's registration for session '{session}' was released; a pod trades only under a registration its registrar has not released.",
 	"A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter.",
+	"Send envoy_member=true exactly once to ask for the word member of the token's rights.",
 	"The subject token was refused: exchange: the entry fixes the session name its tokens carry: {account}'s tokens all name the session {sessions}, which every pod of it may use, so its pods are registered for no name.",
 	"The subject token was refused: exchange: the request names a session the entry does not fix: {account}'s tokens name the session {sessions}.",
 	"The subject token was refused: exchange: the request names no session and the entry fixes several: {account}'s tokens name the session {sessions}.",

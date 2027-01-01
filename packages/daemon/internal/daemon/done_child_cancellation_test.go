@@ -124,7 +124,7 @@ func readDoneCancelState(t *testing.T, w *workflowRuntime, d *doneCancelDispatch
 		(select count(*) from outbox where issue = $1 and kind = $2),
 		(select count(*) from outbox where issue = $1 and kind = $3),
 		(select count(*) from outbox where issue = $1 and kind = $4 and payload->>'op' = 'issue_close'
-			and payload->>'reason' = $1 || ' was cancelled by its managing parent'),
+			and payload->>'reason' = $1 || ' was cancelled'),
 		(select count(*) from flow_runs where issue = $1 and ended_at is null),
 		(select count(*) from flow_runs where issue = $1 and delivered_at is not null)`,
 		writeChild, string(record.OutboxKindDispatchStatus), string(record.OutboxKindIssueSuspend), string(record.OutboxKindSupervise)).
@@ -159,7 +159,7 @@ func doneCancelReconcile(t *testing.T, w *workflowRuntime, tc doneCancelCase, pa
 	t.Helper()
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Revision: tc.listed, Status: record.DoneStatus, Parent: parent}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
