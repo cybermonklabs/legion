@@ -188,6 +188,13 @@ func (r *workerAloneRig) seedGraphCopy() {
 	}
 }
 
+func (r *workerAloneRig) seedVersionWords() {
+	id := r.seedDocument("version-words", "A text that waits for its words.")
+	for _, table := range []string{"artifact_versions", "document_search"} {
+		r.exec(`update `+table+` set search = null where artifact_id = $1`, id)
+	}
+}
+
 func (r *workerAloneRig) seedEditNotice() {
 	r.editNotice = r.seedDocument("notice", "Before the human edit.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors)

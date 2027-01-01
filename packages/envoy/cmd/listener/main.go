@@ -1385,9 +1385,8 @@ func main() {
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
 			if !cfg.HostListener {
-				delivery.paths = sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()})
+				delivery.followRecords(passesCtx, sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()}))
 			}
-			delivery.handedOver.ctx = passesCtx
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()

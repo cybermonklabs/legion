@@ -394,3 +394,25 @@ The triggers go on.
 
 Do not start `envoy-dispatch graph-copies --delete` for the first time between this copy and the release that moves the reads.
 That command counts the rows of `graph_tuples` up to the highest number at its first start, and a fact that is copied later gets a lower one, so the command would report a difference at its end.
+
+### The search words of document versions
+
+A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
+A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
+No release stores one that way yet.
+A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
+A search of the present is not affected, because its words stand in `search_items`.
+
+Each process with the `worker` role runs two builders that fill in missing words (`search.RunVersionWords`, the job `version words`).
+They wake at each commit that appends an event, as a save does, and take the version that waits longest.
+A builder makes the words before it locks a row, so neither the document's next save nor another write of the version waits for that.
+Each version has a lease of its own for that time (`version-words:<id>`), so two builders never work on one version, in one process or in two.
+The version pass leaves a document alone while an older version of it waits for its words.
+
+A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
+The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
+
+`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
+While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+
+To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.
