@@ -165,6 +165,7 @@ func (r *refusingArchitectRuntime) launch(spec runtime.SpawnSpec) error {
 	if spec.Claim != r.architect {
 		return nil
 	}
+	time.Sleep(1500 * time.Millisecond)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.refused < r.refusals {
