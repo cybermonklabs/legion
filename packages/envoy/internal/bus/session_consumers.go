@@ -768,9 +768,10 @@ func (state sessionStreamState) firstStart() uint64 {
 
 // SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode.
 type SessionConsumerDelete struct {
-	Floor   uint64
-	Deleted bool
-	Owed    uint64
+	Floor     uint64
+	CreatedAt time.Time
+	Deleted   bool
+	Owed      uint64
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -786,7 +787,8 @@ type SessionConsumerDelete struct {
 // The floor answered is the one this call recorded on the session's resume lane, and it is the one
 // floor anyone holds for the session from here on: the consumer it was read from is gone, so
 // nothing moves it again, and the caller that gives the consumer back to a session that registered
-// meanwhile creates it at the sequence after this floor (cmd/listener repairRegistered). It is the
+// meanwhile creates it at the sequence after this floor where that session's record names CreatedAt,
+// the consumer the floor was read from (cmd/listener registeredTarget). It is the
 // consumer's ack floor (ackFloor) for a consumer this call deleted, and the sequence before the
 // pending start for a missing consumer whose start this call dropped (recordDroppedStart); and
 // where that floor is past the stream's end, which a consumer an earlier build created there holds
@@ -870,7 +872,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	s.setPendingStart(name, 0)
 	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
-	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
+	answer := SessionConsumerDelete{Floor: floor, CreatedAt: info.Created, Deleted: deleted}
 	if deleted {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
 		s.forgetEnd(endOf{sessionID: sessionID})
