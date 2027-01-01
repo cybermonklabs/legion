@@ -49,6 +49,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
 - `bazel/bun/runner.sh` gives each command a private `TMPDIR`, made under the caller's `TMPDIR` when that is set and not empty, and under `/tmp` otherwise.
   A non-empty `TMPDIR` that does not name an absolute directory the runner can make a directory in stops the runner with exit 2, before it copies the runfiles or runs the command.
   The runner removes only its private directory on exit, and leaves the caller's directory as it found it.
+  Where a process that outlives the command still writes there, the runner tries the removal again for two seconds, then says what is left and exits with the command's own status.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
