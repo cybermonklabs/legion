@@ -3,8 +3,11 @@
  *  tab keeps its address, Back returns to the tab before, and a written document stays readable
  *  beside the requirements of the tree. The bare address of an issue with nothing written opens
  *  the whole conversation. Back from another page returns to the line that was read. The row
- *  scrolls on one line at a phone's width and wraps with every tab in sight at a wide one. */
+ *  scrolls on one line at a phone's width and wraps with every tab in sight at a wide one. The
+ *  first line of each document tab stands 8 px below the row, and when an answer takes the Threads
+ *  count and the header's "Waiting on you" away, their room stays and nothing below moves. */
 
+import { setLiveSessions } from "./agents";
 import {
   baseUrl,
   createAsk,
@@ -27,6 +30,7 @@ import {
 } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "VIEW";
 const SPEC = "The log keeps each write in the place it was written.";
@@ -646,6 +650,71 @@ for (const { hasTouch, width } of [
           "the row scrolled to Collaborators"
         ).toBeGreaterThan(0);
       }
+    });
+  });
+}
+
+async function questionUnder(key: string, post: string, question: string): Promise<string> {
+  const asked = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
+    body: JSON.stringify({
+      actor: { id: sessionIds.planner, kind: "session" },
+      options: [{ label: "The first way" }, { label: "The second way" }],
+      question,
+      under: `dispatch://${key}/comment/${post}`,
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(asked.ok, `a question in ${key}: ${await asked.clone().text()}`).toBe(true);
+  const { id }: { readonly id: string } = await asked.json();
+  return id;
+}
+
+for (const width of [390, 1024]) {
+  test.describe(`${width} px by touch`, () => {
+    test.use({ hasTouch: true, viewport: { height: 1300, width } });
+
+    // SLOW(>=2s): one issue with one open question, two page loads and one answer sent by touch
+    // while every frame is read.
+    test(`views-room-stays: at ${width} px by touch, the answer to the last open question takes "Waiting on you" from the header and the count from Threads, their room stays, and the row below the question stands still in every frame; the next load keeps no room`, async ({
+      page,
+    }) => {
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+      const post = await postIn(key, "A store whose readers agree.");
+      const id = await questionUnder(key, post, "Which way keeps the order?");
+      const later = await postIn(key, "A post after the question.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const below = `[data-tree-row="comment/${later}"]`;
+      const question = page.locator(`[data-tree-row="ask/${id}"]`);
+      const turn = page.getByTestId("issue-whose-turn");
+      const threads = issueTabList(page).getByRole("tab", { name: /^Threads/u });
+      await expect(page.locator(below)).toBeVisible();
+      await expect(turn).toHaveText("Waiting on you (1)");
+      await expect(threads).toHaveAccessibleName("Threads 1");
+      await question
+        .locator("label:has(> [data-ask-option])")
+        .filter({ hasText: "The second way" })
+        .tap();
+      await expect(question.getByRole("radio", { name: "The second way" })).toBeChecked();
+      const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+      await watchRow(page, below);
+      await question.locator("[data-ask-action]").tap();
+      await expect(page.locator(`[data-tree-row="ask/${id}/answer"]`)).toBeVisible();
+      await expect(turn).toHaveCount(0);
+      await expect(threads).toHaveAccessibleName("Threads");
+      await page.waitForTimeout(700);
+      expect(
+        stillFaults(await takeFrames(page), before),
+        "the row below stood still in every frame from the press until 700 ms after the answer, the header and the tab row changed"
+      ).toEqual([]);
+      await expect(threads).toHaveText("Threads");
+
+      await page.reload();
+      await expect(page.locator(below)).toBeVisible();
+      await expect(threads).toHaveAccessibleName("Threads");
+      await expect(page.getByTestId("issue-attention").locator("[data-kept]")).toHaveCount(0);
+      await expect(threads.locator("[data-kept]")).toHaveCount(0);
     });
   });
 }
