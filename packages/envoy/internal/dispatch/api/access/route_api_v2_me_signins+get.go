@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it lists the person's own sign-ins, and the bar reads no sign-in"},
+
 		Method: http.MethodGet, Pattern: "/me/signins", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOwn,
 		Read:  core.ReadNoHistory,
@@ -21,7 +23,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. Needs the person scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: routing.KindCollection, Key: "{id}",
-		Going:       goingapi.Declared{LeftOut: "it lists the person's own sign-ins, and the bar reads no sign-in"},
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),

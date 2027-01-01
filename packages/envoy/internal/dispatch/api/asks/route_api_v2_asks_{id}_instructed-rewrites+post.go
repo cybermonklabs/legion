@@ -17,9 +17,10 @@ var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteIns
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
+
 		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/asks/{id} makes the same change, and one act takes one name"},
 		Description: "PUT /api/v2/asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
 			"and answers as it does: 202 at once with {ask_id, started, rewrite}. The body is optional: no body, {} and " +

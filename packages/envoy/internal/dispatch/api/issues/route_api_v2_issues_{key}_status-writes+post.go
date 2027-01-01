@@ -17,6 +17,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/issues/{key} makes the same status change and keeps the issue's values for its Undo, and one act takes one name"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
@@ -47,8 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"daemon calls this route, and a build without it answers its router's 404 NO_ROUTE." + issuekit.IssueCloseChecksText,
 		Handler:  (&Server{Server: s}).createIssueStatusWrite,
 		Resource: "status-writes", Kind: routing.KindCollection,
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: issueStatusWriteInput{}},
-		Going: goingapi.Declared{LeftOut: "PATCH /api/v2/issues/{key} makes the same status change and keeps the issue's values for its Undo, and one act takes one name"},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issueStatusWriteInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []routing.StatusBody{

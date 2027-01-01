@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it is the dry run of a result carry and changes nothing"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries/dry-run", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:       routing.SightPath,
 		Description: "Preview the line POST /issues/{key}/result-carries would answer. It takes the same body and checks the carry without storing a result or appending an event. A closed issue, a screenshot and a check reworded while writing are judged only by the record. " + resultCarryDescription,
@@ -21,6 +23,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals:    carryResultRefusals(),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{LeftOut: "it is the dry run of a result carry and changes nothing"},
 	}
 })

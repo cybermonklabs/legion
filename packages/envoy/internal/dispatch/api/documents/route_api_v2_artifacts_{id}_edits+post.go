@@ -14,6 +14,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Edit", Words: map[string]string{"ops": "change"}, Edits: goingapi.EditOps, Example: "edit the spec directly: the limit is 500 rows"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Apply a batch of quote- and block-anchored edit ops to a document" +
@@ -36,8 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&Server{Server: s}).editArtifactV2,
 		Resource: "edits", Kind: routing.KindCollection,
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
-		Going: goingapi.Declared{Row: "Edit", Words: map[string]string{"ops": "change"}, Edits: goingapi.EditOps, Example: "edit the spec directly: the limit is 500 rows"},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.EditArtifactResponseV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{DocumentWriteAdvice{}},

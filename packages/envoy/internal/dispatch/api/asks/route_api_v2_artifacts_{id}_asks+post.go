@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask a question about the project charter document"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Open a question ask on a project document, a " +
@@ -25,7 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Ask about", Words: goingAskWords, Example: "ask a question about the project charter document"},
 		Handler:  (&Server{Server: s}).openDocumentAskV2,
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskInput{}},

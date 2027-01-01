@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it lists the person's own agent tokens, and the bar reads no credential"},
+
 		Method: http.MethodGet, Pattern: "/me/agent-tokens", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOwn,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
@@ -24,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  (&Server{Server: s}).listAgentTokensV2,
 		Resource: "agent-tokens", Kind: routing.KindCollection, Key: "{id}",
-		Going:       goingapi.Declared{LeftOut: "it lists the person's own agent tokens, and the bar reads no credential"},
 		Query:       agentTokensV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.AgentToken]{}},
 		Refusals:    core.ListRefusals(),

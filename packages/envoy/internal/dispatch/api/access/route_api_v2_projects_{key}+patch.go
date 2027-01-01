@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Row: "Change", Words: map[string]string{"default_assignee": "default assignee", "default_repository": "default repository", "proven_sessions": "proven sessions"}, Example: "rename the WEB project to Operations"},
+
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightProjectSettings,
 		Description: "Change a project, a " +
@@ -64,7 +66,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Change", Words: map[string]string{"default_assignee": "default assignee", "default_repository": "default repository", "proven_sessions": "proven sessions"}, Example: "rename the WEB project to Operations"},
 		RefusalForm: routing.RefusalProblem,
 	}
 })

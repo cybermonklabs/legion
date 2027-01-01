@@ -15,6 +15,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}, Row: "Define selected words", Words: map[string]string{"document": "document", "version": "version"}, Example: "define rollout window as the hours between 9 and 11"},
+
 		Method: http.MethodPost, Pattern: "/definitions", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
@@ -53,7 +55,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
 		Handler:  (&Server{Server: s}).createDefinition,
-		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}, Row: "Define selected words", Words: map[string]string{"document": "document", "version": "version"}, Example: "define rollout window as the hours between 9 and 11"},
 		Resource: "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: graphkit.DefineInput{}},
 		Shape:  core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},

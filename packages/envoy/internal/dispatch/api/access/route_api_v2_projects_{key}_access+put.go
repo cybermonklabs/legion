@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}, Row: "Change who may see", Example: "make the WEB project visible to everyone"},
+
 		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, AdminsReach: true,
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
@@ -32,6 +34,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:  "access", Kind: routing.KindSingleton,
 		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}, Row: "Change who may see", Example: "make the WEB project visible to everyone"},
 	}
 })
