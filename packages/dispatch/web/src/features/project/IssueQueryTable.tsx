@@ -1,10 +1,10 @@
+import type { IssueSummary } from "@legion/contracts";
 import { Button, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { documentIssueQuery } from "../../api/issue-query";
 import { userStateQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
 import { ColumnFilter } from "../../components/ColumnFilter";
 import {
   DataTable,
@@ -87,11 +87,11 @@ export function IssueQueryTable({
   readonly stateKey: string;
 }): ReactNode {
   const start = useMemo(() => issueQueryStart(query), [query]);
-  const { view, setFilters, setPagination, setSorting } = useTableView(
+  const { view, setFilters, setPagination, setSorting } = useTableView({
+    sorting: SERVER_ORDER,
+    start,
     stateKey,
-    SERVER_ORDER,
-    start
-  );
+  });
   const { filters } = view;
   const [openFilter, setOpenFilter] = useState<string>();
   const statusFilter = filters.find(({ id }) => id === "status")?.value;

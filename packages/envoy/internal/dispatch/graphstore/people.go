@@ -30,26 +30,25 @@ func RolePageID(role string) string { return KindRole + "/" + role }
 func SessionPageID(session string) string { return KindSession + "/" + session }
 
 func PersonNode(login string, who model.Actor, at time.Time, event int64) Node {
-	return agentNode(KindPerson, model.CanonicalLogin(login), who, at, event)
+	return agentNode(TypePerson, model.CanonicalLogin(login), who, at, event)
 }
 
 func SessionNode(session string, who model.Actor, at time.Time, event int64) Node {
-	return agentNode(KindSession, session, who, at, event)
+	return agentNode(TypeSession, session, who, at, event)
 }
 
 func RoleNode(role string, who model.Actor, at time.Time, event int64) Node {
-	return agentNode(KindRole, role, who, at, event)
+	return agentNode(TypeRole, role, who, at, event)
 }
 
 func PageNode(id string, who model.Actor, at time.Time, event int64) Node {
-	return agentNode(KindPage, id, who, at, event)
+	return agentNode(TypePage, id, who, at, event)
 }
 
-func agentNode(kind, id string, who model.Actor, at time.Time, event int64) Node {
+func agentNode(nodeType NodeType, id string, who model.Actor, at time.Time, event int64) Node {
 	return Node{
-		Kind:        kind,
+		Type:        nodeType,
 		ID:          id,
-		Supertag:    kind,
 		Visibility:  VisibilityProject,
 		State:       StateLive,
 		MadeAt:      at,
@@ -68,7 +67,7 @@ func RoleFacts(nodes []Node, claims []Claim, role string, who model.Actor, at ti
 	}
 	nodes = append(nodes, PageNode(page, who, at, event))
 	return nodes, append(claims, Claim{
-		FromKind: KindPage, FromID: page, Kind: TuplePartOf,
+		FromKind: KindPage, FromID: page, Kind: LinkPartOf,
 		ToKind: KindRole, ToID: role,
 		At: at, Who: who, SourceEvent: event,
 	})
@@ -92,16 +91,17 @@ func AuthorFacts(kind, id string, actor model.Actor, at time.Time, event int64) 
 		return nil, nil, false
 	}
 	tuples = []Tuple{{
-		FromKind: kind, FromID: id, Kind: TupleAuthoredBy,
+		FromKind: kind, FromID: id, Kind: LinkAuthoredBy,
 		ToKind: authorKind, ToID: authorID,
 		At: at, Who: actor, SourceEvent: event, Asserted: true,
 	}}
 	tuples = append(tuples, aliases(authorKind, authorID, actor, at, event)...)
-	nodes = []Node{agentNode(authorKind, authorID, actor, at, event)}
-	if authorKind == KindSession {
-		if owner, proved := provedOwner(authorID, actor); proved {
-			nodes = append(nodes, PersonNode(owner, actor, at, event))
-		}
+	if authorKind == KindPerson {
+		return []Node{PersonNode(authorID, actor, at, event)}, tuples, true
+	}
+	nodes = []Node{SessionNode(authorID, actor, at, event)}
+	if owner, proved := provedOwner(authorID, actor); proved {
+		nodes = append(nodes, PersonNode(owner, actor, at, event))
 	}
 	return nodes, tuples, true
 }
@@ -133,7 +133,9 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("write who wrote %s %s", kind, id), "with "+arms+"\nselect 1", params...)
+	store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("write who wrote %s %s", kind, id), "with "+arms+"\nselect 1", params...)
+	})
 	return nil
 }
 
@@ -162,7 +164,7 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 func aliases(authorKind, authorID string, actor model.Actor, at time.Time, event int64) []Tuple {
 	alias := func(session, person string) Tuple {
 		return Tuple{
-			FromKind: KindSession, FromID: session, Kind: TupleAliasOf,
+			FromKind: KindSession, FromID: session, Kind: LinkAliasOf,
 			ToKind: KindPerson, ToID: person,
 			At: at, Who: actor, SourceEvent: event, Asserted: true,
 		}
@@ -183,7 +185,7 @@ func aliases(authorKind, authorID string, actor model.Actor, at time.Time, event
 	}
 	if actor.ID != "" && actor.ID != authorID {
 		tuples = append(tuples, Tuple{
-			FromKind: KindPerson, FromID: authorID, Kind: TupleRecordedAs,
+			FromKind: KindPerson, FromID: authorID, Attribute: TupleRecordedAs,
 			ToKind: KindValue, ToID: actor.ID,
 			At: at, Who: actor, SourceEvent: event, Asserted: true,
 		})
