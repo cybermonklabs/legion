@@ -3,13 +3,17 @@
 package testserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -19,7 +23,28 @@ import (
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
 
-var RenderedOpenAPI = sync.OnceValues(api.RenderOpenAPI)
+var RenderedOpenAPI = sync.OnceValues(func() ([]api.OpenAPIFile, error) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return nil, errors.New("the OpenAPI profile needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	profile, err := os.Create(filepath.Join(dir, "access-openapi-render.cpu.pprof"))
+	if err != nil {
+		return nil, err
+	}
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		return nil, errors.Join(err, profile.Close())
+	}
+	started := time.Now()
+	var files []api.OpenAPIFile
+	pprof.Do(context.Background(), pprof.Labels("phase", "openapi-render"), func(context.Context) {
+		files, err = api.RenderOpenAPI()
+	})
+	elapsed := time.Since(started)
+	pprof.StopCPUProfile()
+	fmt.Printf("access-openapi-profile elapsed_ns=%d files=%d\n", elapsed.Nanoseconds(), len(files))
+	return files, errors.Join(err, profile.Close())
+})
 
 func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 	t.Helper()
