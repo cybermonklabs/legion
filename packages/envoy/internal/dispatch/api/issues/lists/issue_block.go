@@ -326,7 +326,7 @@ func newIssueBlock(moved bool) *IssueBlock {
 }
 
 func (block *IssueBlock) queue(batch *pgx.Batch, run *issueRun, from, to int, issues *[]displaymodel.IssueSummary) {
-	batch.Queue(issueRowsQuery, run.keys[from:to], block.moved).Query(func(rows pgx.Rows) error {
+	batch.Queue(issueRowsQuery, slices.Sorted(slices.Values(run.keys[from:to])), block.moved).Query(func(rows pgx.Rows) error {
 		return block.scan(rows, run, from, to, issues)
 	})
 }
