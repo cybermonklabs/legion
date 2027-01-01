@@ -15,7 +15,7 @@ import {
 import { defineRule, selectJoinedWords } from "./ask-card";
 import { documentEditor, openSpec, placeCaret, selectTextIn } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { inboxPane, openFootConversation, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openMarginThread, referenceSession } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
@@ -96,9 +96,9 @@ const READ_PLACES: readonly Place[] = [
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
       await expect(editor.locator("[data-inbox-thread-turn]").getByText(ROOT)).toBeVisible();
-      await expect(
-        inboxPane(page).locator("[data-held-foot]").getByText(REPLY).first()
-      ).toBeVisible();
+      const foot = inboxPane(page).locator("[data-held-foot]");
+      await openFootConversation(foot);
+      await expect(foot.locator("[data-foot-replies]").getByText(REPLY)).toBeVisible();
       await expect(
         inboxPane(page).locator("[data-inbox-thread-unread], [data-foot-line-unread]")
       ).toHaveCount(0);
