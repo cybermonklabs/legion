@@ -1936,7 +1936,7 @@ func filterTakes(topic string) bool {
 // next registration takes it out of the row and names it. A nil m, which only a test calls it on,
 // logs nothing. It asks nothing of the deployed stream's subjects (sessionConsumerFilter).
 func (m *sessionDelivery) storedRowFilter(ctx context.Context, registry *store.Registry, sessionID string, topics []string) ([]string, error) {
-	holders, err := registry.ReadLaneHolders(ctx, topics)
+	holders, err := registry.ReadLaneHoldersFor(ctx, sessionID, topics)
 	if err != nil {
 		return nil, fmt.Errorf("decide whether %s holds a controller notice lane: %w", sessionID, err)
 	}

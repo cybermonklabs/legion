@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -472,6 +473,20 @@ func (p *privateProjects) current() ([]string, bool) {
 		return nil, false
 	}
 	return view.projects, true
+}
+
+func (p *privateProjects) public(project string) rolelease.Answer {
+	if p == nil {
+		return rolelease.Yes
+	}
+	private, known := p.current()
+	switch {
+	case !known:
+		return rolelease.Unknown
+	case slices.Contains(private, project):
+		return rolelease.No
+	}
+	return rolelease.Yes
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {

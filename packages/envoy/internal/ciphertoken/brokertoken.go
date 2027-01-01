@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -112,6 +113,10 @@ type Caller struct {
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
+
+	// Authority is what the token may do, in the values that its trade answered and that its session states to the
+	// role service. It is nil for a token of a login that no exchange decided, and from a broker that does not say it.
+	Authority *native.TokenAnswer `json:"-"`
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

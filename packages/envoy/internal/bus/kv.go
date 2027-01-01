@@ -28,6 +28,29 @@ type KeyValue struct {
 	sends           Sent
 	createConfirmed bool
 	defaultWait     time.Duration
+	guard           *KeyGuard
+}
+
+// KeyGuard says whether its caller may read or write the record of key now, and why not.
+type KeyGuard func(key string) error
+
+// WithKeyGuard is kv with guard asked before Get and each read of a key's newest record at the leader,
+// and right before UpdateWithin and DeleteWithHeader send a write of one: a write that waited for its
+// connection asks after the wait. A refusal is the call's error, and nothing was sent. No other call of
+// kv asks guard, a watch and a scan of the bucket included.
+func (kv KeyValue) WithKeyGuard(guard KeyGuard) KeyValue {
+	kv.guard = nil
+	if guard != nil {
+		kv.guard = &guard
+	}
+	return kv
+}
+
+func (kv KeyValue) guarded(key string) error {
+	if kv.guard == nil {
+		return nil
+	}
+	return (*kv.guard)(key)
 }
 
 func (kv KeyValue) DefaultWait() time.Duration {
@@ -378,6 +401,9 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.readCheck(key); err != nil {
+		return nil, err
+	}
+	if err := kv.guarded(key); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
@@ -981,6 +1007,9 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
+			if err := kv.guarded(key); err != nil {
+				return 0, err
+			}
 			return admittedWrite(sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 		})
 	})
@@ -1119,6 +1148,9 @@ func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision ui
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
+		if err := kv.guarded(key); err != nil {
+			return struct{}{}, err
+		}
 		_, err := kv.streams.PublishMsg(sends, msg)
 		return struct{}{}, err
 	})

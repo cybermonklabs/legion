@@ -1,0 +1,17 @@
+# nats-role-listener-reads-not-imported: the containment cut crosses no read of the role service's stores into CLIENTS, so a listener that may read who serves a role gets no answer.
+# package: ./natslayout/
+# must fail: TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep
+# must fail: TestROLEImportsExactlyTheRoleStorageGrant
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -274,7 +274,7 @@
+ 		if err != nil {
+ 			return Layout{}, err
+ 		}
+-		for _, entry := range listener.Publish {
++		for _, entry := range listener.Publish[:0] {
+ 			if stream := calledStream(entry); stream != "" {
+ 				b.service(holder(stream), ClientsAccount, entry, Response{})
+ 			}

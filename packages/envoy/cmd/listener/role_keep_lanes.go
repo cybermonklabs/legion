@@ -349,7 +349,11 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		defer cancelHolder()
 		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	}
-	resolved, holderErr := resolve()
+	var resolved roles.Resolution
+	var holderErr error
+	if cfg.sides.of(role).listener() {
+		resolved, holderErr = resolve()
+	}
 	for lostConnection(holderErr) != nil {
 		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
 		if !s.guard.held {

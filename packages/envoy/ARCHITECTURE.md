@@ -2440,6 +2440,43 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For a moment each can believe that the other serves a role, and a call would go to and fro; so the second one answers that it cannot say, and the caller asks again.
   An unanswered question who holds a role is unavailable too, because a daemon and Dispatch take the word that nobody holds it for a role that nobody has claimed.
 
+- A role has one serving side at each moment, the listeners or the role service, and only the record of its group says which.
+  In the listener one part alone reads those records (`roleSides`, `cmd/listener/role_sides.go`), and each act on a role asks it at the moment when it acts.
+  The registry of claims asks it before each read and each write of a claim (`store.Registry.GuardRoles`), so no route and no loop can forget it; a forward and a keep before each try, and each step of a sweep, ask it themselves, since they touch no claim.
+  The listener reads the records on a timer and not by a watch: no event says that nothing has changed, and a listener that is cut off would go on serving.
+  An answer serves for ten seconds, counted from the moment its read was sent, because a server that was cut off can give an old value.
+  "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
+  So a listener that has read a record answers "try again" for every role once all those stores are gone, and one that starts in that time serves every role, since it cannot know better.
+  A listener whose auth service gives it no right to read the records ends at its start, before it takes a webhook, and an outage of the stores ends none.
+  A listener whose own `ENVOY_EDGE_PROJECTS` is not that of its entry ends there too, and so does a listener of every project whose machine id is not: the hub gives it none of the role service's answers, and each call that it passed on would stay without one.
+
+- What a listener passes on to the role service goes once, but for a claim that hears a clear refusal while its caller waits, with the rights of its caller, and never comes back to a listener.
+  The caller's own rights come from the introspection of its token (`ciphertoken.Caller.Authority`), in the one text that the session and the auth service hold too.
+  A caller whose sign-in names no projects is passed on with the scope `public` and no projects, which everybody has whom a listener admits; one whom nobody proved is `unverified`, and never the same person as another.
+  The listener states its own rights beside those, and the role service believes them because the grant lets the listener state no others.
+  Before it passes a claim or a release on, the listener asks who holds the role: a release needs the holder's epoch, which today's clients do not state, and a condition on the holder is tested there.
+  Each claim goes under the holder that the listener has just read, with that holder's epoch, or as a soft one where the answer names nobody.
+  So a claim that is long on its way takes the role from nobody who came later.
+  A hard claim takes the role also from a live holder whom its caller may not see: the answers say nothing of such a holder, so the claim goes once more then, with no epoch, and that one late claim can take the role from a later holder.
+  A release of several roles asks for every one of them before it changes anything, so one that hears "try again" has left all of them as they were.
+  A presence record is written before the claim, since the service takes a holder without one for gone.
+
+- "Try again" is said in the form that the released clients take for "nothing was stored": for a send `503` with an error that opens with `contracts.MessageNotSentPrefix`, for a claim `503` with `role_claim_not_written`.
+  They take any other `503` after a send for "it may have been stored".
+  An answer of the service that got lost is told as `maybe_stored`, and a message that has ended there as a `410`, because the clients send again after each `5xx`.
+  A claim whose answer got lost, or which the service does not settle, hears `bus_unanswered`: only after such an answer do the clients repeat it on the condition that nobody else holds the role.
+
+- For a role that a listener does not serve, it hands no kept message over, frees no role and sends no wake, and it tells no sender that nobody held the role, which it cannot know.
+  A message that lies on its side still ends with its hour, and its sender hears that nobody read this copy.
+  A role message on the subject of a session that the service does not name as the holder is given back to the server and never ended.
+
+- For a Dispatch a listener passes nothing on, since it may speak for no Dispatch.
+  As nobody, Dispatch would see public projects alone, and a held role of a private project would look free; so it hears "try again" until it asks the role service itself.
+  Its list of all sessions stays the listener's own on every side, because Dispatch joins it with the service's holders, and an error there would empty its page of the agents.
+
+- The list of a session's roles is joined from both sides, and never from two different states: the listener reads the records again at their leader after both halves, and begins anew if one has changed.
+  One joined answer serves for ten seconds and for every request, because each page costs the service a look at every presence; no act rests on it.
+
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
@@ -2766,6 +2803,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A session's heartbeat to the read service, its answer, and that service's record of itself are contracts of `listenerwire/native` too.
   For a session whose presence the read service writes, the age that `SessionPresence.StateAt` judges by is not enough: a missing or old presence says that the session is away only while the service's own record was stored at most 90 seconds from the reader's clock, before or after it, and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
   Otherwise the presence is unknown, since the service may have been away itself.
+  The listeners of a stack share one record of the same form under a key of their own (`native.ListenersKey`), so that a reader can tell a stop of all of them from sessions that have gone.
+  Each listener writes it while it reaches the store, also with no session, except the one beside Dispatch, which serves no session and would hide a stop of the others.
 
 - `tests/models/way-a` is the model of fan-out, which copies each message of the log into the mailbox of every session that it is for: it holds the order of fan-out's writes, the takeover of a slice, and what each loss leaves behind.
   `modelreplay/waya` reads a trace of that model's module `wayA` into Go values, and gives each step to the part of the code that is attached for it; none is attached yet.
@@ -3116,7 +3155,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It has no stream or consumer API right and subscribes to no notification.
 
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
-  Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store and the listeners' and Dispatch's two of the records of moves.
+  Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store, the listeners' and Dispatch's two of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.
 
 - The grants of a listener, a webhook listener, the listener beside Dispatch and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.
@@ -3147,6 +3186,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Those three ask on addresses under a reply prefix that `Host` cannot subscribe to, `bus.TransferReplyPrefix`, since a host hears each answer on the ordinary inbox; an edge listener asks on its own machine's inbox.
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
+
+- The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
+  The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
+  The grant names the four streams that role mail is to lie in (`topology.RoleMailStreams`), and the table still has the one before them, `ENVOY_ROLE_MAILBOXES`.
+  The info of the four crosses all the same, into the account of that one, so that JetStream answers that there is no such stream.
+  Without that answer a listener on a hub with no role service could not know that there is none, and every role would hear "try again".
+  A listener's calls to the role service and the answers cross no account, since both sign in to `CLIENTS`.
 
 - The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.

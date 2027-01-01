@@ -223,7 +223,7 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 		}
 		for line := range strings.SplitSeq(listener.Output.String(), "\n") {
 			if strings.Contains(line, "envoy nats reconnected") &&
-				strings.Contains(line, `name="envoy-listener pod-`+machineID+`"`) {
+				strings.Contains(line, `name="`+listenerConnectionName("pod-"+machineID, noSettings)+`"`) {
 				return true
 			}
 		}

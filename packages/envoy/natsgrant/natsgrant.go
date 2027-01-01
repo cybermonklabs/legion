@@ -97,7 +97,7 @@ func ConsumerRepairs() []string {
 }
 
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -112,9 +112,10 @@ func Presence() []string {
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then the calls on the items that wait
 // because their receiver cannot be judged (WaitingItems), with the answers to an edge's handoff, then
-// those of the sessions' presence records (Presence), of which Host holds none and Dispatch the two
-// reads alone: the role service judges a role's holder by its record, so a user a host's sessions
-// share may write none, and a listener under either set registers no session. The direct Send
+// those of the sessions' presence records and of the one record that says that the listeners run
+// (Presence), of which Host holds none and Dispatch the two reads alone: the role service judges a
+// role's holder by its record, so a user a host's sessions share may write none, and a listener under
+// either set registers no session. The direct Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
 // and last the listener's one call to the role service, the read of the successors of a role's holder
 // (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
