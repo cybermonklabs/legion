@@ -1415,17 +1415,22 @@
 #       it. At --prewarm-at into the
 #       step the run calls the tool, restart for a restart, and stop then start for stop, which
 #       empties Enterprise Plus's data cache, recording the request and the tool's return; from the
-#       request on the runner tries a fresh connection to dispatch once a second, and the first one
-#       accepted after one refused is when the instance accepts connections again (restart_at,
-#       accepting_at and restart_to_accepting_s in prewarm-arm-<step>.json and shape.json's
-#       prewarm_steps, and prewarm-report's -accepting-at, at most 1800 s); after the tool's return the
+#       request on the runner tries a fresh connection to dispatch once a second and reads which
+#       start of the database it reached, and the first one to the last start before the tool's
+#       return is when the instance accepts connections again (restart_at, accepting_at,
+#       restart_to_accepting_s, first_accepting_at, the first one to any start after the request,
+#       database_starts, how many starts there were, and database_started_at, the last one, since
+#       which prewarm-rate counts the step's reads, in prewarm-arm-<step>.json and shape.json's
+#       prewarm_steps, and prewarm-report's flags, at most 1800 s); after the tool's return the
 #       runner tries a fresh connection to dispatch once a second until one is accepted (the ready
 #       time, its source the first accepted connection, at most 1800 s); then, with the pods'
-#       prewarm lines streaming into the step's prewarm-log.txt as above, loadgen graph-walkable
+#       prewarm lines since the request streaming into the step's prewarm-log.txt, loadgen graph-walkable
 #       -wait -interval 5s -stall-log that file -stall-after 30m -timeout <the rest of the step's
 #       window> -bound 'KIND>N'... -out graphs-warm-<step>.json -graph-kinds graph-kinds.json, a runner job, waits until the meaning
 #       graphs are walkable again (its exit 1, not back by then, the log stalled or the step's yield,
-#       is recorded, not fatal; exit 4 stops the run), and loadgen prewarm-rate reads the log;
+#       is recorded, not fatal; exit 4 stops the run), and loadgen prewarm-rate reads the log once it
+#       holds a line of each worker's read since the database's last start, within 120 s and the
+#       step's window, and names in no_line_from each worker that wrote none;
 #       prewarm-arm-<step>.json records the times and that exit. After the step, loadgen
 #       prewarm-report -step <its directory> -name <step> -restart-at <request time> -ready-at <ready
 #       time> -walkable graphs-warm-<step>.json -out prewarm-<step>.json in the runner, which
@@ -1471,7 +1476,7 @@
 #       --prewarm-scope-bytes less those (at least 0), "projected_end": for a cut, at plus bytes_left
 #       at prewarm-rate's rate_bytes_per_s (null for prewarm_end or where it has no rate)}; where
 #       prewarm-rate wrote no record, or one that cannot be read, the three are null and
-#       bytes_missing says why. job-files ships the record with the step's files. The step's
+#       bytes_missing says why. job-files ships the record with the step's files. Each prewarm step's
 #       prewarm-report takes -prewarm-rate prewarm-rate-<id>.json where prewarm-rate wrote one, and
 #       shape.json's prewarm_steps gives
 #       the step's past_60 {ended, at}. Its end at instance_life or hub_store (or a cut that came in
@@ -2498,6 +2503,7 @@ RECALL_COPY_WAIT_SECONDS=900
 RECALL_READY_MAX_DEFAULT=30m
 PREWARM_KINDS=" restart stop "
 PREWARM_READY_SECONDS=1800
+PREWARM_LINE_SECONDS=120
 SHAPE_PREWARM_POLL_SECONDS=10
 SHAPE_PAST_60_LIFE_MARGIN_SECONDS=1800
 SHAPE_GRAPH_INTERVAL=5s
@@ -2683,7 +2689,7 @@ SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" R
 REPLAY_BASE_BUILD=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
 REPLAY_START_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
-PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
+PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_FIRST_ACCEPTING_AT="" PREWARM_DATABASE_START="" PREWARM_STARTS=0 PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
 PREWARM_YIELD_AT="" PREWARM_FIX_ROOM_AT="" PREWARM_CUT_WHY="" PREWARM_WRC=""
 declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() HEADROOM_MIX=()
 SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_LIFE_END=0 SHAPE_PAST_60_DURATION=""
@@ -9338,9 +9344,10 @@ replay_dispatch_pods() {
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'
 }
 
-# replay_log_lines POD STARTED NEWEST: POD's log for the life of its container that started at STARTED,
+# replay_log_lines POD STARTED NEWEST [SINCE]: POD's log for the life of its container that started at STARTED,
 # or that runs where STARTED is empty. NEWEST names the file that holds the newest second's first position
-# and the second, and NEWEST.again gets how often a follow was started again.
+# and the second, and NEWEST.again gets how often a follow was started again. SINCE, where given, leaves
+# out the lines before that time.
 replay_log_lines() {
   : >"$3"
   # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
@@ -9349,9 +9356,9 @@ replay_log_lines() {
 
 # A follow is asked about once it has been silent for ask seconds.
 replay_log_follows() {
-  local pod=$1 started=$2 newest=$3 log=(kubectl -n "$NS" exec "$1" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -positions -timestamps) follow from="" at="" position second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0 gone=0 rc
+  local pod=$1 started=$2 newest=$3 begin=${4:+-since-time=$4} log=(kubectl -n "$NS" exec "$1" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -positions -timestamps) follow from="" at="" position second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0 gone=0 rc
   set +e
-  "${log[@]}" -follow 2>"$newest.said" &
+  "${log[@]}" -follow ${begin:+"$begin"} 2>"$newest.said" &
   follow=$!
   while :; do
     if read -r position second <"$newest" && [ "$position" != "$from" ]; then from=$position at=$second silent=0 ask=$REPLAY_LOG_SILENT_SECONDS; fi
@@ -9391,7 +9398,8 @@ replay_log_follows() {
     replay_log_follow_end
     again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
     printf '%s\n' "$again" >"$newest.again"
-    "${log[@]}" -follow ${from:+-from="$from"} 2>"$newest.said" &
+    [ -z "$from" ] || begin=-from=$from
+    "${log[@]}" -follow ${begin:+"$begin"} 2>"$newest.said" &
     follow=$!
   done
 }

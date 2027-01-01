@@ -2674,8 +2674,9 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 			CPUP95Minute: 17, CPUP95MinuteAt: p95At, CPUP95ReplayedAt: p95At.Add(-7 * 24 * time.Hour), CPUP95OfTarget: 0.97,
 			CPUPeakMinute: 42, CPUPeakMinuteAt: peakAt, CPUPeakReplayedAt: peakAt.Add(-7 * 24 * time.Hour), CPUPeakOfTarget: 1.08, CPUPeakWithin: true,
 			BlocksHourOfTarget: 1.48}},
-		"prewarm-restart.json":      map[string]any{"restart_to_ready_s": 45, "ready_to_back_within_limit_s": back, "graphs_still_cold": []any{map[string]any{"graph": "g"}}},
-		"prewarm-stop-2.json":       map[string]any{"restart_to_ready_s": 90, "ready_to_back_within_limit_s": nil, "graphs_still_cold": []any{}},
+		"prewarm-restart.json": map[string]any{"restart_to_ready_s": 45, "ready_to_back_within_limit_s": back, "graphs_still_cold": []any{map[string]any{"graph": "g"}}},
+		"prewarm-stop-2.json": map[string]any{"restart_to_ready_s": 90, "ready_to_back_within_limit_s": nil, "graphs_still_cold": []any{},
+			"database_starts": 2, "first_accepting_at": "2026-12-01T17:29:54Z", "accepting_at": "2026-12-01T17:30:52Z", "between_starts_count_5xx": 11},
 		"prewarm-rate.json":         map[string]any{"took_s": 900},
 		"prewarm-arm-restart.json":  map[string]any{"kind": "restart", "graphs_walkable_wait_s": 30, "graphs_walkable_exit": 0},
 		"prewarm-rate-restart.json": map[string]any{"took_s": 600},
@@ -2699,6 +2700,10 @@ func TestShapesReportShowsEachRunsNeighbourLoadAndPrewarmSteps(t *testing.T) {
 		if !strings.Contains(string(md), v) {
 			t.Errorf("%s does not post %s, a reading of the neighbour load's p95 or highest minute, or its blocks beside a verdict that reads its CPU alone:\n%s", shapesReportMarkdownFile, v, md)
 		}
+	}
+	const twice = "Google started the database 2 times within the step stop-2"
+	if strings.Count(string(md), "Google started the database") != 1 || !strings.Contains(string(md), twice) || !strings.Contains(string(md), "the 11 search answers 5xx between") {
+		t.Errorf("%s does not say once that %s, with the 11 answers between:\n%s", shapesReportMarkdownFile, twice, md)
 	}
 	if len(run.Prewarm) != 2 || run.Prewarm[0].Step != "restart" || run.Prewarm[0].RestartToReadyS != 45 ||
 		run.Prewarm[0].ReadyToBackWithinLimitS == nil || *run.Prewarm[0].ReadyToBackWithinLimitS != back || run.Prewarm[0].GraphsStillCold != 1 ||

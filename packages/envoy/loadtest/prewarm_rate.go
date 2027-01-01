@@ -2,15 +2,21 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (
@@ -41,10 +47,14 @@ type prewarmRateOut struct {
 	SessionTotals  *prewarmScope           `json:"session_totals,omitempty"`
 	Scopes         map[string]prewarmScope `json:"scopes,omitempty"`
 	SessionsSeen   int                     `json:"sessions_seen,omitempty"`
-	FirstPassStart time.Time               `json:"first_pass_start"`
-	LastPassEnd    time.Time               `json:"last_pass_end"`
+	FirstPassStart time.Time               `json:"first_pass_start,omitzero"`
+	LastPassEnd    time.Time               `json:"last_pass_end,omitzero"`
 	ElapsedS       float64                 `json:"elapsed_s"`
 	RateBytesPerS  *float64                `json:"rate_bytes_per_s"`
+	Since          string                  `json:"since,omitempty"`
+	WaitLimitS     float64                 `json:"wait_limit_s,omitempty"`
+	WaitedS        float64                 `json:"waited_s,omitempty"`
+	NoLineFrom     []string                `json:"no_line_from,omitempty"`
 }
 
 type prewarmPass struct {
@@ -477,7 +487,21 @@ func summarizePrewarmScope(reads []prewarmSessionRead) prewarmScope {
 		session int64
 	}
 	sessions := map[sessionKey]bool{}
-	for i, r := range reads {
+	timed := slices.DeleteFunc(slices.Clone(reads), func(r prewarmSessionRead) bool {
+		return r.SequentialBytes+r.ProbeBytes+r.ReadBytes+r.GraphsRecorded == 0
+	})
+	if len(timed) == 0 {
+		timed = reads
+	}
+	for i, r := range timed {
+		if i == 0 || r.Start.Before(s.FirstStart) {
+			s.FirstStart = r.Start
+		}
+		if i == 0 || r.Time.After(s.LastEnd) {
+			s.LastEnd = r.Time
+		}
+	}
+	for _, r := range reads {
 		s.Lines++
 		sessions[sessionKey{r.Pod, r.Session}] = true
 		s.SequentialBytes += r.SequentialBytes
@@ -487,12 +511,6 @@ func summarizePrewarmScope(reads []prewarmSessionRead) prewarmScope {
 		s.ReadBytes += r.ReadBytes
 		s.ReadMs += r.ReadMs
 		s.GraphsRecorded += r.GraphsRecorded
-		if i == 0 || r.Start.Before(s.FirstStart) {
-			s.FirstStart = r.Start
-		}
-		if i == 0 || r.Time.After(s.LastEnd) {
-			s.LastEnd = r.Time
-		}
 	}
 	s.Sessions = len(sessions)
 	s.ElapsedS = s.LastEnd.Sub(s.FirstStart).Seconds()
@@ -502,13 +520,54 @@ func summarizePrewarmScope(reads []prewarmSessionRead) prewarmScope {
 	return s
 }
 
-func runPrewarmRate(args []string) error {
+const prewarmWaitPoll = time.Second
+
+type prewarmWait struct {
+	since time.Time
+	limit time.Duration
+	pods  []string
+}
+
+func (w prewarmWait) read(ctx context.Context, clk clock.Clock, path string, blockBytes int64) (l prewarmLog, waited time.Duration, silent []string, err error) {
+	began := clk.Now()
+	for {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return l, waited, nil, fmt.Errorf("-log: %w", err)
+		}
+		if len(w.pods) > 0 {
+			raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
+		}
+		if l, err = readPrewarmLog(bytes.NewReader(raw), blockBytes); err != nil {
+			return l, waited, nil, fmt.Errorf("%s: %w", path, err)
+		}
+		l.passes = slices.DeleteFunc(l.passes, func(p prewarmPass) bool { return p.Start.Before(w.since) })
+		l.sessions = slices.DeleteFunc(l.sessions, func(s prewarmSessionRead) bool { return s.Start.Before(w.since) })
+		silent = slices.DeleteFunc(slices.Clone(w.pods), func(pod string) bool {
+			return slices.ContainsFunc(l.passes, func(p prewarmPass) bool { return p.Pod == pod }) ||
+				slices.ContainsFunc(l.sessions, func(s prewarmSessionRead) bool { return s.Pod == pod })
+		})
+		if waited = clk.Now().Sub(began); len(silent) == 0 || waited >= w.limit {
+			return l, waited, silent, nil
+		}
+		if err := clk.Sleep(ctx, min(prewarmWaitPoll, w.limit-waited)); err != nil {
+			return l, waited, silent, err
+		}
+	}
+}
+
+func runPrewarmRate(args []string) error { return prewarmRateCommand(args, clock.Real()) }
+
+func prewarmRateCommand(args []string, clk clock.Clock) error {
 	fs := newCommandFlagSet("prewarm-rate", "", "")
 	logPath := fs.String("log", "", "file of the Dispatch pods' log lines, such as a step's prewarm-log.txt (required)")
 	out := fs.String("out", "", "where the JSON is written (required)")
+	sinceFlag := fs.String("since", "", "leave out each read that began before this time, RFC3339, such as the last start of a database that a step restarted: the pods and their log are older (default: every read of -log)")
+	pods := fs.String("pods", "", "comma-separated pods that read: wait, at most -wait, until -log holds a line of each one's read that began at or after -since (needs -since)")
+	wait := fs.Duration("wait", 0, "the most that it waits for the lines of -pods")
 	blockBytes := fs.Int64("block-bytes", prewarmBlockBytes, "the bytes of one block a pass-end line counts, the server's block_size")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen prewarm-rate -log <file> -out <file> [-block-bytes <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen prewarm-rate -log <file> -out <file> [-since <t> [-pods <a,b> -wait <d>]] [-block-bytes <n>]")
 		_, _ = fmt.Fprintln(fs.Output(), `Reads the rate at which Dispatch's meaning-vector prewarm read its partitions and graphs into
 shared buffers, from the prewarm's own lines in -log: the bytes every pod read over the time from
 the earliest read's start to the latest read's end. A line is in slog's text form (key=value
@@ -530,11 +589,18 @@ The prewarm writes its reads in one of two forms, one build one form:
     is one session's reads in one pass, written also when it read nothing. Of each it reads
     pass, session, scope, sequential_bytes and sequential_seconds, probe_bytes and
     probe_seconds, read_bytes, read_ms, graphs_recorded and graphs_left; it starts at its time
-    less its sequential and probe seconds, and its read bytes are read_bytes.
+    less its sequential and probe seconds, and its read bytes are read_bytes. A line that read
+    nothing and recorded no graph moves neither the first read's start nor the last read's end,
+    unless the log holds no other.
 A line of either that lacks one of these, or holds one that is not its kind of value, is refused
 by its line, exit 1. A file with neither is refused, naming both msgs it looked for, exit 1. A
 file holding both forms is refused, naming both and the first line of each, exit 4: a fault of
 the run, not a log that holds no read.
+
+A session's line comes at the end of its pass, and a server begins a pass once a minute, so just
+after a restart -log can lack the lines of the reads that warmed the graphs. With -pods the command
+reads -log, which is then still being written, once a second until it holds each pod's first line.
+It writes its file where a pod's line, or every pod's, does not come within -wait.
 
 The file's fields:
   log, form, message (the msg of the lines read), block_bytes, first_pass_start (the earliest
@@ -553,7 +619,10 @@ The file's fields:
   each scopes entry by its scope, has lines, sessions (how many, a pod's session number each),
   sequential_bytes, sequential_seconds, probe_bytes, probe_seconds, read_bytes, read_ms and
   graphs_recorded summed, first_start, last_end, elapsed_s and rate_bytes_per_s (read_bytes
-  over elapsed_s). sessions_seen is session_totals.sessions.`)
+  over elapsed_s). sessions_seen is session_totals.sessions.
+  since is -since as given. With -pods, wait_limit_s and waited_s are the seconds that it could
+  wait and waited, and no_line_from names the pods without a line; where every pod is without
+  one, form and message are empty and the file holds no read.`)
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -568,21 +637,29 @@ The file's fields:
 		return errors.New("-out is required: where the rate is written")
 	case *blockBytes <= 0:
 		return fmt.Errorf("-block-bytes must be above 0, not %d", *blockBytes)
+	case *wait < 0 || *wait > 0 && *pods == "":
+		return fmt.Errorf("-wait %s must be 0 or more, and above 0 only with -pods", *wait)
+	case *pods != "" && *sinceFlag == "":
+		return errors.New("-pods needs -since: from when each pod's first line counts")
 	}
-	file, err := os.Open(*logPath)
-	if err != nil {
-		return fmt.Errorf("-log: %w", err)
+	w := prewarmWait{limit: *wait}
+	if *pods != "" {
+		w.pods = strings.Split(*pods, ",")
 	}
-	defer func() { _ = file.Close() }()
-	l, err := readPrewarmLog(file, *blockBytes)
-	if err != nil {
-		err = fmt.Errorf("%s: %w", *logPath, err)
-		if errors.Is(err, errPrewarmBothForms) {
-			return exitStatusError{prewarmBothFormsStatus, err}
+	if *sinceFlag != "" {
+		var err error
+		if w.since, err = time.Parse(time.RFC3339, *sinceFlag); err != nil {
+			return fmt.Errorf("-since: %w", err)
 		}
+	}
+	l, waited, silent, err := w.read(context.Background(), clk, *logPath, *blockBytes)
+	if errors.Is(err, errPrewarmBothForms) {
+		return exitStatusError{prewarmBothFormsStatus, err}
+	}
+	if err != nil {
 		return err
 	}
-	f := prewarmRateOut{Log: *logPath, BlockBytes: *blockBytes}
+	f := prewarmRateOut{Log: *logPath, BlockBytes: *blockBytes, Since: *sinceFlag, WaitLimitS: wait.Seconds(), WaitedS: waited.Seconds(), NoLineFrom: silent}
 	switch {
 	case len(l.passes) > 0:
 		f.Form, f.Message, f.Passes = prewarmFormPassEnd, prewarmDoneMessage, l.passes
@@ -590,17 +667,25 @@ The file's fields:
 	case len(l.sessions) > 0:
 		f.Form, f.Message, f.SessionReads = prewarmFormSession, prewarmSessionMessage, l.sessions
 		f.summarizeSessions()
-	default:
-		return fmt.Errorf("%s holds no line of the prewarm's reads: no line whose msg is %q or %q", *logPath, prewarmDoneMessage, prewarmSessionMessage)
+	case len(silent) == 0:
+		return fmt.Errorf("%s holds no line of the prewarm's reads: no line whose msg is %q or %q of a read since %s", *logPath, prewarmDoneMessage, prewarmSessionMessage, cmp.Or(*sinceFlag, "its first line"))
 	}
 	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
+	}
+	logger := newLogger("prewarm-rate")
+	if len(silent) > 0 {
+		logger.Printf("no line within %s of a read since %s from %s", *wait, *sinceFlag, strings.Join(silent, ", "))
+	}
+	if f.Form == "" {
+		logger.Printf("wrote %s, which holds no read", *out)
+		return nil
 	}
 	rate := "no rate: no time passed from the first read's start to the last read's end"
 	if f.RateBytesPerS != nil {
 		rate = fmt.Sprintf("%.0f bytes/s", *f.RateBytesPerS)
 	}
-	newLogger("prewarm-rate").Printf("wrote %s: %d %s lines read over %.1f s from %s to %s, %s",
+	logger.Printf("wrote %s: %d %s lines read over %.1f s from %s to %s, %s",
 		*out, len(f.Passes)+len(f.SessionReads), f.Form, f.ElapsedS, f.FirstPassStart.Format(time.RFC3339Nano), f.LastPassEnd.Format(time.RFC3339Nano), rate)
 	return nil
 }

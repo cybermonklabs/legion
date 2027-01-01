@@ -1479,13 +1479,13 @@ shape_prewarm_report() {
   local files=("prewarm-$1.json" "prewarm-arm-$1.json" "graphs-warm-$1.json" "$(prewarm_log_file "prewarm-$1")" "$(prewarm_rate_file "prewarm-$1")")
   if [ "$id" = "$SHAPE_PAST_60" ]; then
     files+=("prewarm-end-$id.json")
-    # shellcheck disable=SC2016
-    ! jq -e --arg s "prewarm-$id" '.[$s] == 0' <<<"$SHAPE_PREWARM_RATES" >/dev/null || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   fi
+  # shellcheck disable=SC2016
+  ! jq -e --arg s "prewarm-$id" '.[$s] == 0' <<<"$SHAPE_PREWARM_RATES" >/dev/null || rate=(-prewarm-rate "$step/$(prewarm_rate_file "prewarm-$id")")
   line=$(search_read_line)
   [ -z "$line" ] || read=(-search-read-line "$line" -search-read-before "$step/$SEARCH_READ_FILE")
   note "shape: the prewarm step $id's report (loadgen prewarm-report)"
-  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -ready-at "$PREWARM_READY_AT" \
+  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-report -step "$step" -name "$id" -restart-at "$PREWARM_REQUESTED_AT" -accepting-at "$PREWARM_ACCEPTING_AT" -first-accepting-at "$PREWARM_FIRST_ACCEPTING_AT" -database-starts "$PREWARM_STARTS" -ready-at "$PREWARM_READY_AT" \
     -walkable "$step/graphs-warm-$id.json" ${rate[@]+"${rate[@]}"} ${read[@]+"${read[@]}"} -out "$step/prewarm-$id.json" ||
     die "shape: loadgen prewarm-report of the prewarm step $id failed (above)"
   if [ -n "$line" ]; then
@@ -1732,9 +1732,17 @@ prewarm_log_file() { step_file "$1" prewarm-log.txt; }
 prewarm_rate_file() { step_file "$1" prewarm-rate.json; }
 
 replay_prewarm_rate() {
-  local name=$1 output rc=0 log rate
+  local name=$1 output rc=0 log rate since=() wait pods
+  if [ -n "${2:-}" ]; then
+    wait=$((REPLAY_WINDOW_END_S - $(now)))
+    ((wait < PREWARM_LINE_SECONDS)) || wait=$PREWARM_LINE_SECONDS
+    ((wait > 0)) || wait=0
+    pods=$(replay_worker_pods) || die "replay-mix $name: listing the pods that read the meaning vectors ahead failed"
+    since=(-since "$2")
+    [ -z "$pods" ] || since+=(-pods "$pods" -wait "${wait}s")
+  fi
   log=$(prewarm_log_file "$1") rate=$(prewarm_rate_file "$1")
-  output=$(runner_exec /work/loadgen prewarm-rate -log "/work/steps/$name/$log" -out "/work/steps/$name/$rate" 2>&1) || rc=$?
+  output=$(runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen prewarm-rate -log "/work/steps/$name/$log" ${since[@]+"${since[@]}"} -out "/work/steps/$name/$rate" 2>&1) || rc=$?
   [ -z "$output" ] || note "$output"
   case $rc in
     0) ;;
@@ -1746,8 +1754,14 @@ replay_prewarm_rate() {
     die "replay-mix $name: recording loadgen prewarm-rate's exit failed"
 }
 
+replay_worker_pods() {
+  local workers pods
+  workers=$(deployments_jq '[deployments[] | select(.roles | index("worker") != null or . == ["all"]) | .name] | join("|")') && pods=$(dispatch_pods_started) &&
+    awk -F'|' -v workers="|$workers|" 'index(workers, "|" $2 "|") { printf "%s%s", comma, $1; comma = "," }' <<<"$pods"
+}
+
 replay_prewarm_stream_start() {
-  local name=$1 file pods pod
+  local name=$1 since=${2:-} file pods pod
   file=/work/steps/$1/$(prewarm_log_file "$1")
   local -
   set -m
@@ -1756,7 +1770,7 @@ replay_prewarm_stream_start() {
   runner_exec touch "$file" || die "replay-mix $name: creating $file in the runner failed"
   pods=$(replay_dispatch_pods) || die "replay-mix $name: listing the Dispatch pods to stream their lines of the meaning-vector prewarm failed"
   for pod in $pods; do
-    (set +m; replay_log_lines "$pod" "" "$RUN_DIR/tmp/prewarm-$name-$pod" |
+    (set +m; replay_log_lines "$pod" "" "$RUN_DIR/tmp/prewarm-$name-$pod" "$since" |
       awk -W interactive -v p="$SHAPE_PREWARM_LOG_PATTERN" -v pod="$pod" 'index($0, p) { print pod ": " $0; fflush() }' |
       kubectl -n "$NS" exec -i "$RUNNER_POD" -c runner -- sh -c "cat >>$file") </dev/null &
     PREWARM_STREAM_PIDS+=("$!")
@@ -1774,18 +1788,22 @@ replay_prewarm_stream_stop() {
   ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
+prewarm_accepting_script() {
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  printf '# prewarm-accepting\nDSN_DBNAME=dispatch\n%s\nend=$(($(date +%%s) + %s)) seen="" last=""\nwhile :; do\n  [ ! -e "$1" ] || last=1\n  if started=$(timeout 10 /work/loadgen start-tables -dsn-file "$f" -database-start 2>/dev/null); then\n    [ "$started" = "$seen" ] || echo "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%3NZ) $started"\n    seen=$started\n    [ -z "$last" ] || exit 0\n  fi\n  [ "$(date +%%s)" -lt "$end" ] || exit 1\n  sleep 1\ndone\n' \
+    "$COPY_DSN_ENV_PREFIX" "$PREWARM_READY_SECONDS"
+}
+
 replay_arm_prewarm() {
   local name=$1 id=$PREWARM_STEP kind=${PREWARM_KIND[$PREWARM_STEP]} setting=${PREWARM_SETTING[$PREWARM_STEP]} inst returned script out rc=0 rest wrc=0
-  local accepting accepting_out accepting_pid arc=0 took
+  local accepting_out accepting_pid arc=0 took starts tool_returned
   inst=$(state .cloudsql.instance)
   note "replay-mix $name: the prewarm step $id at its offset: the tool's $([ "$kind" = stop ] && echo 'stop and start' || echo restart) of instance $inst${setting:+, Dispatch serving with ${setting//,/ }}"
   copy_load_state
-  # shellcheck disable=SC2016
-  accepting=$(printf '# prewarm-accepting\nDSN_DBNAME=dispatch\n%s\nend=$(($(date +%%s) + %s)) down=0\nwhile :; do\n  if timeout 10 /work/loadgen copy -check-target %s >/dev/null 2>&1; then\n    [ "$down" = 0 ] || break\n  else\n    down=1\n  fi\n  [ "$(date +%%s)" -lt "$end" ] || exit 1\n  sleep 1\ndone\ndate -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%3NZ\n' \
-    "$COPY_DSN_ENV_PREFIX" "$PREWARM_READY_SECONDS" "$COPY_TARGET")
   accepting_out=$(mktemp "${TMPDIR:-/tmp}/cluster-accepting.XXXXXX") || die "replay-mix $name: cannot make a file for the prewarm step $id's poll"
   PREWARM_REQUESTED_AT=$(utc_ms)
-  runner_exec -t $((PREWARM_READY_SECONDS + 120)) sh -c "$accepting" sh >"$accepting_out" 2>&1 &
+  tool_returned=/work/tool-returned-$PREWARM_REQUESTED_AT
+  runner_exec -t $((PREWARM_READY_SECONDS + 120)) sh -c "$(prewarm_accepting_script)" sh "$tool_returned" >"$accepting_out" 2>&1 &
   accepting_pid=$!
   if [ "$kind" = stop ]; then
     scratch_sql_run stop "$inst"
@@ -1794,30 +1812,32 @@ replay_arm_prewarm() {
     scratch_sql_run restart "$inst"
   fi
   returned=$(utc_ms)
-  wait "$accepting_pid" || arc=$?
-  PREWARM_ACCEPTING_AT=$(tail -n1 -- "$accepting_out")
-  ((arc == 0)) && valid rfc3339 "$PREWARM_ACCEPTING_AT" || {
-    out=$(cat -- "$accepting_out")
-    rm -f -- "$accepting_out"
-    die "replay-mix $name: instance $inst accepted no fresh connection again after refusing one within $PREWARM_READY_SECONDS s of the restart's request (exit $arc): $out"
-  }
-  rm -f -- "$accepting_out"
-  took=$(awk -v a="$(date -u -d "$PREWARM_ACCEPTING_AT" +%s%3N)" -v q="$(date -u -d "$PREWARM_REQUESTED_AT" +%s%3N)" 'BEGIN { printf "%.3f", (a - q) / 1000 }')
   # shellcheck disable=SC2016
-  PREWARM_STEPS_JSON=$(jq -c --arg st "prewarm-$id" --arg q "$PREWARM_REQUESTED_AT" --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" \
-    'map(if .step == $st then . + {restart_at: $q, accepting_at: $a, restart_to_accepting_s: $t} else . end)' <<<"$PREWARM_STEPS_JSON") ||
-    die "replay-mix $name: recording the prewarm step $id's restart and acceptance failed"
-  # shellcheck disable=SC2016
-  script=$(printf '# prewarm-ready\nDSN_DBNAME=dispatch\n%s\nend=$(($(date +%%s) + %s))\nuntil timeout 10 /work/loadgen copy -check-target %s >/dev/null 2>&1; do\n  [ "$(date +%%s)" -lt "$end" ] || exit 1\n  sleep 1\ndone\ndate -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%3NZ\n' \
+  script=$(printf '# prewarm-ready\nDSN_DBNAME=dispatch\n%s\n: >"$1"\nend=$(($(date +%%s) + %s))\nuntil timeout 10 /work/loadgen copy -check-target %s >/dev/null 2>&1; do\n  [ "$(date +%%s)" -lt "$end" ] || exit 1\n  sleep 1\ndone\ndate -u +%%Y-%%m-%%dT%%H:%%M:%%S.%%3NZ\n' \
     "$COPY_DSN_ENV_PREFIX" "$PREWARM_READY_SECONDS" "$COPY_TARGET")
-  out=$(runner_exec -t $((PREWARM_READY_SECONDS + 120)) sh -c "$script" sh 2>&1) || rc=$?
+  out=$(runner_exec -t $((PREWARM_READY_SECONDS + 120)) sh -c "$script" sh "$tool_returned" 2>&1) || rc=$?
   PREWARM_READY_AT=$(tail -n1 <<<"$out")
   ((rc == 0)) && valid rfc3339 "$PREWARM_READY_AT" ||
     die "replay-mix $name: no fresh connection to instance $inst was accepted within $PREWARM_READY_SECONDS s of the tool's return (exit $rc): $out"
+  wait "$accepting_pid" || arc=$?
+  out=$(cat -- "$accepting_out")
+  rm -f -- "$accepting_out"
+  starts=$(awk -v q="$PREWARM_REQUESTED_AT" 'NF == 2 && $1 ~ /^[0-9][0-9][0-9][0-9]-/ && $2 > q' <<<"$out")
+  read -r PREWARM_ACCEPTING_AT PREWARM_DATABASE_START <<<"${starts##*$'\n'}"
+  PREWARM_FIRST_ACCEPTING_AT=${starts%% *} PREWARM_STARTS=$(grep -c . <<<"$starts") || true
+  ((arc == 0)) && valid rfc3339 "$PREWARM_FIRST_ACCEPTING_AT" && valid rfc3339 "$PREWARM_ACCEPTING_AT" && valid rfc3339 "$PREWARM_DATABASE_START" ||
+    die "replay-mix $name: instance $inst accepted no fresh connection to a database started after the restart's request within $PREWARM_READY_SECONDS s of it (exit $arc): $out"
+  ((PREWARM_STARTS == 1)) ||
+    note "replay-mix $name: the database came up $PREWARM_STARTS times before the tool's return, first accepting a connection at $PREWARM_FIRST_ACCEPTING_AT and after its last start at $PREWARM_ACCEPTING_AT, from which the step counts"
+  took=$(awk -v a="$(date -u -d "$PREWARM_ACCEPTING_AT" +%s%3N)" -v q="$(date -u -d "$PREWARM_REQUESTED_AT" +%s%3N)" 'BEGIN { printf "%.3f", (a - q) / 1000 }')
+  # shellcheck disable=SC2016
+  PREWARM_STEPS_JSON=$(jq -c --arg st "prewarm-$id" --arg q "$PREWARM_REQUESTED_AT" --arg a "$PREWARM_ACCEPTING_AT" --arg f "$PREWARM_FIRST_ACCEPTING_AT" --argjson n "$PREWARM_STARTS" --arg s "$PREWARM_DATABASE_START" --argjson t "$took" \
+    'map(if .step == $st then . + {restart_at: $q, accepting_at: $a, first_accepting_at: $f, database_starts: $n, database_started_at: $s, restart_to_accepting_s: $t} else . end)' <<<"$PREWARM_STEPS_JSON") ||
+    die "replay-mix $name: recording the prewarm step $id's restart and acceptance failed"
   replay_window_read "$name" || true
   rest=$((REPLAY_WINDOW_END_S - $(now)))
   ((rest > 0)) || rest=1
-  replay_prewarm_stream_start "$name"
+  replay_prewarm_stream_start "$name" "$PREWARM_REQUESTED_AT"
   if [ "$id" = "$SHAPE_PAST_60" ]; then
     shape_past_60_watch "$name"
     wrc=$SHAPE_PAST_60_WRC
@@ -1825,15 +1845,15 @@ replay_arm_prewarm() {
     prewarm_graph_wait "$name" "$rest"
     wrc=$PREWARM_WRC
   fi
+  replay_prewarm_rate "$name" "$PREWARM_DATABASE_START"
   replay_prewarm_stream_stop
-  replay_prewarm_rate "$name"
   [ "$id" != "$SHAPE_PAST_60" ] || shape_past_60_end "$name"
   # shellcheck disable=SC2016
   jq -n --arg id "$id" --arg k "$kind" --argjson s "$(prewarm_settings_json "$setting")" --arg i "$inst" --arg q "$PREWARM_REQUESTED_AT" --arg r "$returned" --arg d "$PREWARM_READY_AT" \
-    --arg a "$PREWARM_ACCEPTING_AT" --argjson t "$took" --argjson w "$rest" --argjson x "$wrc" \
+    --arg a "$PREWARM_ACCEPTING_AT" --arg f "$PREWARM_FIRST_ACCEPTING_AT" --argjson n "$PREWARM_STARTS" --arg started "$PREWARM_DATABASE_START" --argjson t "$took" --argjson w "$rest" --argjson x "$wrc" \
     '{step: $id, kind: $k, settings: $s,
       instance: $i, action: (if $k == "stop" then "stop and start" else "restart" end), requested_at: $q, returned_at: $r,
-      restart_at: $q, accepting_at: $a, restart_to_accepting_s: $t,
+      restart_at: $q, accepting_at: $a, first_accepting_at: $f, database_starts: $n, database_started_at: $started, restart_to_accepting_s: $t,
       ready_at: $d, ready_source: "first accepted connection", graphs_walkable_wait_s: $w, graphs_walkable_exit: $x}' >"$RUN_DIR/steps/$name/prewarm-arm-$id.json" ||
     die "replay-mix $name: writing prewarm-arm-$id.json failed"
   runner_put "$RUN_DIR/steps/$name/prewarm-arm-$id.json" "/work/steps/$name/prewarm-arm-$id.json"

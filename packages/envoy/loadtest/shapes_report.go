@@ -565,6 +565,14 @@ type shapePrewarmRow struct {
 	RestartToReadyS         float64  `json:"restart_to_ready_s"`
 	ReadyToBackWithinLimitS *float64 `json:"ready_to_back_within_limit_s"`
 	GraphsStillCold         int      `json:"graphs_still_cold"`
+	prewarmStarts
+}
+
+type prewarmStarts struct {
+	DatabaseStarts        int       `json:"database_starts"`
+	FirstAcceptingAt      time.Time `json:"first_accepting_at,omitzero"`
+	AcceptingAt           time.Time `json:"accepting_at,omitzero"`
+	BetweenStartsCount5xx int       `json:"between_starts_count_5xx"`
 }
 
 var shapePrewarmStepFile = regexp.MustCompile(`^prewarm-((?:restart|stop)(?:-[0-9]+)?)\.json$`)
@@ -1791,12 +1799,13 @@ func readRunRows(dir string, run *shapeRun) error {
 			RestartToReadyS         float64           `json:"restart_to_ready_s"`
 			ReadyToBackWithinLimitS *float64          `json:"ready_to_back_within_limit_s"`
 			GraphsStillCold         []json.RawMessage `json:"graphs_still_cold"`
+			prewarmStarts
 		}](path, "prewarm step", "a prewarm-report output", false)
 		if err != nil {
 			return err
 		}
 		run.Prewarm = append(run.Prewarm, shapePrewarmRow{Step: step, RestartToReadyS: p.RestartToReadyS,
-			ReadyToBackWithinLimitS: p.ReadyToBackWithinLimitS, GraphsStillCold: len(p.GraphsStillCold)})
+			ReadyToBackWithinLimitS: p.ReadyToBackWithinLimitS, GraphsStillCold: len(p.GraphsStillCold), prewarmStarts: p.prewarmStarts})
 	}
 	return nil
 }
@@ -3372,14 +3381,24 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
 	writeShapeStartTables(&b, sum)
-	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
+	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold | Starts of the database |\n| --- | --- | --- | ---: | ---: | ---: | ---: |\n")
+	twice := ""
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
 			for _, p := range r.Prewarm {
-				fmt.Fprintf(&b, "| %s | %s | %s | %.0f | %s | %d |\n", s.Name, r.Dir, p.Step, p.RestartToReadyS, num(p.ReadyToBackWithinLimitS), p.GraphsStillCold)
+				starts := "not counted"
+				if p.DatabaseStarts > 0 {
+					starts = strconv.Itoa(p.DatabaseStarts)
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %.0f | %s | %d | %s |\n", s.Name, r.Dir, p.Step, p.RestartToReadyS, num(p.ReadyToBackWithinLimitS), p.GraphsStillCold, starts)
+				if p.DatabaseStarts > 1 {
+					twice += fmt.Sprintf("\nGoogle started the database %d times within the step %s of %s's run %s: it first accepted a connection at %s and after its last start at %s, so the outage lasts until then and the %d search answers 5xx between the two belong to it.\n",
+						p.DatabaseStarts, p.Step, s.Name, r.Dir, p.FirstAcceptingAt.UTC().Format(time.RFC3339), p.AcceptingAt.UTC().Format(time.RFC3339), p.BetweenStartsCount5xx)
+				}
 			}
 		}
 	}
+	b.WriteString(twice)
 	b.WriteString("\n## Graphs still cold and prewarm lines of each void or late run\n")
 	post := func(name, dir string, cold *shapeStillCold) {
 		if cold == nil {

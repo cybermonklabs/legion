@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const prewarmLogText = `dispatch-5d9c: time=2026-12-22T10:00:01.000Z level=INFO msg="dispatch: prewarming meaning vector partitions" partitions=3 cold=3 bytes=1073741824 bound=10m0s
@@ -196,8 +199,9 @@ dispatch-a: time=2026-12-22T10:11:00.000Z level=INFO msg="dispatch: meaning vect
 `
 
 // TestPrewarmRateReadsEachSessionLine: each session line is one reading, its start its time less
-// its sequential and probe seconds; the rate is every line's read_bytes over the earliest start
-// to the latest line, and each scope has its own, with the sessions seen.
+// its sequential and probe seconds; the rate is every line's read_bytes from the earliest start to
+// the end of the latest line that read or recorded something, and each scope has its own, with the
+// sessions seen.
 func TestPrewarmRateReadsEachSessionLine(t *testing.T) {
 	f, _, err := runPrewarmRateOn(t, prewarmSessionLog)
 	if err != nil {
@@ -222,22 +226,112 @@ func TestPrewarmRateReadsEachSessionLine(t *testing.T) {
 	if !f.SessionReads[3].Start.Equal(at("2026-12-22T10:11:00Z")) || f.SessionReads[3].ReadBytes != 0 {
 		t.Errorf("the line of nothing read is %+v, want it to start and end at 10:11:00", f.SessionReads[3])
 	}
-	if !f.FirstPassStart.Equal(at("2026-12-22T10:00:00Z")) || !f.LastPassEnd.Equal(at("2026-12-22T10:11:00Z")) || f.ElapsedS != 660 || f.SessionsSeen != 3 {
-		t.Errorf("the reads ran from %s to %s, %v s, from %d sessions; want 10:00:00 to 10:11:00, 660 s, 3 sessions", f.FirstPassStart, f.LastPassEnd, f.ElapsedS, f.SessionsSeen)
+	if !f.FirstPassStart.Equal(at("2026-12-22T10:00:00Z")) || !f.LastPassEnd.Equal(at("2026-12-22T10:00:20Z")) || f.ElapsedS != 20 || f.SessionsSeen != 3 {
+		t.Errorf("the reads ran from %s to %s, %v s, from %d sessions; want 10:00:00 to 10:00:20, as the line at 10:11:00 read nothing, 20 s, 3 sessions", f.FirstPassStart, f.LastPassEnd, f.ElapsedS, f.SessionsSeen)
 	}
-	if want := float64(1400<<20) / 660; f.RateBytesPerS == nil || math.Abs(*f.RateBytesPerS-want) > want*1e-12 {
-		t.Errorf("rate_bytes_per_s is %v, want 1400 MiB over 660 s, %f", shown(f.RateBytesPerS), want)
+	if want := float64(1400<<20) / 20; f.RateBytesPerS == nil || math.Abs(*f.RateBytesPerS-want) > want*1e-12 {
+		t.Errorf("rate_bytes_per_s is %v, want 1400 MiB over 20 s, %f", shown(f.RateBytesPerS), want)
 	}
 	if all := f.SessionTotals; all == nil || all.Lines != 4 || all.Sessions != 3 || all.ReadBytes != 1400<<20 || all.SequentialBytes != 1400<<20 || all.ProbeBytes != 100<<20 || all.GraphsRecorded != 2 {
 		t.Errorf("session_totals is %+v, want 4 lines of 3 sessions, 1400 MiB read, 1400 MiB sequential, 100 MiB of probes, 2 graphs recorded", all)
 	}
 	graphs, rerank := f.Scopes["graphs"], f.Scopes["rerank"]
-	if len(f.Scopes) != 2 || graphs.Lines != 3 || graphs.Sessions != 2 || graphs.ReadBytes != 1100<<20 || graphs.ElapsedS != 660 ||
-		graphs.RateBytesPerS == nil || math.Abs(*graphs.RateBytesPerS-float64(1100<<20)/660) > 1e-3 {
-		t.Errorf("the graphs scope is %+v, want 3 lines of 2 sessions, 1100 MiB over 660 s", graphs)
+	if len(f.Scopes) != 2 || graphs.Lines != 3 || graphs.Sessions != 2 || graphs.ReadBytes != 1100<<20 || graphs.ElapsedS != 12 ||
+		graphs.RateBytesPerS == nil || math.Abs(*graphs.RateBytesPerS-float64(1100<<20)/12) > 1e-3 {
+		t.Errorf("the graphs scope is %+v, want 3 lines of 2 sessions, 1100 MiB over 12 s", graphs)
 	}
 	if rerank.Lines != 1 || rerank.Sessions != 1 || rerank.ReadBytes != 300<<20 || rerank.ElapsedS != 20 || rerank.RateBytesPerS == nil || *rerank.RateBytesPerS != 15<<20 {
 		t.Errorf("the rerank scope is %+v, want 1 line of 1 session, 300 MiB over 20 s, 15 MiB/s", rerank)
+	}
+}
+
+func TestPrewarmRateLeavesOutTheReadsBeforeTheDatabasesLastStart(t *testing.T) {
+	f, _, err := runPrewarmRateOn(t, prewarmSessionLog+`dispatch-a: time=2026-12-22T10:20:09.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=3 session=0 scope=graphs sequential_bytes=8192 sequential_seconds=8 probe_bytes=0 probe_seconds=0 read_bytes=8192 read_ms=10 graphs_recorded=2 graphs_left=0
+dispatch-b: time=2026-12-22T10:20:02.000Z level=INFO msg="dispatch: meaning vector prewarm session read" pass=3 session=0 scope=graphs sequential_bytes=8192 sequential_seconds=5 probe_bytes=0 probe_seconds=0 read_bytes=8192 read_ms=10 graphs_recorded=0 graphs_left=2
+`, "-since", "2026-12-22T10:20:00.5Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.SessionReads) != 1 || f.SessionTotals.ReadBytes != 8192 || f.ElapsedS != 8 || f.RateBytesPerS == nil || *f.RateBytesPerS != 1024 {
+		t.Errorf("after a start at 10:20:00.5 the reads are %+v at %v bytes/s, want the one that began after it, 8192 bytes in 8 s", f.SessionReads, shown(f.RateBytesPerS))
+	}
+	if _, raw, err := runPrewarmRateOn(t, prewarmSessionLog, "-since", "2026-12-22T10:20:00Z"); err == nil || !strings.Contains(err.Error(), "10:20:00Z") || raw != nil {
+		t.Errorf("a log with no read since the start gives %v and %q, want a refusal naming that start and no file", err, raw)
+	}
+}
+
+func prewarmSessionLine(pod, at string, readBytes int) string {
+	return fmt.Sprintf(`%s: time=%s level=INFO msg="dispatch: meaning vector prewarm session read" pass=3 session=0 scope=graphs sequential_bytes=%d sequential_seconds=4 probe_bytes=0 probe_seconds=0 read_bytes=%d read_ms=10 graphs_recorded=1 graphs_left=0`+"\n",
+		pod, at, readBytes, readBytes)
+}
+
+func TestPrewarmRateWaitsForEachPodsFirstLineSinceTheStart(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "prewarm-log.txt"), filepath.Join(dir, "prewarm-rate.json")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(in, []byte(prewarmSessionLog+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := prewarmSessionLine("dispatch-a", "2026-12-22T10:20:09Z", 8192), prewarmSessionLine("dispatch-b", "2026-12-22T10:20:12Z", 4096)
+	clk := clocktest.New(time.Date(2026, 12, 22, 10, 20, 10, 0, time.UTC))
+	write(first)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- prewarmRateCommand([]string{"-log", in, "-out", out, "-since", "2026-12-22T10:20:00Z", "-pods", "dispatch-a,dispatch-b", "-wait", "2m"}, clk)
+	}()
+	for _, text := range []string{first + second[:len(second)/2], first + second} {
+		clk.AwaitArmed(t, "the wait for dispatch-b's line", 1)
+		write(text)
+		clk.Advance(time.Second)
+	}
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	var f prewarmRateOut
+	if err := readJSONFile(out, &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.SessionReads) != 2 || f.SessionTotals.ReadBytes != 12288 || len(f.NoLineFrom) != 0 || f.WaitedS != 2 || f.WaitLimitS != 120 {
+		t.Errorf("the record is %+v, want the two pods' reads since the start, 12288 bytes, after 2 s of at most 120", f)
+	}
+}
+
+func TestPrewarmRateNamesEachPodWithoutALineSinceTheStart(t *testing.T) {
+	for _, c := range []struct {
+		name, log string
+		reads     int
+		silent    []string
+	}{
+		{"one of two", prewarmSessionLine("dispatch-a", "2026-12-22T10:20:09Z", 8192), 1, []string{"dispatch-b"}},
+		{"none", "", 0, []string{"dispatch-a", "dispatch-b"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			in, out := filepath.Join(dir, "prewarm-log.txt"), filepath.Join(dir, "prewarm-rate.json")
+			if err := os.WriteFile(in, []byte(prewarmSessionLog+c.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Date(2026, 12, 22, 10, 20, 10, 0, time.UTC)
+			clk := clocktest.New(start)
+			clk.MoveAtEachArm(t)
+			if err := prewarmRateCommand([]string{"-log", in, "-out", out, "-since", "2026-12-22T10:20:00Z", "-pods", "dispatch-a,dispatch-b", "-wait", "2500ms"}, clk); err != nil {
+				t.Fatal(err)
+			}
+			var f prewarmRateOut
+			if err := readJSONFile(out, &f); err != nil {
+				t.Fatal(err)
+			}
+			if len(f.SessionReads) != c.reads || !slices.Equal(f.NoLineFrom, c.silent) || (f.RateBytesPerS == nil) != (c.reads == 0) || !clk.Now().Equal(start.Add(2500*time.Millisecond)) {
+				t.Errorf("after %s the record is %+v, want %d reads and no line from %v after 2.5 s", clk.Now().Sub(start), f, c.reads, c.silent)
+			}
+		})
+	}
+	for _, args := range [][]string{{"-pods", "dispatch-a", "-wait", "1s"}, {"-since", "2026-12-22T10:20:00Z", "-wait", "1s"}} {
+		if _, raw, err := runPrewarmRateOn(t, prewarmSessionLog, args...); err == nil || raw != nil {
+			t.Errorf("prewarm-rate %v gives %v and %q, want a refusal and no file", args, err, raw)
+		}
 	}
 }
 
