@@ -34,6 +34,9 @@ const baseURL = dispatchURL ? originOf(dispatchURL) : undefined;
 export default defineConfig({
   testDir: ".",
   testMatch: "machines-sessions.spec.ts",
+  // A failed case saves the page's text, which can hold a person's session titles and messages.
+  // e2e/test-results/ is ignored by git, so that text stays out of a push.
+  outputDir: "../test-results",
   workers: 1,
   retries: 0,
   timeout: 360_000,

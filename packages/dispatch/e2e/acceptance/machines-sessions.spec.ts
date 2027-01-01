@@ -41,6 +41,7 @@ type Agent = {
 };
 
 function unknown(reason: string): never {
+  console.log(`UNKNOWN: ${reason}`);
   test.skip(true, `UNKNOWN: ${reason}`);
   throw new Error(reason);
 }

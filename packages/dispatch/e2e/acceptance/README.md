@@ -12,7 +12,13 @@ runs a browser sign-in, so a person signed in on a tailnet device runs it agains
 
 Each case is one test, named by its case, and reports on its own. A case whose input the fixture
 does not name, or whose session is not in the state the case needs, is skipped with a reason that
-starts with `UNKNOWN:`; a skipped case has not passed.
+starts with `UNKNOWN:`; a skipped case has not passed. The test prints each reason on a line above
+the skipped case. A run with skipped cases still exits with 0, so read the reasons and the summary,
+not the exit code.
+
+A failed case saves the page's text in `e2e/test-results/`. On a deployment that text can hold the
+titles of real sessions, and the conversation if a message case fails. git ignores that directory;
+keep it private and delete it after the run.
 
 | Test | What it checks | Tag | Run in |
 | --- | --- | --- | --- |
@@ -66,6 +72,10 @@ that the table names, and a case whose key is absent is `UNKNOWN`:
   to read it and the second viewer must not, or the case is `UNKNOWN`.
 - `second_viewer_storage_state` is a saved sign-in of a second person, made as below. Cases (d) and
   (e) need it.
+- The test cannot read which projects the owner's record names. Keep a copy of the owner's record
+  of the (d) and (e) sessions with the run's evidence: it shows that the (d) session's token names
+  `turned_private.project`, and that the (e) session's record names no project Dispatch can read.
+  Without that copy, a pass of (d) or (e) does not show its case.
 
 ### The person step
 
