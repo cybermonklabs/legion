@@ -1,10 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
+import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
@@ -19,6 +21,7 @@ import { AskAssignWritesProvider } from "./AssignToMe";
 import { installAskCardApiMocks, openAsk, thread } from "./ask-card-fixture";
 import { askReadPending, HeldAskContext, offerAskRead, useAskReadLanding } from "./ask-read-copy";
 import { useAskWrites } from "./ask-writes";
+import { selectWordsOf } from "./inbox-fixture";
 import { useAskSubmitGuard } from "./second-press";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
@@ -163,11 +166,7 @@ test("a keyed write drawn in a card whose read is pending sends nothing, and the
   const inCard = renderHook(() => useKeyedWrite<null, string>(options), {
     wrapper: withClient(client, "ask-1"),
   });
-  act(() => {
-    inCard.result.current.mutate("held");
-    inCard.result.current.anew("held", null);
-    inCard.result.current.retry();
-  });
+  act(() => inCard.result.current.mutate("held"));
   expect(write).not.toHaveBeenCalled();
   const outside = renderHook(() => useKeyedWrite<null, string>(options), {
     wrapper: withClient(client),
@@ -310,7 +309,8 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     await user.click(
       await within(document.body).findByRole("menuitem", { name: "Decline to answer" })
     );
-    const dialog = within(await card.findByRole("dialog", { name: "Decline to answer" }));
+    const dialogBox = await card.findByRole("dialog", { name: "Decline to answer" });
+    const dialog = within(dialogBox);
     await user.click(dialog.getByLabelText("Note (optional)"));
     await user.paste("Ask the release owner.");
     const decline = dialog.getByRole("button", { name: "Decline to answer" });
@@ -319,7 +319,8 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     expect(sent).toEqual([]);
     expect(dialog.getByLabelText("Note (optional)")).toHaveValue("Ask the release owner.");
     expect(dialog.queryByRole("button", { name: "Declining…" })).not.toBeInTheDocument();
-    const [reason] = shownWait(held.container);
+    const [reason, ...more] = shownWait(dialogBox);
+    expect(more).toEqual([]);
     if (reason === undefined) throw new Error("the held decline says nothing");
     expect(decline.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await held.land();
@@ -333,7 +334,7 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
   }
 });
 
-test("Hand this question to on a card drawn from the list says it waits for the read, its key opens no picker, and it sends after the read", async () => {
+test("Hand this question to on a card drawn from the list says it waits for the read, a pick from its key sends nothing and says why, and it sends after the read", async () => {
   const user = userEvent.setup();
   const held = drawHeldCard();
   try {
@@ -347,8 +348,10 @@ test("Hand this question to on a card drawn from the list says it waits for the 
     await user.keyboard("{Escape}");
     act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("a");
-    expect(page.queryByRole("option", { name: /^bob/ })).toBeNull();
+    expect(shownWait(held.container)).toEqual([]);
+    await user.click(await page.findByRole("option", { name: /^bob/ }));
     expect(sent).toEqual([]);
+    expect(shownWait(held.container)).toHaveLength(1);
     await held.land();
     await user.click(await card.findByRole("button", { name: "More actions" }));
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
@@ -361,7 +364,7 @@ test("Hand this question to on a card drawn from the list says it waits for the 
   }
 });
 
-test("Rewrite on a card drawn from the list says it waits for the read, its instructions box keeps the words and says why, r drops none of them, and r sends after the read", async () => {
+test("Rewrite on a card drawn from the list says it waits for the read, r says why, its instructions box keeps the words and says why, r drops none of them, and r sends after the read", async () => {
   const user = userEvent.setup();
   const held = drawHeldCard();
   const rewrite = spyOn(api, "rewriteAsk").mockImplementation(() => new Promise(() => {}));
@@ -374,6 +377,10 @@ test("Rewrite on a card drawn from the list says it waits for the read, its inst
     await user.click(item);
     await user.keyboard("{Escape}");
     act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
+    expect(shownWait(held.container)).toEqual([]);
+    await user.keyboard("r");
+    expect(rewrite).not.toHaveBeenCalled();
+    expect(shownWait(held.container)).toHaveLength(1);
     await user.keyboard("{Shift>}R{/Shift}");
     const instructions = await card.findByRole("textbox", { name: "Rewrite with instructions" });
     await user.keyboard("plainer{Enter}");
@@ -392,11 +399,69 @@ test("Rewrite on a card drawn from the list says it waits for the read, its inst
     await user.keyboard("{Escape}");
     expect(sent).toEqual([]);
     await held.land();
+    expect(shownWait(held.container)).toEqual([]);
     act(() => card.getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("r");
     await waitFor(() => expect(rewrite).toHaveBeenCalledTimes(1));
   } finally {
     rewrite.mockRestore();
+    held.unmount();
+  }
+});
+
+function pastedShot() {
+  return {
+    clipboardData: {
+      files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+    },
+  };
+}
+
+test("a file pasted into a card drawn from the list uploads nothing and says why until the read lands", async () => {
+  const user = userEvent.setup();
+  const held = drawHeldCard();
+  const upload = spyOn(api, "uploadArtifact").mockImplementation(() => new Promise(() => {}));
+  try {
+    const card = within(held.container);
+    const box = await card.findByRole("textbox", { name: "Ask a question back" });
+    await user.click(box);
+    fireEvent.paste(box, pastedShot());
+    expect(card.queryByText("Uploading file…")).toBeNull();
+    expect(shownWait(held.container)).toHaveLength(1);
+    await afterFrameAndTasks();
+    expect(upload).not.toHaveBeenCalled();
+    await held.land();
+    expect(shownWait(held.container)).toEqual([]);
+    fireEvent.paste(card.getByRole("textbox", { name: "Ask a question back" }), pastedShot());
+    await card.findByText("Uploading file…");
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+  } finally {
+    upload.mockRestore();
+    held.unmount();
+  }
+});
+
+test("d on words of a card drawn from the list looks nothing up and says why until the read lands", async () => {
+  const user = userEvent.setup();
+  const held = drawHeldCard();
+  const define = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  try {
+    const card = within(held.container);
+    const more = await card.findByRole("button", { name: "More actions" });
+    act(() => more.focus());
+    selectWordsOf(card.getByText(openAsk().question));
+    await user.keyboard("d");
+    expect(define).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-define-popover]")).toBeNull();
+    expect(shownWait(held.container)).toHaveLength(1);
+    await held.land();
+    act(() => card.getByRole("button", { name: "More actions" }).focus());
+    selectWordsOf(card.getByText(openAsk().question));
+    await user.keyboard("d");
+    await waitFor(() => expect(define).toHaveBeenCalledTimes(1));
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    define.mockRestore();
     held.unmount();
   }
 });

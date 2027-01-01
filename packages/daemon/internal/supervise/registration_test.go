@@ -135,7 +135,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 		{
 			name: "a retired process's relaunch waiting on the store",
 			leave: func(t *testing.T) (*harness, error, error) {
-				store := &epochStore{epoch: 1}
+				store := &lifecycleStore{}
 				h := lifecycleHarness(t, store, queuedClaim())
 				h.reach(StateRegistered)
 				h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}

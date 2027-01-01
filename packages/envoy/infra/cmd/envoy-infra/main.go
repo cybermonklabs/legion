@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/infra/waitingmetrics"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 )
 
 var version = "0.0.0-dev"
@@ -35,9 +35,6 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener, openCluster accountgate.Opener) int {
-	if len(args) > 0 && args[0] == "waiting-items-metrics" {
-		return waitingmetrics.Command(ctx, args[1:], stderr)
-	}
 	if len(args) > 0 && args[0] == "census" {
 		return census.Command(ctx, args[1:], stdout, stderr)
 	}
@@ -49,6 +46,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	if len(args) > 0 && args[0] == "buckets" {
 		return buckets.Command(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "intake" {
+		return runIntake(ctx, args[1:], stdout, stderr, queue.Open)
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
@@ -74,16 +74,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
+	stderrf(stderr, "%s", resendUsage)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	census.Usage(stderr)
-	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, openCluster)
 	awsRoleTokenUsage(stderr)

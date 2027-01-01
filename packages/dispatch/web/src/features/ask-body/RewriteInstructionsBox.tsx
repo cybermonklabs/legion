@@ -3,6 +3,7 @@ import {
   createContext,
   type KeyboardEvent,
   type ReactNode,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -20,7 +21,12 @@ import {
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ReadWaitLine, useCardReadHold } from "../inbox/ask-read-copy";
+import {
+  HeldAskContext,
+  ReadWaitLine,
+  useCardReadHold,
+  useReadWaitShown,
+} from "../inbox/ask-read-copy";
 import { held } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
@@ -58,6 +64,7 @@ export function RewriteInstructionsBox({
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
   const readHeld = useCardReadHold();
+  const waitShown = useReadWaitShown(useContext(HeldAskContext));
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
@@ -111,7 +118,11 @@ export function RewriteInstructionsBox({
       {}
       <PaletteScope name={tooltips ? null : "page"}>
         <GrowingTextarea
-          aria-describedby={notice === null ? undefined : `${id}-refusal`}
+          aria-describedby={
+            [notice === null ? "" : `${id}-refusal`, waitShown ? `${id}-wait` : ""]
+              .join(" ")
+              .trim() || undefined
+          }
           aria-invalid={(!running && refusal !== null) || undefined}
           data-rewrite-instructions-field=""
           id={`${id}-field`}
@@ -142,7 +153,7 @@ export function RewriteInstructionsBox({
           </span>
         ) : null}
       </div>
-      <ReadWaitLine />
+      <ReadWaitLine id={`${id}-wait`} />
       {notice === null ? null : (
         <p
           className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}

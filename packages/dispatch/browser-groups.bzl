@@ -27,6 +27,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-attach-file.e2e.ts",
+            "e2e/inbox-card-measures.e2e.ts",
             "e2e/install.e2e.ts",
             "e2e/issue-map.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
@@ -355,6 +356,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
+            "e2e/panel-first-opening.e2e.ts",
         ],
     },
     {
@@ -728,6 +730,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/conversation-tree-contents-depth.e2e.ts",
+            "e2e/inbox-ask-card.e2e.ts",
         ],
     },
 ]

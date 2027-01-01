@@ -96,6 +96,28 @@ func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
 	}
 }
 
+// A removal of the older upkeep locks search_upkeep_switched and then the fill's input tables. A fill
+// that queues behind it holds none of those tables, so the removal goes on and the fill ends after it.
+func TestTheCountsFillHoldsNoInputWhileItWaitsForARemoval(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, true)
+	id := holdUpkeep(t, f)
+	must(t, upkeep.NewTestWorker(storetest.RawLeases(t, f.Pool), id).Activate(t.Context()))
+	leases, pid := oneConnection(t, f.Pool.Config())
+	w := upkeep.NewTestWorker(leases, id)
+
+	removal := begin(t, f, pgx.ReadCommitted)
+	exec(t, removal, `lock table search_upkeep_switched in exclusive mode`)
+	filled := make(chan error, 1)
+	go func() { filled <- w.FillCounts(context.WithoutCancel(t.Context())) }()
+	if err, early := storetest.WaitForQueuedBehind(t, removal, pid, filled); early {
+		t.Fatalf("the counts fill answered %v before it queued behind the removal", err)
+	}
+	exec(t, removal, `lock table embeddings, embedding_queue in access exclusive mode nowait`)
+	must(t, removal.Commit(t.Context()))
+	must(t, testwait.Receive(t, "the counts fill to answer once the removal committed", filled))
+}
+
 // The activation's counts fill has thirty minutes for each statement, eighty seconds for the wait
 // for its tables, and a server that ends it once its client is gone. A fill that is cut starts the
 // activation over, and nothing embeds until an activation has ended.

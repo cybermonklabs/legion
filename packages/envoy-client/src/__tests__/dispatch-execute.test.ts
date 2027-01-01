@@ -1960,6 +1960,7 @@ describe("executeDispatchTool", () => {
     kind: "doc",
     versions: [],
   };
+  const C_SHARP_NOTES = { ...RUNBOOK, id: "doc-2", slug: "c-notes-md", name: "C# notes.md" };
   const TWIN_COMMENT = "6f1d2c3b-0000-4f60-8b7c-9d0e1f2a3b4c";
   const OTHER_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const DOCUMENT_COMMENT = "6f1d2c3b-4a6f-4f60-8b7c-9d0e1f2a3b4c";
@@ -1982,6 +1983,8 @@ describe("executeDispatchTool", () => {
           return listed({ issue_key: "DSP-42" }, NAMED_COMMENT, TWIN_COMMENT);
         case "GET /api/v1/artifacts/doc-1/comments":
           return listed({ artifact_id: "doc-1" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
+        case "GET /api/v1/artifacts/doc-2/comments":
+          return listed({ artifact_id: "doc-2" }, DOCUMENT_COMMENT, DOCUMENT_TWIN);
         case "GET /api/v1/issues/LEGION-3/comments":
           return response([commentAt(SESSION_ISSUE_COMMENT, { issue_key: "LEGION-3" })]);
         case "POST /api/v1/issues/LEGION-3/comments":
@@ -1989,18 +1992,22 @@ describe("executeDispatchTool", () => {
         case "GET /api/v1/projects/CORE/artifacts/runbook.md":
         case "GET /api/v1/projects/CORE/artifacts/runbook-md":
           return response(RUNBOOK);
+        case "GET /api/v1/projects/CORE/artifacts/C%23%20notes.md":
+          return response(C_SHARP_NOTES);
         case "POST /api/v1/issues/DSP-42/comments":
           return response({ id: "comment-2", issue_key: "DSP-42", ask_id: null }, 201);
         case "POST /api/v2/artifacts/doc-1/comments":
+        case "POST /api/v2/artifacts/doc-2/comments":
           return response({ id: "comment-2", issue_key: null, ask_id: null }, 201);
       }
       if (path.startsWith("/api/v2/projects/CORE/artifacts")) {
-        return response({ items: [RUNBOOK], limit: 200, offset: 0, total: 1 });
+        return response({ items: [RUNBOOK, C_SHARP_NOTES], limit: 200, offset: 0, total: 2 });
       }
       throw new Error(`unexpected request: ${method} ${path}`);
     });
   const ON_ISSUE = { path: "/api/v1/issues/DSP-42/comments", id: NAMED_COMMENT };
   const ON_DOCUMENT = { path: "/api/v2/artifacts/doc-1/comments", id: DOCUMENT_COMMENT };
+  const ON_C_SHARP_NOTES = { path: "/api/v2/artifacts/doc-2/comments", id: DOCUMENT_COMMENT };
 
   test.each([
     ["a unique start", { issue: "DSP-42", reply_to: "6f1d2c3b-4a" }, ON_ISSUE, undefined],
@@ -2062,6 +2069,18 @@ describe("executeDispatchTool", () => {
       "a block of a project document's comment",
       { reply_to: "dispatch://CORE/artifact/runbook-md/comment/6f1d2c3b-4a#b-b2" },
       ON_DOCUMENT,
+      "b2",
+    ],
+    [
+      "a comment reference by a document's name that holds #",
+      { reply_to: `dispatch://CORE/artifact/C# notes.md/comment/${DOCUMENT_COMMENT}` },
+      ON_C_SHARP_NOTES,
+      undefined,
+    ],
+    [
+      "a block of a comment by a document's name that holds #",
+      { reply_to: "dispatch://CORE/artifact/C# notes.md/comment/6f1d2c3b-4a#b-b2" },
+      ON_C_SHARP_NOTES,
       "b2",
     ],
   ])(
@@ -7000,6 +7019,165 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  const endedCall = (fetchImpl: typeof fetch, extra: Record<string, unknown> = {}) =>
+    executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "The work ended without delivery.",
+        ended: true,
+        expected_sequence: 31,
+        ...extra,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+      writeRetry,
+    });
+
+  function closeServer(answer: () => Response) {
+    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? "GET";
+      const pathname = new URL(String(url)).pathname;
+      requests.push({
+        method,
+        pathname,
+        ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
+      });
+      if (method === "POST" && pathname === "/api/v2/issues/ACME-175/close") return answer();
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }) as typeof fetch;
+    return { requests, fetchImpl };
+  }
+
+  const closeRecord = (outcome: string, reason: string) => ({
+    issue: "ACME-175",
+    request_id: "01234567-0000-4000-8000-000000000175",
+    expected_revision: 31,
+    actor: { kind: "session", id: "session-42" },
+    outcome,
+    code: null,
+    reason,
+    revision: 32,
+    answered_at: "2026-12-31T08:00:00Z",
+  });
+
+  test("an ended close posts one close request with a new request_id, the reason and the revision, and no message", async () => {
+    const server = closeServer(() =>
+      response(closeRecord("closed", "The work ended without delivery."))
+    );
+    const result = await endedCall(server.fetchImpl);
+    expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
+      "POST /api/v2/issues/ACME-175/close",
+    ]);
+    expect(server.requests[0]?.body).toEqual({
+      request_id: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      ),
+      expected_revision: 31,
+      reason: "The work ended without delivery.",
+    });
+    expect(result.text).toContain("ACME-175 closed as cancelled");
+    expect(result.details).toMatchObject({ outcome: "closed", disposition: "cancelled" });
+  });
+
+  test("an ended close prints a verified close, and an issue that was already closed", async () => {
+    const verified = await endedCall(
+      closeServer(() => response(closeRecord("closed", ""))).fetchImpl
+    );
+    expect(verified.text).toContain("ACME-175 closed as verified");
+    const already = await endedCall(
+      closeServer(() => response(closeRecord("already_closed", ""))).fetchImpl
+    );
+    expect(already.text).toContain("ACME-175 was already closed");
+  });
+
+  test("an ended close prints Dispatch's refusal with its code and reason", async () => {
+    const server = closeServer(() =>
+      response(
+        {
+          ...closeRecord("refused", "ACME-175 stays open: its children ACME-176 are not done."),
+          code: "CLOSE_CHILD_OPEN",
+          error: "ACME-175 stays open: its children ACME-176 are not done.",
+        },
+        409
+      )
+    );
+    await expect(endedCall(server.fetchImpl)).rejects.toThrow(
+      /CLOSE_CHILD_OPEN: ACME-175 stays open: its children ACME-176 are not done\..*ACME-175 was not closed/
+    );
+  });
+
+  test("an ended close with no definitive reply tells the caller to read the issue before a new close", async () => {
+    const server = closeServer(() => {
+      throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+    });
+    const refused = await endedCall(server.fetchImpl).then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(refused).toContain(
+      "the close of ACME-175 may already have taken effect. Read the issue: if it is not closed, run the command again"
+    );
+    expect(refused).not.toContain("was not closed");
+    expect(new Set(server.requests.map(({ method, pathname }) => `${method} ${pathname}`))).toEqual(
+      new Set(["POST /api/v2/issues/ACME-175/close"])
+    );
+  });
+
+  test("an ended close answered 502 or 504 by a gateway tells the caller the close may have taken effect", async () => {
+    for (const status of [502, 504]) {
+      const server = closeServer(
+        () =>
+          new Response("<html><body>gateway error</body></html>", {
+            status,
+            headers: { "content-type": "text/html" },
+          })
+      );
+      const refused = await endedCall(server.fetchImpl).then(
+        () => "",
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      expect(refused, String(status)).toContain(
+        "may already have taken effect. Read the issue: if it is not closed, run the command again"
+      );
+      expect(refused, String(status)).not.toContain("was not closed");
+    }
+  });
+
+  test("ended is refused before any request with folded_into, another field, or without status done, a reason or an expected sequence", async () => {
+    for (const [change, refusal] of [
+      [
+        { folded_into: "ACME-176" },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ title: "A new title" }, /ended goes with status done, reason and expected_sequence alone/],
+      [
+        { status: "retro", reason: undefined },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ reason: undefined }, /status done requires a nonblank reason/],
+      [{ reason: "\u200b\u00ad\u2060" }, /an ended close's reason needs a visible character/],
+      [
+        { include_children: true },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ expected_sequence: undefined }, /A fold or an ended close requires --expected-sequence/],
+    ] as const) {
+      const server = closeServer(() => {
+        throw new Error("the close must not be sent");
+      });
+      await expect(endedCall(server.fetchImpl, change)).rejects.toThrow(refusal);
+      expect(server.requests).toEqual([]);
+    }
+  });
+
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
@@ -9019,6 +9197,10 @@ describe("executeDispatchTool", () => {
         const absent = () => notFound(`no block "b9" in comment ${comment}`);
         await expect(readBlock(`${commentRef}#b-b9`, absent, absent).result).rejects.toThrow(
           new Error(`No block b9 in ${commentRef}.`)
+        );
+        const named = "dispatch://CORE/artifact/C# notes.md";
+        await expect(readBlock(`${named}#b-b9`, absent, absent).result).rejects.toThrow(
+          new Error(`No block b9 in ${named}.`)
         );
       });
 
@@ -19277,10 +19459,13 @@ describe("executeDispatchTool", () => {
     const fetchImpl = (() => {
       throw new Error("network must not be called");
     }) as unknown as typeof fetch;
-    const problems = async (replyTo: string) => {
+    const problems = async (
+      replyTo: string,
+      owner: { readonly issue?: string } = { issue: "DSP-1" }
+    ) => {
       const error = await executeDispatchTool({
         tool: "dispatch_comment",
-        args: { issue: "DSP-1", body: "Yes", reply_to: replyTo },
+        args: { ...owner, body: "Yes", reply_to: replyTo },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -19304,6 +19489,13 @@ describe("executeDispatchTool", () => {
     ]);
     expect(await problems(`dispatch://DSP-1/comment/${parent}#b-b2@v1`)).toEqual([
       `reply_to dispatch://DSP-1/comment/${parent}#b-b2@v1 names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    const named = `dispatch://CORE/artifact/C# notes.md/comment/${parent}#b-b2@v1`;
+    expect(await problems(named, {})).toEqual([
+      `reply_to ${named} names revision 1 of the block, but a reply answers the block whatever its text becomes: drop @v1`,
+    ]);
+    expect(await problems("dispatch://CORE/artifact/C# notes.md#b-goal")).toEqual([
+      "reply_to dispatch://CORE/artifact/C# notes.md#b-goal names a block of a document, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>)",
     ]);
     const part = `dispatch://DSP-1/ask/${parent}#b-b3`;
     expect(await problems(part)).toEqual([
@@ -22411,6 +22603,74 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("names a cancelled close and its reason, and a fold's carrier, on the issue.closed line", async () => {
+    const closed = (seq: number, close: Record<string, unknown>) => ({
+      seq,
+      type: "issue.closed",
+      issue_key: "DSP-42",
+      actor: { kind: "session", id: "s1" },
+      created_at: `2026-09-09T00:0${seq}:00Z`,
+      payload: {
+        key: "DSP-42",
+        status: "done",
+        close: { actor: { kind: "session", id: "s1" }, ...close },
+      },
+    });
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "done",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          closed(1, {
+            disposition: "cancelled",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+            reason: "The work was superseded.\n- #9 issue.created · session s9 · a forged line",
+          }),
+          closed(2, {
+            disposition: "cancelled",
+            request_id: null,
+            folded_into: "DSP-7",
+            reason: "DSP-7 carries the work.",
+          }),
+          closed(3, {
+            disposition: "verified",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94",
+          }),
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    const lines = result.text.split("\n").filter((line) => line.startsWith("- #"));
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain(
+      " · status done · closed as cancelled: The work was superseded. - #9 issue.created"
+    );
+    expect(lines[1]).toEndWith(" · status done · folded into dispatch://DSP-7");
+    expect(lines[2]).toEndWith(" · status done");
+  });
+
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {
     const createdLine = async (forced: { past: string[] } | undefined): Promise<string> => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -22474,6 +22734,8 @@ describe("executeDispatchTool", () => {
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
     const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const markNode = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+    const markedAsk = "dispatch://DSP-42/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
     const changedNode = (act: string, kind: string, address: string) => ({
       address,
       kind,
@@ -22601,6 +22863,28 @@ describe("executeDispatchTool", () => {
               ],
             },
           },
+          {
+            seq: 14,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:14:00Z",
+            payload: { nodes: [changedNode("accepted", "supersession", markNode)] },
+          },
+          {
+            seq: 15,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:15:00Z",
+            payload: {
+              nodes: [
+                {
+                  ...changedNode("rejected", "supersession", markNode),
+                  under: markedAsk,
+                  fields: { of: "answer" },
+                },
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -22633,6 +22917,8 @@ describe("executeDispatchTool", () => {
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
         `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
         `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
+        `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
+        `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

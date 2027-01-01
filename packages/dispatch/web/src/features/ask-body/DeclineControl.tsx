@@ -47,10 +47,15 @@ import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  stoppedWriteNote,
+  type WriteFailure,
+  writeFailure,
+} from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
-import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
+import { declineSubject, type HeldDecline, useDeclineOut, useHeldDecline } from "./decline-write";
 
 const TONES = {
   main: {
@@ -80,12 +85,21 @@ const PAGE_ACTS = {
 
 const NOTE_TOO_LONG = `The note is too long. It can hold at most ${DISPATCH_EVENT_BODY_MAX.toLocaleString("en-US")} characters.`;
 
-export function declineRefusal(error: Error): string {
-  return error instanceof SendStoppedError
-    ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
-        anew: ASK_DECLINE_WORDS.again,
-      })
-    : apiErrorMessage(error, ASK_DECLINE_WORDS.failed);
+export function declineFailure(refusal: Error, noteChanged = false): WriteFailure {
+  const { done, what } = ASK_DECLINE_WORDS.stopped;
+  if (noteChanged && endedWithoutVerdict(refusal)) {
+    return {
+      message: stoppedWriteNote(what, done, { anew: ASK_DECLINE_WORDS.again, stopped: refusal }),
+      retryable: false,
+    };
+  }
+  const { message, retryable } = writeFailure(
+    { error: refusal, method: "POST" },
+    what,
+    done,
+    apiErrorMessage(refusal, ASK_DECLINE_WORDS.failed)
+  );
+  return { message, retryable: retryable && !noteChanged };
 }
 
 function DeclineAct({
@@ -139,22 +153,24 @@ function DeclineAct({
 }
 
 function DeclineDialog({
-  error,
   initialNote,
   issueKey,
   marks,
   onClose,
+  onRetry,
   onSubmit,
   palette,
   project,
   readWait,
+  refused,
   saving,
 }: {
-  error: Error | null;
+  refused: Pick<HeldDecline, "note" | "refusal"> | undefined;
   initialNote: string;
   issueKey?: string;
   marks: TextMarks | undefined;
   onClose: () => void;
+  onRetry: () => void;
   onSubmit: (note: string) => void;
   palette: AskPalette;
   project?: string;
@@ -175,11 +191,15 @@ function DeclineDialog({
     open: true,
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
-  const refused = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
+  const stop = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
   const readHeld = useCardReadHold();
   const send = () => {
     if (!held && left >= 0 && !readHeld()) onSubmit(note.trim());
   };
+  const failure =
+    refused === undefined
+      ? undefined
+      : declineFailure(refused.refusal, note.trim() !== refused.note);
 
   return (
     <>
@@ -223,10 +243,13 @@ function DeclineDialog({
               {` ${ASK_DECLINE_WORDS.left}`}
             </p>
           </div>
-          {error === null ? null : (
-            <p className={`text-sm ${tones.failed}`} role="alert">
-              {declineRefusal(error)}
-            </p>
+          {failure === undefined ? null : (
+            <QueryError
+              message={failure.message}
+              onRetry={failure.retryable ? onRetry : undefined}
+              retrying={saving}
+              tone={tones.failed}
+            />
           )}
           <div className="flex items-center justify-end gap-2">
             <DeclineAct
@@ -245,7 +268,7 @@ function DeclineDialog({
               onRefusedPress={send}
               palette={palette}
               pending={held}
-              refused={refused}
+              refused={stop}
             >
               {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </DeclineAct>
@@ -280,23 +303,26 @@ export function DeclineControl({
   const queryClient = useQueryClient();
   const submitGuard = useAskSubmitGuard(ask.id);
   const setOpen = onOpenChange;
+  const landed = (declined: Ask | null, declinedAsk: Ask) => {
+    setOpen(false);
+    if (declined !== null) {
+      replaceQueryData<AskRead>(queryClient, ["ask-thread", declinedAsk.id], (current) =>
+        current === undefined ? undefined : { ...current, ask: declined }
+      );
+    }
+    void queryClient.invalidateQueries({ queryKey: ["ask-thread", declinedAsk.id] });
+    void invalidateOwnerReads(queryClient, declinedAsk);
+    onDeclined?.(declinedAsk.id);
+  };
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
+    drawnFor: declineSubject(ask.id),
     label: (press) => `Decline of “${press.questionWords}”`,
     keepsRefusal: true,
+    onKeptSuccess: (declined) => landed(declined, ask),
     request: (press) => declineAskRequest(press.ask.id, press.input),
     subject: (press) => declineSubject(press.ask.id),
     onSettled: () => submitGuard.release(),
-    onSuccess: (declined, press) => {
-      setOpen(false);
-      if (declined !== null) {
-        replaceQueryData<AskRead>(queryClient, ["ask-thread", press.ask.id], (current) =>
-          current === undefined ? undefined : { ...current, ask: declined }
-        );
-      }
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      void invalidateOwnerReads(queryClient, press.ask);
-      onDeclined?.(press.ask.id);
-    },
+    onSuccess: (declined, press) => landed(declined, press.ask),
   };
   const inbox = useInboxAnswerWrite(useContext(AskDeclineWritesContext), ask.id, options);
   const drawn = { ask, marks, open, palette, setOpen, submitGuard };
@@ -336,18 +362,34 @@ function DeclineView({
   const readWait = useReadWait(ask.id);
   const held = useHeldDecline(ask.id);
   const out = useDeclineOut(ask.id);
+  const [retried, setRetried] = useState<HeldDecline | undefined>(undefined);
+  if (retried !== undefined && held !== undefined && held.refusal !== retried.refusal) {
+    setRetried(undefined);
+  }
+  const saving = write.isPending || out !== undefined;
+  const refused = held ?? (saving ? retried : undefined);
+  const failure = refused === undefined ? undefined : declineFailure(refused.refusal);
+  const retry = () => {
+    if (held === undefined) return;
+    setRetried(held);
+    if (write.error === null) held.retry();
+    else submitGuard.retryLast("decline", write);
+  };
   return (
     <>
       {question.reads}
       {}
-      {open || held === undefined ? null : (
+      {open || failure === undefined ? null : (
         <div className="mt-2" {...marks?.authorText}>
-          <QueryError message={declineRefusal(held.refusal)} />
+          <QueryError
+            message={failure.message}
+            onRetry={failure.retryable ? retry : undefined}
+            retrying={saving}
+          />
         </div>
       )}
       {open ? (
         <DeclineDialog
-          error={held?.refusal ?? null}
           initialNote={held?.note ?? out?.note ?? ""}
           issueKey={ask.issue_key ?? undefined}
           marks={marks}
@@ -357,8 +399,10 @@ function DeclineView({
             setOpen(false);
             submitGuard.cancelled();
           }}
+          onRetry={retry}
           onSubmit={(note) =>
             submitGuard.guard("decline", () => {
+              setRetried(undefined);
               held?.supersede();
               write.mutate({
                 ask,
@@ -370,7 +414,8 @@ function DeclineView({
           palette={palette}
           project={ask.anchor_artifact?.project}
           readWait={readWait}
-          saving={write.isPending || out !== undefined}
+          refused={refused}
+          saving={saving}
         />
       ) : null}
     </>
