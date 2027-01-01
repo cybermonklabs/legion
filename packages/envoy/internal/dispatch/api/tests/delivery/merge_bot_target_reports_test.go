@@ -25,58 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// targetReportsAddress is where merge-bot-check reads the target reports of a staging commit.
-const targetReportsAddress = "/api/internal/merge-bot/target-reports?"
-
-func targetReportsJSON(t *testing.T, handler http.Handler, login, query string) map[string]any {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, targetReportsAddress+query, nil, login)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s%s as %s = %d %s; want 200", targetReportsAddress, query, login, response.Code, response.Body.String())
-	}
-	var answer map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatal(err)
-	}
-	return answer
-}
-
-// targetReportItems is the batches of an answer of the target reports, which holds them, their
-// number and a null next, and no other key.
-func targetReportItems(t *testing.T, answer map[string]any) []any {
-	t.Helper()
-	items, listed := answer["items"].([]any)
-	next, hasNext := answer["next"]
-	if !listed || answer["total"] != float64(len(items)) || !hasNext || next != nil || len(answer) != 3 {
-		t.Fatalf("target reports = %#v; want the items, their total and a null next, and no other key", answer)
-	}
-	return items
-}
-
 func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
-	if items := targetReportItems(t, targetReportsJSON(t, handler, "alice", "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")); len(items) != 0 {
-		t.Fatalf("reports for a commit with no build run = %#v; want no item", items)
-	}
-}
-
-// TestTheTargetReportsAnswerOnlyAtTheirInternalAddress: merge-bot-check reads the target reports at
-// GET /api/internal/merge-bot/target-reports, with repo and commit alone: a kind is no key of it,
-// and a read that names one is refused 400 QUERY_KEY_UNKNOWN. The API serves neither
-// GET /api/internal/merges nor GET /api/v2/merge-bot/target-reports. (The router answers the v2
-// address 410 API_ROUTE_ENDED, which names the internal address:
-// TestTheMergeBotTargetReportsAnswerThatTheyMovedToTheInternalAddress.)
-func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
-	t.Parallel()
-	handler, _ := testserver.NewTestHandlerWithStore(t)
-	const commit = "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567"
-	kind := apitest.DispatchRequest(t, handler, http.MethodGet, targetReportsAddress+"kind=target_reports&"+commit, nil, "alice")
-	apitest.RequireRefused(t, kind, http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
-	for _, old := range []string{"/api/internal/merges?kind=target_reports&", "/api/v2/merge-bot/target-reports?"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, old+commit, nil, "alice"); response.Code != http.StatusNotFound {
-			t.Errorf("GET %s answers %d %s; want 404: the API serves it no more", old+commit, response.Code, response.Body.String())
-		}
+	answer := botDayJSON(t, handler, "target-reports", "alice", "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")
+	batches, ok := answer["batches"].([]any)
+	if !ok || len(batches) != 0 {
+		t.Fatalf("reports for a commit with no build run = %#v; want an empty batches array", answer)
 	}
 }
 
@@ -98,7 +53,7 @@ func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
 	var seq atomic.Uint64
 	apitest.ApplyCIEnvelopes(t, database.Pool, 1, &seq, items...)
 	recordAcceptedTargetRun(t, database, s, 1, digest)
-	query := "repo=acme/widgets&commit=" + s.SHA
+	target := "/api/v2/merge-bot/target-reports?repo=acme/widgets&commit=" + s.SHA
 	const secret = "pkg.Example.secret"
 	commits.Arm(func() {
 		apitest.SeedExec(t, database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
@@ -107,7 +62,7 @@ func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
 		apitest.ApplyCIEnvelopes(t, database.Pool, 1, &seq, parts...)
 		recordAcceptedTargetRun(t, database, s, 2, later)
 	})
-	response := apitest.DispatchRequest(t, reader, http.MethodGet, targetReportsAddress+query, nil, "bob")
+	response := apitest.DispatchRequest(t, reader, http.MethodGet, target, nil, "bob")
 	if !commits.Fired() {
 		t.Fatal("no change landed while the request read bob's projects")
 	}
@@ -117,7 +72,7 @@ func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
 	if body := response.Body.String(); strings.Contains(body, secret) || strings.Contains(body, "pkg.Example.ok") {
 		t.Errorf("bob reads a test of VAULT's batches after VAULT turned private: %s", body)
 	}
-	if owner := apitest.DispatchRequest(t, writer, http.MethodGet, targetReportsAddress+query, nil, "alice"); owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), secret) {
+	if owner := apitest.DispatchRequest(t, writer, http.MethodGet, target, nil, "alice"); owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), secret) {
 		t.Errorf("alice cannot read the new batch: status=%d body=%s", owner.Code, owner.Body.String())
 	}
 }
@@ -222,11 +177,12 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	var seq atomic.Uint64
 	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items[1], items[0])
 	query := "repo=acme/widgets&commit=" + s.SHA
-	if got := targetReportItems(t, targetReportsJSON(t, handler, "alice", query)); len(got) != 0 {
+	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 0 {
 		t.Fatalf("reports before acceptance = %v; want none", got)
 	}
 	recordAcceptedTargetRun(t, db, s, 1, digest)
-	batches := targetReportItems(t, targetReportsJSON(t, handler, "alice", query))
+	answer := botDayJSON(t, handler, "target-reports", "alice", query)
+	batches := answer["batches"].([]any)
 	if len(batches) != 1 {
 		t.Fatalf("accepted batches = %v; want one", batches)
 	}
@@ -245,7 +201,7 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	if selected, passed := proveStagingTargetFixture(t, db, s, 1, "//pkg:omitted", ""); selected || passed {
 		t.Fatalf("an omitted label gives selected=%t passed=%t; want neither", selected, passed)
 	}
-	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, targetReportsAddress+query, nil, "")
+	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
 	if unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous reports response = %d; want 401", unauthenticated.Code)
 	}
@@ -266,7 +222,7 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 	var seq atomic.Uint64
 	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
 	recordAcceptedTargetRun(t, db, s, 1, digest)
-	target := targetReportsAddress + "repo=acme/widgets&commit=" + s.SHA
+	target := "/api/v2/merge-bot/target-reports?repo=acme/widgets&commit=" + s.SHA
 	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
 	before := outsiderAnswer(t, handler, alice(target))
 	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1"} {

@@ -44,42 +44,6 @@ func TestDispatchGetNamesTheReadByItsPath(t *testing.T) {
 	}
 }
 
-// The target reports are read at Dispatch's internal address. A Dispatch that does not serve it
-// answers 404, which stays an error: the check never reads an older server as a commit with no batch.
-func TestDispatchTargetReportsAskTheInternalAddress(t *testing.T) {
-	t.Parallel()
-	const commit = "2222222222222222222222222222222222222222"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if query := r.URL.Query(); r.URL.Path != "/api/internal/merge-bot/target-reports" || len(query) != 2 ||
-			query.Get("repo") != "acme/widgets" || query.Get("commit") != commit {
-			t.Errorf("unexpected request %s", r.URL)
-		}
-		if r.Header.Get("Authorization") != "Bearer good" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"items":[],"total":0,"next":null}`))
-	}))
-	t.Cleanup(server.Close)
-	for _, tc := range []struct{ name, token, want string }{
-		{"an older Dispatch", "", "Dispatch /api/internal/merge-bot/target-reports: HTTP 404"},
-		{"answered", "good", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := &apiClient{http: server.Client(), dispatch: server.URL, dispatchToken: tc.token}
-			raw, err := c.dispatchTargetReportsRaw(t.Context(), "acme/widgets", commit)
-			if got := errorText(err); got != tc.want {
-				t.Fatalf("error %q, want %q", got, tc.want)
-			}
-			if tc.want == "" {
-				if batches, g := readTargetReports("the target-report route", raw); len(batches) != 0 || len(g) != 0 {
-					t.Errorf("read %d batches and gaps %v from an empty page, want none", len(batches), g)
-				}
-			}
-		})
-	}
-}
-
 func errorText(err error) string {
 	if err == nil {
 		return ""

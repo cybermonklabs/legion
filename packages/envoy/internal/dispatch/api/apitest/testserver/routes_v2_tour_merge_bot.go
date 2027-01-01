@@ -35,7 +35,7 @@ func mergeBotTourSteps() []TourStep {
 		{Method: http.MethodGet, Pattern: "/merge-bot/state", Internal: true, Status: http.StatusOK, Setup: state},
 		{Method: http.MethodGet, Pattern: "/merge-bot/groups", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/staging", Status: http.StatusOK, Setup: day},
-		{Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Internal: true, Status: http.StatusOK, Setup: func(*testing.T, *RouteTour) TourRequest {
+		{Method: http.MethodGet, Pattern: "/merge-bot/target-reports", Status: http.StatusOK, Setup: func(*testing.T, *RouteTour) TourRequest {
 			return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "commit": {"0123456789abcdef0123456789abcdef01234567"}}, As: TourPerson("alice")}
 		}},
 		{Method: http.MethodGet, Pattern: "/merge-bot/journal", Status: http.StatusOK, Setup: day},

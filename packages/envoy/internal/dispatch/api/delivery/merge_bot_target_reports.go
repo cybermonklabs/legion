@@ -19,26 +19,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MergeBotTargetReportsQuery is the query of GET /api/internal/merge-bot/target-reports.
-type MergeBotTargetReportsQuery struct {
-	Repo   string `query:"repo" required:"true" description:"The repository, as owner/name."`
-	Commit string `query:"commit" required:"true" description:"The staging commit, as 40 hexadecimal characters."`
+type mergeBotTargetReportsQuery struct {
+	Repo   string `query:"repo" required:"true"`
+	Commit string `query:"commit" required:"true"`
 }
 
-// MergeBotTargetReportsPage is the answer of GET /api/internal/merge-bot/target-reports: each
-// complete accepted batch of the commit, in one page.
-type MergeBotTargetReportsPage struct {
-	Items []mergebot.BuildTargetReportBatch `json:"items" nullable:"false"`
-	Total int                               `json:"total" description:"The number of batches of the commit."`
-	Next  *string                           `json:"next" description:"Always null: the one page holds every batch of the commit."`
+type mergeBotTargetReportsV2 struct {
+	Batches []mergebot.BuildTargetReportBatch `json:"batches" nullable:"false"`
 }
 
-// GetMergeBotTargetReports reads the batches before the caller's projects, so that a batch that
-// is stored after a change of the caller's projects is never blanked by the projects of before.
-// It reads the projects again after the batches (ViewerOf): the request's viewer, which the
-// router resolves before the handler, holds the projects of before the batch read.
-func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
-	q := core.V2Query[MergeBotTargetReportsQuery](r)
+// getMergeBotTargetReports reads the batches before the caller's projects, so that a batch that is
+// stored after a change of the caller's projects is never blanked by the projects of before. It
+// reads the projects again after the batches (ViewerOf): the request's viewer, which the router
+// resolves before the handler, holds the projects of before the batch read.
+func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
+	q := core.V2Query[mergeBotTargetReportsQuery](r)
 	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
@@ -75,10 +70,7 @@ func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if batches == nil {
-		batches = []mergebot.BuildTargetReportBatch{}
-	}
-	routing.WriteJSON(w, http.StatusOK, MergeBotTargetReportsPage{Items: batches, Total: len(batches)})
+	routing.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
 }
 
 // blankMergeBotTargetReports keeps, of a batch that holds a pull request the viewer does not see,

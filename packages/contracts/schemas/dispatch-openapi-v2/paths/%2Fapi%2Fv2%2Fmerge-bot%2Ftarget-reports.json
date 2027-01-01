@@ -1,7 +1,7 @@
 {
   "get": {
-    "description": "Read the complete target report batches of accepted build-service runs at a staging commit. Each batch identifies its staging push and includes the test results, selection and member heads. The answer holds every batch of the commit in one page: items, their total, and next, which is null. A commit with no complete accepted batch answers no item. Where a batch holds a pull request that an issue of a project the viewer cannot see holds or links, or whose title, branch or rank names one, its targets, test case names, failures and selected targets are empty; its run, commit, results and members stay.",
-    "operationId": "getApiInternalMergeBotTargetReports",
+    "description": "Reads the complete target report batches of accepted build-service runs at a staging commit. Each batch identifies its staging push and includes the test results, selection and member heads. A commit with no complete accepted batch returns an empty list. Where a batch holds a pull request that an issue of a project the viewer cannot see holds or links, or whose title, branch or rank names one, its targets, test case names, failures and selected targets are empty; its run, commit, results and members stay.",
+    "operationId": "getApiV2MergeBotTargetReports",
     "parameters": [
       {
         "name": "repo",
@@ -62,7 +62,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/MergeBotTargetReportsPage"
+              "$ref": "#/components/schemas/MergeBotTargetReportsV2"
             }
           }
         }
@@ -126,9 +126,6 @@
       }
     },
     "x-auth": "any",
-    "x-programs": [
-      "merge-bot-check"
-    ],
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,

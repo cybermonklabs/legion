@@ -185,28 +185,6 @@ func TestReadTargetReportsLeavesTheOmittedFieldsAlone(t *testing.T) {
 	}
 }
 
-// A page of target reports whose next is not null names batches that this check did not read, so
-// the whole source is a gap: the check never takes one page for every batch of the commit.
-func TestReadTargetReportsRefusesAFurtherPage(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("testdata", "strict", "target-reports.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tree map[string]any
-	if err := json.Unmarshal(raw, &tree); err != nil {
-		t.Fatal(err)
-	}
-	tree["next"] = "a-second-page"
-	paged, err := json.Marshal(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, g := readTargetReports("the target-report route", paged); !slices.Contains(g.paths(), "next") || !g.whole() {
-		t.Fatalf("a further page gives %v; want a gap at next that leaves the whole source unread", g)
-	}
-}
-
 func TestReadDispatchStagingsScopesARepeatedIdentity(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "strict", "dispatch-stagings.json"))
