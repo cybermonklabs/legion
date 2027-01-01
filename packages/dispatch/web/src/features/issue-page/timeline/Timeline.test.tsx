@@ -1,0 +1,321 @@
+import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { api } from "../../../api/client";
+import { issueTimelineQuery } from "../../../api/queries";
+import type { IssueTimeline } from "../../../api/types";
+import { KeymapProvider } from "../../shell/KeymapProvider";
+import { useKeymapScope } from "../../shell/keymap";
+import { Timeline, type TimelineProps } from "./Timeline";
+import {
+  hoursFromNow,
+  pullRequest,
+  TIMELINE_KEY,
+  TIMELINE_NOW,
+  timelineDocument,
+  timelineRead,
+  timelineRun,
+  timelineTask,
+} from "./timeline-fixture";
+import { TIMELINE_WORDS } from "./timeline-words";
+
+const HOUR = 3_600_000;
+
+beforeEach(() => {
+  setSystemTime(TIMELINE_NOW);
+});
+
+afterEach(() => {
+  setSystemTime();
+});
+
+function IssueScope(): ReactNode {
+  useKeymapScope("issue");
+  return null;
+}
+
+function renderTimeline(
+  read: IssueTimeline | undefined,
+  props: Omit<TimelineProps, "issueKey"> = {}
+): RenderResult {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  if (read !== undefined) client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <IssueScope />
+          <Timeline issueKey={TIMELINE_KEY} {...props} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+function day(at: number): string {
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(at);
+}
+
+function rowOf(view: RenderResult, key: string): HTMLElement {
+  const row = view.container.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
+  if (row === null) throw new Error(`the timeline draws no row for ${key}`);
+  return row;
+}
+
+function focusedRow(): string | null {
+  return document.activeElement?.getAttribute("data-timeline-task") ?? null;
+}
+
+const WORKED = timelineRead([
+  timelineTask("a", {
+    done_at: hoursFromNow(-20),
+    estimate_minutes: 180,
+    runs: [
+      timelineRun("implement", -30, -26),
+      timelineRun("test", -26, -25, { result: "failed" }),
+      timelineRun("implement", -25, -22, { attempt: 2 }),
+      timelineRun("test", -22, -21, { attempt: 2 }),
+    ],
+  }),
+  timelineTask("b", {
+    estimate_minutes: 600,
+    needs: ["a"],
+    runs: [timelineRun("review", -5, -4, { result: "failed" }), timelineRun("implement", -3, null)],
+  }),
+  timelineTask("c", { estimate_minutes: 120, needs: ["b"] }),
+  timelineTask("d", { estimate_minutes: null }),
+  timelineTask("e", { needs: ["d"] }),
+  timelineTask("x", {
+    estimate_minutes: null,
+    in_plan: false,
+    label: "Other work",
+    runs: [timelineRun("merge", -2, null)],
+  }),
+]);
+
+test("each row says its state, its hours against its estimate, its agents and when it is expected by", () => {
+  const view = renderTimeline(WORKED);
+  try {
+    const keys = ["a", "b", "c", "d", "e", "x"];
+    expect(
+      keys.map((key) => rowOf(view, key).querySelector(".sr-only")?.textContent ?? null)
+    ).toEqual(["Done: ", "Under way: ", "Not started: ", "Not started: ", "Not started: ", "Under way: "]);
+    expect(
+      keys.map((key) => rowOf(view, key).querySelector("[data-timeline-hours]")?.textContent ?? null)
+    ).toEqual([
+      "9h of 3h expected",
+      "4h of 10h expected",
+      "2h expected",
+      null,
+      "1h expected",
+      `2h · ${TIMELINE_WORDS.not_in_plan}`,
+    ]);
+    expect(
+      ["a", "b"].map((key) =>
+        rowOf(view, key).querySelector("[data-timeline-hours] b")?.classList.contains("text-page-failed")
+      )
+    ).toEqual([true, false]);
+    const says = (key: string) => rowOf(view, key).textContent ?? "";
+    expect(says("a")).toContain(`${day(TIMELINE_NOW - 20 * HOUR)} · 4 agents`);
+    expect(says("b")).toContain(`by ${day(TIMELINE_NOW + 6 * HOUR)} · 2 agents`);
+    expect(says("c")).toContain(`by ${day(TIMELINE_NOW + 8 * HOUR)}`);
+    expect(says("x")).toContain("1 agent");
+    for (const key of ["d", "e", "x"]) expect(says(key)).not.toContain("by ");
+    expect(
+      keys.map((key) =>
+        [...rowOf(view, key).querySelectorAll('[role="img"][aria-label^="Still expected"]')].map(
+          (mark) => mark.getAttribute("aria-label")
+        )
+      )
+    ).toEqual([[], ["Still expected, 6h"], ["Still expected, 2h"], [], [], []]);
+    expect(rowOf(view, "x").querySelector('[role="img"][aria-label^="Merge"]')?.getAttribute("aria-label")).toBe(
+      "Merge 2h, running"
+    );
+    expect(view.container.querySelector("[data-timeline-agents]")?.textContent).toContain(
+      "Agents2 now, up to"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a sent back sign is orange on a task still open and grey on a finished one", () => {
+  const view = renderTimeline(WORKED);
+  try {
+    expect(
+      ["a", "b"].map((key) => {
+        const sign = rowOf(view, key).querySelector("[data-timeline-sign]");
+        return [
+          sign?.textContent,
+          sign?.classList.contains("text-page-waiting-text"),
+          sign?.classList.contains("text-page-muted"),
+        ];
+      })
+    ).toEqual([
+      ["sent back 1×", false, true],
+      ["sent back 1×", true, false],
+    ]);
+    expect(rowOf(view, "c").querySelector("[data-timeline-sign]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pull request mark is a link named by its number, title and state, and a document mark links to the document", () => {
+  const view = renderTimeline(
+    timelineRead([], {
+      outputs: [
+        pullRequest(7, { first_review_at: hoursFromNow(-1) }),
+        pullRequest(8, { draft: true }),
+        pullRequest(9, { merged_at: hoursFromNow(-1), state: "merged" }),
+        timelineDocument("spec-md", -3),
+      ],
+    })
+  );
+  try {
+    expect(view.container.querySelectorAll("[data-timeline-task]")).toHaveLength(0);
+    const outputs = view.container.querySelector("[data-timeline-outputs]");
+    expect(outputs?.textContent).toContain(TIMELINE_WORDS.outputs);
+    expect(
+      [...(outputs?.querySelectorAll("a") ?? [])].map((link) => [
+        link.getAttribute("aria-label"),
+        link.getAttribute("href"),
+      ])
+    ).toEqual([
+      ["#7 Change 7, reviewed", "https://github.com/example/repo/pull/7"],
+      ["#8 Change 8, draft", "https://github.com/example/repo/pull/8"],
+      [`#9 Change 9, merged ${day(TIMELINE_NOW - HOUR)}`, "https://github.com/example/repo/pull/9"],
+      [`Document spec-md, ${day(TIMELINE_NOW - 3 * HOUR)}`, `/issues/${TIMELINE_KEY}/artifacts/spec-md`],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the first zoom is 4 days for work that began earlier, All draws the rest, and a Changed span fades the rows with nothing new", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("old", { done_at: hoursFromNow(-190), runs: [timelineRun("implement", -200, -190)] }),
+      timelineTask("new", { runs: [timelineRun("implement", -2, null)] }),
+    ])
+  );
+  try {
+    const pressed = (name: string) =>
+      view.getByRole("button", { name }).getAttribute("aria-pressed");
+    const oldRun = () => rowOf(view, "old").querySelector('[role="img"][aria-label^="Implement"]');
+    expect(pressed(TIMELINE_WORDS.zooms.four_days)).toBe("true");
+    expect(oldRun()).toBeNull();
+    await user.click(view.getByRole("button", { name: TIMELINE_WORDS.zooms.all }));
+    expect(oldRun()?.getAttribute("aria-label")).toBe("Implement 10h, passed");
+
+    const faded = () => ["old", "new"].map((key) => rowOf(view, key).classList.contains("opacity-40"));
+    expect(faded()).toEqual([false, false]);
+    await user.click(view.getByRole("button", { name: TIMELINE_WORDS.since.day }));
+    expect(faded()).toEqual([true, false]);
+    await user.click(view.getByRole("button", { name: TIMELINE_WORDS.since.off }));
+    expect(faded()).toEqual([false, false]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("work that began within 4 days opens on All, and the due date draws its flag", () => {
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -2, null)] })], {
+      due_date: "2026-11-26",
+    })
+  );
+  try {
+    expect(view.getByRole("button", { name: TIMELINE_WORDS.zooms.all }).getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    expect(view.container.querySelector("[data-timeline-due]")?.getAttribute("aria-label")).toBe(
+      "Due 26 Nov"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Tab enters the rows at their one tab stop, j, k, Home and End move between rows, and f reaches a row's link", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("t1"),
+      timelineTask("t2", {
+        outputs: [pullRequest(4)],
+        runs: [timelineRun("implement", -2, null)],
+      }),
+      timelineTask("t3"),
+    ])
+  );
+  try {
+    const stops = () =>
+      [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
+        row.getAttribute("data-timeline-task")
+      );
+    expect(stops()).toEqual(["t1"]);
+    const link = rowOf(view, "t2").querySelector<HTMLElement>("a[href]");
+    expect(link?.tabIndex).toBe(-1);
+    await user.tab();
+    expect(focusedRow()).toBe("t1");
+    await user.keyboard("j");
+    expect([focusedRow(), ...stops()]).toEqual(["t2", "t2"]);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(link);
+    await user.keyboard("{End}");
+    expect(focusedRow()).toBe("t3");
+    await user.keyboard("k");
+    expect(focusedRow()).toBe("t2");
+    await user.keyboard("{Home}");
+    expect(focusedRow()).toBe("t1");
+    await user.keyboard("k");
+    expect(focusedRow()).toBe("t1");
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(document.body);
+    expect(stops()).toEqual(["t1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row the caller lands on is handed to it, and a row that is not drawn is not", () => {
+  const landed = mock((_row: HTMLElement, _key: string) => {});
+  const read = timelineRead([timelineTask("t1"), timelineTask("t2")]);
+  const view = renderTimeline(read, { land: "t2", onLand: landed });
+  try {
+    expect(landed.mock.calls).toEqual([[rowOf(view, "t2"), "t2"]]);
+  } finally {
+    view.unmount();
+  }
+  landed.mockClear();
+  const hidden = renderTimeline(read, { land: "t2", onLand: landed, only: new Set(["t1"]) });
+  try {
+    expect(hidden.container.querySelectorAll("[data-timeline-task]")).toHaveLength(1);
+    expect(landed).not.toHaveBeenCalled();
+  } finally {
+    hidden.unmount();
+  }
+});
+
+test("a refused read says so with a Retry that reads the timeline again", async () => {
+  const read = spyOn(api, "getIssueTimeline").mockRejectedValue(new Error("refused"));
+  const view = renderTimeline(undefined);
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain(TIMELINE_WORDS.unreadable));
+    read.mockResolvedValue(timelineRead([timelineTask("t1")]));
+    await act(async () => view.getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(rowOf(view, "t1")).toBeTruthy());
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});

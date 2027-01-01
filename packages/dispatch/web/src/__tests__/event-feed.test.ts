@@ -2024,6 +2024,7 @@ test("closing a pull request does not refresh verification results", () => {
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });

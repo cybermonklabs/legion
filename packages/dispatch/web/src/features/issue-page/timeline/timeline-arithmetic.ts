@@ -227,6 +227,10 @@ export function changedAfter(times: readonly number[], cut: number): boolean {
   return times.some((at) => at >= cut);
 }
 
+export function firstZoom(times: readonly number[], now: number): Zoom {
+  return times.length > 0 && now - Math.min(...times) > ZOOM_SPANS.four_days ? "four_days" : "all";
+}
+
 export function timeWindow(
   times: readonly number[],
   ends: readonly number[],

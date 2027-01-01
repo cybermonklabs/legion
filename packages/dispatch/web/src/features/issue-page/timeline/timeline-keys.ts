@@ -1,0 +1,119 @@
+import type { RefObject } from "react";
+
+import { useKeymap } from "../../shell/keymap";
+import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
+
+export const TIMELINE_ROW = "[data-timeline-task]";
+
+export function useTimelineKeys({
+  holdsEscape,
+  list,
+}: {
+  readonly holdsEscape: boolean;
+  readonly list: RefObject<HTMLOListElement | null>;
+}): void {
+  const rows = (): HTMLElement[] => [
+    ...(list.current?.querySelectorAll<HTMLElement>(TIMELINE_ROW) ?? []),
+  ];
+  const at = (held: readonly HTMLElement[]): number => {
+    const active = document.activeElement;
+    return active === null ? -1 : held.findIndex((row) => row === active || row.contains(active));
+  };
+  const reading = (): boolean =>
+    document.activeElement === null ||
+    document.activeElement === document.body ||
+    at(rows()) !== -1;
+  const entry = useTreeEntry();
+  const moveTo = (held: readonly HTMLElement[], index: number): void => {
+    const target = held[Math.max(0, Math.min(held.length - 1, index))];
+    if (target !== undefined) moveToRow(target, { preventScroll: true });
+  };
+  useKeymap("issue", [
+    treeEnterKey({ entry, moveTo: (index) => moveTo(rows(), index), rows }),
+    {
+      effect: "moves the reader",
+      id: "tree-next",
+      keys: ["j", "ArrowDown"],
+      label: "Move to the next row",
+      palette: false,
+      run: () => {
+        const held = rows();
+        moveTo(held, at(held) + 1);
+      },
+      when: () => reading() && rows().length > 0,
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-previous",
+      keys: ["k", "ArrowUp"],
+      label: "Move to the previous row",
+      palette: false,
+      run: () => {
+        const held = rows();
+        const on = at(held);
+        moveTo(held, on === -1 ? 0 : on - 1);
+      },
+      when: () => reading() && rows().length > 0,
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-first",
+      keys: "Home",
+      label: "Move to the first row",
+      palette: false,
+      run: () => moveTo(rows(), 0),
+      when: () => at(rows()) !== -1,
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-last",
+      keys: "End",
+      label: "Move to the last row",
+      palette: false,
+      run: () => {
+        const held = rows();
+        moveTo(held, held.length - 1);
+      },
+      when: () => at(rows()) !== -1,
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-link",
+      keys: "f",
+      label: "Move to the next link on the focused row",
+      palette: false,
+      run: () => {
+        const held = rows();
+        const links = [...(held[at(held)]?.querySelectorAll<HTMLElement>("a[href]") ?? [])];
+        const on = links.indexOf(document.activeElement as HTMLElement);
+        links[(on + 1) % links.length]?.focus();
+      },
+      when: () => {
+        const held = rows();
+        return (held[at(held)]?.querySelector("a[href]") ?? null) !== null;
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-leave",
+      keys: "Escape",
+      label: "Leave the control, then the tree",
+      palette: false,
+      run: () => {
+        const held = rows();
+        const active = document.activeElement as HTMLElement | null;
+        if (active !== null && held.includes(active)) {
+          entry.armed = true;
+          active.blur();
+          return;
+        }
+        moveTo(held, at(held));
+      },
+      when: () => {
+        const held = rows();
+        const onRow = held.includes(document.activeElement as HTMLElement);
+        return at(held) !== -1 && !(holdsEscape && onRow);
+      },
+    },
+  ]);
+}

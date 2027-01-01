@@ -310,9 +310,9 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
-  /** What the Plan view says over its chart of the issue's steps read refused before it first
-   *  answered, beside that read's Retry (`PlanFilterBody`): the runs Legion recorded, which the
-   *  chart's actual bars are drawn from. */
+  /** What the Plan view says over its timeline when the issue's steps read is refused before it
+   *  first answered, beside that read's Retry (`PlanFilterBody`): the runs Legion recorded, which
+   *  the view's cards of steps and runs are drawn from. */
   steps_unreadable: "Could not load Legion's runs.",
 } as const);
 

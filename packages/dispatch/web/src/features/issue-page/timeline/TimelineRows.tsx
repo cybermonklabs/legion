@@ -38,7 +38,7 @@ export interface Frame {
 export const ROLE_LOOK: Readonly<Record<TimelineRole, string>> = {
   accept: "bg-page-passed",
   implement: "bg-page-question",
-  merge: "bg-page-check",
+  merge: "bg-page-lens",
   plan: "bg-page-bullet",
   review: "bg-page-child",
   test: "bg-page-statement",
@@ -168,7 +168,7 @@ function OutputMark({
         {square}
       </Mark>
     ) : (
-      <Link aria-label={name} className={link} style={style} to={href}>
+      <Link aria-label={name} className={link} style={style} tabIndex={-1} to={href}>
         {square}
       </Link>
     );
@@ -183,7 +183,11 @@ function OutputMark({
   const piece = (span: Span | undefined, look: string) => {
     const style = span === undefined ? undefined : spanStyle(axis, span);
     return style === undefined ? null : (
-      <i aria-hidden="true" className={`absolute block h-1.5 ${look} ${MARK_LINE[line]} mt-[3px]`} style={style} />
+      <i
+        aria-hidden="true"
+        className={`absolute mt-[3px] block h-1.5 ${look} ${MARK_LINE[line]}`}
+        style={style}
+      />
     );
   };
   const dot = marks.merged === undefined ? undefined : atStyle(axis, marks.merged);
@@ -205,6 +209,7 @@ function OutputMark({
           href={href}
           rel="noreferrer"
           style={whole}
+          tabIndex={-1}
           target="_blank"
         />
       )}
@@ -247,7 +252,9 @@ function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode 
         {used === 0 ? null : (
           <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{hoursWords(used)}</b>
         )}
-        {used === 0 || estimate === undefined ? null : TIMELINE_WORDS.of_expected(hoursWords(estimate))}
+        {used === 0 || estimate === undefined
+          ? null
+          : TIMELINE_WORDS.of_expected(hoursWords(estimate))}
         {used > 0 && words.length > 0 ? " · " : null}
         {words.join(" · ")}
       </span>
@@ -275,12 +282,16 @@ function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode 
 export function TaskRow({
   changed,
   frame,
+  onFocus,
   planned,
+  stop,
   task,
 }: {
   changed: boolean;
   frame: Frame;
+  onFocus: (key: string) => void;
   planned: Span | undefined;
+  stop: boolean;
   task: TimelineTask;
 }): ReactNode {
   const { axis, now } = frame;
@@ -312,12 +323,20 @@ export function TaskRow({
   const quiet = frame.cut !== undefined && !changed;
   return (
     <li
-      className={`${ROW} outline-none ${quiet ? "opacity-40" : ""}`}
+      className={`${ROW} rounded-xs ${focusVisibleRing} ${quiet ? "opacity-40" : ""}`}
       data-timeline-task={task.key}
-      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) onFocus(task.key);
+      }}
+      role="treeitem"
+      tabIndex={stop ? 0 : -1}
     >
       <div className={NAME}>
-        <svg aria-hidden="true" className={`absolute top-2 left-0 size-[15px] ${tone}`} viewBox="0 0 16 16">
+        <svg
+          aria-hidden="true"
+          className={`absolute top-2 left-0 size-[15px] ${tone}`}
+          viewBox="0 0 16 16"
+        >
           {issueRing(ring)}
         </svg>
         <span className="sr-only" {...pageChrome}>
@@ -336,7 +355,11 @@ export function TaskRow({
         )}
         <Hours task={task} used={used} />
         {back === 0 ? null : (
-          <span className="text-xs text-page-waiting-text" data-timeline-sign="" {...pageChrome}>
+          <span
+            className={`text-xs ${state === "done" ? "text-page-muted" : "text-page-waiting-text"}`}
+            data-timeline-sign=""
+            {...pageChrome}
+          >
             {TIMELINE_WORDS.sent_back(back)}
           </span>
         )}
@@ -387,7 +410,9 @@ export function AgentsRow({ agents, frame }: { agents: AgentsAtOnce; frame: Fram
     <div className={ROW} data-timeline-agents="">
       <div className={`${NAME} pl-0`} {...pageChrome}>
         <span className="block font-semibold">{TIMELINE_WORDS.agents}</span>
-        <span className={FACTS}>{TIMELINE_WORDS.agents_now(agents.open, Math.round(agents.most))}</span>
+        <span className={FACTS}>
+          {TIMELINE_WORDS.agents_now(agents.open, Math.round(agents.most))}
+        </span>
       </div>
       <div
         aria-label={TIMELINE_WORDS.agents_strip}

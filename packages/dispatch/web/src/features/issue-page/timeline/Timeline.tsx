@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { issueTimelineQuery } from "../../../api/queries";
-import type { IssueTimeline, TimelineOutput, TimelineRole } from "../../../api/types";
+import type { IssueTimeline, TimelineOutput } from "../../../api/types";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
@@ -23,6 +23,7 @@ import {
 import {
   agentsAtOnce,
   changedAfter,
+  firstZoom,
   forecasts,
   instant,
   needArrows,
@@ -35,9 +36,11 @@ import {
   timeWindow,
   type Zoom,
 } from "./timeline-arithmetic";
+import { useTimelineKeys } from "./timeline-keys";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface TimelineProps {
+  readonly holdsEscape?: boolean;
   readonly issueKey: string;
   readonly land?: string | undefined;
   readonly onLand?: (row: HTMLElement, key: string) => void;
@@ -126,6 +129,7 @@ function keyOf(
 }
 
 function TimelineChart({
+  holdsEscape = false,
   land,
   onLand,
   only,
@@ -133,7 +137,9 @@ function TimelineChart({
 }: Omit<TimelineProps, "issueKey"> & { readonly read: IssueTimeline }): ReactNode {
   const minute = useMinute();
   const now = Math.max(instant(read.as_of) ?? minute, minute);
-  const [zoom, setZoom] = useState<Zoom>("all");
+  const [zoom, setZoom] = useState<Zoom>(() =>
+    firstZoom([...read.tasks.flatMap(taskTimes), ...read.outputs.flatMap(outputTimes)], now)
+  );
   const [since, setSince] = useState<Since>("off");
   const [room, setRoom] = useState(12 * TICK_ROOM);
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
@@ -154,7 +160,10 @@ function TimelineChart({
   );
   const planned = useMemo(() => forecasts(read.tasks, now), [now, read.tasks]);
   const tasks = useMemo(
-    () => (only === undefined ? read.tasks : read.tasks.filter((task) => task.in_plan && only.has(task.key))),
+    () =>
+      only === undefined
+        ? read.tasks
+        : read.tasks.filter((task) => task.in_plan && only.has(task.key)),
     [only, read.tasks]
   );
   const outputs = only === undefined ? read.outputs : [];
@@ -175,6 +184,11 @@ function TimelineChart({
   const arrows = needArrows(tasks, planned, now);
   const box = useRef<HTMLDivElement | null>(null);
   const head = useRef<HTMLDivElement | null>(null);
+  const list = useRef<HTMLOListElement | null>(null);
+  const [focused, setFocused] = useState<string | undefined>(undefined);
+  const stop =
+    [land, focused].find((key) => tasks.some((task) => task.key === key)) ?? tasks[0]?.key;
+  useTimelineKeys({ holdsEscape, list });
   const [paths, setPaths] = useState("");
   useLayoutEffect(() => {
     const element = head.current;
@@ -211,7 +225,9 @@ function TimelineChart({
     const row = box.current?.querySelector<HTMLElement>(
       `[data-timeline-task="${CSS.escape(land)}"]`
     );
-    if (row !== null && row !== undefined) onLand?.(row, land);
+    if (row === null || row === undefined) return;
+    setFocused(land);
+    onLand?.(row, land);
   }, [land, onLand]);
   const nowPlace = share(axis, now);
   const shownTicks = axis.ticks.filter(
@@ -301,13 +317,15 @@ function TimelineChart({
         {agents.slices.length === 0 || tasks.every((task) => task.runs.length === 0) ? null : (
           <AgentsRow agents={agents} frame={frame} />
         )}
-        <ol aria-label={TIMELINE_WORDS.tasks} className="m-0 list-none p-0">
+        <ol aria-label={TIMELINE_WORDS.tasks} className="m-0 list-none p-0" ref={list} role="tree">
           {tasks.map((task) => (
             <TaskRow
               changed={frame.cut !== undefined && changedAfter(taskTimes(task), frame.cut)}
               frame={frame}
               key={task.key}
+              onFocus={setFocused}
               planned={planned.get(task.key)}
+              stop={task.key === stop}
               task={task}
             />
           ))}

@@ -261,7 +261,9 @@ export function PlanFilterBody({
               {emptyLine}
             </p>
           ) : null}
-          {drawsRows && !filtered ? <Timeline issueKey={issue.key} /> : null}
+          {drawsRows && !filtered ? (
+            <Timeline holdsEscape={tree.holdsEscape} issueKey={issue.key} />
+          ) : null}
         </div>
       ) : steps ? (
         <>
@@ -277,7 +279,13 @@ export function PlanFilterBody({
           />
         </>
       ) : (
-        <Timeline issueKey={issue.key} land={landOn} onLand={land} only={only} />
+        <Timeline
+          holdsEscape={tree.holdsEscape}
+          issueKey={issue.key}
+          land={landOn}
+          onLand={land}
+          only={only}
+        />
       )}
       {children?.(steps)}
     </div>
