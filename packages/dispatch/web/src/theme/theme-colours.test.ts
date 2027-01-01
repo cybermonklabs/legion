@@ -344,7 +344,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › textPrimaryOnCanvas": ["text=slate-900/slate-100"],
   "shell-classes.ts › textSecondaryOnCanvas": ["text=slate-700/slate-300"],
   "shell-classes.ts › textSecondaryOnSurface": ["text=slate-700/slate-300"],
-  "shell-classes.ts › textTransparent": ["text=transparent/transparent"],
   "shell-classes.ts › unknownDotBorder": ["border=slate-400/slate-500"],
   "classes.ts › activeTabIndicatorBorder": ["border=sky-600/sky-400"],
   "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],

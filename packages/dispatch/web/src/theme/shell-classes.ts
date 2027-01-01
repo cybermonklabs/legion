@@ -98,6 +98,5 @@ export const pageSegmentDoneBg = "bg-page-passed";
 export const backdrop50 = "bg-backdrop/50";
 export const borderTransparent = "border-transparent";
 export const textareaBorderTransparent = "[&_textarea]:border-transparent";
-export const textTransparent = "text-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";

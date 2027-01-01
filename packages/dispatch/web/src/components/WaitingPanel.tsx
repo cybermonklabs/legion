@@ -1,10 +1,11 @@
+import { EarlyPopoverPopup } from "@legion/design/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
 import { WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
-import { useWaitingPanel, WaitingBox, type WaitingPlace } from "./waiting-box";
+import { useWaitingPanel, type WaitingPlace } from "./useWaitingPanel";
 
 const WORDS_AFTER_MS = 300;
 
@@ -58,7 +59,7 @@ export function WaitingPanel({
 
   const seen = late || failure !== undefined;
   return (
-    <WaitingBox
+    <EarlyPopoverPopup
       {...props}
       {...(focusOnOpen ? WAITING_MARK : undefined)}
       className={`w-[294px] ${seen ? "" : "pointer-events-none opacity-0"} ${failure === undefined ? "p-3" : "border-0 p-0!"}`}
@@ -68,6 +69,6 @@ export function WaitingPanel({
       <ErrorBoundary region={label === undefined ? "this panel" : `the ${label} panel`}>
         <Words failure={failure} late={late} />
       </ErrorBoundary>
-    </WaitingBox>
+    </EarlyPopoverPopup>
   );
 }

@@ -1,21 +1,11 @@
+import { hearPresses, useAnchorWatch, useFocusShown } from "@legion/design/ui";
 import {
-  hearPresses,
-  POPUP_SURFACE,
-  useAnchorWatch,
-  useFocusShown,
-  usePaletteMark,
-  usePopupLayer,
-} from "@legion/design/ui";
-import {
-  type ComponentPropsWithRef,
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -26,30 +16,6 @@ import { useRoomToOpen } from "./panel-room";
 import { placeWaiting } from "./waiting-place";
 
 const GAP = 4;
-
-export function WaitingBox({
-  className,
-  layer,
-  waits = false,
-  ...props
-}: ComponentPropsWithRef<"div"> & {
-  readonly layer?: string;
-  readonly waits?: boolean;
-}): ReactNode {
-  const own = usePopupLayer();
-  const palette = usePaletteMark();
-  const { container } = own;
-  const parent = container != null && "current" in container ? container.current : container;
-  if (waits) return null;
-  return createPortal(
-    <div
-      {...props}
-      {...palette}
-      className={`fixed max-h-(--available-height) overflow-y-auto ${POPUP_SURFACE} ${layer ?? own.layer} ${className}`}
-    />,
-    parent ?? document.body
-  );
-}
 
 function leavesByTab({ key, shiftKey }: ReactKeyboardEvent, box: HTMLElement): boolean {
   if (key !== "Tab") return false;

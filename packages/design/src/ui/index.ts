@@ -111,7 +111,6 @@ export {
   type RestoreFocus,
   usePopupLayer,
 } from "./layers";
-export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
   MenuCheckboxItem,

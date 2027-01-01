@@ -43,5 +43,3 @@ export function issueTabs(
     { id: "collaborators", label: "Collaborators" },
   ];
 }
-
-export const ISSUE_TAB_LABELS: readonly string[] = issueTabs(0).map((tab) => tab.label);
