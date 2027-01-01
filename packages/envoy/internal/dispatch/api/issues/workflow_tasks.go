@@ -231,32 +231,19 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 	return opening, err
 }
 
-func afterCheckoutMismatch(latest *workflowstore.AttemptLaunch, turn workflowstore.LaunchTurn) bool {
-	return latest != nil && latest.EndResult == report.CheckoutMismatch && turn.Next
-}
-
 func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
 	latest := a.LatestLaunch()
-	return latest == nil || afterCheckoutMismatch(latest, turn) ||
-		turn.Next && a.Definition.PullRequest > 0 &&
-			(workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.ConvertedMerger(a) || workflowstore.IsGeneratedRetro(a))
-}
-
-func endedConvertedMergerPlace(a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) *report.Placement {
-	latest := a.LatestLaunch()
-	if latest == nil || latest.Placement == nil || latest.Placement.Workspace == "" || latest.Placement.PlaceKey == "" ||
-		!workflowstore.ConvertedMerger(a) || !mayTakeNewTaskPlace(a, turn) {
-		return nil
-	}
-	return latest.Placement
+	return latest == nil || turn.Next &&
+		(latest.EndResult == report.CheckoutMismatch ||
+			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
 }
 
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, turn) {
+	if !mayTakeNewTaskPlace(a, turn) || workflowstore.ConvertedMerger(a) {
 		return latest, nil
 	}
-	if latest == nil || endedConvertedMergerPlace(a, turn) != nil {
+	if latest == nil {
 		return nil, nil
 	}
 	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
@@ -398,10 +385,6 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	placement, err = write.confirmReviewPullPlacement(ctx, workflow, a, turn, placement, opening)
 	if err != nil {
 		return nil, err
-	}
-	if latest := a.LatestLaunch(); latest != nil && workflowstore.ConvertedMerger(a) &&
-		(latest.Placement == nil || placement.Revision != latest.Placement.Revision) && !workflow.ConvertedMergerHeadApproved(placement) {
-		return nil, core.ErrReportStale
 	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
@@ -608,6 +591,14 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	if latest != nil {
 		p := latest.Placement
+		if p != nil && turn.Next && workflowstore.ConvertedMerger(a) && p.Revision != currentHead {
+			moved := *p
+			moved.Revision = currentHead
+			if !workflow.ConvertedMergerHeadApproved(&moved) {
+				return nil, core.ErrReportStale
+			}
+			p = &moved
+		}
 		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
 			return nil, core.ErrReportStale
@@ -620,7 +611,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
-		if afterCheckoutMismatch(latest, turn) && assigned == nil && p.PullRequest > 0 {
+		if mayTakeNewTaskPlace(a, turn) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
 				return nil, core.ErrReportStale
 			}
@@ -637,12 +628,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		return p, nil
 	}
-	workspace, placeKey := "issue", workflow.Issue
-	if a.Definition.Workspace != nil && *a.Definition.Workspace != "issue" {
-		workspace, placeKey = *a.Definition.Workspace, workflow.Issue+"/"+a.TaskKey
-	}
-	if ended := endedConvertedMergerPlace(a, turn); ended != nil {
-		workspace, placeKey = ended.Workspace, ended.PlaceKey
+	workspace := "issue"
+	if a.Definition.Workspace != nil {
+		workspace = *a.Definition.Workspace
 	}
 	repo := input.Repository
 	if !production {
@@ -651,7 +639,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			return nil, err
 		}
 	}
-	place := &report.Placement{Workspace: workspace, PlaceKey: placeKey, Repository: repo,
+	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
 	if assigned != nil {
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
@@ -675,9 +663,12 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		place.Revision = pull.Head
 	}
-	if workspace != "issue" && place.Revision == "" && defaultHead.repository == place.Repository {
-		place.Revision = defaultHead.revision
-		place.RepositoryID = defaultHead.repositoryID
+	if workspace != "issue" {
+		if place.Revision == "" && defaultHead.repository == place.Repository {
+			place.Revision = defaultHead.revision
+			place.RepositoryID = defaultHead.repositoryID
+		}
+		place.PlaceKey += "/" + a.TaskKey
 	}
 	if place.Revision != "" && !commitid.Valid(place.Revision) || place.PullRequest < 0 ||
 		place.PullRequest > 0 && place.Repository == "" || workspace != "issue" && (place.Revision == "" || place.Repository == "") {
@@ -776,21 +767,24 @@ func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, n
 func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
-	merger := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
-	if !merger || placement.PullRequest == 0 {
+	generated := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
+	converted := workflowstore.ConvertedMerger(attempt)
+	if facts.Verdict == "fail" && (converted || generated && placement.PullRequest != 0) {
+		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
+	}
+	if !generated && !converted || placement.PullRequest == 0 {
 		if recordedMerge {
 			return core.Errorf(apicode.RunReportInput, "only a merger reporting its assigned pull request may send merge_commit")
 		}
 		return nil
 	}
-	if submitted == nil && facts.Verdict == "fail" && facts.ReturnTo == nil {
-		return validateMergerReturn(workflow, attempt, placement, facts)
+	if converted && !recordedMerge {
+		return nil
 	}
 	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
 		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||
 		facts.Verdict != "" || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
-		return core.Errorf(apicode.RunReportInput, "a merger report requires the head and merge commit of its assigned pull request, "+
-			"or returns the work it merges with a failed verdict, its head and no pull_request")
+		return legionkit.ErrMergerReportShape
 	}
 	pull := workflow.Pull(submitted.Repository, submitted.Number)
 	if pull == nil || pull.State == "open" {
@@ -799,14 +793,11 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
-	source := workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
+	source := workflow.MergedWork(attempt)
 	if source != nil && workflow.JoinedDeliveryOwed(pull, source.Report) {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
 	}
-	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
-		source := workflow.Attempt(input.Attempt)
-		return source != nil && source.TaskKey == *slot.Serves && source.Delivered && workflow.ReportedPull(source) == pull
-	}) {
+	if !workflow.MergerMergeDelivers(attempt, source, pull) {
 		return core.ErrReportStale
 	}
 	var attributed bool
@@ -823,32 +814,6 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	}
 	if !attributed {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded protected finalization for this issue and pull request")
-	}
-	return nil
-}
-
-// validateMergerReturn accepts a bound merger's return for a required check failure or an
-// unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23).
-func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
-	source, pull, failed := workflow.MergerReturnChecks(attempt)
-	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
-		return core.Errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
-	}
-	if pull == nil || pull.State != "open" || !strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest {
-		return core.Errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
-	}
-	if facts.Commit != pull.Head {
-		return core.Errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
-	}
-	if len(facts.FailedTasks) > 1 || len(facts.FailedTasks) == 1 && facts.FailedTasks[0] != source.Task && facts.FailedTasks[0] != source.TaskKey {
-		return core.Errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
-	}
-	if source.Report.Commit != pull.Head {
-		return core.Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
-	}
-	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
-		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
-			"a merger reports an incidental defect without returning work", pull.Head)
 	}
 	return nil
 }

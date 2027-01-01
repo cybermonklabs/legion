@@ -796,6 +796,7 @@ func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
 		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			seedPublicWindowRead(t, t.Context(), r.pool, "acme/widgets")
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 9, "branch-8")
 			stacked := windowTestPull(9, "branch-8")
@@ -1055,6 +1056,7 @@ func TestAnIncompleteStackMarksOnlyItsStackUnread(t *testing.T) {
 func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	seedPublicWindowRead(t, t.Context(), r.pool, "acme/widgets")
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(11, "main")}
 	fake.rest[11] = map[string]any{
@@ -1089,6 +1091,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	const repo = "acme/WIDGETS"
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
+	seedPublicWindowRead(t, t.Context(), r.pool, repo)
 	fake.spelling = "acme/widgets"
 	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
