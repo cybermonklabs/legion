@@ -46,6 +46,9 @@ func (b *nativeStopBoard) ListChildren(_ context.Context, parent string) ([]disp
 }
 
 func (b *nativeStopBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	if b.rows == nil {
+		return dispatch.Issue{Key: key, Status: "in_progress", HandedOver: true, LastSeq: 1}, nil
+	}
 	row, found := b.rows[key]
 	if !found {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "the test board has no row of " + key}

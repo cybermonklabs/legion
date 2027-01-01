@@ -54,6 +54,9 @@ func (d *chainDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue,
 	}
 	d.reads[key]++
 	issue, ok := d.issues[key]
+	if at := slices.IndexFunc(d.listed, func(listed dispatch.IssueSummary) bool { return listed.Key == key }); !ok && at >= 0 {
+		issue, ok = d.listed[at].Issue(), true
+	}
 	if key == d.gone {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "Dispatch no longer serves " + key}
 	}
