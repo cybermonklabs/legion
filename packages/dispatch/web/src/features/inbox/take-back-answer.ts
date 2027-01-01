@@ -7,7 +7,7 @@ import { inboxThreadsKey } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskAnswer, AskRead } from "../../api/types";
 import { armAcceptedHandOff, pressLive, pressOfWrite } from "../../components/focus-place";
-import type { AnswerTakeBackControl } from "../ask-body/AskCompletionCard";
+import type { AnswerTakeBackControl } from "../ask-body/AskAnswerResult";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { takeBackFailure } from "./answer-failure";
 import { invalidateOwnerReads } from "./owner-reads";

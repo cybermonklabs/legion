@@ -1,7 +1,15 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 
 import { askThreadQuery, issueQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow, OpenAskOwner } from "../../api/types";
@@ -13,6 +21,7 @@ import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
+import { AnswerResultDrawn } from "../ask-body/answer-result-drawn";
 import { issuePriority } from "../issue/issue-priority";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
@@ -41,6 +50,26 @@ import { ThreadRowCard } from "./ThreadRowCard";
 const WORDS = DONE_WORDS.record;
 
 const PANE_LABEL = "Selected answered ask";
+
+const DrawnResults = createContext<ReadonlyMap<string, string>>(new Map());
+
+function DrawnResultScope({ children }: { children: ReactNode }): ReactNode {
+  const [drawn, setDrawn] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const report = useCallback((askId: string, at: string | null) => {
+    setDrawn((was) => {
+      if ((was.get(askId) ?? null) === at) return was;
+      const next = new Map(was);
+      if (at === null) next.delete(askId);
+      else next.set(askId, at);
+      return next;
+    });
+  }, []);
+  return (
+    <AnswerResultDrawn value={report}>
+      <DrawnResults value={drawn}>{children}</DrawnResults>
+    </AnswerResultDrawn>
+  );
+}
 
 type DoneMark = NonNullable<ThreadHeadProps["mark"]>;
 
@@ -103,6 +132,7 @@ function DoneAskCard({
               />
             </div>
             <QueryError
+              error={thread.error}
               message={`${WORDS.askFailed} ${thread.error.message}`}
               onRetry={() => void thread.refetch()}
               retrying={thread.isFetching}
@@ -295,7 +325,19 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   );
 }
 
+function loneAnswerAt(answered: AnsweredAsk): string | undefined {
+  const [only, ...more] = answered.entries;
+  if (more.length > 0 || only.kind !== "answer" || !only.current) return undefined;
+  if (only.through_token !== undefined && answeredThroughApproveToken(only)) return undefined;
+  return only.answer?.at;
+}
+
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
+  const drawnAt = useContext(DrawnResults).get(answered.id);
+  const read = useQuery({ ...askThreadQuery(answered.id), enabled: false });
+  const lone = loneAnswerAt(answered);
+  const cardComing = drawnAt === undefined && read.isPending && read.isFetching;
+  if (lone !== undefined && (drawnAt === lone || cardComing)) return null;
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
       <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>
@@ -347,21 +389,20 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  if (thread?.kind === "ask" && !changeOn) {
-    return (
-      <div className="contents" onClickCapture={keepPlace}>
-        <AskThreadPane frame={{ after, label: PANE_LABEL }} thread={thread} />
-      </div>
-    );
-  }
   return (
-    <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame after={after} label={PANE_LABEL}>
-        <div className={PANE_FILL} data-inbox-pane-body="answered">
-          <DoneAskCard answered={answered} />
-        </div>
-      </PaneFrame>
-    </div>
+    <DrawnResultScope>
+      <div className="contents" onClickCapture={keepPlace}>
+        {thread?.kind === "ask" && !changeOn ? (
+          <AskThreadPane frame={{ after, label: PANE_LABEL }} thread={thread} />
+        ) : (
+          <PaneFrame after={after} label={PANE_LABEL}>
+            <div className={PANE_FILL} data-inbox-pane-body="answered">
+              <DoneAskCard answered={answered} />
+            </div>
+          </PaneFrame>
+        )}
+      </div>
+    </DrawnResultScope>
   );
 }
 
@@ -385,16 +426,18 @@ export function AnsweredCard({
     </>
   );
   return (
-    <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
-      {thread === undefined || changeOn ? (
-        <DoneAskCard answered={answered} mark={mark}>
-          {record}
-        </DoneAskCard>
-      ) : (
-        <ThreadRowCard mark={mark} thread={thread}>
-          {record}
-        </ThreadRowCard>
-      )}
-    </div>
+    <DrawnResultScope>
+      <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
+        {thread === undefined || changeOn ? (
+          <DoneAskCard answered={answered} mark={mark}>
+            {record}
+          </DoneAskCard>
+        ) : (
+          <ThreadRowCard mark={mark} thread={thread}>
+            {record}
+          </ThreadRowCard>
+        )}
+      </div>
+    </DrawnResultScope>
   );
 }

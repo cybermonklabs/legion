@@ -46,6 +46,15 @@ func ClosedLane(topic string) bool {
 	})
 }
 
+// CameByTopic reports whether a message came by an open topic, so that every session that follows the topic can have a
+// copy of it. subject is the public name under which the log holds the message, and first the one under which it first
+// came. Neither may be a direct name or lie in a closed lane.
+func CameByTopic(subject, first string) bool {
+	return !slices.ContainsFunc([]string{subject, first}, func(name string) bool {
+		return strings.HasPrefix(name, "notifications.agent.") || ClosedLane(name)
+	})
+}
+
 // JudgeTopic judges topics, never the visibility of a stored copy.
 func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	out := TopicVerdict{Topic: topic}

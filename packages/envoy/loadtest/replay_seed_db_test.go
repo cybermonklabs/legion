@@ -3,9 +3,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 const replayShadowTestSchema = `
@@ -123,5 +127,88 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 	}
 	if *answer.text != "public answer" {
 		t.Errorf("served answer under the shadow = %q, want public answer", *answer.text)
+	}
+}
+
+func TestReplayWithdrawsTheExactAnswerWrittenByTheSeeder(t *testing.T) {
+	pool, _ := seedTestDB(t)
+	ctx := t.Context()
+	seedTestExec(t, pool, replayIDsDDL)
+	seedTestExec(t, pool, `create table public.asks (id text, state text);
+		insert into public.asks values ('local-ask', 'open')`)
+	ids, err := loadIDStore(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ids.put(ctx, idAsk, "logged-ask", "local-ask"); err != nil {
+		t.Fatal(err)
+	}
+	cut := time.Now().UTC().Truncate(time.Second)
+	recorded, localAt := cut.Add(-time.Minute), cut.Add(time.Minute)
+	actor := replayActor{Kind: "user", ID: "alice"}
+	answer := &replayAskAnswer{User: actor.ID, At: recorded, Selected: []string{"Postgres"}}
+	ask := replayAsk{ID: "logged-ask", Kind: "question", State: "answered", Answer: answer}
+	attempts := make(chan time.Time, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/asks/local-ask":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ask": map[string]any{"edited_at": nil}})
+		case "POST /api/v1/asks/local-ask/answer", "GET /api/v2/asks/local-ask":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "local-ask", "answer": map[string]any{"user": actor.ID, "at": localAt}})
+		case "PUT /api/v2/asks/local-ask/state":
+			var body struct {
+				At time.Time `json:"expected_answer_at"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode the withdrawal: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			attempts <- body.At
+			if !body.At.Equal(localAt) {
+				w.WriteHeader(http.StatusConflict)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	seeder := &replaySeeder{pool: pool, ids: ids, counts: map[string]int{},
+		api: &api{base: srv.URL, client: srv.Client()}}
+	if err := seeder.answer(ctx, "ACME-1", nil, &ask, "local-ask"); err != nil {
+		t.Fatalf("seed the captured answer: %v", err)
+	}
+	persisted, err := readReplayIDs(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, _ := askRevisionRef(ask.ID, answer)
+	if got := persisted[[2]string{revision.Kind, revision.Logged}]; got != localAt.Format(time.RFC3339Nano) {
+		t.Errorf("the seed stored revision %q, want %s", got, localAt.Format(time.RFC3339Nano))
+	}
+	issue := replayIssue{Key: "ACME-1", Exists: true, Asks: []replayAsk{ask}}
+	payload, err := json.Marshal(rpAsk{ID: ask.ID, WithdrawnAnswer: answer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := &replayBundle{State: replayState{Project: "ACME", At: cut, Issues: []replayIssue{issue}},
+		Window: []replayEvent{{ID: 1, IssueKey: &issue.Key, Type: evAskOpened, Actor: actor, CreatedAt: cut.Add(time.Second), Payload: payload}}}
+	options := replayOptions{rate: 1, to: time.Minute}
+	plan, err := planReplay(bundle, options)
+	if err != nil || len(plan.Actions) != 1 {
+		t.Fatalf("plan for the seeded answer's withdrawal = %+v, %v, want one action", plan, err)
+	}
+	action := plan.Actions[0]
+	run := &replayRun{setup: &replaySetup{plan: plan, opt: options}, ids: persisted,
+		writes: map[string]*replayWriteCount{action.Kind: {}}, skipped: map[string]int{}}
+	run.do(ctx, srv.URL, "", action, time.Now(), newCollector[reqRec](2))
+	var triedAt time.Time
+	select {
+	case triedAt = <-attempts:
+	default:
+	}
+	if !triedAt.Equal(localAt) || run.writes[action.Kind].Failed != 0 {
+		t.Errorf("the withdrawal sent revision %v and %d attempts failed, want a successful withdrawal at %v",
+			triedAt, run.writes[action.Kind].Failed, localAt)
 	}
 }

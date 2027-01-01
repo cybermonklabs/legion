@@ -801,6 +801,8 @@ func (w *TaskWorkflow) ciRepairRound(slot *TaskSlot, source *TaskAttempt) (fix, 
 		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
 			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
 			fix = pending.ID
+		} else if released := w.releasedFix(slot); released != nil && slices.Contains(active.Members, released.ID) {
+			fix = released.ID
 		}
 		return fix, active.ID
 	}

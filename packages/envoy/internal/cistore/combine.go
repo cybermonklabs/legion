@@ -67,7 +67,7 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 	}
 	c.queue = append(c.queue, own)
 	s.combineMu.Unlock()
-	s.queueChanged(key)
+	s.testHooks.queueChanged(key)
 	if !writer {
 		var outcome combineOutcome
 		select {
@@ -83,7 +83,7 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 		s.combineMu.Lock()
 		s.passLeadLocked(key, c, own)
 		s.combineMu.Unlock()
-		s.queueChanged(key)
+		s.testHooks.queueChanged(key)
 		return false, err
 	}
 	changed, mayHaveCreated, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
@@ -106,7 +106,7 @@ func (s *Store) leave(key string, c *keyCombiner, own *pendingMutation, cause er
 		c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == own })
 	}
 	s.combineMu.Unlock()
-	s.queueChanged(key)
+	s.testHooks.queueChanged(key)
 	return false, cause
 }
 
@@ -166,7 +166,7 @@ func (s *Store) awaitGap(ctx context.Context, key string, c *keyCombiner) error 
 	}
 	timer := s.clock.NewTimer(left)
 	defer timer.Stop()
-	s.waitsForGap(key)
+	s.testHooks.waitsForGap(key)
 	select {
 	case <-gap:
 	case <-timer.C():
@@ -180,7 +180,7 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
 	s.combineMu.Unlock()
-	s.queueChanged(key)
+	s.testHooks.queueChanged(key)
 	var written error
 	defer func() {
 		recovered := recover()
@@ -202,7 +202,7 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 		c.queue = append(handedBack, c.queue...)
 		s.handOverLocked(key, c)
 		s.combineMu.Unlock()
-		s.queueChanged(key)
+		s.testHooks.queueChanged(key)
 		if recovered != nil {
 			panic(recovered)
 		}

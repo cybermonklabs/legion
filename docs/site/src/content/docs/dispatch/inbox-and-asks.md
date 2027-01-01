@@ -401,14 +401,15 @@ A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
-**Change answer** stands under your answer in the card.
+The card says your answer in one result: an option you chose comes first, then your note, then `You answered · just now · Change answer · Take back answer`; the options you did not choose fold under one **N other options** button.
 **Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
+The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
 **Change answer** puts the card's form there until you save or cancel.
 Each answer and reply shows what you picked and wrote, or your reply, who made it and when.
 The ask's current answer reads `current`, an answer you replaced since reads **Changed since**, also after the ask was closed or opened again, an answer you took back reads `taken back`, and the answer your mark is on reads **✓ Agreed**.
 
-In the drawer an answered ask is the ask's card, with **Change answer** under your answer, **Agree** and **Your answers and replies** at its end, and **Open page** in its head's **More** (⋯).
+In the drawer an answered ask is the ask's card, with **Change answer** and **Take back answer** after the time in its result, **Agree** and **Your answers and replies** at its end, and **Open page** in its head's **More** (⋯).
 While its thread is dismissed, the card shows the thread in place of the ask's card, with **Move to Inbox** in its head band, **Open page** in its **More** (⋯), and **Mark read** at its foot.
 
 In Done, **Filter** has one more field, **Answered by**: **An agent, through your token** keeps the asks whose newest answer an agent gave through a token of yours that holds `approve`, and **You** keeps the rest.
@@ -634,11 +635,12 @@ the answer's row goes, and the question's row opens its answer box with your wor
 Approvals have no Take back answer: record a new review on the document instead.
 
 The agent that asked receives the ask opened again, with the answer you took back.
-The ask is back in your Inbox under **Waiting on you**.
+The ask is back under **Waiting on you** in the Inbox of the person it asks: yours, when it asks you.
 The answer stays on the ask, marked taken back:
 the card reads **Answer taken back** and the time, the issue's history and Activity say you took back the answer, and Done and your answer list mark it `taken back`.
 The card keeps that answer in its history after the agent closes the ask.
 You can then answer again, reply with **Ask back**, or leave the ask open.
+An answer you give after taking one back reads `Answered again <time>` in the card, not `Changed <time>`.
 
 If the agent closed the ask, or someone changed the answer, after you opened the card, Dispatch takes nothing back and says why.
 
@@ -734,6 +736,10 @@ When you approved the document before, the card says so under the question:
 changed between the version you approved and the one you are asked to approve, with every ask
 block left out of both, so you read what changed outside the questions put to you. A first
 request, on a document nobody has approved, shows neither.
+
+Once you answer, the card in the Inbox, the Threads pane, the drawer and Done says the result in one
+line, such as `You approved spec.md v2 and verification.md v1 · just now`, with each document a link
+to that version, and the reason under it when you requested changes. The question stays where it was.
 
 Answering the request is the same review as the **Approve** and **Request changes** buttons on the
 document itself. [Documents](/legion/dispatch/documents/#approvals) covers approval states and what

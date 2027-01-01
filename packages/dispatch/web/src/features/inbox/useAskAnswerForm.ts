@@ -41,7 +41,7 @@ import { ownWords } from "../../lib/own-words";
 import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
-import type { AnswerTakeBackControl } from "../ask-body/AskCompletionCard";
+import type { AnswerTakeBackControl } from "../ask-body/AskAnswerResult";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -72,6 +72,13 @@ import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
+import {
+  type AskSubmitGuard,
+  readAfterRefusal,
+  useAskSubmitGuard,
+  useRefusedVersion,
+} from "../writes/second-press";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import {
@@ -122,12 +129,6 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import {
-  type AskSubmitGuard,
-  readAfterRefusal,
-  useAskSubmitGuard,
-  useRefusedVersion,
-} from "./second-press";
 import { answerTakenBack, useTakeBackAnswer } from "./take-back-answer";
 import { threadWithAsk, useAskThreadRead } from "./useAskThreadRead";
 import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
@@ -138,6 +139,7 @@ interface UseAskAnswerFormOptions {
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
   takeInitialChangeFocus?: () => boolean;
@@ -323,6 +325,7 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  listedThread,
   onAnswered,
   onChangeEnd,
   readThread = true,
@@ -404,6 +407,7 @@ export function useAskAnswerForm({
     getAskThread,
     initialThread,
     initialThreadUpdatedAt,
+    listedThread,
   });
   const threadAsk = threadQuery.data?.ask;
   const [takeBackAck, setTakeBackAck] = useState<{ id: string; taken: AskAnswerWithTrees }>();
@@ -667,8 +671,10 @@ export function useAskAnswerForm({
   }, [formRefusal, formRefusalKey, pick, queryClient, setAnswerText, setPick, words]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
-  const boxHoldsWords = clarificationRefusal === null;
+  const readWait = useReadWait();
+  const emptyRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = emptyRefusal === null;
+  const clarificationRefusal = emptyRefusal ?? readWait;
   useLayoutEffect(() => {
     if (offeredOptions == null || offeredOptions.length === 0) return;
     const offered = new Set(offeredOptions.map((option) => option.label));
@@ -918,7 +924,8 @@ export function useAskAnswerForm({
     versionHold ??
     questionBackRefusal ??
     submitHint ??
-    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
+    readWait;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")

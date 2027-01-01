@@ -54,7 +54,7 @@ func ownWrite(bound string) string {
 		  and i.created_at = (select own_write.created_at from events own_write where ` + condition + `)`
 }
 
-const deliveredSince = `$2 - interval '1 hour'`
+const deliveredSince = `$2::timestamptz - interval '1 hour'`
 
 // itemSources lists the items of each source of query, asOfQuery and cutQuery, answerEvents being
 // the from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents),
@@ -105,7 +105,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= ` + deliveredSince + filter.deliveries
 	answers := `answer_ids as (
-		select distinct id from reached_by_destination where type = 'ask.answered'
+		select distinct id, null::text as answer_at, null::text as answer_by from reached_by_destination where type = 'ask.answered'
 	)`
 	moved := ""
 	if !atCut && bound != "" {
@@ -120,13 +120,14 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		// The ask's state events are aggregated rather than ordered and limited: with a limit the
 		// planner walks events_pkey down from the bound through every event until one of the ask's.
 		answers = `answer_ids as (
-		select x.id, latest.answer->>'at' as answer_at, latest.answer as event_answer
+		select x.id, latest.answer->>'at' as answer_at, latest.answer->>'user' as answer_by, latest.answer as event_answer
 		from (select distinct id from reached_by_destination where type = 'ask.answered') x
 		cross join lateral (
 			select case (array_agg(state_event.type order by state_event.id desc))[1]
 				when 'ask.answered' then (array_agg(state_event.payload->'answer' order by state_event.id desc))[1]
-				when 'ask.opened' then (array_agg(` + withdrawnAnswerWithTime("state_event") + ` order by state_event.id desc)
-					filter (where state_event.type = 'ask.opened' and state_event.payload ? 'withdrawn_answer'))[1]
+				else (array_agg(case when state_event.type = 'ask.opened' then ` + withdrawnAnswerWithTime("state_event") + ` end
+					order by state_event.id desc)
+					filter (where state_event.type = 'ask.answered' or (state_event.type = 'ask.opened' and state_event.payload ? 'withdrawn_answer')))[1]
 			end as answer
 			from events state_event
 			where state_event.type in ('ask.opened', 'ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
@@ -141,7 +142,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		union
 		` + pendingIntents(`i.post_id::text`, `i.post_kind = '`+model.IntentPostComment+`'`, mentionAttempts, atCut, filter.mentionIntents, bound) + `
 	), ` + answers + `, answer_events as materialized (
-		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
+		select e.id as event_id, e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from ` + answerEvents + `
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.

@@ -240,6 +240,7 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
+	relayed  func(at time.Time)
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -586,6 +587,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
+			event.outcome.accountedIntents = event.accountedIntents
 			event.outcome.recipients = deps.recipientsOf(event)
 			event.outcome.unrecorded = unrecordedCopies(event)
 			event.outcome.unmarked = !event.marked
@@ -635,7 +637,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			if err != nil {
 				return err
 			}
-			updated = append(updated, recorded...)
+			updated = append(updated, recorded.updated...)
+			deps.observePublished(due, recorded.closed, window)
 			for _, result := range outcomes {
 				if result.marks(holds) {
 					done.published++
@@ -976,9 +979,7 @@ type outcome struct {
 	// unrecorded are those of reached that the record leaves out of published_destinations
 	// (unrecordedCopies).
 	unrecorded []unrecordedCopy
-	// batched are those of reached that a fast batch's answer covered; recordBatch decides which
-	// evidence needs the live take.
-	batched []string
+	batched    []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -986,11 +987,12 @@ type outcome struct {
 	// blocker was backed off by the same batch or whose mention is still being sent; until is when
 	// a blocked one whose blocker was not due falls due, on the database's clock. A blocked event
 	// falls due at the earlier of the two.
-	delay     *time.Duration
-	until     *time.Time
-	owed      []string
-	owedKnown bool
-	owedSeq   int
+	delay            *time.Duration
+	until            *time.Time
+	owed             []string
+	owedKnown        bool
+	owedSeq          int
+	accountedIntents []string
 
 	recipients []eventRecipient
 	// unmarked is that the batch read the event with no mark. Another holder can have settled the
@@ -1103,7 +1105,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
-			if send.batched {
+			if send.batched || send.dest.forward.storedByRoleService() {
 				result.batched = append(result.batched, send.dest.subject)
 			}
 		case refused:
@@ -1313,12 +1315,22 @@ func deferPastWindow(events []*batchEvent) []outcome {
 	return past
 }
 
+type closedEvents struct {
+	ids               []int64
+	unaccountedIntent []int64
+}
+
+type recordedEvents struct {
+	closed  closedEvents
+	updated []int64
+}
+
 // recordBatch's row of a role also takes the end of the try that the batch opened (openRoleTries), which $34 names by
 // its time. Another time there is a later holder's open try, and stays. A copy that the batch did not try has its first
 // try taken back. Where the write fails, the batch's tries stay open, and count as doubts.
-func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, updated []int64, err error) {
+func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, events recordedEvents, err error) {
 	if len(outcomes) == 0 {
-		return true, nil, nil
+		return true, recordedEvents{}, nil
 	}
 	ids := make([]int64, 0, len(outcomes))
 	states := make([]string, 0, len(outcomes))
@@ -1336,6 +1348,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
+	accounted := []string{}
 	var recipientIDs, recipientPlaces []int64
 	var recipientKinds, recipientAddressees, recipientReasons []string
 	var recipientFollows, recipientBatched []bool
@@ -1385,6 +1398,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			refusedSubjects = append(refusedSubjects, destination.subject)
 			refusedErrors = append(refusedErrors, destination.err)
 		}
+		accounted = append(accounted, result.accountedIntents...)
 		for _, row := range result.recipients {
 			recipientIDs = append(recipientIDs, result.id)
 			recipientKinds = append(recipientKinds, row.Kind)
@@ -1406,18 +1420,17 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
-		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt}
+		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
-		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
 	}
 	args = append(args, stored...)
 	var recordedWarnings, leftOpen []int64
-	var closed int64
 	batch := &pgx.Batch{}
 	if deadline, ok := ctx.Deadline(); ok {
 		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
@@ -1496,16 +1509,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				open_try_at = nullif(held.open_try_at, $34)
 			where excluded.first_tried_at is not null or held.open_try_at = $34
 		)`+arms+`
-		select mine, (select count(*) from recorded where closed),
+		select mine, (select array_agg(event_id) from recorded where closed),
+			(select array_agg(recorded.event_id) from recorded where recorded.closed and exists (
+				select 1 from delivery_intents i where i.event_id = recorded.event_id and i.id <> all($35::text[]::uuid[])
+			)),
 			(select array_agg(warning_id) from recorded where warning_id is not null),
 			(select array_agg(id) from outcome where id = any($29::bigint[]) and state = 'released'),
 			(select array_agg(event_id) from recorded)
 		from event_record_hold
-	`, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&holds, &closed, &recordedWarnings, &leftOpen, &updated) })
+	`, args...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
+	})
 	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
-		return false, nil, fmt.Errorf("record the batch's outcome: %w", err)
+		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
-	deps.EventsPublished.Add(closed)
+	deps.EventsPublished.Add(int64(len(events.closed.ids)))
 	for index := range outcomes {
 		if slices.Contains(leftOpen, outcomes[index].id) {
 			outcomes[index].state = released
@@ -1521,7 +1539,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
 		}
 	}
-	return holds, updated, nil
+	return holds, events, nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
@@ -1639,7 +1657,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			}
 		}
 		event.destinationsOf, event.resolveErr = to.list, err
-		event.directRefusals = to.directRefusals
+		event.directRefusals, event.accountedIntents = to.directRefusals, to.accountedIntents
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
@@ -1834,7 +1852,7 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		PayloadSummary: target.issue + " task dependency changed",
 		TraceID:        source.TraceID,
 	}
-	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
+	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item, wakes: target.project}, nil
 }
 
 // destinations is what one event is sent to, each subject once.
@@ -1861,6 +1879,8 @@ type destinations struct {
 	// (destination.undecided).
 	eventID   int64
 	undecided map[string]string
+
+	accountedIntents []string
 }
 
 // markPostIntentCopy marks dest, a copy of a comment event that has delivery intents, as one D4
@@ -1947,13 +1967,13 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 }
 
 // eventDestinations lists item's destinations in the order they are recorded: its owner's
-// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// topic (item.item.Topic), then - for an event that
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names, the previous claimant's notice and the sessions of a check-in change.
 // For a marked event those recipients are the rows recorded for it, in their places, with no
 // lookup of any of them (addRecipients), also when this build does not decode its payload.
-// An unmarked event that it does not decode goes to its owner's topics alone, and one that
+// An unmarked event that it does not decode goes to its owner's topic alone, and one that
 // notifies and is of a type it does not declare to its owner's route too. A session a mention
 // of the comment is on its way to, or reached, is listed all the same: its copy is decided
 // once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
@@ -1988,10 +2008,14 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	// relays and whose place no later attempt has, BEFORE any other copy of the event so
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
+		if ei.intent.State != model.IntentPending {
+			d.accountedIntents = append(d.accountedIntents, ei.intent.ID)
+		}
 		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue
 		}
 		intentCopy := ei.intent
+		d.accountedIntents = append(d.accountedIntents, intentCopy.ID)
 		d.addDestination(destination{
 			subject: intentSubject(intentCopy.ID),
 			label:   "relay delivery intent",
@@ -2581,9 +2605,6 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
-	}
 	return []string{item.Topic}
 }
 
@@ -2598,7 +2619,9 @@ func undeliveredEventType(event model.Event) string {
 	}
 }
 
-var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
+// unpublishedFields are the members of a stored event that no copy holds. A strategic priority belongs to no project, so a copy, which
+// names its receivers by the event's project, could show one to a limited member. Who wants an issue's priorities reads the issue.
+var unpublishedFields = slices.Concat(contracts.StoredOnlyFields(), contracts.IssuePriorityFields(), []string{"thread_logins"})
 
 func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {

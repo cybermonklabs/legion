@@ -623,7 +623,7 @@ func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
 		"?through_token=yes", "?project=", "?project=TEST&project=%20", "?root=", "?root=%20", "?token_name=", "?token_name=%20",
 	} {
 		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
-		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 			t.Errorf("%s: %d %s, want 400 INVALID_QUERY", query, response.Code, response.Body)
 		}
 	}

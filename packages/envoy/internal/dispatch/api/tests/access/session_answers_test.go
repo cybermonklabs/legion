@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -113,6 +114,37 @@ func TestSessionAnswersListsAReplacedAnswerOnceAtItsLatestWords(t *testing.T) {
 	}
 	if !item.At.Equal(second.Answer.At) {
 		t.Fatalf("item at = %s, want the latest answer's time %s", item.At, second.Answer.At)
+	}
+}
+
+func TestSessionAnswersTreatsAnAnswerAfterWithdrawalAsNew(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	first := f.Answer(t, askID, []string{"SQLite"}, "SQLite for now.", nil)
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": first.Answer.At,
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the first answer", response, http.StatusOK)
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+	full := f.List(t, apitest.AnswersSession, "")
+	if len(full.Items) != 1 || full.Items[0].WithdrawnAt == nil {
+		t.Fatalf("before the next answer, the ledger returned %+v, want the withdrawn answer", full.Items)
+	}
+	second := f.Answer(t, askID, []string{"Postgres"}, "Postgres after all.", nil)
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+
+	item := f.Only(t, apitest.AnswersSession)
+	changes := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
+	if len(changes.Changed) != 1 || len(changes.Removed) != 0 {
+		t.Fatalf("the new answer's delta is %+v, want the changed answer", changes)
+	}
+	for _, got := range []displaymodel.SessionAnswerWithTrees{item, changes.Changed[0]} {
+		if got.ID != askID || !got.At.Equal(second.Answer.At) || got.WithdrawnAt != nil || got.Replaced {
+			t.Errorf("the new answer is %+v, want the answer at %s without a replacement mark", got, second.Answer.At)
+		}
 	}
 }
 
@@ -750,6 +782,12 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 		`, askID, stamp); err != nil {
 			t.Fatalf("age ask %s: %v", askID, err)
 		}
+		held, err := f.Database.Pool.Exec(context.Background(), `
+			update graph_tuples set to_id = $2 where from_kind = $3 and from_id = $1 and kind = $4 and to_kind = $5 and asserted
+		`, askID, stamp, graphstore.KindAsk, graphstore.TupleAnsweredAt, graphstore.KindValue)
+		if err != nil || held.RowsAffected() != 1 {
+			t.Fatalf("age the answer that the node of ask %s holds: %d rows (%v), want one", askID, held.RowsAffected(), err)
+		}
 		aged, err := f.Database.Pool.Exec(context.Background(), `
 			with aged as (
 				update events set created_at = $2, payload = jsonb_set(payload, '{answer,at}', to_jsonb($3::text))
@@ -764,7 +802,7 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	}
 
 	item := f.Only(t, apitest.AnswersSession)
-	if item.ID != recent || item.Text != "Recent answer." {
+	if item.ID != recent || item.Text != "Recent answer." || !item.At.Equal(now.Add(-71*time.Hour)) {
 		t.Fatalf("item = %+v, want the 71-hour-old answer alone", item)
 	}
 }
@@ -1238,7 +1276,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	f.Follow(t, http.MethodPut, askID, askSessionC)
 	owners := []string{askSessionA, askSessionC}
 	topicOf := contracts.LegacyAgentSubject
-	issueTopic := contracts.LegacyDispatchIssueSubject(f.Issue, "comment.created")
+	issueTopic := contracts.DispatchIssueSubject("ANS", f.Issue, "comment.created")
 
 	first := f.Comment(t, map[string]any{"body": "Which pool size do you need?", "ask_id": askID}, "alice")
 	f.PublishOutbox(t)

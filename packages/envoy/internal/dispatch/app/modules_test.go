@@ -10,9 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var everyRouteDeps core.Deps
+var everyRouteDeps = core.Deps{TestHooks: core.TestHooks{Enabled: true}}
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks
 // among them, to a resolved policy: a GET states its read class and a write its write scope, with
@@ -55,7 +56,7 @@ func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
 	served := routeOf(t, composed, "POST /api/v2/issues/{key}/handoffs").Route
 	compose := func(entry core.RouteRow) []string {
 		route := served
-		route.ModuleForAPI, route.Defaults = "scratch", core.Policy{}
+		route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
 		route.Route.RouteRow = core.RouteRow{
 			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
 		}
@@ -81,13 +82,13 @@ func TestTheCompositionKnowsTheReadClassOfAnEntry(t *testing.T) {
 	route := routeOf(t, composed, "GET /api/v2/issues/{key}/comments").Route
 	entry := route.Route.RouteRow
 	entry.Pattern = "/issues/{key}/scratch-comments"
-	route.ModuleForAPI, route.Defaults = "scratch", core.Policy{}
+	route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
 	route.Route.RouteRow = core.RouteRow{
 		Method: http.MethodGet, Pattern: "/api/v2/scratch-comments", Cases: core.Cases{"issue": {Entry: entry}},
 	}
 	route.Route.MountCases()
 	deps := app.ComposedDepsForTest([]app.Module{{Name: "scratch", Bindings: func(core.Deps) []core.Route { return []core.Route{route} }}}, everyRouteDeps)
-	if read := deps.Reads("GET /api/v2/issues/{key}/scratch-comments"); read != entry.Read || read == (core.Read{}) {
+	if read := deps.Reads("GET /api/v2/issues/{key}/scratch-comments"); read != entry.Read || read == (routing.Read{}) {
 		t.Errorf("the class of the entry reads %+v, want %+v", read, entry.Read)
 	}
 }

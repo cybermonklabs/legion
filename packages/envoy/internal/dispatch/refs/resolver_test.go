@@ -378,6 +378,10 @@ func (failingQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, errResolverRead
 }
 
+func (q failingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
 func (failingQueryer) QueryRow(context.Context, string, ...any) pgx.Row { return failingRow{} }
 
 type failingRow struct{}
@@ -452,6 +456,10 @@ func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
 }
 
 type failingScanQueryer struct{ failingQueryer }
+
+func (q failingScanQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
 
 func (failingScanQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return &failingRows{}, nil
@@ -660,6 +668,10 @@ func (q countingQueryer) Query(ctx context.Context, sql string, args ...any) (pg
 func (q countingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	*q.reads++
 	return q.Queryer.QueryRow(ctx, sql, args...)
+}
+
+func (q countingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
 }
 
 func TestAResolverResolvesEachPrefixOnce(t *testing.T) {

@@ -11,7 +11,7 @@ import type {
   HandoffSummary,
   IssueSteps,
   MessageRead,
-} from "../../api/types";
+} from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dateKey, dayLabel, type EventLine, eventLines } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";

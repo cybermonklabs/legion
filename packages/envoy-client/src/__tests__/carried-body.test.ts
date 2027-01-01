@@ -205,6 +205,10 @@ describe("pictures of a body an event carried only in part", () => {
 
     expect(texts.flatMap(({ text }) => pictureAddresses(text))).toEqual([PICTURE]);
     expect(requests).toEqual([]);
+
+    const delivery = renderInbound(envelopeOf(event), "session-1");
+    expect(delivery.skip).toBe(false);
+    expect(delivery.pictures).toEqual([PICTURE]);
   });
 
   test("a read that fails leaves the event the part it carried", async () => {

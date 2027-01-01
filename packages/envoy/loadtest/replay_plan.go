@@ -234,6 +234,11 @@ type replayPrevEditedAt struct{}
 
 type replayAnswerAt struct{}
 
+type replaySeededAnswerAt struct {
+	Ref      replayRef
+	Recorded time.Time
+}
+
 type replayDocToken struct{}
 
 type replayFile struct {
@@ -733,11 +738,11 @@ func askRevisionRef(id string, answer *replayAskAnswer) (replayRef, bool) {
 	return replayRef{Kind: "ask-answer-at", Logged: id + "/" + answer.At.UTC().Format(time.RFC3339Nano)}, true
 }
 
-func (pl *replayPlanner) replayedAnswerAt(id string, answer *replayAskAnswer) any {
+func (pl *replayPlanner) replayedAnswerAt(id string, answer *replayAskAnswer, fallback any) any {
 	if ref, ok := askRevisionRef(id, answer); ok && pl.askRevisions[ref] {
 		return ref
 	}
-	return replayAnswerAt{}
+	return fallback
 }
 
 var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
@@ -1121,10 +1126,14 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				if who == "" {
 					who = person
 				}
+				revision, _ := askRevisionRef(a.ID, a.WithdrawnAnswer)
+				expected := pl.replayedAnswerAt(a.ID, a.WithdrawnAnswer, replaySeededAnswerAt{
+					Ref: revision, Recorded: a.WithdrawnAnswer.At.UTC(),
+				})
 				act.Stages = [][]*replayReq{
 					{readAsk(who)},
 					{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who,
-						Body: map[string]any{"state": "open", "expected_answer_at": pl.replayedAnswerAt(a.ID, a.WithdrawnAnswer)}}},
+						Body: map[string]any{"state": "open", "expected_answer_at": expected}}},
 				}
 				break
 			}
@@ -1154,7 +1163,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				}
 			}
 			if a.PreviousAnswer != nil {
-				body["expected_answer_at"] = pl.replayedAnswerAt(a.ID, a.PreviousAnswer)
+				body["expected_answer_at"] = pl.replayedAnswerAt(a.ID, a.PreviousAnswer, replayAnswerAt{})
 			}
 			write := &replayReq{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who, Body: body}
 			if revision, ok := askRevisionRef(a.ID, a.Answer); ok && !pl.askRevisions[revision] {

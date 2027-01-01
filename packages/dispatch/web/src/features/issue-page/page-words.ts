@@ -1,7 +1,6 @@
-import type { DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
-import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";

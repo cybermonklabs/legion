@@ -116,6 +116,7 @@ interface AskCardParts {
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   documentLink?: boolean;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
@@ -154,6 +155,7 @@ export const AskCard = memo(function AskCard({
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
   documentLink = true,
   showHighUrgency = false,
   onAnswered,
@@ -174,6 +176,7 @@ export const AskCard = memo(function AskCard({
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
+    listedThread,
     onAnswered,
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
@@ -228,6 +231,7 @@ export const AskCard = memo(function AskCard({
           controls={referencesPanelId}
           count={referencedByCount}
           expanded={referencesOpen}
+          look={head === undefined ? "link" : "quiet"}
           onToggle={() => setReferencesOpen((open) => !open)}
         />
         {referencesOpen ? (

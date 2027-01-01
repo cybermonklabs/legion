@@ -77,7 +77,7 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written, true
 }
 
@@ -216,7 +216,7 @@ func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Ac
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written.Ask, true
 }
 
@@ -291,7 +291,7 @@ func (h *Routes) decline(
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written.Ask, true
 }
 
@@ -399,7 +399,7 @@ func (h *Routes) withdrawAnswer(w http.ResponseWriter, r *http.Request, id strin
 		return false
 	}
 	if len(written.Events) > 0 {
-		h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+		h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	}
 	return true
 }

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -108,6 +108,11 @@
+ 			continue
+ 		}
+ 		entry, err := v.find(ctx)
++		if recorded, _ := w.stores.Recorded(ctx, name); name != session && len(recorded) > 0 {
++			present := recorded[0].Entry
++			present.FirstSeq, present.Seq = present.Seq, mark.LogSeq
++			entry, err = &present, nil
++		}
+ 		switch {
+ 		case errors.Is(err, ErrListAged), errors.Is(err, ErrListUnreadable):
+ 			unread.Names[name] = err

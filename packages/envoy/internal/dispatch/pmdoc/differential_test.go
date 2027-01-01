@@ -185,7 +185,7 @@ func removeBlockIDs(node map[string]any) {
 
 func TestDifferentialDump(t *testing.T) {
 	if os.Getenv("PMDOC_DIFF_OUT") == "" {
-		t.Skip("PMDOC_DIFF_OUT unset; gen/differential.sh runs this")
+		t.Fatal("PMDOC_DIFF_OUT unset; gen/differential.sh runs this")
 	}
 	sources := openDiffLines(t, "PMDOC_DIFF_CORPUS")
 	engine := openDiffLines(t, "PMDOC_DIFF_ENGINE")

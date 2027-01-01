@@ -347,14 +347,14 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	client := New("http://"+testport.Refused(t), withHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
-		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+		t.Fatalf("a send through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	if _, err := client.Sessions(ctx); err != nil {
-		t.Fatalf("a sessions read through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+		t.Fatalf("a sessions read through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
 	if got := transport.requests(); !slices.Equal(got, want) {
-		t.Fatalf("the transport WithHTTPClient names was handed %q, want %q", got, want)
+		t.Fatalf("the transport withHTTPClient names was handed %q, want %q", got, want)
 	}
 }
 

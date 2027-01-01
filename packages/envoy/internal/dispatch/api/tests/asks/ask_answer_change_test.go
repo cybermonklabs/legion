@@ -320,8 +320,40 @@ func TestWithdrawAnswerReopensTheAskAndRecordsOneEvent(t *testing.T) {
 		t.Fatalf("withdrawn_answer = %+v, want %+v", got, answer)
 	}
 	other := apitest.DispatchRequest(t, handler, http.MethodPut, path, body, "bob")
-	if other.Code != http.StatusConflict || apitest.DecodeBody[apitest.ApiErrorBody](t, other).Code != "ASK_ANSWER_CHANGED" {
-		t.Errorf("another person's retry: got %d %s, want 409 ASK_ANSWER_CHANGED", other.Code, other.Body)
+	apitest.RequireRefused(t, other, http.StatusConflict, "ASK_ANSWER_CHANGED")
+}
+
+func TestWithdrawAnswerRetrySurvivesIssueCloseAndReopen(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Retry an answer withdrawal", "A spec.")
+	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
+	answer := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil).Answer
+	path := "/api/v2/asks/" + ask.ID + "/state"
+	body := map[string]any{"state": "open", "expected_answer_at": apiform.Timestamp(answer.At)}
+	apitest.RequireTaken(t, "withdraw the answer", apitest.DispatchRequest(t, handler, http.MethodPut, path, body, "alice"), http.StatusOK)
+	apitest.CloseIssue(t, handler, issue.Key)
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
+
+	events := func() []answerEventRead {
+		t.Helper()
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+		apitest.RequireTaken(t, "read issue events", read, http.StatusOK)
+		return apitest.DecodeBody[[]answerEventRead](t, read)
+	}
+	before := events()
+	stale := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{
+		"state": "open", "expected_answer_at": answer.At.Add(time.Nanosecond).Format(time.RFC3339Nano),
+	}, "alice")
+	apitest.RequireRefused(t, stale, http.StatusConflict, "ASK_ANSWER_CHANGED")
+	retry := apitest.DispatchRequest(t, handler, http.MethodPut, path, body, "alice")
+	apitest.RequireTaken(t, "retry the withdrawal after restoring the ask", retry, http.StatusOK)
+	got := apitest.DecodeBody[displaymodel.AskWriteV2](t, retry)
+	if got.ID != ask.ID || got.State != "open" || got.Answer != nil {
+		t.Errorf("the retry wrote ask %s in state %s with answer %+v, want the open ask without an answer", got.ID, got.State, got.Answer)
+	}
+	if after := events(); len(after) != len(before) {
+		t.Errorf("the retry left %d issue events, want the existing %d", len(after), len(before))
 	}
 }
 
@@ -361,9 +393,7 @@ func TestWithdrawAnswerRefusesOtherAnswerersAndInvalidState(t *testing.T) {
 				body["expected_answer_at"] = c.at
 			}
 			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+c.ask+"/state", body, c.login)
-			if response.Code != c.status || apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code != c.code {
-				t.Errorf("got %d %s, want %d %s", response.Code, response.Body, c.status, c.code)
-			}
+			apitest.RequireRefused(t, response, c.status, c.code)
 		})
 	}
 	apitest.CloseIssue(t, handler, issue.Key)

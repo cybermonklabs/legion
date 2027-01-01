@@ -64,6 +64,7 @@ export function TreeAnswer({
     return asks.isError ? (
       <div className="pt-1 pb-2 md:pb-1">
         <QueryError
+          error={asks.error}
           message={TREE_WORDS.answerFailed}
           onRetry={() => void asks.refetch()}
           retrying={asks.isFetching}

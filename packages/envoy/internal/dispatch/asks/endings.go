@@ -116,20 +116,21 @@ func NowAnswerWithdrawn(who model.Actor, at time.Time, given Given) Ending {
 	return ending
 }
 
-// RepeatsWithdrawal checks the newest state event of an open ask under its owner's lock.
+// RepeatsWithdrawal checks the latest answer or answer withdrawal of an open ask under its owner's lock.
 func RepeatsWithdrawal(ctx context.Context, q store.Queryer, askID string, who model.Actor, at time.Time) (bool, error) {
-	var repeats bool
+	var withdrawnAt *time.Time
 	err := q.QueryRow(ctx, `
-		select coalesce((
-			select type = 'ask.opened' and actor->>'kind' = 'user' and actor->>'id' = $2
-			       and (payload->'withdrawn_answer'->>'at')::timestamptz = $3
+		select (
+			select case when type = 'ask.opened' and actor->>'kind' = 'user' and actor->>'id' = $2
+			       then (payload->'withdrawn_answer'->>'at')::timestamptz end
 			from events
-			where type in ('ask.opened', 'ask.answered', 'ask.resolved')
+			where type in ('ask.opened', 'ask.answered')
 			  and created_at is not null and payload->>'id' = $1
+			  and (type = 'ask.answered' or payload ? 'withdrawn_answer')
 			order by id desc limit 1
-		), false)
-	`, askID, model.CanonicalLogin(who.ID), at).Scan(&repeats)
-	return repeats, err
+		)
+	`, askID, model.CanonicalLogin(who.ID)).Scan(&withdrawnAt)
+	return withdrawnAt != nil && withdrawnAt.Equal(at), err
 }
 
 // NowRestored returns an ask to the state it had before its block left the document, because the

@@ -47,6 +47,42 @@ test("an earlier answer's chosen options are drawn from the trees of their label
   }
 });
 
+test("an answer given after a take-back reads Answered again, and one that replaced an answer reads Changed", () => {
+  const taken = {
+    at: "2026-10-08T01:00:00Z",
+    selected: ["Ship"],
+    text: null,
+    user: "alice",
+    withdrawn_at: "2026-10-08T01:30:00Z",
+  };
+  const kept = { at: "2026-10-08T01:00:00Z", selected: ["Ship"], text: null, user: "alice" };
+  const current = { at: "2026-10-08T02:00:00Z", selected: ["Hold"], text: null, user: "alice" };
+  const ask = {
+    id: "ask-1",
+    issue_key: "CORE-1",
+    question_document: null,
+    state: "answered",
+  } as const;
+  const heads = [taken, kept].map((earlier) => {
+    const view = render(
+      <MemoryRouter>
+        <AskAnswerHistory
+          answers={[earlier, current] as unknown as AskAnswerWithTrees[]}
+          ask={ask}
+          renderText={markdownText}
+        />
+      </MemoryRouter>
+    );
+    try {
+      return view.container.querySelector('[data-testid="ask-answer-history"] p')?.textContent;
+    } finally {
+      view.unmount();
+    }
+  });
+  expect(heads[0]).toStartWith("Answered again ");
+  expect(heads[1]).toStartWith("Changed ");
+});
+
 test("an ask resolved after its answer was taken back keeps that answer in its history, marked taken back", async () => {
   const view = render(
     <MemoryRouter>
@@ -113,7 +149,9 @@ test("a resolved ask whose answers were never taken back draws no answer history
     <MemoryRouter>
       <AskAnswerHistory
         answers={
-          [{ at: "2026-10-08T01:00:00Z", selected: ["Hold"], text: null, user: "alice" }] as unknown as AskAnswerWithTrees[]
+          [
+            { at: "2026-10-08T01:00:00Z", selected: ["Hold"], text: null, user: "alice" },
+          ] as unknown as AskAnswerWithTrees[]
         }
         ask={{ id: "ask-1", issue_key: "CORE-1", question_document: null, state: "resolved" }}
         renderText={markdownText}

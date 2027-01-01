@@ -159,7 +159,6 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
 	t.Parallel()
 	rowComesWith := map[string]string{
-		"ENVOY_MAILBOXES":          "dispatch://INFRA-8633",
 		"ENVOY_ROLE_MAILBOXES_0":   "dispatch://INFRA-8535",
 		"ENVOY_ROLE_MAILBOXES_1":   "dispatch://INFRA-8535",
 		"ENVOY_ROLE_MAILBOXES_2":   "dispatch://INFRA-8535",

@@ -82,7 +82,7 @@ type ContainingRead struct {
 func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *CloseBasisEdit] {
 	return func(yield func(string, *CloseBasisEdit) bool) {
 		for _, step := range steps {
-			if !step.ChangesStatus() || *step.StatusAfter != "done" {
+			if !step.Closes() {
 				continue
 			}
 			var edit *CloseBasisEdit

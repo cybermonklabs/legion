@@ -106,7 +106,7 @@ func measureVerdictLabels(record verdictTimeRecord) verdictMeasurements {
 				continue
 			}
 			held++
-			if event.Label != nil && event.Label.Name == heldLabel && event.App != nil && event.App.ID == labelWriterAppID && (event.Event == "labeled") == want {
+			if event.Label != nil && event.Label.Name == heldLabel && event.App != nil && event.App.ID == record.MergeBotAppID && (event.Event == "labeled") == want {
 				app++
 			}
 		}
@@ -127,7 +127,7 @@ func measureVerdictLabels(record verdictTimeRecord) verdictMeasurements {
 			out.UnknownAttempts++
 		}
 	}
-	_, unmatched, _ := labelUnmatchedWrites(record.LabelWrites, pulls, day, end)
+	_, unmatched, _ := labelUnmatchedWrites(record.LabelWrites, pulls, day, end, record.MergeBotAppID)
 	out.UnmatchedWritten = len(unmatched)
 	return out
 }
