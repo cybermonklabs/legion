@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -105,8 +102,9 @@ const dropBeforeSearchTable = `
 	drop table search_items_bm25_terms, search_items_bm25_terms_fill;
 	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
 	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
-	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
+	drop function search_items_queue_by_id, issues_search_items_queue,
 	              document_search_items_queue, artifact_versions_search_items_queue cascade;
+	drop function if exists messages_search_items_queue cascade;
 	drop table search_items_queue, search_items`
 
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
@@ -467,16 +465,15 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 }
 
 // TestSeedCommentsOnTheSchemaBeforeAnswers seeds the schema of a release before
-// 20261105014808_comments_answers: the base's head, which every release-1 migration's down file
-// restores newest first (rollBackToTheBase), with that migration's rollback over it. This release's
-// mark trigger and mirror read comments.answers, so a schema without the column is one without
-// them. That rollback restates graph_edges with seven columns, which `create or replace view`
-// cannot do over the eighth, dependency_kind, that 20261222162113 adds, so that later migration's
-// rollback runs first and gives the view its seven columns back.
+// 20261105014808_comments_answers: the base's head (storetest.MovedPostsBaseMigration), with that
+// migration's rollback over it. This release's mark trigger and mirror read comments.answers, so a
+// schema without the column is one without them. That rollback restates graph_edges with seven
+// columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
+// 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
+// columns back.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	rollBackToTheBase(t, database)
+	database := storetest.OpenThrough(t, storetest.MovedPostsBaseMigration)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
 		"20261105014808_comments_answers.down.sql",
@@ -504,65 +501,17 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 }
 
-func rollBackToTheBase(t *testing.T, database *store.Store) {
-	t.Helper()
-	const directory = "../../internal/dispatch/store/migrations"
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatalf("list the migrations: %v", err)
-	}
-	var downs []string
-	for _, entry := range entries {
-		version, _, named := strings.Cut(entry.Name(), "_")
-		number, err := strconv.ParseInt(version, 10, 64)
-		if !named || err != nil || number <= storetest.MovedPostsBaseMigration || !strings.HasSuffix(entry.Name(), ".down.sql") {
-			continue
-		}
-		downs = append(downs, entry.Name())
-	}
-	if len(downs) == 0 {
-		t.Fatal("no migration stands above the base's newest, so nothing was rolled back")
-	}
-	slices.Sort(downs)
-	slices.Reverse(downs)
-	session, err := database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take the one session the down files run on: %v", err)
-	}
-	defer session.Release()
-	for _, name := range downs {
-		text, err := os.ReadFile(filepath.Join(directory, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		statements := pgmigrate.Statements(string(text))
-		if !slices.ContainsFunc(statements, runsOutsideATransaction) {
-			statements = slices.Concat([]string{"begin"}, statements, []string{"commit"})
-		}
-		for _, statement := range statements {
-			if _, err := session.Exec(context.Background(), statement); err != nil {
-				t.Fatalf("roll back %s: %s: %v", name, statement, err)
-			}
-		}
-	}
-}
-
-func runsOutsideATransaction(statement string) bool {
-	text := strings.ToLower(strings.TrimSpace(pgmigrate.WithoutComments(statement)))
-	return text == "begin" || strings.Contains(text, "concurrently") || strings.Contains(text, "commit and chain")
-}
-
 // TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
 // column, the schema of a release before 20261222162113, which the measurement protocol seeds
 // with --no-migrate (Seed): the writer asks the catalogue for the column
 // (seedRun.hasColumn), writes each edge with its three columns, and the seed runs to its
 // end. As TestSeedCommentsOnTheSchemaBeforeAnswers does, the test runs that migration's rollback
-// on a database migrated to the head, since a test process has no checkout of that release to
+// on a database at the base's head, since a test process has no checkout of that release to
 // migrate from.
 func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
+	database := storetest.OpenThrough(t, storetest.MovedPostsBaseMigration)
 	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261222162113_component_depends_kind.down.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +519,13 @@ func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, string(rollback)); err != nil {
 		t.Fatalf("restore the schema before dependency kinds: %v", err)
 	}
-	run := seedAtOnce(t, oldSchemaScale, database)[0]
+	var run *seedRun
+	if err := withLaterObjects(ctx, database, func() error {
+		run = seedAtOnce(t, oldSchemaScale, database)[0]
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	kinds, err := run.hasColumn(ctx, "component_depends", "kind")
 	if err != nil {
 		t.Fatal(err)
