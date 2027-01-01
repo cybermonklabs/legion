@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
     shift 2
     ;;
   --cache-dir)
-    [ $# -ge 2 ] || refuse "--cache-dir needs a value: the private directory the minted key is kept in"
+    [ $# -ge 2 ] || refuse "--cache-dir needs a value: a private directory of the run in /dev/shm, never its evidence or its work directory, that the minted key is kept in: the key is a live gateway credential"
     cache_dir=$2 have_cache_dir=1
     shift 2
     ;;
@@ -51,7 +51,7 @@ done
 [ -n "$have_profile" ] || refuse "--profile is required: the OMP profile to route"
 [ -n "$have_home" ] || refuse "--home is required: the HOME Oh My Pi runs under for the profile"
 [ -n "$have_dest" ] || refuse "--dest is required: the directory the key command is written to"
-[ -n "$have_cache_dir" ] || refuse "--cache-dir is required: the private directory the minted key is kept in"
+[ -n "$have_cache_dir" ] || refuse "--cache-dir is required: a private directory of the run in /dev/shm, never its evidence or its work directory, that the minted key is kept in: the key is a live gateway credential"
 
 trimmed=${profile#"${profile%%[![:space:]]*}"}
 trimmed=${trimmed%"${trimmed##*[![:space:]]}"}

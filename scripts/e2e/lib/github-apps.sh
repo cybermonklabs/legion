@@ -266,7 +266,7 @@ write_github_apps() {
   fi
   if [ -z "$proxy" ] && [ -z "$one_app" ] && [[ " $* " == *" review "* ]]; then
     [ -n "$key_dir" ] ||
-      fail "write_github_apps: the review App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
+      fail "write_github_apps: the review App's key must be resolved into a directory in /dev/shm, not the evidence directory and not a workspace a failing run keeps for debugging, that the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_REVIEW_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
     app_token_mint_key "$key_dir" || fail "$app_token_mint_failed"
   fi
   for role in "$@"; do
