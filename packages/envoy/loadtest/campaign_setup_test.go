@@ -111,6 +111,21 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "growth_bytes_per_hour"},
+		{"no bound of a preparation's whole cost", func(c *testCampaign) { c.start = dropFlags(c.start, "-prepare-stop-first") }, "-prepare-stop-first"},
+		{"no bound of what is left of a preparation", func(c *testCampaign) { c.start = dropFlags(c.start, "-prepare-stop-rest") }, "-prepare-stop-rest"},
+		{"none of the bounds of a preparation", func(c *testCampaign) {
+			c.start = dropFlags(c.start, "-prepare-stop-first", "-prepare-stop-rest", "-prepare-hours", "-first-runs-by")
+		}, "-prepare-stop-first"},
+		{"a preparation's hours without a part", func(c *testCampaign) {
+			c.start = append(c.start, "-prepare-hours", strings.Replace(testPrepareHours, "fill=4.22/6.52,", "", 1))
+		}, "-prepare-hours"},
+		{"a preparation's slow hours under the expected ones", func(c *testCampaign) {
+			c.start = append(c.start, "-prepare-hours", strings.Replace(testPrepareHours, "4.22/6.52", "4.22/4.2", 1))
+		}, "-prepare-hours"},
+		{"no time for the first runs", func(c *testCampaign) { c.start = dropFlags(c.start, "-first-runs-by") }, "-first-runs-by"},
+		{"a bound of a copy's cost beside -recall-only", func(c *testCampaign) {
+			c.start = append(testDryRunStart(c.start), "-recall-only", "-prepare-stop-first", "483")
+		}, "prices no copy"},
 		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
 		{"no alone dry-run half", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-alone") }, "-dry-run-alone"},
 		{"both dry-run halves, neither with a record of the recall check", func(c *testCampaign) {
