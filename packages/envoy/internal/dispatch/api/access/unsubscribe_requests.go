@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +46,7 @@ var unseenUnsubscribeRequestsStatement = `
 	select coalesce(array_agg(request.id), '{}') from events request
 	left join artifacts document on document.id = request.artifact_id
 	where request.id = any($1::bigint[])
-	  and ` + access.HiddenPrivateProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
+	  and ` + access.HiddenProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
 
 func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, viewer model.Viewer, hidden, ok bool) {
 	viewer = *model.ServerViewer
@@ -119,7 +120,7 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 			})
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(open, core.V2Query[unsubscribeRequestsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(open, core.V2Query[unsubscribeRequestsV2Query](r).PageQuery))
 }
 
 func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In the conversation tree, a row's kind and state stand small at its right edge, with its buttons under them,
+  and no border stands round the active row. The line "waits for you" is gone: the buttons say it.
+time: 2027-01-01T12:15:23Z
+custom:
+    Issue: INFRA-1253
