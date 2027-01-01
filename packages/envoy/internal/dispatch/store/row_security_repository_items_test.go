@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,8 +15,6 @@ import (
 )
 
 const (
-	repositoryItemClaimsVersion = 20261229080704
-
 	moveSecondLink = `update issue_external_links set issue_key = 'KEYCASE-3' where issue_key = 'KEYCASE-2'`
 
 	pullRequestItemRows = `

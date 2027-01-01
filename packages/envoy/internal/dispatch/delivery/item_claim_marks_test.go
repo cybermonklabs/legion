@@ -22,6 +22,20 @@ type claimMarkWriter interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+const hiddenIssueKey = "HIDE-7"
+
+var creatingIssue = crossingWriter{"the issue", func(ctx context.Context, pool *store.Pool) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility)
+			values ('HIDE', 'Hidden', 'alice', 'alice', 'private') on conflict do nothing`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'HIDE', 7, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '7')`, hiddenIssueKey)
+		return err
+	})
+}}
+
 func claimMarkExec(t *testing.T, q claimMarkWriter, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(t.Context(), sql, args...); err != nil {
@@ -552,6 +566,31 @@ func TestItemClaimMarksInvalidDrainLimitWritesNothing(t *testing.T) {
 		var count int
 		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf("select count(*) from %s", relation)).Scan(&count); err != nil || count != want {
 			t.Fatalf("after an invalid drain %s holds %d rows, %v; want %d", relation, count, err, want)
+		}
+	}
+}
+
+func (r *itemProtectionRig) spelledHead(t *testing.T, repo string, number int, sha, issue string) {
+	t.Helper()
+	claimMarkExec(t, r.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
+		values ($1, $2, $3, 'work', 'main', 'open', $4, 'branch')`, repo, number, sha, issue)
+}
+
+func (r *itemProtectionRig) requireSpelledAdmission(t *testing.T, when, repo string, number int, outsider, member bool) {
+	t.Helper()
+	for _, reader := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{{"a reader without HIDE", r.outsider, outsider}, {"a reader of HIDE", r.both, member}} {
+		var role string
+		var admitted bool
+		if err := r.requests.QueryRow(reader.ctx, `select current_user::text, admitted from public.pull_request_item_admission($1::text, $2::integer)`,
+			repo, number).Scan(&role, &admitted); err != nil {
+			t.Fatal(err)
+		}
+		if role != store.RequestRole || admitted != reader.want {
+			t.Errorf("%s, %s as %s is admitted to %s#%d: %t, want %t", when, reader.name, role, repo, number, admitted, reader.want)
 		}
 	}
 }

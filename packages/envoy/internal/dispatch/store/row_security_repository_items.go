@@ -29,7 +29,6 @@ var itemHeadsOf = RowSecurityParent{Table: "pull_request_item_heads", Second: tr
 	On: "p.head_sha = t.head_sha and (p.repo = " + ItemRepositorySQL("t.repo") + " or p.read_via <> '' and p.read_via = " + ItemRepositorySQL("t.repo") + ")"}
 
 func init() {
-	releasedRegistry = beforeRelationships(RowSecurityClasses)
 	activateGraphRowSecurity(RowSecurityClasses)
 	activateDeliveryRowSecurity(RowSecurityClasses)
 	configureRepositoryItems(RowSecurityClasses)

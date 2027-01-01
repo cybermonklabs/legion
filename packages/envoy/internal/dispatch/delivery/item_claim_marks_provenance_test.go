@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -108,12 +110,6 @@ func TestItemClaimMarksDeferredOwnHeadInsertDeleteRetainsCanonicalOwnKeys(t *tes
 	}
 }
 
-func (r *itemProtectionRig) spelledHead(t *testing.T, repo string, number int, sha, issue string) {
-	t.Helper()
-	claimMarkExec(t, r.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
-		values ($1, $2, $3, 'work', 'main', 'open', $4, 'branch')`, repo, number, sha, issue)
-}
-
 func (r *itemProtectionRig) readWhole(t *testing.T, repo string, number int, issue string) {
 	t.Helper()
 	claimMarkExec(t, r.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
@@ -122,25 +118,6 @@ func (r *itemProtectionRig) readWhole(t *testing.T, repo string, number int, iss
 		values ($1, $2, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'octocat', $3,
 			'{}', '{}', array[$3::text], '{}', '{}', '{}', '{}', $1)`, repo, number, issue)
 	storetest.StoreWholeRead(t, r.pool, repo, number)
-}
-
-func (r *itemProtectionRig) requireSpelledAdmission(t *testing.T, when, repo string, number int, outsider, member bool) {
-	t.Helper()
-	for _, reader := range []struct {
-		name string
-		ctx  context.Context
-		want bool
-	}{{"a reader without HIDE", r.outsider, outsider}, {"a reader of HIDE", r.both, member}} {
-		var role string
-		var admitted bool
-		if err := r.requests.QueryRow(reader.ctx, `select current_user::text, admitted from public.pull_request_item_admission($1::text, $2::integer)`,
-			repo, number).Scan(&role, &admitted); err != nil {
-			t.Fatal(err)
-		}
-		if role != store.RequestRole || admitted != reader.want {
-			t.Errorf("%s, %s as %s is admitted to %s#%d: %t, want %t", when, reader.name, role, repo, number, admitted, reader.want)
-		}
-	}
 }
 
 func TestARepeatedGitSuffixNamesItsOwnItem(t *testing.T) {

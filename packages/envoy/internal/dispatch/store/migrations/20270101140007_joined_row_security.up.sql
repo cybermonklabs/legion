@@ -30,6 +30,7 @@ lock table "public"."events",
   "public"."graph_nodes",
   "public"."graph_tuples",
   "public"."issue_resolved",
+  "public"."issues",
   "public"."merge_bot_merges",
   "public"."merge_bot_outcomes",
   "public"."merge_bot_pull_request_claims",
@@ -184,8 +185,10 @@ create or replace trigger zz_row_security_propagate_insert after insert on publi
 create or replace trigger zz_row_security_propagate after insert or update on public.ci_workflow_runs for each row execute function public.ci_workflow_runs_row_security_propagate();
 create or replace trigger zz_row_security_propagate_insert after insert on public.comments for each row when (true) execute function public.comments_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert on public.components for each row execute function public.components_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.delivery_runs for each row execute function public.delivery_runs_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.deploys for each row execute function public.deploys_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.graph_nodes for each row execute function public.graph_nodes_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert on public.issues for each row execute function public.issues_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.merge_bot_stagings for each row execute function public.merge_bot_stagings_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.merge_window_merge_groups for each row execute function public.merge_window_merge_groups_row_security_propagate();
 create or replace trigger zz_row_security_propagate_insert after insert on public.messages for each row when (new.broadcast_id is not null or true) execute function public.messages_row_security_propagate();

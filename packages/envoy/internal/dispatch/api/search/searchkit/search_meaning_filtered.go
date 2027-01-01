@@ -72,10 +72,6 @@ type meaningFilteredSlice struct {
 	counted  map[string]bool
 }
 
-func (q *meaningQueue) filteredSearch() bool {
-	return q.cutItems == nil && q.parameters.filtered()
-}
-
 func meaningFilteredArm(arm *meaningVectorArmKind) bool {
 	return slices.Contains(meaningVectorFormArms, arm)
 }
@@ -397,7 +393,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
        where v.kind = '` + k.kind + `' and v.owner_id = s.id and v.project_key = any(` + projects + `)
          and v.` + k.graph.Column + ` is not null and v.model = $11
       offset 0
-    ) v` + k.reads + meaningVectorSourceRead(k.kind, "$11", "") + `, q
+    ) v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
    where (select n from ` + name + `_counted) <= ` + rows + `
      and ` + k.live(credential) + `
      and ` + k.readable + k.filters(a.window) + `

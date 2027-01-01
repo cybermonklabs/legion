@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -28,6 +28,7 @@ import {
   UnreadableAnswerError,
   type UploadImplementation,
   type WriteBounds,
+  type WriteRequest,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import type { BroadcastRead, BroadcastSummary } from "../api/types";
@@ -1417,6 +1418,16 @@ test("API client patches a project's default repository and default assignee und
       path: "/api/v2/projects/CORE",
     },
   ]);
+});
+
+test("a sign-out reports its request before it goes out, so that a lost one counts as sent", async () => {
+  const stub = stubFetch(() => Response.json({ ok: true }));
+  const sent = mock((_request: WriteRequest) => expect(stub.requests).toEqual([]));
+
+  await createApiClient(stub.fetch).logout({ sent });
+
+  expect(sent.mock.calls).toEqual([[{ method: "POST", path: "/auth/logout" }]]);
+  expect(stub.requests).toHaveLength(1);
 });
 
 test("API client sends architecture source requests to their routes", async () => {

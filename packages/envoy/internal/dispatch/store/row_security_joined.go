@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -79,7 +81,7 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	var sql strings.Builder
 	sql.WriteString(keys + statements.Stamps)
 	for _, render := range []func(RowSecurityList) (string, error){
-		rowSecurityGoingLocksSQL,
+		rowSecurityGoingLocks,
 		func(RowSecurityList) (string, error) { return RowSecurityErrorAuthorMarkSQL() },
 	} {
 		rendered, err := render(classes)

@@ -309,56 +309,7 @@ $$;
 revoke all on function public.messages_row_security_propagate() from public;
 drop function public.merge_window_merge_groups_row_security_propagate();
 drop function public.merge_bot_stagings_row_security_propagate();
-create or replace function public.issues_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare passed bigint;
-begin
-if tg_op = 'INSERT' then
-update public.embedding_issue_sources t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_embedding_issue_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_issue_sources', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.issue_facts t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_issue_facts', (coalesce(nullif(current_setting('dispatch.keys_passed_issue_facts', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.issue_filings t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_issue_filings', (coalesce(nullif(current_setting('dispatch.keys_passed_issue_filings', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.issue_sessions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_issue_sessions', (coalesce(nullif(current_setting('dispatch.keys_passed_issue_sessions', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.issue_task_progress_rules t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_issue_task_progress_rules', (coalesce(nullif(current_setting('dispatch.keys_passed_issue_task_progress_rules', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.body_issue_key <> '' and p.key = t.body_issue_key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_merge_bot_pull_request_claims', (coalesce(nullif(current_setting('dispatch.keys_passed_merge_bot_pull_request_claims', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.question_owner_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_question_owner_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_owner_revisions', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.search_coverage_issues t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_search_coverage_issues', (coalesce(nullif(current_setting('dispatch.keys_passed_search_coverage_issues', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-return null;
-end
-$$;
-revoke all on function public.issues_row_security_propagate() from public;
+drop function public.issues_row_security_propagate();
 create or replace function public.handoffs_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint;
@@ -572,79 +523,7 @@ end
 $$;
 revoke all on function public.events_row_security_propagate() from public;
 drop function public.deploys_row_security_propagate();
-create or replace function public.delivery_runs_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[]; passed bigint;
-begin
-if tg_op = 'INSERT' then
-else
-  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) then return null; end if;
-  if old.target_project_keys is null and new.target_project_keys is not null then
-    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['delivery_changes', 'delivery_run_jobs', 'delivery_run_warnings', 'deploys']) then return null; end if;
-  end if;
-  perform 1 from public.delivery_runs held where held.ctid = new.ctid for update;
-if (started is null or 'delivery_changes' = any(started)) then
-update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_delivery_changes', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_changes', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_changes' = any(started)) then
-update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_delivery_changes', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_changes', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (started is null or 'delivery_run_jobs' = any(started)) then
-update public.delivery_run_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.run_id = t.run_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_delivery_run_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_run_jobs', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_run_jobs' = any(started)) then
-update public.delivery_run_jobs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.run_id = t.run_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_delivery_run_jobs', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_run_jobs', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (started is null or 'delivery_run_warnings' = any(started)) then
-update public.delivery_run_warnings t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.run_id = t.run_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_delivery_run_warnings', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_run_warnings', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_run_warnings' = any(started)) then
-update public.delivery_run_warnings t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.run_id = t.run_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_delivery_run_warnings', (coalesce(nullif(current_setting('dispatch.keys_passed_delivery_run_warnings', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (started is null or 'deploys' = any(started)) then
-update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_deploys', (coalesce(nullif(current_setting('dispatch.keys_passed_deploys', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'deploys' = any(started)) then
-update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_deploys', (coalesce(nullif(current_setting('dispatch.keys_passed_deploys', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-end if;
-return null;
-end
-$$;
-revoke all on function public.delivery_runs_row_security_propagate() from public;
+drop function public.delivery_runs_row_security_propagate();
 create or replace function public.components_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint;

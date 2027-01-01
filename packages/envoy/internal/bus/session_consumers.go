@@ -2450,12 +2450,14 @@ func (s *SessionConsumers) readInfo(ctx context.Context, name string) (*jetstrea
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
 }
 
+type consumerConfigRequest struct {
+	Stream string                    `json:"stream_name"`
+	Config *jetstream.ConsumerConfig `json:"config"`
+	Action string                    `json:"action"`
+}
+
 func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
+	request := consumerConfigRequest{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
 	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err

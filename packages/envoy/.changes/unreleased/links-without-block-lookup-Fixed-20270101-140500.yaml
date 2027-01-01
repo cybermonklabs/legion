@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The references of an issue that thousands of comments mention are read with about half the work, so a first read stays within its time limit more often.
+
+  - The reads of links no longer look up, for each link, the block that holds it. A save that takes a block out already deletes the links that the block held.
+  - The links out of an issue are compared once with the links that its blocks hold, and no longer each with every other.
+time: 2027-01-01T14:05:00Z
+custom:
+  Issue: INFRA-7284

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -70,7 +72,7 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 				{"deploys", "commit_sha = 'shared'", want},
 				{"pull_request_reviews", "number = 1", want},
 				{"merge_bot_staging_pushes", "run = 1", want},
-				{"merge_window_merge_groups", "head_sha = 'none'", want},
+				{"merge_window_merge_groups", "repo = 'acme/widgets' and head_sha = 'none'", want},
 				{"merge_window_stack_lending", "lower_issue = 'KEYCASE-1' and lender_issue = 'KEYCASE-2'", history},
 				{"merge_window_repositories", "true", "{} t f"},
 			} {
