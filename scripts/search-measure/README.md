@@ -148,6 +148,7 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
    In one gate or `outcome` process, each item path is read once for both sides and both modes, also when Dispatch answers it with 403, 404 or 410 `ARTIFACT_DELETED`: the item's record, the issue or document it belongs to, and the text of a document or of an issue's primary document, with `include=text`, or `include=text,blocks` for a hit that names a block.
    After any other failure nothing is kept, so a later step that needs the item reads it again.
    The gate also reads the change issue and the record issue to check that they exist, so one that is also read as an item, or as the issue an item belongs to, is read once more.
+   Every read of an issue asks `exclude=artifacts`, since no step uses the `artifacts` member of an issue answer: an item's issue read and the existence check then cost Dispatch the issue's row and its links, and the walk of the reference set's issues also reads their children.
    Each new gate process reads the items' records again to see whether an item is gone; `outcome` takes the metadata from `--cache` where an earlier process left it, and `--cache` also keeps the judge text.
 
    ```bash
