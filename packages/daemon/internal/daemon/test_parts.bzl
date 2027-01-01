@@ -108,7 +108,7 @@ _RETRO_WAIT = [
 _TASK_AGENTS = [
     "TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce",
     "TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision",
-    "TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision",
+    "TestTwoChecksOfOneKeyTakeTurnsAndAChangeOfRoleStartsASessionOfItsOwn",
 ]
 
 _ADMISSION_GRANT = [
