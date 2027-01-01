@@ -47,9 +47,13 @@ const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
   ],
 ];
 const TAG_START = /<[A-Za-z/!]/y;
-const RAW_TEXT_START = /<(script|style|textarea)(?=[\s/>])/iy;
-const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gu;
-const JAVASCRIPT_TYPE = /^(?:module|text\/javascript|application\/(?:java|ecma)script)$/iu;
+// HTML separates a tag name and attributes with ASCII whitespace only (tab, LF, FF, CR, space),
+// and Biome compares tag names and script types without case in ASCII only: these patterns take
+// the `i` flag without `u`, under which `ſ` does not match `s`.
+const RAW_TEXT_START = /<(script|style|textarea)(?=[\t\n\f\r />])/iy;
+const ATTRIBUTE =
+  /([^\t\n\f\r "'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/gu;
+const JAVASCRIPT_TYPE = /^(?:module|text\/javascript|application\/(?:java|ecma)script)$/i;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
 
@@ -190,7 +194,7 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
       const tag = element === undefined ? "" : text.slice(nameEnd, at);
       at++;
       if (element !== undefined && at < text.length) {
-        const closeTag = new RegExp(`</${element}(?=[\\s/>])`, "giu");
+        const closeTag = new RegExp(`</${element}(?=[\\t\\n\\f\\r />])`, "gi");
         closeTag.lastIndex = at;
         const end = closeTag.exec(text)?.index ?? text.length;
         for (const comment of embeddedComments(element, tag, text.slice(at, end))) {
