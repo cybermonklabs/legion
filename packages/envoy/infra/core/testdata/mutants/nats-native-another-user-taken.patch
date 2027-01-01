@@ -1,0 +1,14 @@
+# nats-native-another-user-taken: the file takes a user beside the auth service's.
+# package: ./infra/core/
+# must fail: TestTheNativeRenderTakesTheAuthServicesUserAlone/another-user
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -50,7 +50,7 @@
+ 		return err
+ 	}
+ 	for i, u := range a.Users {
+-		if u.Name != a.Callout.ServiceUser {
++		if u.Name == "" {
+ 			return InputErrorf(layoutInput, "accountLayout %q: %s %q is a user of the file, and there every client connects through the auth service, so callout.serviceUser %q is the only user", a.Layout, u.label(i), u.Name, a.Callout.ServiceUser)
+ 		}
+ 	}

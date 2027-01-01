@@ -1,0 +1,14 @@
+# nats-native-callout-names-clients: the file tells the server to ask the auth service in CLIENTS, where nobody answers.
+# package: ./infra/core/
+# must fail: TestTheNativeLayoutRendersItsGolden
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -206,8 +206,6 @@
+ 	tail = calloutPingLines
+ 	account := ""
+ 	switch {
+-	case a.Layout == natslayout.StepNative:
+-		tail += stepTagLines(a.Layout, a.PrivateProjects)
+ 	case a.Layout != natslayout.StepNone:
+ 		account = natslayout.ClientsAccount
+ 		tail += stepTagLines(a.Layout, a.PrivateProjects)

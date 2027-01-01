@@ -66,6 +66,14 @@ const ConnectionCutUser = "connection-cut"
 // hold row reads held, in that account.
 const OperatorUserPrefix = "operator-"
 
+// ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the
+// tag envoy-layout-native, jsread-<account word>. Elsewhere that reader signs in as ServiceUser.
+const ReaderUserPrefix = "jsread-"
+
+// BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
+// tag envoy-layout-native, backup-<account word>.
+const BackupUserPrefix = "backup-"
+
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,

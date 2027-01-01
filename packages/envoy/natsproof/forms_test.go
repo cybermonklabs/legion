@@ -29,6 +29,8 @@ func goldensWithAccounts(t *testing.T) map[string]string {
 	return texts
 }
 
+const newServers = "authorization-native.golden"
+
 func requireCompared(t *testing.T, text string) {
 	t.Helper()
 	hub, _ := answeringHub(t, named(t, configMap, text), nil)
@@ -55,7 +57,7 @@ func withMachine(t *testing.T, text, machine string) string {
 
 // Each file that the hub component renders with accounts is compared, also for a machine whose name has
 // a dot or a backslash, which a subject holds as %2E and %5C, or another sign or letter that the
-// component takes.
+// component takes. The layout of new servers has a row for no machine.
 func TestLiveAccountsOfEachRenderedFileAreCompared(t *testing.T) {
 	t.Parallel()
 	machines := []string{"host.example.internal", "edge:1", "edge+7", "jane's-mac", "m\u00f6we", `edge\1`}
@@ -66,6 +68,9 @@ func TestLiveAccountsOfEachRenderedFileAreCompared(t *testing.T) {
 			t.Parallel()
 			text := text
 			for _, machine := range machines {
+				if name == newServers {
+					break
+				}
 				text = withMachine(t, text, machine)
 			}
 			requireCompared(t, text)
@@ -94,7 +99,7 @@ func TestLiveAccountsOfAFileWithASettingOfNoFormAreNotCompared(t *testing.T) {
 			[]string{"response", "threshold", "response_max_time", "response_time", "latency", "account_token_position", "allow_trace"}},
 		"an export of a stream": {"JETSTREAM", `{"accounts": ["CLIENTS"], "stream": "`, `account "JETSTREAM": an export: `,
 			[]string{"response", "response_type", "threshold", "response_threshold", "response_max_time", "response_time", "latency", "account_token_position", "allow_trace"}},
-		"an import of a service": {"CLIENTS", `{"service": {"account": "`, `account "CLIENTS": an import: `, []string{"prefix", "share", "allow_trace"}},
+		"an import of a service": {"CLIENTS", `{"service": {"account": "JETSTREAM"`, `account "CLIENTS": an import: `, []string{"prefix", "share", "allow_trace"}},
 		"an import of a stream":  {"CLIENTS", `{"stream": {"account": "`, `account "CLIENTS": an import: `, []string{"prefix", "share", "allow_trace"}},
 		"an import's own export": {"CLIENTS", `{"account": "JETSTREAM", "subject": "`, `account "CLIENTS": an import: `, nil},
 	}
@@ -124,9 +129,13 @@ func TestLiveAccountsOfAFileWithASettingOfNoFormAreNotCompared(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			refused(t, text+strings.Join(append(known, "example_setting"), ": 5\n")+": 5\n", "the top level: ", append(known, "example_setting"))
+			partner := strings.NewReplacer()
+			if file == newServers {
+				partner = strings.NewReplacer("JETSTREAM", "SESSION")
+			}
 			for _, block := range blocks {
 				keys := append(block.known, "example_setting")
-				refused(t, put(t, text, block.account, block.row, strings.Join(keys, ": 5, ")), block.says, keys)
+				refused(t, put(t, text, partner.Replace(block.account), partner.Replace(block.row), strings.Join(keys, ": 5, ")), partner.Replace(block.says), keys)
 			}
 		})
 	}
@@ -166,6 +175,8 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 		"a threshold that is a list": {openExport, with(openExport, `"response_threshold": ["1m"]`), `account "EXAMPLE_A": an export: response_threshold`},
 		"one export twice":           {openExport, openExport + "\n" + strings.Replace(openExport, "EXAMPLE_B", "EXAMPLE_C", 1), `account "EXAMPLE_A": an export: one subject twice`},
 		"one import twice":           {firstImport, firstImport + "\n" + firstImport, `account "EXAMPLE_B": an import: one row twice`},
+		"a share that is a number":   {firstImport, with(firstImport, `"share": 1`), `account "EXAMPLE_B": an import: share`},
+		"a share of a stream":        {streamImport, with(streamImport, `"share": true`), `account "EXAMPLE_B": an import: share`},
 		"an import under a prefix":   {streamImport, with(streamImport, `"prefix": "example.local"`), `account "EXAMPLE_B": an import: prefix`},
 		"a to with a wildcard":       {streamImport, with(streamImport, `"to": "example.local.>"`), `account "EXAMPLE_B": an import: a to of another form`},
 		"a to of a pattern":          {streamImport, with(streamImport, `"to": "example.local"`), `account "EXAMPLE_B": an import: a to of another form`},
@@ -244,6 +255,7 @@ func TestLiveAccountsOfAFileOfATakenFormAreCompared(t *testing.T) {
 		"the link's listener":           {"authorization {\n", "leafnodes {\n  port: -1\n}\nauthorization {\n"},
 		"a wider export beside its own": {firstExport, firstExport + "\n" + strings.Replace(firstExport, "one", "*", 1) + "\n" + strings.Replace(firstExport, "project-7", "*", 1)},
 		"an import under another name":  {firstImport, with(firstImport, `"to": "$JS.example.API.CONSUMER.INFO"`)},
+		"an import that says who asks":  {firstImport, with(firstImport, `"share": true`)},
 		"one import under two names":    {firstImport, firstImport + "\n" + with(firstImport, `"to": "example.local.one"`) + "\n" + with(firstImport, `"to": "example.local.two"`)},
 		"an account's users":            {lastAccount, "  EXAMPLE_C {\n    users: [\n      {\"nkey\": \"" + user + "\"}\n    ]\n  }\n"},
 		"users of the system account":   {lastAccount, declared("$SYS", "    users: [\n      {\"nkey\": \""+user+"\"}\n    ]\n")},

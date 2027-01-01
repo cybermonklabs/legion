@@ -403,6 +403,23 @@ func TestLiveAccountsHoldTheEntriesOfTheServerItselfInTheirExactForm(t *testing.
 	require.ErrorContains(t, err, `"n3" (nats-server 1.2.3) in the account "EXAMPLE_C" lacks 1 service import of the file, has 1`)
 }
 
+// An import that says who asks is another one than the same import that does not.
+func TestLiveAccountsDifferWhereAnImportHidesWhoAsks(t *testing.T) {
+	t.Parallel()
+	file := named(t, configMap, replacedOnce(t, openText(t), firstImport, with(firstImport, `"share": true`)))
+	hub, _ := answeringHub(t, file, func(_ int, servers []natscensus.ServerAccounts) {
+		raw := string(servers[2].Accounts["EXAMPLE_B"])
+		at := strings.Index(raw, `"subject":"example.project-7.one"`)
+		require.Positive(t, at)
+		shared := strings.Index(raw[at:], `"share":true`)
+		require.Positive(t, shared)
+		servers[2].Accounts["EXAMPLE_B"] = json.RawMessage(raw[:at+shared] + `"share":false` + raw[at+shared+len(`"share":true`):])
+	})
+	_, err := natsproof.Compare(testwait.Context(t), hub)
+	require.ErrorIs(t, err, natsproof.ErrDiffers)
+	require.ErrorContains(t, err, `"EXAMPLE_B" lacks 1 service import of the file, has 1`)
+}
+
 // The form of an answer says nothing: a reader of the monitoring port gets it with line breaks. Nor does
 // the count of the leaf nodes, which a hub with a link to another one has.
 func TestLiveAccountsAreComparedByTheirValues(t *testing.T) {

@@ -1,0 +1,17 @@
+# nats-native-unknown-subject-left-out: a publish that no store keeps is left out without an error.
+# package: ./natslayout/
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/a-key
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/a-publish
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -264,9 +264,7 @@
+ 			}
+ 		}
+ 	}
+-	if !kept {
+-		n.fail(fmt.Errorf("natslayout: %s is to publish %s, and no store of any server keeps it", to, entry))
+-	}
++	_ = kept
+ }
+ 
+ func (n *nativeBuilder) streamAs(from, to, subject, local string) {

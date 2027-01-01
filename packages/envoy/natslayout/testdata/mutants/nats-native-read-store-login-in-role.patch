@@ -1,0 +1,14 @@
+# nats-native-read-store-login-in-role: the read service's login for its stores stands in the role service's account.
+# package: ./natslayout/
+# must fail: TestNativeLayoutIsTheReviewedOne/logins
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -202,7 +202,7 @@
+ 		place(natsgrant.KindDispatch, natscred.ServiceUser, ClientsAccount),
+ 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
+ 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
+-		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
++		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, RoleAccount),
+ 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+ 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+ 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),

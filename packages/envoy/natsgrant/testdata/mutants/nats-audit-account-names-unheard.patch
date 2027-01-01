@@ -1,0 +1,15 @@
+# nats-audit-account-names-unheard: the audit reader hears the name of one account alone.
+# package: ./natsgrant/
+# must fail: TestTheAuditReaderSubscribesTheAuditSubjectsAloneAndPublishesOnlyToItsOwnInbox
+# must fail: TestNoOtherGrantMaySubscribeTheAuditSubject
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1149,7 +1149,7 @@
+ // project. The reader publishes nothing: the publish entry is there because nats-server reads an
+ // empty allow list as every subject.
+ func AuditRead() Permissions {
+-	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject, AuditAccountSubjects}}
++	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+ }
+ 
+ // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
