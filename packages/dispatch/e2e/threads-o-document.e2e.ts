@@ -408,8 +408,10 @@ async function landedFromTheInbox(
 }
 function replyOf(scope: Locator, decision: InboxDecision): Locator {
   return scope
-    .getByTestId(`ask-${decision.id}`)
-    .getByRole("textbox", { name: "Ask a question back" });
+    .locator(
+      `xpath=.//textarea[ancestor::*[starts-with(@data-testid, "ask-")][1][@data-testid="ask-${decision.id}"]]`
+    )
+    .and(scope.getByRole("textbox", { name: "Ask a question back" }));
 }
 async function expectWordsKept(
   scope: Locator,
