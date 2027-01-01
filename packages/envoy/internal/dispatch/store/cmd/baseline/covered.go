@@ -41,6 +41,12 @@ func holdsVersion(set []pgmigrate.Migration, version int) bool {
 	return slices.ContainsFunc(set, func(m pgmigrate.Migration) bool { return m.Version == version })
 }
 
+func keepsFile(set []pgmigrate.Migration, version int, name string) bool {
+	return slices.ContainsFunc(set, func(m pgmigrate.Migration) bool {
+		return m.Version == version && (m.Name == name || slices.ContainsFunc(m.Replaces, func(replaced pgmigrate.Identity) bool { return replaced.Name == name }))
+	})
+}
+
 func wholeSet(ctx context.Context, repo string, set []pgmigrate.Migration, dir string) (whole []pgmigrate.Migration, commits []string, err error) {
 	newest, ok := pgmigrate.NewestBaseline(set)
 	if !ok {
@@ -100,7 +106,7 @@ func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, er
 	lost := slices.DeleteFunc(deleted, func(file string) bool {
 		name := path.Base(file)
 		version, ok := versionOf(name)
-		return !ok || baselineFile.MatchString(name) || holdsVersion(main.set, version) || coversVersion(main.newest, version)
+		return !ok || baselineFile.MatchString(name) || keepsFile(main.set, version, name) || coversVersion(main.newest, version)
 	})
 	slices.Sort(lost)
 	return slices.Compact(lost), nil

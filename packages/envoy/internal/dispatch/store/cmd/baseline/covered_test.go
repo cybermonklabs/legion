@@ -108,17 +108,28 @@ func TestTheWholeSetStopsAtACallOfGitThatFails(t *testing.T) {
 func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T) {
 	t.Parallel()
 	const older, kept, lost, newest, renamed, passing = "0003_baseline.up.sql", "0005_kept.up.sql", "0006_lost.up.sql", "0007_baseline.up.sql", "0008_renamed.up.sql", "0009_passing.up.sql"
+	const replaced, overwritten, restored = "0011_replaced.up.sql", "0012_overwritten.up.sql", "0013_restored.up.sql"
 	repo := newScratchRepo(t)
 	files := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
 	from := repo.commit(files)
 	full := files.with(crafted{
 		older: baselineBetween(t, from, from, files.without(wholeB)), newest: baselineBetween(t, from, from, files),
 		kept: "select 5;\n", lost: "select 6;\n", renamed: "select 7;\n", "0006_lost.down.sql": "select 6;\n",
+		replaced: "select 11;\n", overwritten: "select 12;\n", restored: "select 14;\n",
 	})
 	repo.commit(full)
-	repo.commit(full.with(crafted{"notes.up.sql": "select 9;\n"}))
+	repo.commit(full.without(restored).with(crafted{"notes.up.sql": "select 9;\n"}))
 	all := repo.commit(full.with(crafted{passing: "select 8;\n"}))
-	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed).with(crafted{"0008_another_name.up.sql": full[renamed], "0010_same_text.up.sql": full[lost]})
+	after := full.without(wholeA, older, lost, "0006_lost.down.sql", renamed, replaced, overwritten).with(crafted{
+		"0008_another_name.up.sql": full[renamed], "0010_same_text.up.sql": full[lost], "0012_other_work.up.sql": "select 13;\n",
+		"0011_another_name.up.sql": "-- replaces: " + replaced + " sha256:" + pgmigrate.Checksum([]byte(full[replaced])) + "\n" + full[replaced],
+	})
+	inMigrations := func(names ...string) []string {
+		for i, name := range names {
+			names[i] = migrationsPath + "/" + name
+		}
+		return names
+	}
 	for _, row := range []struct {
 		name   string
 		commit string
@@ -126,7 +137,7 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 		want   []string
 	}{
 		{"main deleted nothing", all, full.with(crafted{passing: "select 8;\n"}), nil},
-		{"main deleted files", repo.commit(after), after, []string{migrationsPath + "/" + lost, migrationsPath + "/" + passing}},
+		{"main deleted files", repo.commit(after), after, inMigrations(lost, renamed, passing, overwritten)},
 	} {
 		set := row.set.load(t)
 		held, _ := pgmigrate.NewestBaseline(set)
