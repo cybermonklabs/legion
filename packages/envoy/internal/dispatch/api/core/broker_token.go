@@ -368,12 +368,6 @@ type sessionRecord struct {
 	use     store.SessionUse
 }
 
-// sessionRecords is the sessions this process tied (recordSessionToken), each with its newest
-// person, so that this person's later requests under it write nothing. Another process can tie the
-// session to another person since (the newest tie decides, access.SessionOfAnotherPerson), so a
-// tie any process announces on events.SessionAccessChannel, and a reconnect of the notice hub,
-// which may have missed one, forget them all (forget). forgotten counts those, so that a tie
-// written before a forget and remembered after it is not remembered.
 type sessionRecords struct {
 	mu        sync.Mutex
 	order     list.List
