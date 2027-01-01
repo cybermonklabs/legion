@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
@@ -275,6 +276,16 @@ bun_script_test(
     size = "small",
     data = _APP,
     tools = ["node"],
+)
+
+sh_test(
+    name = "test_clickhouse_script_test",
+    size = "medium",
+    srcs = ["scripts/test-clickhouse.test.sh"],
+    data = [
+        "scripts/test-clickhouse.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 activity_preview_targets()

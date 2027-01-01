@@ -22,7 +22,9 @@ const rfc3339 =
 /**
  * The instant a timestamp names, as epoch milliseconds and nanoseconds, or null when the text is
  * no RFC 3339 time. Two servers may write one instant with different fractions or offsets, so a
- * timestamp is compared as the instant, never as the text.
+ * timestamp is compared as the instant, never as the text. Zeros after a fraction's ninth digit
+ * name no finer instant, so `.1234567890` is `.123456789`; a digit past the ninth that is not 0
+ * names another instant.
  */
 export function canonicalInstant(text: string): string | null {
   const match = rfc3339.exec(text);
@@ -31,7 +33,19 @@ export function canonicalInstant(text: string): string | null {
   const ms = Date.parse(
     `${year}-${month}-${day}T${hour}:${minute}:${second}${offset.toUpperCase()}`
   );
-  return Number.isFinite(ms) ? `${ms}.${fraction.padEnd(9, "0")}` : null;
+  const digits = fraction.padEnd(9, "0");
+  const nanos = digits.slice(0, 9) + digits.slice(9).replace(/0+$/, "");
+  return Number.isFinite(ms) ? `${ms}.${nanos}` : null;
+}
+
+/**
+ * The key that joins rows by a time: the instant an RFC 3339 time names, or else the text itself,
+ * marked as text. An instant's key is a number of milliseconds, a dot and the nanosecond digits, so
+ * it never starts with the mark, and a text that is no time, even one written as an instant's key,
+ * never joins that instant.
+ */
+export function timeKey(text: string): string {
+  return canonicalInstant(text) ?? `text ${text}`;
 }
 
 export function sameValue(kind: Kind, page: Scalar, api: Scalar): boolean {

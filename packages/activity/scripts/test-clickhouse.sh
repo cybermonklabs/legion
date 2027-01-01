@@ -8,8 +8,10 @@
 # memory of its whole cgroup, which in a shared container holds every other process, against its
 # own limit, and refuses each query with code 241 (MEMORY_LIMIT_EXCEEDED).
 # COMMAND sees ACTIVITY_TEST_CLICKHOUSE_URL and ACTIVITY_TEST_STORE_URL set to the server's HTTP URL,
-# with the `transcripts` database the store-fixture cases need. CLICKHOUSE names the clickhouse binary
-# (the one on PATH by default); CLICKHOUSE_MEMORY is the server's limit in bytes (4 GB by default).
+# with the `transcripts` database the store-fixture cases need. CLICKHOUSE names the clickhouse binary:
+# a path, or a name the script looks up on PATH (`clickhouse` by default). CLICKHOUSE_MEMORY is the
+# server's limit in bytes (4 GB by default). The server runs in a session of its own, so the
+# terminal's Ctrl-C reaches this script and COMMAND and not the server.
 # Example: scripts/test-clickhouse.sh bun test server/surfaces/experiment/grades.clickhouse.test.ts
 set -euo pipefail
 if (($# == 0)); then
@@ -18,10 +20,15 @@ if (($# == 0)); then
 fi
 package=$(cd -- "$(dirname -- "$0")/.." && pwd)
 config=$package/../../bazel/clickhouse
-clickhouse=${CLICKHOUSE:-$(command -v clickhouse || true)}
-if [[ -z $clickhouse ]]; then
-  echo "$0: no clickhouse on PATH: put it there, or set CLICKHOUSE to its path" >&2
-  exit 2
+clickhouse=${CLICKHOUSE:-clickhouse}
+# A name without a slash is looked up on PATH, as a shell runs it; a path is taken as it is.
+if [[ $clickhouse != */* ]]; then
+  found=$(type -P -- "$clickhouse" || true)
+  if [[ -z $found ]]; then
+    echo "$0: no $clickhouse on PATH: put it there, or set CLICKHOUSE to its path" >&2
+    exit 2
+  fi
+  clickhouse=$found
 fi
 if [[ ! -x $clickhouse || -d $clickhouse ]]; then
   echo "$0: $clickhouse (CLICKHOUSE or PATH) is not an executable file" >&2
@@ -63,7 +70,9 @@ cat > "$dir/config.d/local.xml" <<XML
     </logger>
 </clickhouse>
 XML
-(cd "$dir" && exec "$clickhouse" server --config-file=config.xml) &
+# setsid makes the server the leader of a new session and process group. It does not fork here: a
+# background job of a script without job control is in the script's group, and not its leader.
+(cd "$dir" && exec setsid -- "$clickhouse" server --config-file=config.xml) &
 server=$!
 url=http://127.0.0.1:$http/
 # The server has 60 s to answer; each try waits at most 2 s.
@@ -104,4 +113,7 @@ while :; do
   wait "$command" && status=0 || status=$?
   kill -0 "$command" 2>/dev/null || break
 done
+# A signal can end the wait above after COMMAND exits and before the loop sees it gone. Bash keeps
+# COMMAND's status, so this wait gives it in place of the signal's.
+wait "$command" && status=0 || status=$?
 exit "$status"

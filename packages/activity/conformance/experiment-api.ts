@@ -30,7 +30,7 @@ import {
   type Read,
   type RuleCheck,
 } from "./routes";
-import { canonicalInstant, showValue } from "./values";
+import { showValue, timeKey } from "./values";
 
 /**
  * Where the page's own numbers come from. The INFRA-2946 rule checks stay over HTTP: they are
@@ -204,10 +204,7 @@ function cutoffOf(before: Experiment, api: Answer, after: Experiment): Cutoff {
     );
     return { held: false, lines };
   }
-  if (
-    (canonicalInstant(published) ?? published) !==
-    (canonicalInstant(first.publishedAt) ?? first.publishedAt)
-  ) {
+  if (timeKey(published) !== timeKey(first.publishedAt)) {
     lines.push(
       `the API's sessions were published at ${published} and the page's generation at ${first.publishedAt}: the two answers are two data sets`
     );

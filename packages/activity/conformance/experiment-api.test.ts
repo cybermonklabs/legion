@@ -19,7 +19,7 @@ import {
 } from "./fake-server.fixture";
 import { SchemaError, validate } from "./json-schema";
 import { type Json, mutate } from "./pointer";
-import { sameValue } from "./values";
+import { canonicalInstant, sameValue, timeKey } from "./values";
 
 const selection = `${project}/${label}`;
 
@@ -876,6 +876,118 @@ test("an answer record that holds one reading twice fails, whichever copy is who
   expect(unreadable.report).not.toContain("holds the reading twice");
   expect(unreadable.report).toContain(
     "the page shows the reading and the answer's record does not"
+  );
+});
+
+/** The answer's record with its first reading's time set to `at`, or beside that reading. */
+function firstReadingAt(at: string, beside = false) {
+  return (answer: Json): Json => {
+    const record = (answer as { record: { readings: { at: string }[] } }).record;
+    const [first, ...rest] = record.readings;
+    if (first === undefined) throw new Error("The fake answer has no reading.");
+    const moved = { ...first, at };
+    return withMember(answer, "record", {
+      readings: (beside ? [first, moved, ...rest] : [moved, ...rest]) as Json,
+    });
+  };
+}
+
+/** The page's one record run with its first reading's time set to `at`. */
+function pageReadingAt(at: string) {
+  return (answer: Experiment): Experiment => ({
+    ...answer,
+    record: {
+      ...answer.record,
+      runs: answer.record.runs.map((run) => ({
+        ...run,
+        readings: run.readings.map((reading, index) =>
+          index === 0 ? { ...reading, at } : reading
+        ),
+      })),
+    },
+  });
+}
+
+test("a reading time that is no RFC 3339 text joins no instant, even written as the instant's key", async () => {
+  // The driver's key of the fixture's reading at 2026-12-26T06:00:00Z.
+  const instantKey = "1798264800000.000000000";
+  const alone = await report({ item: firstReadingAt(instantKey) });
+  expect(alone.ok).toBe(false);
+  expect(alone.report).toContain(
+    "record.readings[2026-12-26T06:00:00Z/3]: the page shows the reading and the answer's record does not"
+  );
+  // Beside the true reading it is a second reading, which the page does not show, and not the
+  // true reading held twice.
+  const beside = await report({ item: firstReadingAt(instantKey, true) });
+  expect(beside.ok).toBe(false);
+  expect(beside.report).not.toContain("holds the reading twice");
+  expect(beside.report).toContain("the page's record run has no reading at that time and step");
+});
+
+test("a reading whose time both sides write as one text that is no RFC 3339 time is one reading", async () => {
+  const both = await report({
+    page: pageReadingAt("not a time"),
+    item: firstReadingAt("not a time"),
+  });
+  expect(both.report).toContain("Result: PASSED");
+  expect(both.ok).toBe(true);
+  // The control: another text on the page is another reading.
+  const other = await report({
+    page: pageReadingAt("another time"),
+    item: firstReadingAt("not a time"),
+  });
+  expect(other.ok).toBe(false);
+  expect(other.report).toContain(
+    "record.readings[another time/3]: the page shows the reading and the answer's record does not"
+  );
+});
+
+test("zeros past a time's ninth fraction digit name the same instant, and another digit names another", async () => {
+  const nine = "2026-12-26T06:00:00.123456789Z";
+  expect(timeKey("2026-12-26T06:00:00.1234567890Z")).toBe(timeKey(nine));
+  expect(timeKey("2026-12-26T07:00:00.123456789000+01:00")).toBe(timeKey(nine));
+  expect(timeKey("2026-12-26T06:00:00.1234567891Z")).not.toBe(timeKey(nine));
+  expect(timeKey("1798264800123.456789000")).not.toBe(timeKey(nine));
+  expect(sameValue("timestamp", "2026-12-26T06:00:00.1234567890Z", nine)).toBe(true);
+  // Through the driver: the answer writes the page's 06:00Z reading with ten fraction digits.
+  const ten = await report({ item: firstReadingAt("2026-12-26T06:00:00.0000000000Z") });
+  expect(ten.report).toContain("Result: PASSED");
+  expect(ten.ok).toBe(true);
+  const finer = await report({ item: firstReadingAt("2026-12-26T06:00:00.0000000001Z") });
+  expect(finer.ok).toBe(false);
+});
+
+test("a publication time or a record version written as an instant's key is a text, and matches no time", async () => {
+  const published = await report({
+    item: (answer) => {
+      const sources = (answer as { sources: { sessions: { published_at: string } } }).sources;
+      const key = canonicalInstant(sources.sessions.published_at);
+      if (key === null) throw new Error("The fake answer's publication time is no RFC 3339 time.");
+      return withMember(answer, "sources", {
+        sessions: { ...sources.sessions, published_at: key },
+      });
+    },
+  });
+  expect(published.ok).toBe(false);
+  expect(published.report).toContain("two data sets");
+  const at = "2026-12-26T06:00:00Z";
+  const key = "1798264800000.000000000";
+  const version = await report({
+    page: (answer) => ({
+      ...answer,
+      record: {
+        ...answer.record,
+        runs: answer.record.runs.map((run) => ({ ...run, version: at })),
+      },
+    }),
+    item: (answer) => {
+      const sources = (answer as { sources: { record: Record<string, Json> } }).sources;
+      return withMember(answer, "sources", { record: { ...sources.record, version: key } });
+    },
+  });
+  expect(version.ok).toBe(false);
+  expect(version.report).toContain(
+    `the page's run is of version ${at} and the answer's record source of ${key}`
   );
 });
 
