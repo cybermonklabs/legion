@@ -26,7 +26,7 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 		map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
 	implementer := f.Worker(t, "session-implementer")
 	work := f.Take(t, "work", f.Team)
-	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+	original := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Implemented the change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	test := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
@@ -58,9 +58,14 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 		t.Fatalf("the failure was published at serial %d, want one after the pass's serial %d", failSerial, passSerial)
 	}
 	requireTesterDecision(t, f, first.ID, "fail", failSerial)
+	held := f.Workflow(t)
+	if apitest.TaskSlotIn(t, held, "work").Attempt != work || apitest.TaskSlotIn(t, held, "next").Ready ||
+		len(held.Attempts) != 2 || len(held.FailureRounds) != 1 {
+		t.Fatalf("the later failure must hold one round before Return: %+v", held)
+	}
+	returned := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", original, []string{first.ID})
 	failed := f.Workflow(t)
-	returned := apitest.TaskSlotIn(t, failed, "work").Attempt
-	if returned == work || apitest.TaskAttemptIn(t, failed, returned).Previous != work || len(failed.Attempts) != 3 {
+	if apitest.TaskSlotIn(t, failed, "work").Attempt != returned || apitest.TaskAttemptIn(t, failed, returned).Previous != work || len(failed.Attempts) != 3 {
 		t.Fatalf("the failure did not return %s once: %+v", work, failed)
 	}
 	requireOneReturn := func(label string) {
@@ -100,7 +105,7 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 		requireOneReturn("a replay of the original submission")
 	}
 
-	f.ReportFor(t, returned, f.ConfirmAt(t, returned, implementer, apitest.TaskWorkflowHead), implementer,
+	repaired := f.ReportFor(t, returned, f.ConfirmAt(t, returned, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Reran the change at the same commit", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	retest := f.Take(t, "test", f.Team)
 	retester := f.Worker(t, "session-retester")
@@ -113,8 +118,13 @@ func TestTaskTesterOpenPassTakesTheNewerFailureOnce(t *testing.T) {
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof)
 	requireTesterDecision(t, f, second.ID, "fail", issueCheckSerial(t, f))
 	requireTesterDecision(t, f, first.ID, "fail", failSerial)
+	if view := f.Workflow(t); apitest.TaskSlotIn(t, view, "work").Attempt != returned ||
+		apitest.TaskSlotIn(t, view, "next").Ready || len(view.Attempts) != 4 {
+		t.Fatalf("the new attempt's failure changed the work before Return: %+v", view)
+	}
+	replacement := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", repaired, []string{second.ID})
 	if view := f.Workflow(t); apitest.TaskSlotIn(t, view, "next").Ready ||
-		apitest.TaskAttemptIn(t, view, apitest.TaskSlotIn(t, view, "work").Attempt).Previous != returned {
+		apitest.TaskSlotIn(t, view, "work").Attempt != replacement || apitest.TaskAttemptIn(t, view, replacement).Previous != returned || len(view.Attempts) != 5 {
 		t.Fatalf("the new attempt's failure did not return %s: %+v", returned, view)
 	}
 }
