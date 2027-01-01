@@ -243,11 +243,37 @@ func TestALimitedMembersWriteLeavesThePrioritiesAsTheyAre(t *testing.T) {
 			}
 		}
 	}
-	issues.send(t, apitest.BrokerTestPerson, http.MethodPatch, "/api/v2/issues/"+issues.beside, map[string]any{"status": "done"})
-	described := map[string]any{"components": map[string]any{"mode": "none", "reason": "It changes no component."}, "advances": []string{}}
-	refused := apitest.DispatchRequest(t, issues.Handler, http.MethodPatch, "/api/v2/issues/"+issues.beside, described, apitest.BrokerTestPerson)
-	apitest.RequireRefused(t, refused, http.StatusConflict, apicode.IssueClosed.Name())
-	issues.send(t, apitest.AccessRestricted, http.MethodPatch, "/api/v2/issues/"+issues.beside, described)
+	for _, fields := range []map[string]any{{"labels": []string{"ferry"}}, {"status": "done"}} {
+		issues.send(t, apitest.BrokerTestPerson, http.MethodPatch, "/api/v2/issues/"+issues.beside, fields)
+	}
+	for _, body := range []map[string]any{
+		{"components": map[string]any{"mode": "none", "reason": "It changes no component."}, "advances": []string{}},
+		{"labels": []string{}, "advances": []string{}, "advances_revision": 0},
+	} {
+		refused := apitest.DispatchRequest(t, issues.Handler, http.MethodPatch, "/api/v2/issues/"+issues.beside, body, apitest.BrokerTestPerson)
+		apitest.RequireRefused(t, refused, http.StatusConflict, apicode.IssueClosed.Name())
+		issues.send(t, apitest.AccessRestricted, http.MethodPatch, "/api/v2/issues/"+issues.beside, body)
+	}
+}
+
+func TestALimitedMembersNewIssueHasNoPriorityOfItsOwn(t *testing.T) {
+	t.Parallel()
+	issues := newIssuesUnderAGoal(t)
+	for name, goal := range map[string]string{"a priority": otherUnreadGoal, "a priority that nobody made": unreadGoal + "-unmade"} {
+		for where, want := range map[string][]string{"": {}, issues.under: {unreadGoal + " inherited"}} {
+			body := map[string]any{"project": apitest.BrokerTestProject, "title": "New work", "force": true, "advances": []string{goal}}
+			if where != "" {
+				body["parent"] = where
+			}
+			answer := apitest.DispatchRequest(t, issues.Handler, http.MethodPost, "/api/v2/issues", body, apitest.AccessRestricted)
+			created := apitest.CreatedIssue(t, "create naming "+name, answer)
+			requireNoPriorityTold(t, "the create that names "+name, answer.Body.String())
+			held := apitest.DecodeAnswer[model.Issue](t, []byte(issues.send(t, apitest.BrokerTestPerson, http.MethodGet, "/api/v2/issues/"+created.Key, nil)))
+			if after := apitest.AdvanceEntries(held.Advances); !slices.Equal(after, want) || held.AdvancesRevision != 0 {
+				t.Errorf("the create below %q that names %s leaves the priorities %v at revision %d, want %v at 0", where, name, after, held.AdvancesRevision, want)
+			}
+		}
+	}
 }
 
 func TestALimitedMembersStatusChangeTellsNoPriority(t *testing.T) {

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A new issue that a limited member creates has no strategic priority of its own, whatever priorities
+  the create names. What it takes from its parent stays.
+time: 2027-01-01T17:15:00Z
+custom:
+  Issue: INFRA-7303
