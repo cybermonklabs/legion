@@ -365,7 +365,7 @@ func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T
 	if r.dial == nil || !unanswered.Is(err) {
 		return answer, err
 	}
-	definiteCtx, cancel := r.ownWait(ctx)
+	definiteCtx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
 	defer cancel()
 	reply, definiteErr := bus.DefiniteOn(definiteCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: data})
@@ -395,7 +395,7 @@ func (r *Reader) probe(ctx context.Context) error {
 	if r.dial == nil {
 		return nil
 	}
-	probeCtx, cancel := r.ownWait(ctx)
+	probeCtx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
 	defer cancel()
 	_, err := bus.DefiniteOn(probeCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: []byte(`{"batch":1,"no_wait":true}`)})
@@ -404,18 +404,6 @@ func (r *Reader) probe(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-func (r *Reader) ownWait(ctx context.Context) (context.Context, context.CancelFunc) {
-	own, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
-	if r.ctx == nil {
-		return own, cancel
-	}
-	stop := context.AfterFunc(r.ctx, cancel)
-	return own, func() {
-		stop()
-		cancel()
-	}
 }
 
 func (r *Reader) api(request string) string {
@@ -470,7 +458,7 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 	if err == nil && handle == nil {
 		handle, err = unanswered.Ask(ctx, r.js.Options().DefaultTimeout, create)
 	}
-	if err == nil {
+	if settled(err) {
 		r.naming = ""
 	}
 	if err != nil {
@@ -509,6 +497,11 @@ func consumerMade(reply *nats.Msg) (*jetstream.ConsumerInfo, error) {
 		return nil, jetstream.ErrConsumerCreationResponseEmpty
 	}
 	return response.ConsumerInfo, nil
+}
+
+func settled(err error) bool {
+	var answer jetstream.JetStreamError
+	return err == nil || errors.As(err, &answer) && answer.APIError() != nil && !unanswered.Is(err)
 }
 
 func (r *Reader) endBatch() {

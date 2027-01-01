@@ -140,6 +140,7 @@ func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 func (h *Hub) recordWrite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	ctx, cancel := within(ctx)
 	defer cancel()
+	_ = h.conn.PublishMsg(msg)
 	reply, err := bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 		return bus.AskDefinitely(ctx, conn, msg)
 	})
