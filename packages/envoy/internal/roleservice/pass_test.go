@@ -603,7 +603,7 @@ func TestAnEngineThatStartsFinishesARefusalThatAnotherLeftUndone(t *testing.T) {
 		t.Errorf("%d copies are left after the first pass of the new engine, want none", left)
 	}
 	s.passAt(71*time.Hour + 30*time.Second)
-	if told, expired := s.stored(senderNotice, ""), s.stored(senderNotice, "expired"); told != 1 || expired != 0 {
+	if told, expired := s.stored(senderNotice, ""), s.stored(senderNotice, "no read was recorded"); told != 1 || expired != 0 {
 		t.Errorf("the sender heard %d times of the end, %d of them that it expired, want once that its holder refused it", told, expired)
 	}
 	s.wants(endedSeries+`{how="refusal"}`, 1)

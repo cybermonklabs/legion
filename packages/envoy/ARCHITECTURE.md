@@ -4218,6 +4218,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A holder delivers a message before it sends its receipt, so the promise ends at the write of the end: a receipt that comes after the end of the age belongs to a message that was delivered and whose sender hears that it expired.
   A sender that sends a confirmed message again within 72 hours of its end hears its first answer, or that it was stored where that answer was lost.
   A copy that such a send stored after the end goes without a second notice.
+  Another text under the id of a message hears that the id is taken (`key_taken`), also once that message has ended, and one from Dispatch hears what became of the first.
+  A copy of such a text that was stored after that end reaches no holder.
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
