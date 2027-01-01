@@ -816,7 +816,7 @@ func lockProbeStuck(t *testing.T, run *acknowledgedEditsRun, what string) (ended
 	return func() { close(done); <-stopped }
 }
 
-func lockProbe(t *testing.T, bound int) {
+func lockProbe(t *testing.T, settleBound int) {
 	t.Helper()
 	step := func(what string) { t.Logf("STEP %s %s", lockProbeNow(), what) }
 	run := newAcknowledgedEditsRun(t, 2)
@@ -839,7 +839,7 @@ func lockProbe(t *testing.T, bound int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = arm.Close(context.Background()) })
-	if _, err := arm.Exec(context.Background(), `select pg_advisory_lock($1::int, $2::int)`, bound, run.pair.a.Cmd.Process.Pid); err != nil {
+	if _, err := arm.Exec(context.Background(), `select pg_advisory_lock($1::int, $2::int)`, settleBound, run.pair.a.Cmd.Process.Pid); err != nil {
 		t.Fatalf("arm the settlement's hold: %v", err)
 	}
 	testwait.Until(t, "a settlement of A to hold the document", func() (string, bool) {
