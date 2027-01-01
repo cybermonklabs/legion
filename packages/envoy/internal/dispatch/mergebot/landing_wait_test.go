@@ -689,6 +689,35 @@ func TestAMergeThatTheJournalHoldsCountsWhileGitHubDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// A member whose merge the journal holds does not leave at the limit. GitHub does not answer #1's merge
+// calls for 10 minutes while the next group goes without #1; then GitHub merges #1 and its answer is
+// lost. The journal records that merge, so #1 stays, and the landing counts it and goes on.
+func TestAMemberWhoseMergeTheJournalHoldsDoesNotLeave(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.nextGroup(t, 2, 3)
+	w.g.fail[1] = true
+	w.step(t)
+	for range 20 {
+		w.g.fail[1] = true
+		w.stepAfter(t, 29*time.Second)
+	}
+	w.requireOpen(t, "while GitHub does not answer the merge calls of #1")
+	calls := len(w.g.merges())
+	w.g.lose[1] = true
+	w.stepAfter(t, 29*time.Second)
+	if got := w.g.merges(); len(got) != calls+1 || got[calls] != "merge #1 head-1" || !slices.Equal(w.g.applied, []int{1}) {
+		t.Fatalf("setup: at the limit the bot made the calls %v after %d and merged %v, want one more call that merges #1\n%s", got, calls, w.g.applied, w.logs.String())
+	}
+	if left := departures(t, w.stagingRig, w.staging); len(left) != 0 {
+		t.Fatalf("#1 left although the journal holds its merge: %+v\ncalls=%v\n%s", left, w.g.calls, w.logs.String())
+	}
+	w.landSteps(t, w.g, 3)
+	if !landed(t, w.stagingRig) || len(departures(t, w.stagingRig, w.staging)) != 0 || !slices.Equal(w.g.applied, []int{1, 2, 3}) {
+		t.Fatalf("the landing did not count the merge that it holds: applied=%v left=%+v calls=%v\n%s",
+			w.g.applied, departures(t, w.stagingRig, w.staging), w.g.calls, w.logs.String())
+	}
+}
+
 // stackCallsThatFail gives no stack merge: the first call does not reach GitHub, and GitHub fails each
 // later one after it took the request.
 type stackCallsThatFail struct {
