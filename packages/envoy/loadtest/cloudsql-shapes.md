@@ -14,6 +14,7 @@ prepare.json records each step of the copy with its time, whether each `--before
 A file that fails ends `prepare` before the copy is ready; one that leaves documents without a row does not.
 `prepare` also waits, at most 30 minutes, until the copy's `search_items_unwritten` is empty, and refuses a copy on which it is not.
 Where a Dispatch server of the copy runs the job `search index write-out`, which sets `compaction = manual` on the keyword indexes of `search_items`, `prepare` waits at most 90 minutes for it on all of them, because production's indexes have it; otherwise it waits for nothing. prepare.json's `keyword_index_option` records which.
+`prepare --expect-keyword-option` (named in a campaign's `-prepare-args` file) waits so whatever jobs the servers name, and also refuses a copy whose `search_items` has no keyword index.
 copy.json's or copy-fills.json's `index_workers` gives for each keyword index the parallel workers that the server started for its build, such as `5 of 5`, or `none`.
 Where the server can start none of the workers it planned, the build is tried at most five times, a minute apart, and then runs without any (`without_workers`), which takes longer.
 `loadgen restore` empties that table of the rows that came with a dump or a seed: they carry the source server's transaction numbers, so the copy's worker might never clear them, and the restore builds the keyword indexes after their rows.

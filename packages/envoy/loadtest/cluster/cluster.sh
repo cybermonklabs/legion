@@ -1024,7 +1024,7 @@
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects none --public-projects FILE (but with --seed-manifest) [copy's --multiple, --baseline-*,
 #                  --title-check-accept]
-#                  [--before-multiply-sql FILE]... [--scope-questions-sql FILE]
+#                  [--before-multiply-sql FILE]... [--scope-questions-sql FILE] [--expect-keyword-option]
 #                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N]
@@ -1164,8 +1164,10 @@
 #       which it is not within 30 minutes, and one with a long text that has no stored words in
 #       search_items_bm25_terms. Where a Dispatch of the copy runs the job that sets compaction = manual
 #       on the keyword indexes of search_items, by its line 'dispatch: jobs', it waits at most 90 minutes
-#       for the option on all of them and refuses a copy without it; prepare.json's keyword_index_option
-#       says whether it waited. Then, as the last read,
+#       for the option on all of them and refuses a copy without it. With --expect-keyword-option it does so
+#       whatever that line says, and refuses a copy whose search_items has no keyword index. prepare.json's
+#       keyword_index_option says whether it was expected, whether prepare waited and how many keyword
+#       indexes there are. Then, as the last read,
 #       --copy-check-sql FILE, a read-only file that prints ITEM|WHAT|OF|DIFFER lines of counts, once on
 #       dispatch in the SQL pod, with the psql variable percent at --copy-check-percent, 1 to 100
 #       (copy-check; prepare.json's copy_check: result, the file's sha256, percent, psql's exit and the
@@ -2547,6 +2549,7 @@ PREPARE_SCOPE_COUNTS_SQL="select concat_ws(' ', (select count(*) from public.doc
 PREPARE_UNWRITTEN_SQL="select case when count(*) = 0 then 'ready' else 'pending:public.search_items_unwritten holds ' || count(*) || ' rows, which the copy''s search worker has not cleared' end from public.search_items_unwritten"
 PREPARE_UNWRITTEN_SECONDS=1800
 KEYWORD_OPTION_JOB="search index write-out" KEYWORD_OPTION_SECONDS=5400
+KEYWORD_OPTION_COUNT_SQL="select count(*) from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am a on a.oid = x.relam where i.indrelid = to_regclass('public.search_items') and a.amname = 'bm25'"
 PREPARE_STORED_WORDS_SQL="select case when count(*) = 0 then 'ready' else 'pending:' || count(*) || ' rows of public.search_items have a long text and no stored words in public.search_items_bm25_terms' end from public.search_items s where octet_length(s.text) > public.search_items_bm25_min_bytes() and not exists (select from public.search_items_bm25_terms t where t.kind = s.kind and t.id = s.id)"
 PREPARE_STORED_WORDS_SECONDS=3600
 PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=12h PREPARE_M1_MARGIN_SECONDS=300

@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first expect-keyword-option" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -1644,20 +1644,31 @@ prepare_unwritten_wait() {
 }
 
 prepare_keyword_option_wait() {
-  local what="prepare: the finished copy" log=$RUN_DIR/logs/keyword-option.log sql pods pod started runs servers=0 with_job=0 began waited=null reading=ready
+  local what="prepare: the finished copy" log=$RUN_DIR/logs/keyword-option.log expected=false sql pods pod started runs servers=0 with_job=0 indexes began waited=null reading=ready
+  [ -z "${OPT[expect-keyword-option]:-}" ] || expected=true
   sql=$(<"$here/readiness-keyword-option.sql")
-  pods=$(dispatch_pods_started) && [ -n "$pods" ] ||
-    die "$what: its Dispatch pods could not be listed, so whether one sets compaction on the keyword indexes is unknown and nothing was frozen"
+  pods=$(dispatch_pods_started) || pods=""
+  [ -n "$pods" ] || prepare_keyword_option_unknown "$expected" "$what: its Dispatch pods could not be listed"
   while IFS='|' read -r pod _ started; do
-    runs=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>>"$log" </dev/null |
-      awk -v job="$KEYWORD_OPTION_JOB" 'index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, job) ? "true" : "false" } END { print runs }') && [ -n "$runs" ] ||
-      die "$what: the log of $pod holds no line 'dispatch: jobs', so whether it sets compaction on the keyword indexes is unknown and nothing was frozen; $log holds what kubectl said"
+    [ -n "$pod" ] || continue
     servers=$((servers + 1))
-    [ "$runs" = false ] || with_job=$((with_job + 1))
+    runs=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>>"$log" </dev/null |
+      awk -v job="$KEYWORD_OPTION_JOB" 'index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, job) ? "true" : "false" } END { print runs }') || runs=""
+    [ -n "$runs" ] || prepare_keyword_option_unknown "$expected" "$what: the log of $pod holds no line 'dispatch: jobs' ($log holds what kubectl said)"
+    [ "$runs" != true ] || with_job=$((with_job + 1))
   done <<<"$pods"
   sql_pod_up "$what"
-  if ((with_job > 0)); then
-    note "$what: $with_job of its $servers Dispatch servers run the job $KEYWORD_OPTION_JOB, so prepare waits at most $KEYWORD_OPTION_SECONDS s until compaction is manual on every keyword index of search_items"
+  indexes=$(sql_pod_psql 60 dispatch -c "$KEYWORD_OPTION_COUNT_SQL" 2>>"$log") && [[ $indexes =~ ^[0-9]+$ ]] || {
+    restore_delete
+    die "$what: counting the keyword indexes of search_items failed; $log says why"
+  }
+  if "$expected" && ((indexes == 0)); then
+    restore_delete
+    die "$what: search_items has no keyword index, so none carries the option that --expect-keyword-option expects, and nothing was frozen"
+  fi
+  note "$what: $with_job of its $servers Dispatch servers name the job $KEYWORD_OPTION_JOB in their line 'dispatch: jobs'$(! "$expected" || echo ", and --expect-keyword-option holds whatever they name")"
+  if "$expected" || ((with_job > 0)); then
+    note "$what: prepare waits at most $KEYWORD_OPTION_SECONDS s until compaction is manual on each of the $indexes keyword indexes of search_items"
     began=$(now)
     copy_ready_wait keyword-option "$sql" "$KEYWORD_OPTION_SECONDS" "$what"
     waited=$(($(now) - began))
@@ -1666,12 +1677,17 @@ prepare_keyword_option_wait() {
       restore_delete
       die "$what: reading the option compaction of the keyword indexes failed; $log says why"
     }
-    note "$what: none of its $servers Dispatch servers runs the job $KEYWORD_OPTION_JOB, by their line 'dispatch: jobs', so prepare waits for no option of a keyword index"
+    note "$what: prepare waits for no option of a keyword index"
   fi
   restore_delete
-  PREPARE_KEYWORD_OPTION=$(jq -cn --arg j "$KEYWORD_OPTION_JOB" --argjson s "$servers" --argjson w "$with_job" --argjson t "$waited" --arg r "$reading" \
-    '{job: $j, servers: $s, servers_with_job: $w, waited_s: $t, lacking: (if $r == "ready" then null else ($r | ltrimstr("pending:")) end)}') ||
+  PREPARE_KEYWORD_OPTION=$(jq -cn --argjson e "$expected" --arg j "$KEYWORD_OPTION_JOB" --argjson s "$servers" --argjson w "$with_job" --argjson i "$indexes" --argjson t "$waited" --arg r "$reading" \
+    '{expected: $e, job: $j, servers: $s, servers_with_job: $w, indexes: $i, waited_s: $t, lacking: (if $r == "ready" then null else ($r | ltrimstr("pending:")) end)}') ||
     die "$what: recording the option of the keyword indexes failed"
+}
+
+prepare_keyword_option_unknown() {
+  "$1" || die "$2, so whether one sets compaction on the keyword indexes is unknown and nothing was frozen"
+  note "$2; --expect-keyword-option holds all the same"
 }
 
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
