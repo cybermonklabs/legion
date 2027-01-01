@@ -20,6 +20,7 @@ import (
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"google.golang.org/api/option"
@@ -730,6 +731,55 @@ func TestPubSubLogsPhysicalMessageIDThroughAcknowledgment(t *testing.T) {
 	}
 	if source.More() {
 		t.Error("unexpected extra Pub/Sub diagnostics")
+	}
+}
+
+type blockedDiagnostic struct {
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (w blockedDiagnostic) Write(p []byte) (int, error) {
+	w.entered <- string(p)
+	<-w.release
+	return len(p), nil
+}
+
+func TestConfirmedPubSubPublishDoesNotWaitForDiagnostic(t *testing.T) {
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "publish-test", io.Discard, eventline.AwaitRolesHeld())
+	t.Cleanup(restore)
+	writes := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx = queue.WithPubSubLogger(ctx, slog.New(slog.NewJSONHandler(blockedDiagnostic{writes, release}, nil)))
+	fixture := NewPubSub(t, nil)
+	writer, _ := fixture.Queue(t, "work")
+	done := make(chan error, 1)
+	go func() {
+		done <- writer.Put(ctx, delivery.Message{Data: []byte("signed delivery"), Attributes: map[string]string{delivery.AttrID: "test-delivery"}})
+	}()
+
+	select {
+	case line := <-writes:
+		var entry struct {
+			Message   string `json:"msg"`
+			MessageID string `json:"message_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Message != "intake Pub/Sub published" || entry.MessageID == "" {
+			t.Fatalf("expected a confirmed publish diagnostic, got %s (%v)", line, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the confirmed diagnostic did not reach the writer")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the native publish was confirmed but Put returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the confirmed publish waited for the diagnostic writer")
 	}
 }
 

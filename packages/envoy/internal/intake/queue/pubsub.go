@@ -11,6 +11,7 @@ import (
 	pubsub "cloud.google.com/go/pubsub/v2/apiv1"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/googleapis/gax-go/v2"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"google.golang.org/api/option"
@@ -46,6 +47,15 @@ func pubSubLogger(ctx context.Context) *slog.Logger {
 		return logger
 	}
 	return slog.Default()
+}
+
+func logPubSub(ctx context.Context, logger *slog.Logger, message string, attrs ...slog.Attr) {
+	if !logger.Enabled(ctx, slog.LevelInfo) {
+		return
+	}
+	record := slog.NewRecord(time.Now(), slog.LevelInfo, message, 0)
+	record.AddAttrs(attrs...)
+	eventline.Hand(logger.Handler(), record)
 }
 
 // OpenPubSub opens a Pub/Sub resource using the provided client options.
@@ -167,8 +177,8 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 	if len(ids) != 1 || ids[0] == "" {
 		return errors.New("Pub/Sub publish response did not confirm the message")
 	}
-	pubSubLogger(ctx).InfoContext(ctx, "intake Pub/Sub published", "topic", q.topic,
-		"message_id", ids[0], "delivery_id", delivery.LogID(m.Attributes[delivery.AttrID]))
+	logPubSub(ctx, pubSubLogger(ctx), "intake Pub/Sub published", slog.String("topic", q.topic),
+		slog.String("message_id", ids[0]), slog.String("delivery_id", delivery.LogID(m.Attributes[delivery.AttrID])))
 	return nil
 }
 
@@ -213,8 +223,8 @@ func (q *pubSubQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 	for _, msg := range messages {
 		message := msg.GetMessage()
 		messageID := message.GetMessageId()
-		logger.InfoContext(ctx, "intake Pub/Sub pulled", "subscription", q.sub,
-			"message_id", messageID, "delivery_id", delivery.LogID(message.GetAttributes()[delivery.AttrID]))
+		logPubSub(ctx, logger, "intake Pub/Sub pulled", slog.String("subscription", q.sub),
+			slog.String("message_id", messageID), slog.String("delivery_id", delivery.LogID(message.GetAttributes()[delivery.AttrID])))
 		if msg.GetAckId() == "" {
 			return nil, errors.New("Pub/Sub pull returned a message without an acknowledgement ID")
 		}
@@ -276,8 +286,9 @@ func (t *pubSubTaken) Confirm(ctx context.Context) error {
 		AckIds:       []string{t.ackID},
 	})
 	code := status.Code(err)
-	pubSubLogger(ctx).InfoContext(ctx, "intake Pub/Sub acknowledgment", "subscription", t.queue.sub,
-		"message_id", t.messageID, "delivery_id", delivery.LogID(t.message.Attributes[delivery.AttrID]), "status", code.String())
+	logPubSub(ctx, pubSubLogger(ctx), "intake Pub/Sub acknowledgment", slog.String("subscription", t.queue.sub),
+		slog.String("message_id", t.messageID), slog.String("delivery_id", delivery.LogID(t.message.Attributes[delivery.AttrID])),
+		slog.String("status", code.String()))
 	// An exactly-once subscription rejects an expired or superseded ID.
 	if code == codes.InvalidArgument {
 		return fmt.Errorf("%w: %w", ErrLeaseLost, err)

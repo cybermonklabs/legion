@@ -24,9 +24,9 @@ body: |-
   verify and store a request, leaving time to reply within the external
   deadlines of 8 and 2.5 seconds. It retries even after a slow definite
   refusal when there is time for another attempt and reply.
-  The receiver queues its response diagnostics so writes to standard error
-  cannot delay the HTTP reply. Each refusal still increments the receiver’s
-  refusal counter.
+  The receiver queues response and Pub/Sub diagnostics so writes to standard
+  error cannot delay the HTTP reply. The listener queues its Pub/Sub
+  diagnostics through the same event log. The receiver counts each refusal.
 
   A Pub/Sub publish attempt stops before sending if its `store_started` count
   cannot be written. If recording keeps failing, the receiver returns HTTP
