@@ -1,6 +1,8 @@
 package keyset_test
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -37,8 +39,9 @@ func open(t *testing.T, order keyset.Order, address string, limit int) keyset.Pa
 }
 
 type thing struct {
-	id    string
-	place keyset.Place
+	id     string
+	values []any
+	place  keyset.Place
 }
 
 func placeOf(row thing) keyset.Place { return row.place }
@@ -53,7 +56,11 @@ func ids(rows []thing) []string {
 
 func read(t *testing.T, database *store.Store, order keyset.Order, page keyset.Page) []thing {
 	t.Helper()
-	statement, arguments := "select id::text, "+order.Place()+" from things", []any{page.Fetch()}
+	columns, arguments := []string{"id::text"}, []any{page.Fetch()}
+	for _, column := range order.Columns {
+		columns = append(columns, column.SQL)
+	}
+	statement := "select " + strings.Join(columns, ", ") + " from things"
 	if page.After != nil {
 		statement += " where " + order.After(2)
 		arguments = append(arguments, order.Arguments(page.After)...)
@@ -66,13 +73,25 @@ func read(t *testing.T, database *store.Store, order keyset.Order, page keyset.P
 	defer rows.Close()
 	var things []thing
 	for rows.Next() {
-		var row thing
-		var values []*string
-		if err := rows.Scan(&row.id, &values); err != nil {
+		values, err := rows.Values()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if row.place, err = order.ReadPlace(values); err != nil {
-			t.Fatal(err)
+		row := thing{id: values[0].(string), values: values[1:], place: make(keyset.Place, len(order.Columns))}
+		for index, value := range row.values {
+			switch value := value.(type) {
+			case nil:
+			case string:
+				row.place[index] = keyset.TextValue(value)
+			case int32:
+				row.place[index] = keyset.IntegerValue(int64(value))
+			case time.Time:
+				row.place[index] = keyset.TimeValue(value)
+			case [16]byte:
+				row.place[index] = keyset.UUIDValue(value)
+			default:
+				t.Fatalf("%s: a value of type %T", statement, value)
+			}
 		}
 		things = append(things, row)
 	}
@@ -80,6 +99,40 @@ func read(t *testing.T, database *store.Store, order keyset.Order, page keyset.P
 		t.Fatalf("%s: %v", statement, err)
 	}
 	return things
+}
+
+func compare(order keyset.Order, a, b thing) int {
+	for index, column := range order.Columns {
+		left, right := a.values[index], b.values[index]
+		if left == nil && right == nil {
+			continue
+		}
+		if left == nil || right == nil {
+			if (left == nil) == (column.Empty == keyset.EmptyFirst) {
+				return -1
+			}
+			return 1
+		}
+		by := 0
+		switch left := left.(type) {
+		case string:
+			by = strings.Compare(left, right.(string))
+		case int32:
+			by = cmp.Compare(left, right.(int32))
+		case time.Time:
+			by = left.Compare(right.(time.Time))
+		case [16]byte:
+			other := right.([16]byte)
+			by = bytes.Compare(left[:], other[:])
+		}
+		if column.Descending {
+			by = -by
+		}
+		if by != 0 {
+			return by
+		}
+	}
+	return 0
 }
 
 func walk(t *testing.T, order keyset.Order, limit int, page func(keyset.Page) ([]thing, *string)) []string {
@@ -172,22 +225,14 @@ func TestThePagesOfEveryOrderHoldTheWholeListOnce(t *testing.T) {
 	t.Parallel()
 	database, count := seed(t)
 	for _, order := range orders() {
-		if err := order.Check(); err != nil {
-			t.Fatal(err)
-		}
 		whole := read(t, database, order, open(t, order, path, 100))
 		if len(whole) != count {
 			t.Fatalf("the order %+v reads %d rows, want %d", order, len(whole), count)
 		}
 		for index := 1; index < len(whole); index++ {
-			if order.Compare(whole[index-1].place, whole[index].place) >= 0 || order.Compare(whole[index].place, whole[index-1].place) <= 0 {
-				t.Fatalf("the order %+v: the database reads %s before %s, and Compare does not", order, whole[index-1].id, whole[index].id)
+			if compare(order, whole[index-1], whole[index]) >= 0 {
+				t.Fatalf("the order %+v: %v stands before %v", order, whole[index-1].values, whole[index].values)
 			}
-		}
-		backwards := ids(read(t, database, order.Reversed(), open(t, order.Reversed(), path, 100)))
-		slices.Reverse(backwards)
-		if !slices.Equal(backwards, ids(whole)) {
-			t.Errorf("the order %+v read backwards is %v, want %v", order, backwards, ids(whole))
 		}
 		for _, limit := range []int{1, 3} {
 			paged := walk(t, order, limit, func(page keyset.Page) ([]thing, *string) {
@@ -195,14 +240,6 @@ func TestThePagesOfEveryOrderHoldTheWholeListOnce(t *testing.T) {
 			})
 			if !slices.Equal(paged, ids(whole)) {
 				t.Errorf("the order %+v at limit %d: %v, want %v", order, limit, paged, ids(whole))
-			}
-			sorted := walk(t, order, limit, func(page keyset.Page) ([]thing, *string) {
-				rows := slices.Clone(whole)
-				slices.Reverse(rows)
-				return keyset.Sort(page, rows, placeOf)
-			})
-			if !slices.Equal(sorted, ids(whole)) {
-				t.Errorf("Go reads the order %+v at limit %d as %v, want %v", order, limit, sorted, ids(whole))
 			}
 		}
 	}
@@ -291,10 +328,16 @@ func TestALatePageReadsItsOwnRowsOfTheIndexAlone(t *testing.T) {
 func TestTheNextPageKeepsTheQueryAndTakesAnotherLimit(t *testing.T) {
 	t.Parallel()
 	order := keyset.Order{Name: "number", Fixed: true, Columns: []keyset.Column{{Type: keyset.Integer}}}
-	rows := []int64{5, 1, 4, 2, 3}
 	place := func(number int64) keyset.Place { return keyset.Place{keyset.IntegerValue(number)} }
+	cut := func(page keyset.Page) ([]int64, *string) {
+		rows := []int64{1, 2, 3, 4, 5}
+		if page.After != nil {
+			rows = rows[1+slices.IndexFunc(rows, func(number int64) bool { return slices.Equal(place(number), page.After) }):]
+		}
+		return keyset.Cut(page, rows[:min(len(rows), page.Fetch())], place)
+	}
 	address := "/api/v2/projects/A%2FB/things?q=two+words&limit=2&label=b&label=a&offset=4"
-	first, next := keyset.Sort(open(t, order, address, 2), slices.Clone(rows), place)
+	first, next := cut(open(t, order, address, 2))
 	if !slices.Equal(first, []int64{1, 2}) || next == nil {
 		t.Fatalf("the first page is %v, next %v", first, next)
 	}
@@ -302,11 +345,11 @@ func TestTheNextPageKeepsTheQueryAndTakesAnotherLimit(t *testing.T) {
 	if want := "/api/v2/projects/A%2FB/things?label=b&label=a&limit=2&q=two+words"; kept != want || token == "" {
 		t.Errorf("the next page is %s, want %s and a page_token", *next, want)
 	}
-	rest, next := keyset.Sort(open(t, order, strings.Replace(*next, "limit=2", "limit=3", 1), 3), slices.Clone(rows), place)
+	rest, next := cut(open(t, order, strings.Replace(*next, "limit=2", "limit=3", 1), 3))
 	if !slices.Equal(rest, []int64{3, 4, 5}) || next != nil {
 		t.Errorf("the next page at another limit is %v, next %v, want the other three and no next page", rest, next)
 	}
-	if none, next := keyset.Sort(open(t, order, address, 0), slices.Clone(rows), place); len(none) != 0 || next != nil {
+	if none, next := cut(open(t, order, address, 0)); len(none) != 0 || next != nil {
 		t.Errorf("limit=0 answers %v, next %v", none, next)
 	}
 }
@@ -336,9 +379,9 @@ func TestATokenIsTakenOnlyForTheListAndTheQueryThatMadeIt(t *testing.T) {
 		return err
 	}
 	same := func(url.Values) {}
-	byNumber, backwards := order, order.Reversed()
-	byNumber.Columns = slices.Clone(order.Columns)
-	byNumber.Columns[3].Type = keyset.Text
+	byNumber, backwards := order, order
+	byNumber.Columns, backwards.Columns = slices.Clone(order.Columns), slices.Clone(order.Columns)
+	byNumber.Columns[3].Type, backwards.Columns[0].Descending = keyset.Text, true
 	for name, test := range map[string]struct{ got, want error }{
 		"another limit":               {refusal(order, path, func(query url.Values) { query.Set("limit", "9") }), nil},
 		"another filter":              {refusal(order, path, func(query url.Values) { query.Set("q", "b") }), keyset.ErrFilters},
@@ -403,32 +446,5 @@ func TestATokenThatTheDatabaseCannotReadIsRefused(t *testing.T) {
 		if _, err := keyset.Open(order, path, target.Query(), 1); !errors.Is(err, keyset.ErrToken) {
 			t.Errorf("%s: %v, want %v", name, err, keyset.ErrToken)
 		}
-	}
-}
-
-func TestAnOrderThatCannotBePagedIsNamed(t *testing.T) {
-	t.Parallel()
-	id := keyset.Column{SQL: "id", Type: keyset.UUID}
-	maybe := id
-	maybe.Empty = keyset.EmptyLast
-	for name, order := range map[string]keyset.Order{
-		"no name":         {Columns: []keyset.Column{id}},
-		"no column":       {Name: "id"},
-		"no unique place": {Name: "id", Columns: []keyset.Column{id, maybe}},
-	} {
-		if order.Check() == nil {
-			t.Errorf("%s: Check finds nothing", name)
-		}
-	}
-	order := keyset.Order{Name: "id", Columns: []keyset.Column{id}}
-	if _, err := order.ReadPlace([]*string{nil}); err == nil {
-		t.Error("ReadPlace takes a row without the value that each row has")
-	}
-	if _, err := order.ReadPlace(nil); err == nil {
-		t.Error("ReadPlace takes a row without a place")
-	}
-	text := "no uuid"
-	if _, err := order.ReadPlace([]*string{&text}); err == nil {
-		t.Errorf("ReadPlace takes %q for a uuid", text)
 	}
 }

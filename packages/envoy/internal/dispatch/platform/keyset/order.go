@@ -11,9 +11,6 @@
 package keyset
 
 import (
-	"cmp"
-	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 )
@@ -44,8 +41,7 @@ const (
 	EmptyLast
 )
 
-// Column is one column of an order. SQL is its expression in the list's query, and stays empty in a list
-// that Go sorts.
+// Column is one column of an order. SQL is its expression in the list's query.
 type Column struct {
 	SQL        string
 	Type       Type
@@ -59,33 +55,6 @@ type Order struct {
 	Name    string
 	Fixed   bool
 	Columns []Column
-}
-
-// Check says why the package can't page a list in the order, or nil.
-func (o Order) Check() error {
-	if o.Name == "" || len(o.Columns) == 0 {
-		return errors.New("keyset: an order has a name and at least one column")
-	}
-	if o.Columns[len(o.Columns)-1].Empty != EmptyNever {
-		return fmt.Errorf("keyset: the last column of the order %s can be empty, so two rows can share a place", o.Name)
-	}
-	return nil
-}
-
-// Reversed is the order read backwards.
-func (o Order) Reversed() Order {
-	columns := make([]Column, len(o.Columns))
-	for index, column := range o.Columns {
-		column.Descending = !column.Descending
-		switch column.Empty {
-		case EmptyFirst:
-			column.Empty = EmptyLast
-		case EmptyLast:
-			column.Empty = EmptyFirst
-		}
-		columns[index] = column
-	}
-	return Order{Name: o.Name, Fixed: o.Fixed, Columns: columns}
 }
 
 func (c Column) expression() string {
@@ -126,20 +95,6 @@ func (o Order) Terms() string {
 	return strings.Join(terms, ", ")
 }
 
-// Place is the expression of a row's place, a text[] that ReadPlace reads.
-func (o Order) Place() string {
-	values := make([]string, len(o.Columns))
-	for index, column := range o.Columns {
-		switch column.Type {
-		case Time:
-			values[index] = "(extract(epoch from (" + column.SQL + ")) * 1000000)::bigint::text"
-		default:
-			values[index] = "(" + column.SQL + ")::text"
-		}
-	}
-	return "array[" + strings.Join(values, ", ") + "]"
-}
-
 // After is the condition of the rows behind a place. Its parameters are the place's Arguments, the first of
 // them $first. The text is the same for every place.
 func (o Order) After(first int) string { return after(o.Columns, first) }
@@ -169,24 +124,4 @@ func after(columns []Column, first int) string {
 		return behind
 	}
 	return "(" + from + " and (" + behind + " or " + after(columns[run:], first+run) + "))"
-}
-
-// Compare is negative where a stands before b in the order, and 0 where they are one place.
-func (o Order) Compare(a, b Place) int {
-	for index, column := range o.Columns {
-		left, right := a[index], b[index]
-		if left.held != right.held {
-			if right.held == (column.Empty == EmptyFirst) {
-				return -1
-			}
-			return 1
-		}
-		if by := cmp.Or(cmp.Compare(left.number, right.number), cmp.Compare(left.text, right.text)); by != 0 {
-			if column.Descending {
-				return -by
-			}
-			return by
-		}
-	}
-	return 0
 }
