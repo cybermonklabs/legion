@@ -49,14 +49,18 @@ cleanup() {
   for pid in "${replay_pids[@]}"; do
     wait "$pid" || true
   done
-  # On a push to main the runner ends with this job and no later step of it needs the space, so the trees stay:
-  # removing them took up to 108 s of this step's time. Their Bazel servers end, since each holds memory.
+  # On a push to main the runner is thrown away after this job, so the trees stay: removing them took up to 108 s
+  # of this step's time. Their Bazel servers go, since each would hold memory in the later steps. A server can
+  # outlive its shutdown, also one that returns zero, and is then killed.
   if [[ $main_push == true ]]; then
-    local stop_started=$SECONDS
+    local stop_started=$SECONDS killed=0
     for tree in "${own_trees[@]}"; do
-      (cd "$tree" && timeout --kill-after=5s 30s "$bazel" shutdown) > /dev/null 2>&1 || true
+      (cd "$tree" && timeout --kill-after=1s 10s "$bazel" shutdown) > /dev/null 2>&1 || true
+      if pkill -KILL -f -- "--workspace_directory=$tree"; then
+        killed=$((killed + 1))
+      fi
     done
-    ((${#own_trees[@]} == 0)) || printf 'test inventory: stopped the Bazel servers of %s trees in %s s\n' "${#own_trees[@]}" "$((SECONDS - stop_started))"
+    ((${#own_trees[@]} == 0)) || printf 'test inventory: ended the Bazel servers of %s trees in %s s, %s of them by a kill\n' "${#own_trees[@]}" "$((SECONDS - stop_started))" "$killed"
     return
   fi
   for tree in "${own_trees[@]}"; do
