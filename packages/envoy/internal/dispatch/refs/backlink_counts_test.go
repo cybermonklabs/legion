@@ -123,7 +123,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	`, notesID)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	stated := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-	nodes, tuples, _ := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
+	nodes, tuples := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
 		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
 	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
 	tuples = append(tuples,

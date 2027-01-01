@@ -731,7 +731,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 				return err
 			}
 			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, conversationkit.CommentStoreWriteWrittenForTest(&stored))
+				graphstore.QueueNodes(b, stored)
 				return nil
 			}); err != nil {
 				return err
@@ -742,7 +742,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 			`, commentID, run.issue, graphstore.KindComment); err != nil {
 				return err
 			}
-			return graphstore.Caused(ctx, tx, conversationkit.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent)
+			return graphstore.Caused(ctx, tx, stored, graphstore.NoEvent)
 		},
 		left: func(ctx context.Context) ([]string, error) {
 			return apitest.ReadStrings(ctx, run.database.Pool, `
