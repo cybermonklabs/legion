@@ -219,6 +219,7 @@ go_library(
         "envoy_sessions.go",
         "event_body.go",
         "event_horizon_helpers.go",
+        "event_stream.go",
         "event_stream_relay.go",
         "events.go",
         "events_exclude.go",
