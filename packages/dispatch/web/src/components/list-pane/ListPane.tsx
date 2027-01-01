@@ -237,8 +237,6 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly onOpenRowLeft?: (id: string) => void;
   readonly openFoldedBand?: (group: string) => void;
   readonly opensUnlisted: boolean;
-  // biome-ignore lint/plugin/free-element-prop: what the page draws over the list, such as the tab's Jump to latest, built from the handle
-  readonly overList?: (list: ListPaneState<Row>) => ReactNode;
   readonly ownPage?: (list: ListPaneState<Row>) => string | undefined;
   // biome-ignore lint/plugin/free-element-prop: the reading pane or view, which the page draws for the row the handle shows
   readonly pane?: (list: ListPaneState<Row>) => ReactNode;
@@ -356,7 +354,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   onOpenRowLeft = doNothing,
   openFoldedBand = doNothing,
   opensUnlisted,
-  overList,
   ownPage,
   pane: paneContent,
   paneClassName,
@@ -932,7 +929,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       mode={mode}
       noteFocus={noteFocus}
       notices={loaded ? notices?.(list) : null}
-      overList={overList === undefined ? undefined : loaded ? (overList(list) ?? null) : null}
       ownSend={ownSend}
       paneClassName={paneClassName}
       paneSelection={paneSelection}

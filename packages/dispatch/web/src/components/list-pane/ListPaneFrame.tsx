@@ -35,7 +35,6 @@ export function ListPaneFrame<Row extends ListRow>({
   mode,
   noteFocus,
   notices,
-  overList,
   ownSend,
   paneClassName,
   paneSelection,
@@ -72,8 +71,6 @@ export function ListPaneFrame<Row extends ListRow>({
   noteFocus: ReturnType<typeof useInboxHandOff>["noteFocus"];
   // biome-ignore lint/plugin/free-element-prop: the notices under the list, which the Inbox builds after its loading return
   notices: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: what the page draws over the list, built from the handle
-  overList: ReactNode | undefined;
   ownSend: Pick<OwnSendHold<Row>, "contextFor">;
   paneClassName: string | undefined;
   paneSelection: PaneSelection<Row>;
@@ -128,16 +125,7 @@ export function ListPaneFrame<Row extends ListRow>({
       </div>
       {mode === "columns" ? (
         <>
-          <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
-            {overList === undefined ? (
-              listColumn
-            ) : (
-              <>
-                {listColumn}
-                {overList}
-              </>
-            )}
-          </div>
+          <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">{listColumn}</div>
           {shown === undefined ? null : (
             <>
               <PaneDivider onWidthChange={setListWidth} width={listWidth} />
@@ -176,16 +164,7 @@ export function ListPaneFrame<Row extends ListRow>({
         </>
       ) : (
         <>
-          <div hidden={readingView}>
-            {overList === undefined ? (
-              listColumn
-            ) : (
-              <>
-                {listColumn}
-                {overList}
-              </>
-            )}
-          </div>
+          <div hidden={readingView}>{listColumn}</div>
           {readingView ? (
             <div className="inbox-phone-item" ref={phoneItem.ref}>
               <PhoneReadingView

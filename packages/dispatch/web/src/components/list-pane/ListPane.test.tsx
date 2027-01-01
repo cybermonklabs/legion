@@ -173,6 +173,7 @@ function ThreadsTabStub({
 }): ReactNode {
   return (
     <ListPane<ThreadsRow>
+      aboveList={jumpToLatestOf}
       active={active}
       address={useThreadsAddress()}
       answerKeysReach="list"
@@ -187,7 +188,6 @@ function ThreadsTabStub({
       label="Issue threads"
       list={listBody}
       opensUnlisted={opensUnlisted}
-      overList={jumpToLatestOf}
       pane={paneOf}
       ready
       search={{ field: () => null, label: "Search threads" }}
@@ -368,7 +368,7 @@ test("openWithoutRow opens New thread with no row, and closeWithoutRow hands the
   }
 });
 
-test("overList draws over the list, and its Jump to latest focuses the newest row through focusRow", async () => {
+test("aboveList draws above the list, and its Jump to latest focuses the newest row through focusRow", async () => {
   const user = userEvent.setup();
   const tab = renderTab({ width: 1440 });
   try {
