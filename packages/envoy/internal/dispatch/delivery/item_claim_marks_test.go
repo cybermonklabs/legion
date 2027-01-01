@@ -22,6 +22,20 @@ type claimMarkWriter interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+const hiddenIssueKey = "HIDE-7"
+
+var creatingIssue = crossingWriter{"the issue", func(ctx context.Context, pool *store.Pool) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility)
+			values ('HIDE', 'Hidden', 'alice', 'alice', 'private') on conflict do nothing`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'HIDE', 7, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '7')`, hiddenIssueKey)
+		return err
+	})
+}}
+
 func claimMarkExec(t *testing.T, q claimMarkWriter, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(t.Context(), sql, args...); err != nil {

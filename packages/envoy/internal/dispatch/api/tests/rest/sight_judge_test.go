@@ -114,13 +114,12 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 			switch {
 			case err != nil:
 				t.Fatalf("the judge's sight step: %v", err)
-			case requestkit.LayerJudgementRefusalForTest(&judged) != nil || requestkit.LayerJudgementInputRefusalForTest(&judged) != nil || requestkit.LayerJudgementUnreadInHandlerForTest(&judged) || requestkit.LayerJudgementAtCallForTest(&judged) != nil:
-				t.Fatalf("the judge's sight step answered refusal %v, input refusal %v, unread in the handler %v, at-call %v",
-					requestkit.LayerJudgementRefusalForTest(&judged), requestkit.LayerJudgementInputRefusalForTest(&judged), requestkit.LayerJudgementUnreadInHandlerForTest(&judged), requestkit.LayerJudgementAtCallForTest(&judged))
+			case requestkit.LayerJudgementRefusalForTest(&judged) != nil:
+				t.Fatalf("the judge's sight step answered the refusal %v", requestkit.LayerJudgementRefusalForTest(&judged))
 			case requestkit.LayerJudgementMarkedForTest(&judged) == nil:
 				t.Fatal("the judge's sight step answered no context for the step to go on with")
 			}
-			if judgePasses := !requestkit.LayerJudgementUnreadableForTest(&judged); judgePasses != row.passes {
+			if judgePasses := !requestkit.LayerJudgementUndecidedForTest(&judged); judgePasses != row.passes {
 				t.Errorf("the judge's sight step passes the caller without reading the project's row: %v, want %v", judgePasses, row.passes)
 			}
 		})
