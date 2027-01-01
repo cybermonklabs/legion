@@ -35,7 +35,7 @@ type dispatchStaging struct {
 	Cancels   []dispatchStagingCancel `json:"cancels"`
 	Retried   []string                `json:"retried"`
 	Left      []dispatchStagingLeft   `json:"left"`
-	Tester    string                  `json:"tester" strict:"optional" enum:"github|build"`
+	Tester    string                  `json:"tester" strict:"absent=github" enum:"github|build"`
 	// MainRuns are the build service's runs of the branch at the commit of the staging's last
 	// merge, ahead of the producer: legion#15158 serves them at 5088277b, for a staging the build
 	// service tested.

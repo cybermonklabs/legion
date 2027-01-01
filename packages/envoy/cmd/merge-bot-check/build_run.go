@@ -213,7 +213,7 @@ type buildStaging struct {
 	StartedAt time.Time       `json:"started_at"`
 	EndedAt   *time.Time      `json:"ended_at"`
 	Verdict   string          `json:"verdict"`
-	Tester    string          `json:"tester" strict:"optional" enum:"github|build"`
+	Tester    string          `json:"tester" strict:"absent=github" enum:"github|build"`
 	Members   []goalMember    `json:"members"`
 	Pushes    []buildPush     `json:"pushes,omitempty"`
 	MainRuns  []buildMainRead `json:"main_runs,omitempty"`
