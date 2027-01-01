@@ -137,7 +137,7 @@ func NewSessionClient(ctx context.Context, getenv func(string) string, own strin
 		return nil, err
 	}
 	kind := strings.TrimSpace(getenv(IdentityVar))
-	client.keyFromIdentity = boxKey != nil || (kind == IdentityKubernetes || kind == IdentityOIDC || kind == IdentityPane) && strings.TrimSpace(getenv(KeyDirVar)) != ""
+	client.keyFromIdentity = boxKey != nil || (kind == IdentityKubernetes || kind == IdentityPane) && strings.TrimSpace(getenv(KeyDirVar)) != ""
 	return client, nil
 }
 
