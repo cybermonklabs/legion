@@ -538,7 +538,7 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 	natsConf = strings.Replace(natsConf, storeDir, fmt.Sprintf(`"store_dir": %q`, filepath.Join(s.dir, "data")), 1)
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, "nats.conf"), []byte(natsConf), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(s.dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
-	s.podArgs = r.startArgs(t, s.dir, name, nil)
+	s.podArgs = r.startArgs(t, s.dir, s.dir, name, nil)
 	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "SERVER_NAME", "value": "$(POD_NAME)"},
 		"each server is named after its pod")
 	s.env = []string{"SERVER_NAME=" + s.name}

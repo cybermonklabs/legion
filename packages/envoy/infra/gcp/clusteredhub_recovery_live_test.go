@@ -29,10 +29,10 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-func (r *clusteredHubRender) startArgs(t *testing.T, dir, name string, entries map[string]string) []string {
+func (r *clusteredHubRender) startArgs(t *testing.T, configDir, runDir, name string, entries map[string]string) []string {
 	t.Helper()
-	root := filepath.Join(dir, "pod")
-	for _, mounted := range []string{"etc/nats-config", "var/run/nats"} {
+	root := filepath.Join(runDir, "pod")
+	for mounted, dir := range map[string]string{"etc/nats-config": configDir, "var/run/nats": runDir} {
 		link := filepath.Join(root, mounted)
 		require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
 		if err := os.Symlink(dir, link); !errors.Is(err, os.ErrExist) {
@@ -143,7 +143,7 @@ func (r *clusteredHubRender) restartWithSwitch(t *testing.T, servers []*hubServe
 	}
 	for _, s := range servers {
 		s.proc.WaitExit(t, "SIGTERM")
-		s.podArgs = r.startArgs(t, s.dir, s.name, entries)
+		s.podArgs = r.startArgs(t, s.dir, s.dir, s.name, entries)
 		s.start(t)
 	}
 }
