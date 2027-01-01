@@ -92,7 +92,12 @@ export function AskMoreMenu({
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });
   };
-  const closeMenu = () => shutAndHandOn(undefined);
+  const closeMenu = () => {
+    const menu = panel.current;
+    if (menu !== null && (!menu.hidden || menu.contains(menu.ownerDocument.activeElement))) {
+      shutAndHandOn(undefined);
+    }
+  };
   const section = sectionOf === undefined ? null : menuSection(sectionOf, closeMenu);
   const empty =
     (acts === undefined || headActs(acts.of) === null) &&

@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +9,8 @@ import { whoAmIQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { issue } from "../../margin/margin-fixture";
 import { writesOf } from "../../writes/write-store";
+import { HeadMenuSectionContext } from "../head-acts";
+import { AskMoreMenu } from "../head-more";
 import { CheckInMoreSection } from "./CheckInMoreSection";
 
 const checkIn = {
@@ -25,11 +27,10 @@ const checkIn = {
   thread_id: "comment-1",
 } as const;
 
-test("a pending check-in move marks More busy and sends only one PATCH", async () => {
+function holdMove() {
   const user = userEvent.setup();
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const closed = mock();
   const sent: unknown[] = [];
   const moved = { ...issue, check_in: { ...checkIn, thread_id: "comment-2" } };
   answerRequests(
@@ -46,32 +47,88 @@ test("a pending check-in move marks More busy and sends only one PATCH", async (
   client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: checkIn });
   const view = render(
     <QueryClientProvider client={client}>
-      <CheckInMoreSection
-        close={closed}
-        issueKey={issue.key}
-        onChooseAgent={() => undefined}
-        threadId="comment-2"
-      />
+      <HeadMenuSectionContext
+        value={(threadId, close) => (
+          <CheckInMoreSection
+            close={close}
+            issueKey={issue.key}
+            onChooseAgent={() => undefined}
+            threadId={threadId}
+          />
+        )}
+      >
+        <AskMoreMenu
+          label={issue.key}
+          namesQuestion={false}
+          openPage={undefined}
+          reference={undefined}
+          sectionOf="comment-2"
+          sessionAuthor={undefined}
+        />
+      </HeadMenuSectionContext>
+      <textarea aria-label="Reply" />
     </QueryClientProvider>
   );
+  return {
+    client,
+    finish: () => release.resolve(),
+    more: screen.getByRole("button", { name: "More" }),
+    sent,
+    user,
+    async start() {
+      const move = await screen.findByRole("menuitem", { name: "Move it here" });
+      await user.click(move);
+      await started.promise;
+      return move;
+    },
+    async unmount() {
+      await act(async () => {
+        release.resolve();
+        view.unmount();
+      });
+      client.clear();
+    },
+  };
+}
+
+test("a pending check-in move marks More busy and sends only one PATCH", async () => {
+  const moveWrite = holdMove();
+  const { client, more, user } = moveWrite;
   try {
-    const move = await screen.findByRole("menuitem", { name: "Move it here" });
-    await user.click(move);
-    await started.promise;
+    await user.click(more);
+    const move = await moveWrite.start();
     await user.click(move);
     expect({
       busy: move.getAttribute("aria-busy"),
       disabled: move.getAttribute("aria-disabled"),
       writes: writesOf(client).rows().length,
     }).toEqual({ busy: "true", disabled: "true", writes: 1 });
-    release.resolve();
-    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
-    expect(sent).toEqual([{ check_in: { thread_id: "comment-2" } }]);
+    moveWrite.finish();
+    await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
+    expect(more).toHaveFocus();
+    expect(moveWrite.sent).toEqual([{ check_in: { thread_id: "comment-2" } }]);
   } finally {
-    await act(async () => {
-      release.resolve();
-      view.unmount();
-    });
-    client.clear();
+    await moveWrite.unmount();
+  }
+});
+
+test("a check-in move that lands after More closes leaves focus in the reply box", async () => {
+  const moveWrite = holdMove();
+  const { client, more, user } = moveWrite;
+  try {
+    await user.click(more);
+    await moveWrite.start();
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    const reply = screen.getByRole("textbox", { name: "Reply" });
+    await user.type(reply, "Draft in progress");
+    expect(reply).toHaveFocus();
+
+    moveWrite.finish();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(reply).toHaveFocus();
+    expect(reply).toHaveValue("Draft in progress");
+  } finally {
+    await moveWrite.unmount();
   }
 });
