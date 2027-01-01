@@ -507,6 +507,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.Validate(); err != nil {
 			return err
 		}
+	case OutstandingDeliveryCheckRead:
+		if value.Result != "" {
+			if uuid.Validate(value.Result) != nil || value.Repository != "" || value.PullRequest != 0 || value.MergeCommit != "" || value.OnlyWithResult {
+				return fmt.Errorf("a direct verification read names only the recorded result ID")
+			}
+		} else if value.Repository == "" || value.PullRequest < 1 || value.MergeCommit == "" {
+			return fmt.Errorf("a delivery verification read names its repository, pull request and merge commit")
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}
