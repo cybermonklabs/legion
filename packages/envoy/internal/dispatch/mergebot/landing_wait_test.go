@@ -913,6 +913,78 @@ func TestTheBotsLoopTicksForAnOpenLanding(t *testing.T) {
 	<-stopped
 }
 
+// The start sweep takes the window's lease, which a pass of the window holds while its judgment wakes
+// the bot. Where the sweep found the lease held, the bot tries again at the landing's pace, so the
+// first staging in land mode waits neither a staging interval nor a step interval for a try that no
+// pass holds up. A sweep that took the lease and could not read GitHub keeps both intervals: the bot
+// asks a GitHub that does not answer no more often.
+func TestTheBotTriesItsStartSweepAgainSoonAfterTheWindowHeldItsLease(t *testing.T) {
+	for name, tc := range map[string]struct {
+		held     int32
+		listFail bool
+	}{
+		"lease free":        {},
+		"lease held once":   {held: 1},
+		"lease held thrice": {held: 3},
+		"list not read":     {listFail: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			g := wireLandingGitHub(r)
+			g.listFail = tc.listFail
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			useBuildTesterForLanding(t, r)
+			landing := 10 * time.Millisecond
+			r.b.Intervals = mergebot.Intervals{Step: time.Hour, Staging: time.Hour, Landing: landing}
+			var held, passes atomic.Int32
+			held.Store(tc.held)
+			lease := r.b.WindowLease
+			r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+				if held.Add(-1) >= 0 {
+					return false, nil
+				}
+				passes.Add(1)
+				return lease(ctx, fn)
+			}
+			r.evaluate(t, r.b)
+			deliverStagingPass(t, r)
+			ctx, cancel := context.WithCancel(t.Context())
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				r.b.Run(ctx)
+			}()
+			stop := sync.OnceFunc(func() {
+				cancel()
+				<-stopped
+			})
+			defer stop()
+			if tc.listFail {
+				testwait.Until(t, "the start sweep's first pass under the lease", func() (int32, bool) {
+					n := passes.Load()
+					return n, n >= 1
+				})
+				time.Sleep(30 * landing)
+				n, all := passes.Load(), r.all(t)
+				stop()
+				if n != 1 || len(all) != 0 {
+					t.Fatalf("after a sweep that could not read GitHub the bot took the lease %d times and started %d stagings, want once and none:\n%s", n, len(all), r.logs.String())
+				}
+				return
+			}
+			testwait.Until(t, "the first staging after the window let go of its lease", func() (int, bool) {
+				n := len(r.all(t))
+				return n, n == 1
+			})
+			stop()
+			if n := passes.Load(); n != 1 || held.Load() >= 0 {
+				t.Fatalf("the sweep took the lease %d times, with %d misses left; want once, after every miss:\n%s", n, held.Load()+1, r.logs.String())
+			}
+		})
+	}
+}
+
 // Each member that GitHub did not answer for over the whole limit leaves in one step. One whose reads
 // began to fail later stays until its own limit.
 func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
