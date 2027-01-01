@@ -70,12 +70,17 @@ func losesItsFirstPort(t *testing.T, server string) string {
 
 func newPlay(t *testing.T, losing ...int) *livePlay {
 	t.Helper()
+	return newPlayIn(t, t.TempDir, losing...)
+}
+
+func newPlayIn(t *testing.T, dir func() string, losing ...int) *livePlay {
+	t.Helper()
 	a := fanouttest.Arrangement{Name: fanouttest.Smoke, From: time.Minute, Lead: time.Second, Span: 2 * time.Second, Sets: 1, Paced: true, NoConditions: true}
 	p := &livePlay{cfg: Config{Arrangement: a, Word: "the word", Replay: listedMessage(t, a.From+time.Second), Out: t.TempDir(), Lead: "n2", Standing: 30 * time.Second, Mailboxes: EmptyMailboxes, Steady: fanouttest.Steady{Clocks: time.Second}},
 		before: func(context.Context, fanouttest.ReplicaConfig) error { return nil }, looking: func(string) error { return nil }}
 	p.server = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: "../../../..", Target: "github.com/nats-io/nats-server/v2"})
 	for i := range 3 {
-		p.dirs = append(p.dirs, filepath.Join(t.TempDir(), "stores"))
+		p.dirs = append(p.dirs, filepath.Join(dir(), "stores"))
 		server := p.server
 		if slices.Contains(losing, i) {
 			server = losesItsFirstPort(t, server)

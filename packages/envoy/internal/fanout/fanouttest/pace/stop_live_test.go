@@ -5,6 +5,7 @@ package pace
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,9 +30,20 @@ func (p *livePlay) ofManyMessages(t *testing.T) {
 	p.cfg.Replay = stagedDay(t, []string{"a"}, records...)
 }
 
+// inMemory is a directory off the machine's disk, which can stall for longer than a copy may take.
+func inMemory(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "fanout-pace-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestARunThatASignalStopsKeepsItsWholeRecord(t *testing.T) {
 	t.Parallel()
-	p := newPlay(t)
+	p := newPlayIn(t, func() string { return inMemory(t) })
 	p.ofManyMessages(t)
 	ctx, end := context.WithCancelCause(testnats.Context(t))
 	defer end(nil)

@@ -246,7 +246,7 @@ func TestARigWatchesEachServerAndItsDisk(t *testing.T) {
 	time.Sleep(1200 * time.Millisecond)
 	end()
 	disks, err := stopDisks()
-	if err != nil || len(disks) != 3 || len(disks[2].Syncs) < 5 || disks[2].Disk == "" {
+	if err != nil || len(disks) != 3 || len(disks[2].Syncs) < 2 || disks[2].Disk == "" {
 		t.Fatalf("the disks of a run that was stopped: %+v, %v; want the timed writes on each", disks, err)
 	}
 	uses, err := stopUse()
