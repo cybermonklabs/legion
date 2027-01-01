@@ -123,8 +123,14 @@ type ExchangeClaim struct {
 	Key, KeyHolder     string
 	SamePerson         string
 	Pane               bool
-	// MoveFrom is the one legacy account a verified person's pod may take Session from.
+	// MoveFrom is the one holder Session may be taken from: the legacy account, for a verified
+	// person's pod, or the other instance of the same person's session (Provider.instanceMoveFrom).
 	MoveFrom string
+	// LegacyMove says MoveFrom is the legacy account (BROKER_LEGACY_SESSION_MOVE_ACCOUNT). The take
+	// then ends the legacy account's tokens under Session (endLegacyHolderTokens). An instance move
+	// ends no token here: the registration that moved the session fenced the instance it left
+	// (fenceOtherInstances).
+	LegacyMove bool
 }
 
 // SessionHolding is a session name's binding: Holder the principal it names, Pane whether that
@@ -293,11 +299,36 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: handOver, Moved: !handOver && from != "" && from == holder,
+		moved := !handOver && from != "" && from == holder
+		if moved && claim.LegacyMove {
+			if _, err := db.Exec(ctx, endLegacyHolderTokens, session, holder); err != nil {
+				return SessionTake{}, fmt.Errorf("end the tokens of the moved session name: %w", err)
+			}
+		}
+		return SessionTake{From: holder, HandedOver: handOver, Moved: moved,
 			SamePerson: claim.SamePerson != "" && holder == claim.SamePerson && pane}, nil
 	}
 	return SessionTake{}, nil
 }
+
+// legacyHolderTokenWhere selects a token stored under the session name $1 whose principal is $2.
+const legacyHolderTokenWhere = `(request #>> '{session,extra,session}') = $1 and (request #>> '{session,username}') = $2`
+
+// endLegacyHolderTokens ends, in the transaction of a legacy move's take, every token that the legacy
+// account $2 holds under the moved name $1: its access tokens and its narrowed ones, so that no copy
+// of one acts as the session once the person's pod holds it. The account gets its tokens by token
+// exchange alone, which issues no refresh token. The request of each token it ends leaves an ended
+// right, so the copies of the broker cut that token's connections at the hub (EndedRights). It locks
+// the rows of each table in the order of their signatures, plain ones first, as LockTokensSQL and
+// EndTokensSQL do.
+var endLegacyHolderTokens = `with access as materialized (` + LockTokensSQL(legacyHolderTokenWhere) + `),
+		ended_access as (update oauth_access_tokens t set active = false from access where t.signature = access.signature returning t.request_id),
+		narrowed as materialized (select signature from oauth_narrowed_access_tokens
+			where active and ` + legacyHolderTokenWhere + ` order by signature for no key update),
+		ended_narrowed as (update oauth_narrowed_access_tokens t set active = false from narrowed where t.signature = narrowed.signature returning t.request_id)
+	insert into ended_rights (kind, record, cause)
+		select 'token', request_id, 'session_moved' from (select request_id from ended_access union select request_id from ended_narrowed) ended
+		order by request_id`
 
 func (s *Store) AdmittingHolder(ctx context.Context, session string) (string, error) {
 	if _, reserved := s.Reserved[session]; reserved {

@@ -188,7 +188,7 @@ func (f clockedFuture) Ok() <-chan *nats.PubAck { return f.ok }
 
 func (f clockedFuture) Err() <-chan error { return f.failed }
 
-func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	if c.acknowledgesOnTheWall() {
 		return acknowledged(future)
 	}

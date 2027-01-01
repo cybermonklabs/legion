@@ -662,3 +662,43 @@ func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
 	})
 	leave()
 }
+
+func TestASessionThatWakesHearsWhatItsReaderCanHaveHandled(t *testing.T) {
+	s := startHandovers(t)
+	const session, waking, other = "ses_e", "ses_s", "ses_a"
+	s.listsPrivate()
+	s.starts(session)
+	s.isReplaced(waking, session)
+	s.isReplaced(other, session)
+	comesToBoth := func(mentions map[string]string) native.SessionPlace {
+		t.Helper()
+		at := s.holdsEvent(other, "ALPHA")
+		event := s.entryAt(at.Seq)
+		event.Body.MentionDedupeKeys = mentions
+		body, err := event.Body.Encode(event.Header.Kind)
+		require.NoError(t, err)
+		s.appends(waking, event.Header, body, nil)
+		return at
+	}
+	comesToBoth(map[string]string{})
+	s.holds(waking, nil)
+	comesToBoth(map[string]string{waking: "mention-1"})
+	last := comesToBoth(map[string]string{})
+	comesToBoth(map[string]string{})
+	s.fanoutPasses(s.lastNumber())
+	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{Places: only(other, last), Handled: handledAt(last)})
+	require.NoError(t, err)
+
+	request := startOn(s.base(waking))
+	s.runs(waking)
+	s.ask(waking, native.SessionListStatusStored, request)
+	s.fanoutPasses(s.lastNumber())
+	page := s.mail(waking, nil)
+	var words []string
+	for _, copied := range page.Copies {
+		words = append(words, copied.HandledElsewhere)
+	}
+	require.Equal(t, []string{"maybe", "no", "no", "maybe", "no"}, words, "an event, mail to it, an event that mentions it, the last event that its reader has handled, and a later one")
+	s.saves(waking, page)
+	require.Nil(t, s.record(waking).FormerHandled)
+}

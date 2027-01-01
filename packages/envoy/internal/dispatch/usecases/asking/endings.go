@@ -66,7 +66,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	var appended []*model.Event
 	named := answer.Named(a.Origins)
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -103,10 +103,11 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who)
 		appended = append(appended, reviews...)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	written.Events, written.CommittedAt = stored(appended), committed
 	return written, nil
 }
 
@@ -174,7 +175,7 @@ func (a *Asks) closeOnce(
 	var written Written
 	var event *model.Event
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -194,10 +195,11 @@ func (a *Asks) closeOnce(
 		}
 		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, nil)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored([]*model.Event{event})
+	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
 	return written, nil
 }
 

@@ -140,6 +140,9 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			addressed, err = requestNativeSessionID(r)
 		}
 		if err != nil {
+			if !rule.Refusal.IsZero() {
+				err = Errorf(apicode.InvalidInput, "%v", err)
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}

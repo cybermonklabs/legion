@@ -334,7 +334,6 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 	controlKey := fmt.Sprintf("dispatch-%d", control.ID)
 	subjects := []string{
-		"notifications.dispatch.issue.TT-1.ask.answered",
 		"notifications.dispatch.issue.TT.TT-1.ask.answered",
 		contracts.LegacyAgentSubject(route),
 		contracts.LegacyAgentSubject(follower),
@@ -352,7 +351,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	outbox.scan(t.Context(), unfenced{})
 
 	requireOneFeedForward(t, rig, recv, event)
-	for _, subject := range subjects[2:] {
+	for _, subject := range subjects[1:] {
 		if want := envoybustest.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
 			t.Errorf("%s did not store only the ordinary answer %s", subject, controlKey)
 		}

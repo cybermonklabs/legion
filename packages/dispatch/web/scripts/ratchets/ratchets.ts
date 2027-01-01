@@ -1,0 +1,406 @@
+// The `ratchets` command: each lint baseline of the repository may only shrink against the base.
+//
+//   bun run ratchets -- --base <ref>   in packages/dispatch: the base is the commit ref names, read
+//                                      from a detached worktree under $TMPDIR, removed afterwards.
+//   bun run ratchets                   in the Bazel target //packages/dispatch:ratchets: the base
+//                                      is the change_base repository whose state file
+//                                      RATCHETS_BASE_STATE names (bazel/change_base.bzl).
+//
+// The head is the work tree of the repository the command runs in (git rev-parse
+// --show-toplevel). A reader is each *.ts file directly in web/scripts/ratchets/readers/ of the
+// head, in name order, whose default export is a RatchetReader: a name, and read(treeRoot), which
+// gives the entries of its baseline in that tree, or null where the tree holds none of its files.
+// Each reader reads both trees.
+//
+// It prints whether a move applies (the head adds a directory under tools/moves/registry/ that
+// holds a tracked file), one Markdown table with a row for each reader, rule and owner and its
+// count of entries at the base and at the head, each failure, and a summary. The rows of a reader
+// that gave null at the base print `new` and pass. Any other reader fails the run (exit 1) where:
+//
+// - a count at the head is above its count at the base, move or no move;
+// - an entry at the head has no equal at the base (the same rule and key as many times), unless a
+//   move applies;
+// - an entry's size at the head is above the size of the entry of its rule and key at the base;
+// - the reader gives null at the head where it gave a list at the base, an empty one included.
+//
+// It prints UNKNOWN and exits 2 where it reads 0 rules: no reader, or no entry on either side. It
+// exits 2 as well on a bad command line; on a ref that names no commit; on a change base whose
+// state is unset; on a reader file that does not load or exports no reader; on a reader that
+// throws; on a reader that gives one rule and key more than once over either side while an entry
+// of them has a size, since a size is held to its base only where its rule and key name one entry;
+// and on a git or tar command that fails. Under the change base state `none` (CI_COMPARISON_KIND=none,
+// a run with no base) it compares nothing and exits 0.
+import { spawnSync } from "node:child_process";
+import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
+import { git } from "../census/git";
+import { type Base, changeBase } from "../change-base";
+import { commitOf, movesOf, REGISTRY, registryAtCommit, registryInTree } from "../moves";
+
+// One entry of a baseline. Equal entries have the same rule and key.
+export interface RatchetEntry {
+  readonly rule: string;
+  // The issue that takes the entry away, or null where none does.
+  readonly owner: string | null;
+  readonly key: string;
+  // A measure that may only come down, such as a file's line ceiling.
+  readonly size?: number;
+}
+
+export interface RatchetReader {
+  readonly name: string;
+  read(treeRoot: string): Promise<RatchetEntry[] | null>;
+}
+
+// The directory of the readers, from the repository root.
+const READERS = "packages/dispatch/web/scripts/ratchets/readers";
+
+const BASE_STATE = "RATCHETS_BASE_STATE";
+
+const USAGE = `usage: bun run ratchets -- --base <ref>, or bun run ratchets with ${BASE_STATE} set (the Bazel target //packages/dispatch:ratchets)`;
+
+type Side = "base" | "head";
+
+export interface Read {
+  readonly name: string;
+  readonly base: readonly RatchetEntry[] | null;
+  readonly head: readonly RatchetEntry[] | null;
+}
+
+// One row of the table: a reader's count of entries of one rule and owner at each side.
+interface Row {
+  readonly reader: string;
+  readonly rule: string;
+  readonly owner: string;
+  // Whether the reader gave null at the base.
+  readonly fresh: boolean;
+  base: number;
+  head: number;
+}
+
+// How many entries of one rule and key a side holds, and the size an entry of them carries.
+interface Keyed {
+  readonly rule: string;
+  readonly key: string;
+  count: number;
+  size?: number;
+}
+
+// The base tree to read, the text that names it, and the registry directories it holds.
+interface BaseTree {
+  readonly tree: string;
+  readonly label: string;
+  readonly registry: ReadonlySet<string>;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+// The ref of `--base <ref>`, undefined for no argument, or null for any other command line.
+function baseRef(args: string[]): string | undefined | null {
+  try {
+    const { values, positionals } = parseArgs({
+      args,
+      options: { base: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+    const ref = values.base;
+    if (positionals.length > 0) return null;
+    if (ref === undefined) return undefined;
+    return ref === "" || ref.startsWith("-") ? null : ref;
+  } catch {
+    return null;
+  }
+}
+
+function isReader(value: unknown): value is RatchetReader {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "read" in value &&
+    typeof value.read === "function"
+  );
+}
+
+// The reader of each *.ts file directly in directory, in name order.
+async function readersOf(directory: string): Promise<RatchetReader[]> {
+  let listed: Dirent[];
+  try {
+    listed = readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const files = listed
+    .filter((file) => file.isFile() && file.name.endsWith(".ts"))
+    .map((file) => join(directory, file.name))
+    .sort();
+  const readers: RatchetReader[] = [];
+  for (const file of files) {
+    let loaded: { default?: unknown };
+    try {
+      // The readers are the files the head's directory holds when the command runs, so no static
+      // import can name them.
+      loaded = await import(file);
+    } catch (error) {
+      throw new Error(`the reader file ${file} does not load: ${messageOf(error)}`);
+    }
+    if (!isReader(loaded.default)) {
+      throw new Error(`${file} default-exports no reader: { name: string, read: function }`);
+    }
+    readers.push(loaded.default);
+  }
+  return readers;
+}
+
+// Each rule and key of entries, sorted.
+function keyed(entries: readonly RatchetEntry[]): Map<string, Keyed> {
+  const keys = new Map<string, Keyed>();
+  for (const { rule, key, size } of entries) {
+    const id = JSON.stringify([rule, key]);
+    const held = keys.get(id) ?? { rule, key, count: 0 };
+    held.count += 1;
+    if (size !== undefined) held.size = size;
+    keys.set(id, held);
+  }
+  return new Map([...keys].sort(([one], [other]) => (one < other ? -1 : one > other ? 1 : 0)));
+}
+
+// What reader gives over the tree at root; throws where the reader throws, and where it gives one
+// rule and key more than once while an entry of them has a size.
+export async function entriesOf(reader: RatchetReader, root: string, side: Side) {
+  let entries: RatchetEntry[] | null;
+  try {
+    entries = await reader.read(root);
+  } catch (error) {
+    throw new Error(`the reader ${reader.name} threw over the ${side}: ${messageOf(error)}`);
+  }
+  for (const { rule, key, count, size } of keyed(entries ?? []).values()) {
+    if (count > 1 && size !== undefined) {
+      throw new Error(
+        `the reader ${reader.name} gave ${count} entries of the rule ${rule} and the key ${key} over the ${side}, and a rule and key with a size may have only one`
+      );
+    }
+  }
+  return entries;
+}
+
+// The order of the table: by reader, then rule, then owner.
+function byRow(one: Row, other: Row): number {
+  const mine = [one.reader, one.rule, one.owner];
+  const theirs = [other.reader, other.rule, other.owner];
+  const at = mine.findIndex((text, index) => text !== theirs[index]);
+  return at === -1 ? 0 : mine[at] < theirs[at] ? -1 : 1;
+}
+
+function rowsOf({ name, base, head }: Read): Row[] {
+  const rows = new Map<string, Row>();
+  const tally = (entries: readonly RatchetEntry[] | null, side: Side) => {
+    for (const { rule, owner } of entries ?? []) {
+      const group = JSON.stringify([rule, owner]);
+      const row = rows.get(group) ?? {
+        reader: name,
+        rule,
+        owner: owner ?? "none",
+        fresh: base === null,
+        base: 0,
+        head: 0,
+      };
+      row[side] += 1;
+      rows.set(group, row);
+    }
+  };
+  tally(base, "base");
+  tally(head, "head");
+  return [...rows.values()].sort(byRow);
+}
+
+function failuresOf({ name, base, head }: Read, rows: readonly Row[], moved: boolean): string[] {
+  if (base === null) return [];
+  if (head === null) {
+    // A base that held no entry loses nothing; with no rows the run is UNKNOWN instead.
+    if (base.length === 0) return [];
+    const entries = counted(base.length, "entry", "entries");
+    return [`fail (reader read nothing at the head): ${name}: base ${entries}, head null`];
+  }
+  const failures = rows
+    .filter((row) => row.head > row.base)
+    .map(
+      (row) =>
+        `fail (count above the base): ${name} | ${row.rule} | ${row.owner}: base ${row.base}, head ${row.head}`
+    );
+  const atBase = keyed(base);
+  for (const [id, { rule, key, count, size }] of keyed(head)) {
+    const was = atBase.get(id);
+    const before = was?.count ?? 0;
+    if (!moved && count > before) {
+      failures.push(
+        `fail (entry with no equal at the base): ${name} | ${rule} | ${key}: base ${before}, head ${count}`
+      );
+    }
+    if (size !== undefined && was?.size !== undefined && size > was.size) {
+      failures.push(
+        `fail (size above the base): ${name} | ${rule} | ${key}: base ${was.size}, head ${size}`
+      );
+    }
+  }
+  return failures;
+}
+
+function statusOf({ fresh, base, head }: Row): string {
+  if (fresh) return "new";
+  if (head === base) return "same";
+  return head < base ? "fewer" : "more";
+}
+
+function tableOf(rows: readonly Row[]): string[] {
+  const cells = (texts: readonly (string | number)[]) =>
+    `| ${texts.map((text) => String(text).replaceAll("|", "\\|")).join(" | ")} |`;
+  return [
+    cells(["reader", "rule", "owner", "base", "head", "status"]),
+    cells(["---", "---", "---", "---", "---", "---"]),
+    ...rows.map((row) =>
+      cells([row.reader, row.rule, row.owner, row.fresh ? "-" : row.base, row.head, statusOf(row)])
+    ),
+  ];
+}
+
+// The move line, the table, the failures and the summary over what each reader gave, where the
+// head adds the registry directories moves, and the exit status.
+export function judge(
+  reads: readonly Read[],
+  moves: readonly string[]
+): { status: number; lines: string[] } {
+  const moved = moves.length > 0;
+  const perReader = reads.map((read) => ({ read, rows: rowsOf(read) }));
+  const rows = perReader.flatMap((each) => each.rows).sort(byRow);
+  const failures = perReader.flatMap((each) => failuresOf(each.read, each.rows, moved));
+  const readers = counted(reads.length, "reader", "readers");
+  const counts = `${counted(rows.length, "row", "rows")} of ${readers}`;
+  const status = failures.length > 0 ? 1 : rows.length === 0 ? 2 : 0;
+  const summary = [
+    `PASS, ${counts}, none above its base`,
+    `FAIL, ${counted(failures.length, "failure", "failures")} over ${counts}`,
+    `UNKNOWN, the ${readers} read 0 rules at the head and at the base`,
+  ][status];
+  const move = moved
+    ? `move: applies, the head adds ${moves.join(", ")}, so an entry with no equal at the base passes`
+    : `move: does not apply, the head adds no directory under ${REGISTRY}`;
+  const table = rows.length > 0 ? tableOf(rows) : [];
+  return { status, lines: [move, ...table, ...failures, `ratchets: ${summary}`] };
+}
+
+async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
+  console.log(`base: ${base.label}`);
+  console.log(`readers: ${readers.map((reader) => reader.name).join(", ")}`);
+  const reads: Read[] = [];
+  for (const reader of readers) {
+    const atHead = await entriesOf(reader, head, "head");
+    reads.push({
+      name: reader.name,
+      head: atHead,
+      base: await entriesOf(reader, base.tree, "base"),
+    });
+  }
+  const { status, lines } = judge(reads, await movesOf(head, base.registry));
+  console.log(lines.join("\n"));
+  return status;
+}
+
+// Compares against a detached worktree of the commit ref names, which it removes.
+async function againstCommit(head: string, ref: string, readers: readonly RatchetReader[]) {
+  const commit = await commitOf(head, ref);
+  if (commit === undefined) throw new Error(`--base ${ref} names no commit`);
+  const tree = mkdtempSync(join(tmpdir(), "ratchets-base-"));
+  let added = false;
+  try {
+    await git(["worktree", "add", "--detach", tree, commit], head);
+    added = true;
+    const registry = await registryAtCommit(head, commit);
+    return await compare(
+      head,
+      { tree, label: `${ref} = ${commit}, checked out at ${tree}`, registry },
+      readers
+    );
+  } finally {
+    try {
+      if (added) await git(["worktree", "remove", "--force", tree], head);
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  }
+}
+
+// Compares against the change_base snapshot, whose files.tar it unpacks into a directory it
+// removes; answers undefined where the state asks for no comparison.
+async function againstChangeBase(head: string, readers: readonly RatchetReader[]) {
+  let base: Base | undefined;
+  try {
+    base = changeBase(BASE_STATE);
+  } catch (error) {
+    throw new Error(
+      `${messageOf(error)}: a run with a base sets LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS, and a run with none sets CI_COMPARISON_KIND=none (bazel/change_base.bzl)`
+    );
+  }
+  if (base?.state === "none") {
+    console.log(
+      "ratchets: compared no baseline: the change base is none (CI_COMPARISON_KIND=none)"
+    );
+    return 0;
+  }
+  if (base?.files === undefined) {
+    throw new Error(
+      `the change base's state is ${base?.state ?? "unread"}: set LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS for a run with a base, or CI_COMPARISON_KIND=none for a run with none (bazel/change_base.bzl)`
+    );
+  }
+  const archive = join(dirname(base.files), "files.tar");
+  if (!existsSync(archive)) throw new Error(`the change base holds no ${archive}`);
+  const tree = mkdtempSync(join(tmpdir(), "ratchets-base-"));
+  try {
+    const untar = spawnSync("tar", ["-xf", archive, "-C", tree], { encoding: "utf8" });
+    if (untar.error || untar.status !== 0) {
+      throw new Error(
+        `tar -xf ${archive} exited ${untar.status}: ${untar.error?.message ?? untar.stderr.trim()}`
+      );
+    }
+    const label = `the change base snapshot ${archive}, unpacked at ${tree}`;
+    return await compare(head, { tree, label, registry: registryInTree(tree) }, readers);
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+async function main(args: string[]): Promise<number> {
+  const ref = baseRef(args);
+  if (ref === null || (ref === undefined && !process.env[BASE_STATE])) {
+    console.error(USAGE);
+    return 2;
+  }
+  try {
+    const head = (await git(["rev-parse", "--show-toplevel"], process.cwd())).trim();
+    const readers = await readersOf(join(head, READERS));
+    console.log(`head: ${head}`);
+    if (readers.length === 0) {
+      console.log(`ratchets: UNKNOWN, no reader file in ${join(head, READERS)}`);
+      return 2;
+    }
+    return ref === undefined
+      ? await againstChangeBase(head, readers)
+      : await againstCommit(head, ref, readers);
+  } catch (error) {
+    console.error(`ratchets: ${messageOf(error)}`);
+    return 2;
+  }
+}
+
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

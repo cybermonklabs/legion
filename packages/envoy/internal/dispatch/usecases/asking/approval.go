@@ -58,8 +58,9 @@ type Requested struct {
 // Requesting is what a request for approval came to: the request that is open now, or none
 // where the documents are approved already.
 type Requesting struct {
-	Ask    *asks.Ask
-	Events []model.Event
+	Ask         *asks.Ask
+	Events      []model.Event
+	CommittedAt time.Time
 }
 
 var errApprovedAlready = errors.New("usecases: a person approved the requested documents already")
@@ -71,7 +72,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	var appended []*model.Event
 	var opened bool
 	var requested Requested
-	err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		requested, err = request.Hold(ctx, tx)
 		return err
 	}, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
@@ -121,7 +122,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	if err != nil {
 		return Requesting{}, err
 	}
-	requesting := Requesting{Ask: &ask, Events: stored(appended)}
+	requesting := Requesting{Ask: &ask, Events: stored(appended), CommittedAt: committed}
 	if opened {
 		ask.OpenedEventID = &requesting.Events[0].ID
 	}

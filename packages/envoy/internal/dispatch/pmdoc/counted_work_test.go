@@ -495,7 +495,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Parallel()
 	mode := os.Getenv(countedModeEnv)
 	if mode == "" {
-		t.Skip("the child process the counted rows run to measure work")
+		t.Fatal("the child process the counted rows run to measure work")
 	}
 	if mode == "none" {
 		printCountedMeasurement(t, countedMeasurement{})

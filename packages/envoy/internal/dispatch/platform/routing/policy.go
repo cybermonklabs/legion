@@ -154,8 +154,10 @@ const (
 type Caller struct {
 	Kind CallerKind
 	// Refusal is the code a callerBearer route answers a person at a browser with, since each
-	// bearer route names its own (bearerRefusalMessage). Every other kind's code is its kind's
-	// (callerRuleRefusalCode), and register refuses a rule of another kind that names one.
+	// bearer route names its own (bearerRefusalMessage). A callerNamedSession route that names one
+	// gives it to every caller that is not the session of its path, and answers a path that holds no
+	// session id INVALID_INPUT. Every other kind's code is its kind's (callerRuleRefusalCode), and
+	// register refuses a rule of another kind that names one.
 	Refusal apicode.Code
 	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
 	// a writer that is no daemon of the issue names it: "a step record", "a plan"

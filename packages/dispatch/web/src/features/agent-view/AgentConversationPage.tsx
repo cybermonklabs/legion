@@ -190,6 +190,13 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
   return advertised.length === 0 ? ["aside"] : advertised;
 }
 
+function heldLine(count: number, reason: string | undefined): string {
+  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
+  return reason === "record_unsaved"
+    ? `${messages}: the session's record cannot be saved`
+    : messages;
+}
+
 function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
   const [scope, , action, turn] = mutationKey;
   return scope === "agent-live" && action === "send-again" ? turn : undefined;
@@ -550,6 +557,11 @@ export function AgentConversationPage({
       {current && agent !== undefined && noDelivery !== undefined ? (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
           {noDelivery}
+        </p>
+      ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
         </p>
       ) : null}
       {switchRefusal === null ? null : (

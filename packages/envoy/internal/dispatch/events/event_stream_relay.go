@@ -91,8 +91,9 @@ func (g *eventGapReread) due() <-chan time.Time {
 }
 
 type RelayedEvent struct {
-	Event   model.Event
-	Encoded []byte
+	Event      model.Event
+	Encoded    []byte
+	Subscribed time.Time `json:"-" dispatch:"private"`
 }
 
 // RelayDeps is what the relay takes from the process that runs it.

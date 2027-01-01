@@ -17,35 +17,73 @@ permissions:
   contents: read
   id-token: write
 
+# A draft's run shares its head's group: GitHub can start it after the run of "ready for review" at the same
+# head, and then it replaces that run and tests the head itself (prepare-packages).
 concurrency:
-  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
   prepare-packages:
     # A pull request from a branch of this repository, other than Dependabot's, signs in to the build service,
     # so ci runs all of its required tests itself and waits for a runner once. The plan and its parts serve the others.
+    # A draft's event starts this job too. GitHub can start that run after the run of "ready for review" at the
+    # same head, and a required check counts only the newest run of its workflow at a head (docs.github.com,
+    # "Troubleshooting required status checks"). So the job reads the pull request as it is now. When it is open
+    # and ready at the run's head, the job plans, and ci tests the head; else nothing else runs.
     if: >-
-      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') &&
-      (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]' ||
-      vars.LEGION_PLAN_PULL_REQUESTS == 'true')
+      github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') &&
+      (github.event.pull_request.draft || github.event.pull_request.head.repo.full_name != github.repository ||
+      github.event.pull_request.user.login == 'dependabot[bot]' || vars.LEGION_PLAN_PULL_REQUESTS == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     # The plan decides once whether this run uses the build service: each job reads the secret as it starts.
     # This job runs the pull request's ci-merge.py, so it gets no OIDC token.
     permissions:
       contents: read
+      pull-requests: read
     environment:
       name: build-service
       deployment: false
     outputs:
+      ready: ${{ steps.draft.outputs.ready }}
       parts: ${{ steps.plan.outputs.parts }}
       attempt: ${{ steps.plan.outputs.attempt }}
       merge: ${{ steps.merge.outputs.merge }}
       base: ${{ steps.merge.outputs.base }}
       build-service: ${{ secrets.BUILD_SERVICE != '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Read whether the draft is ready now
+        id: draft
+        if: github.event.pull_request.draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        # Each read has 15 seconds to return a state, a draft flag and a full head.
+        # After five failed reads, the job fails and the run posts no `ci`.
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if now=$(timeout 15s gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '"\(.state) \(.draft) \(.head.sha)"') &&
+              [[ $now =~ ^(open|closed)\ (true|false)\ [0-9a-f]{40}$ ]]; then
+              break
+            fi
+            if ((attempt == 5)); then
+              echo '::error::Could not read the pull request, so this run tests nothing. To retry, re-run all jobs.'
+              exit 1
+            fi
+            echo "Read $attempt of pull request #$PR_NUMBER failed; trying again."
+            sleep $((5 << (attempt - 1)))
+          done
+          read -r state draft head <<< "$now"
+          ready=false
+          if [[ $state == open && $draft == false && $head == "$PR_HEAD" ]]; then ready=true; fi
+          printf 'Pull request #%s is %s, with draft %s, at %s. This run is for %s, so ready=%s.\n' \
+            "$PR_NUMBER" "$state" "$draft" "$head" "$PR_HEAD" "$ready"
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+      - if: &planning steps.draft.outputs.ready == 'true' || !github.event.pull_request.draft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: &planner-checkout
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
           GIT_HTTP_LOW_SPEED_TIME: '120'
@@ -55,6 +93,7 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Choose the tested merge and check whether the planner changed
+        if: *planning
         id: merge
         working-directory: source
         env:
@@ -71,6 +110,7 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Identify independent test workloads
+        if: *planning
         id: plan
         working-directory: source
         env:
@@ -92,12 +132,13 @@ jobs:
           printf 'parts=%s\nattempt=%s\n' "$parts" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   ci:
-    # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
-    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}
+    # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`. A draft's
+    # run tests its head when prepare-packages read that the pull request is now ready at that head.
+    name: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true')) && 'ci' || 'ci (not run)' }}
     needs: [prepare-packages, package-part]
     if: >-
       (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') &&
-      (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      (github.event_name == 'push' || github.event_name == 'pull_request' && (!github.event.pull_request.draft || needs.prepare-packages.outputs.ready == 'true'))
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100

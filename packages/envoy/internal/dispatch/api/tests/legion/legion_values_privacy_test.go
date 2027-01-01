@@ -57,15 +57,9 @@ func (world blockedAcrossProjects) readings(t *testing.T, login, issue string) (
 			failure: text(board.Header.ReadError), note: text(board.Telemetry.Note), body: string(body),
 		}
 	}
-	var parts struct {
-		Legion json.RawMessage `json:"legion"`
-	}
-	if err := json.Unmarshal(get("/api/v2/issues/"+issue+"?include=legion"), &parts); err != nil {
-		t.Fatal(err)
-	}
+	legionPart := apitest.LegionOfIssue(t, login+"'s read of "+issue, get("/api/v2/issues/"+issue+"?include=legion"))
 	for what, body := range map[string][]byte{
-		"the v1 Legion part": get("/api/v1/issues/" + issue + "/legion"), "the v2 Legion part": parts.Legion,
-		"the live Legion part": world.live(t, login, legionIssueSubscription(issue)),
+		"the Legion part": legionPart, "the live Legion part": world.live(t, login, legionIssueSubscription(issue)),
 	} {
 		part := apitest.DecodeLegionIssue(t, body)
 		if part.State == nil || part.Read == nil {

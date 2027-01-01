@@ -115,12 +115,12 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if page.expires != nil {
 		link = continuedPageLink(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page), read.billingOwner && !read.steps, link)
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page), read.include, link)
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
 	ctx, viewer, err := read.snapshotViewer(r, tx)
-	if err == nil && read.steps {
+	if err == nil && read.include.inSnapshot() {
 		row.projects = viewer.Sees
 	}
 	return ctx, err
@@ -245,7 +245,7 @@ func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pa
 	if !ok {
 		return nil, errFirstPageKeysUnread
 	}
-	return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
+	return items, addListedIssueFields(ctx, tx, items, read.include)
 }
 
 func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row issueContinuationRow) (continuedFirstPage, []string, error) {
@@ -304,18 +304,16 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 	return &expires, nil
 }
 
-const issueContinuedColumns = `i.key, i.status, i.rank, i.created_at`
-
 func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 	param := NextParameters(3)
 	limit := param()
-	return `with ` + issueContinuedFiltered("issues i", "", issueContinuedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
+	return `with ` + issueContinuedFiltered("issues i", "", issueOrderedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
 		issueContinuedKeyWrite(param, limit, order)
 }
 
 func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, routes bool) string {
 	param, _, _, pinnedJoin := issueFilteredParameters(v2IssueFilterSet{}, pinned)
-	columns := issueContinuedColumns
+	columns := issueOrderedColumns
 	if routes {
 		columns = issueFilteredRouteColumns
 	}
@@ -331,7 +329,7 @@ func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, 
 
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
 	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
-	columns := issueContinuedColumns
+	columns := issueOrderedColumns
 	if routes {
 		columns = issueFilteredRouteColumns
 	}
@@ -493,9 +491,9 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	ctx := r.Context()
-	steps, billingOwner := slices.Contains(filters.Include, "steps"), slices.Contains(filters.Include, "billing_owner_email")
+	include := issueListIncludesOf(filters.Include)
 	var page laterIssuePage
-	if steps {
+	if include.inSnapshot() {
 		err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
@@ -504,7 +502,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
 				return err
 			}
-			return addListedIssueFields(ctx, tx, page.items, steps, billingOwner)
+			return addListedIssueFields(ctx, tx, page.items, include)
 		})
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
@@ -520,7 +518,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
 	}
 	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, core.PageQuery{Limit: filters.Limit, Offset: place}),
-		billingOwner && !steps, link)
+		include, link)
 }
 
 func readLaterIssuePage(ctx context.Context, q core.Queryer, r *http.Request, token continuation.Token, owner string, viewer model.Viewer, filters IssueFiltersV2) (laterIssuePage, error) {

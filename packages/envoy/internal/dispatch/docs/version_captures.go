@@ -114,7 +114,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		return renderedTree{}, authorCapture{}, err
 	}
 	if fromStore {
-		capture = capture.withoutInflight(actor)
+		capture = capture.withoutInflight(nil, actor)
 	}
 	rendered.head, rendered.again = &stored.head, render
 	return rendered, capture, nil
@@ -192,7 +192,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	}
 	s.serviceSeams.runAfterCaptureFork(room)
 	if write.cold {
-		capture = capture.withoutInflight(actor)
+		capture = capture.withoutInflight(write, actor)
 	}
 	render := func() (renderedTree, error) {
 		return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) {

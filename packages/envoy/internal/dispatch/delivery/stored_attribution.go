@@ -56,9 +56,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, event := range append(moved, finalized...) {
-		broker.Publish(event)
-	}
+	broker.Publish(append(moved, finalized...)...)
 	return writes.changed, nil
 }
 

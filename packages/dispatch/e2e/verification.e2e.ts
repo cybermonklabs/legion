@@ -82,7 +82,6 @@ A check nobody has run yet reads no result.
       commit: secondHead,
       negative_control: "Removed the list and the run failed.",
       observed: "3 checks listed",
-      role: "tester",
       run: "bun run e2e -- e2e/verification.e2e.ts",
       surface: "browser",
       verdict: "pass",
@@ -97,7 +96,6 @@ A check nobody has run yet reads no result.
       failed: 2,
       negative_control: "Fixed the panel and the run passed.",
       observed: "2 failed",
-      role: "tester",
       run: "bun test web/src",
       surface: "cli",
       verdict: "fail",
@@ -176,7 +174,6 @@ The history of this check.
         commit: secondHead,
         negative_control: "Broke the check and it failed.",
         observed: `Run ${index} counted.`,
-        role: "tester",
         run: "check",
         surface: "cli",
         verdict: "pass",
@@ -287,7 +284,6 @@ A result at another commit of the linked repository names that repository.
       commit: linkedHead,
       negative_control: "Moved the linked pull request's head and this result was left behind.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -299,7 +295,6 @@ A result at another commit of the linked repository names that repository.
       commit: linkedOther,
       negative_control: "Opened a pull request at this commit and the result stood at its head.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -354,7 +349,6 @@ A result at the head is a pass that stands.
       commit: firstHead,
       negative_control: "Kept the head where it was and the result stood at it.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -376,7 +370,6 @@ A result at the head is a pass that stands.
       commit: secondHead,
       negative_control: "Moved the head again and this result was left behind too.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -435,7 +428,6 @@ A retracted pass stands for nothing.
       commit: secondHead,
       negative_control: "Recorded the fail alone and no pass stood.",
       observed: "41 passed, 0 failed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -447,7 +439,6 @@ A retracted pass stands for nothing.
       commit: secondHead,
       failed: 1,
       observed: "40 passed, 1 failed",
-      role: "reviewer",
       verdict: "fail",
     },
     reviewer
@@ -459,7 +450,6 @@ A retracted pass stands for nothing.
       commit: secondHead,
       negative_control: "Left the pass unretracted and it stood.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -565,7 +555,6 @@ End.
       commit: secondHead,
       negative_control: "Broke the list and the run failed.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -665,7 +654,6 @@ The view names a merged pull request's head as its final head.
       commit: firstHead,
       negative_control: "Dropped basis.merged and it read as an open head.",
       observed: "Recorded on merged PR #7 final head.",
-      role: "tester",
       run: "bun run e2e -- e2e/verification.e2e.ts",
       surface: "browser",
       verdict: "pass",
@@ -679,7 +667,6 @@ The view names a merged pull request's head as its final head.
       commit: secondHead,
       negative_control: "Dropped basis.merged and it read as an open head.",
       observed: "Recorded on open PR #8 head.",
-      role: "tester",
       run: "bun run e2e -- e2e/verification.e2e.ts",
       surface: "browser",
       verdict: "pass",

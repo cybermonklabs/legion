@@ -95,6 +95,20 @@ const (
 	otherInstallation         = 4242
 )
 
+// takeCommitPullReadAt takes the permit of a read's first request as takeCommitPullPermit does, in the minute of at, so a
+// test can place takes either side of a clock hour.
+func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation int64, at time.Time) (taken bool, err error) {
+	share := CommitPullShare(installation)
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+			return err
+		}
+		taken, err = chargeCommitPull(ctx, tx, share, at.Truncate(time.Minute), false, time.Time{})
+		return err
+	})
+	return taken, err
+}
+
 // No 60 minutes hold more than CommitPullReadsPerHour commit-pulls reads of one installation, across
 // a clock hour's turn too: the budget counts the minutes up to each read, not the clock hour's, and
 // two minutes more, as a permit's send can go in the minute after the permit's and the database's
@@ -1011,7 +1025,7 @@ func TestEachSendGoesUnderAMinuteAfterItsPermit(t *testing.T) {
 		asked = append(asked, time.Now())
 		permitEnds = append(permitEnds, attemptEnd{end: end, bounded: bounded})
 		mu.Unlock()
-		taken, err := TakeCommitPullRead(ctx, pool, installation)
+		_, taken, err := takeCommitPullPermit(ctx, pool, installation, false, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -1084,7 +1098,7 @@ func TestARequestWhoseCallerEndsDuringItsPermitIsNotSent(t *testing.T) {
 	defer end()
 	begun, attempt := githubreads.Begin(caller, githubreads.DeliveryReconcile)
 	permits := githubapp.WithRESTInstallationPermit(begun, func(ctx context.Context, installation int64) error {
-		taken, err := TakeCommitPullRead(ctx, pool, installation)
+		_, taken, err := takeCommitPullPermit(ctx, pool, installation, false, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -1221,7 +1235,8 @@ func TestAPageRetriedPastTheBudgetGetsNoMoreTriesThanOneRead(t *testing.T) {
 	knowCommitPullInstallation(t, client, gadgetsRepo)
 	leaveCommitPullPermits(t, ctx, pool, 1, 3)
 	messages := &CommitMessageReads{}
-	attributor := NewAttributor().WithPageWaits(noPageWaits{})
+	attributor := NewAttributor()
+	attributor.waits = noPageWaits{}
 	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, messages, gadgetsRepo, headReadX, time.Now())
 	if err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("the read whose page two GitHub answered 502 answered %d pull requests and %v, want #%d, attributed without its commit messages", len(pulls.Heads), err, number)
@@ -1416,7 +1431,9 @@ func TestASlowPermitLeavesTheSendItsWholeCallBound(t *testing.T) {
 		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+own)})
 	})
 	client := fake.newTestClient(githubapp.WithRequestTimeout(bound))
-	pulls, err := NewAttributor().WithPageWaits(noPageWaits{}).ReadCommitPulls(ctx, pool, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
+	attributor := NewAttributor()
+	attributor.waits = noPageWaits{}
+	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
 	if err := <-released; err != nil {
 		t.Fatalf("hold the budget's lock: %v", err)
 	}

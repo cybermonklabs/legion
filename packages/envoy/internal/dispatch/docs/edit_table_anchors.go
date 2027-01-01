@@ -216,10 +216,14 @@ func checkTableSnapshots(readings ...[]tableAnchorSnapshot) operationValidator {
 	}
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, working stillWorking) (editBatch, error) {
-	return applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
+func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, removal model.RemovalRule, working stillWorking) (editBatch, error) {
+	validate := func(tree *batchTree, op model.EditOp) error {
 		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-	}, working)
+	}
+	if removal == model.RemovalNeedsNoToken {
+		return applyBatch(tree, ops, validate, working)
+	}
+	return applyJudgedBatch(tree, ops, refuseUnquotedRemoval(tree.node), validate, working)
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
