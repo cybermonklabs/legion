@@ -50,7 +50,7 @@ const (
 
 const maxRestarts = 200
 
-const failedStartsAlertAfter = 15 * time.Minute
+const failedStartsAlertAfter = 14 * time.Minute
 
 // Worker is the worker that the owner let the actor's activation run on, as it recorded it from the
 // ResumeActor answer before the actor ran: the activation, the template it ran under, its worker pod
