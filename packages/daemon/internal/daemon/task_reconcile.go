@@ -424,11 +424,11 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		return err
 	}
 	if snapshot.Project != q.work.dispatchProject {
-		if !outside {
-			return nil
+		if outside {
+			snapshot = outsideSourceSnapshot(q.work.dispatchProject, snapshot)
 		}
-		snapshot = outsideSourceSnapshot(q.work.dispatchProject, snapshot)
-		if snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
+		if !outside || snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
+			q.work.taskEnds.read(snapshot, nil)
 			return nil
 		}
 	}

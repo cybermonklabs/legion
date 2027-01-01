@@ -708,10 +708,6 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
 	delete(t.started, token)
 }
 
-// unfinishedTask says whether the agent of the living run of a claim has begun a task that has not
-// ended. The run began the task that this daemon last let it start, until that task ends. A daemon
-// that let it start none since its own start reads the launch bound to the run's session and process,
-// unless the launcher says the agent asked for a task and was not let start one.
 func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 	t.mu.RLock()
 	started, held := t.started[c.Token]
@@ -721,7 +717,7 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 		return !ends.ended(started.launch)
 	}
 	if agents != nil && agents.StateTold(c.Token, c.Generation) && agents.WantsTask(c.Token) {
-		return false
+		return ends.boundWaiting(c)
 	}
 	return ends.boundOpen(c)
 }
