@@ -120,7 +120,7 @@ export function SubscribersList({
           failure={unsubscribeRefusal.count}
           message={unsubscribeFailure(unsubscribeRefusal.error)}
           onRetry={
-            retryUnsubscribe &&
+            undefined &&
             (() => {
               if (!subscribers.unsubscribe.isPending) retryUnsubscribe();
             })
