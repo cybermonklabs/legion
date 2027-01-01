@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -569,17 +570,49 @@ func TestManyWritesAboutAPullRequestThatMovesDoNotDeadlock(t *testing.T) {
 	}
 	failures := make([]error, len(writers))
 	var writing sync.WaitGroup
+	stop := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
+			rows, err := r.pool.Query(r.ctx, `select a.pid, a.state, coalesce(a.wait_event_type || '/' || a.wait_event, ''), now() - a.query_start, pg_blocking_pids(a.pid)::text,
+				(select string_agg(l.locktype || ':' || l.mode || ':' || coalesce(l.relation::regclass::text, '') || ':' || l.granted, ' ') from pg_locks l where l.pid = a.pid and (not l.granted or l.locktype in ('tuple', 'advisory'))),
+				left(regexp_replace(a.query, '\s+', ' ', 'g'), 700)
+				from pg_stat_activity a where a.datname = current_database() and a.xact_start < now() - interval '120 milliseconds' and a.pid <> pg_backend_pid()`)
+			if err != nil {
+				t.Logf("WATCH %v", err)
+				continue
+			}
+			for rows.Next() {
+				values, _ := rows.Values()
+				t.Logf("WATCH %v", values)
+			}
+			rows.Close()
+			t.Log("WATCH --")
+		}
+	}()
 	for place, writer := range writers {
 		writing.Go(func() {
 			for round := range rounds {
 				if err := writer.write(round); err != nil {
 					failures[place] = fmt.Errorf("%s, round %d: %w", writer.name, round, err)
+					var refused *pgconn.PgError
+					if errors.As(err, &refused) {
+						t.Logf("WATCH REFUSED %s: detail %s\nwhere %s", writer.name, refused.Detail, refused.Where)
+					}
 					return
 				}
 			}
 		})
 	}
 	writing.Wait()
+	close(stop)
+	<-watched
 	if err := errors.Join(failures...); err != nil {
 		t.Fatal(err)
 	}
