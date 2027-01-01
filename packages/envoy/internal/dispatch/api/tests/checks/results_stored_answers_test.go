@@ -42,17 +42,17 @@ func spendTheBudget(t *testing.T, database *store.Store) {
 // (newHeldRig), so its reads of acme/widgets ask that installation's budget.
 func leaveTheBudget(t *testing.T, database *store.Store, left int) {
 	t.Helper()
-	execHeld(t, database, "forget the permits taken", `delete from commit_pull_read_minutes`)
+	execHeld(t, database, "forget the permits taken", `delete from github_send_allowances`)
 	execHeld(t, database, "spend the commit-pulls budget",
-		`insert into commit_pull_read_minutes values ($1::bigint, date_trunc('minute', now()), $2)`,
-		heldRigInstallation, delivery.CommitPullReadsPerHour-left)
+		`insert into github_send_allowances values ($1, date_trunc('minute', now()), $2)`,
+		delivery.CommitPullShare(heldRigInstallation).Key, delivery.CommitPullReadsPerHour-left)
 }
 
 // permitsTaken is every commit-pulls permit the budget holds.
 func permitsTaken(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var used int64
-	if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(used), 0) from commit_pull_read_minutes`).Scan(&used); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(used), 0) from github_send_allowances where share like 'commit-pulls:%'`).Scan(&used); err != nil {
 		t.Fatalf("read the commit-pulls budget: %v", err)
 	}
 	return used
@@ -94,7 +94,7 @@ func TestAPacedReadAsksNothingUntilTheBudgetHasRoom(t *testing.T) {
 		t.Fatalf("the result at a commit whose answer another process holds stands %q, want it from the stored facts, not read_failed", standsText(&held))
 	}
 	execHeld(t, rig.database, "forget the other process's answer", `delete from commit_pull_reads`)
-	execHeld(t, rig.database, "age the spent minute past the budget's 63 minutes", `update commit_pull_read_minutes set minute = minute - interval '63 minutes'`)
+	execHeld(t, rig.database, "age the spent minute past the budget's 63 minutes", `update github_send_allowances set minute = minute - interval '63 minutes'`)
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
 	requireHeldUntil(t, rig.database, apitest.HeadCommit, "after the read that asked",
@@ -148,7 +148,7 @@ func TestAPacedReadDoesNotAnswerFromTheHeadsItHolds(t *testing.T) {
 	if taken := permitsTaken(t, rig.database); taken != delivery.CommitPullReadsPerHour {
 		t.Fatalf("the budget holds %d permits after the paced read, want the %d that spent it", taken, delivery.CommitPullReadsPerHour)
 	}
-	execHeld(t, rig.database, "give the budget room", `delete from commit_pull_read_minutes`)
+	execHeld(t, rig.database, "give the budget room", `delete from github_send_allowances`)
 	found := rig.requireAsks(t, rig.handler, "the first read once the budget has room", 1)
 	if want, got := model.PassStandsUnknown+" ("+model.PassStandsReasonPassAndFail+")", passText(apitest.CheckOf(t, found, "k1").PassStands); got != want {
 		t.Fatalf("once the read found #98, k1 answers pass_stands %q, want %q", got, want)
@@ -199,7 +199,7 @@ func TestAReadThatTookTheLastPermitFinishesAndTheNextAsksNothing(t *testing.T) {
 func TestABudgetThatCannotBeReadSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "FAIL", true)
-	execHeld(t, rig.database, "hide the budget's minutes", `alter table commit_pull_read_minutes rename to commit_pull_read_minutes_away`)
+	execHeld(t, rig.database, "hide the budget's minutes", `alter table github_send_allowances rename to github_send_allowances_away`)
 	rig.requireAsks(t, rig.handler, "a read while the budget cannot be read", 0)
 	if until, held := heldUntil(t, rig.database, apitest.HeadCommit); held {
 		t.Fatalf("a read with no budget to read stored an answer held until %s, want none", until)
@@ -211,7 +211,7 @@ func TestABudgetThatCannotBeReadSendsNothing(t *testing.T) {
 	if asked := rig.standIn.Fake.Asks("acme/widgets") - spent; asked != 0 {
 		t.Fatalf("recording a result while the budget cannot be read asked GitHub for the commit's pull requests %d times, want 0", asked)
 	}
-	execHeld(t, rig.database, "show the budget's minutes again", `alter table commit_pull_read_minutes_away rename to commit_pull_read_minutes`)
+	execHeld(t, rig.database, "show the budget's minutes again", `alter table github_send_allowances_away rename to github_send_allowances`)
 	rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
 	if _, asked := rig.Read(t, rig.handler); asked == 0 {
 		t.Fatal("the first read once the budget can be read asked GitHub nothing, want its commits asked")
@@ -223,7 +223,7 @@ func TestABudgetThatCannotBeReadSendsNothing(t *testing.T) {
 func TestTheBudgetCountsOnTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "DBCK", true)
-	execHeld(t, rig.database, "forget the permits taken", `delete from commit_pull_read_minutes`)
+	execHeld(t, rig.database, "forget the permits taken", `delete from github_send_allowances`)
 	rig.stamps.Set(rig.stamps.Now().Add(2 * time.Hour))
 	databaseMinute := func() time.Time {
 		t.Helper()
@@ -236,7 +236,7 @@ func TestTheBudgetCountsOnTheDatabasesClock(t *testing.T) {
 	before := databaseMinute()
 	rig.requireAsks(t, rig.handler, "a read on a clock two hours ahead", 1)
 	after := databaseMinute()
-	rows, err := rig.database.Pool.Query(t.Context(), `select minute from commit_pull_read_minutes`)
+	rows, err := rig.database.Pool.Query(t.Context(), `select minute from github_send_allowances`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestAReadOnlyReadTakesPermitsOnlyForTheRequestsItSends(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the writer's first read", 1)
 	testserver.AwaitBackgroundWrites(t, rig.served)
 	testserver.ForgetCommitPullReads(t, rig.served)
-	execHeld(t, rig.database, "forget the permits taken", `delete from commit_pull_read_minutes`)
+	execHeld(t, rig.database, "forget the permits taken", `delete from github_send_allowances`)
 	stored := apitest.ParityStored(t, rig.database)
 
 	rig.requireReadOnlyAsks(t, rig.handler, "a read-only read", 1)

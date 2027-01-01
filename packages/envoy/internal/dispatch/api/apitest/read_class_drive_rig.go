@@ -215,7 +215,7 @@ func readMayWrite(row, verb, table, statement string) bool {
 		return verb == "update" && refreshUpdate.MatchString(statement)
 	case "github_rate_limits":
 		return true
-	case "commit_pull_read_minutes":
+	case "github_send_allowances":
 		return verb == "insert" || verb == "update" || verb == "delete"
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
 		"github_read_claims", "github_snippet_files", "github_snippet_refs":

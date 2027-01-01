@@ -15,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -180,6 +183,105 @@ func TestConcurrentReadersShareTheCommitPullReadBudget(t *testing.T) {
 	}
 }
 
+// A share of github_send_allowances counts only its own key, in its own window: a share of 4 uses in
+// 65 minutes, as INFRA-7179's shares of the CI repair are, refuses a fifth use in the minute after
+// the first four and 64 minutes after them, and takes one 65 minutes after them; Count adds uses
+// past its limit, and GiveBack takes them back, also where the minute holds none. The commit-pulls
+// share of the same installation keeps its own uses throughout.
+func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	leaveCommitPullPermits(t, ctx, pool, 7, 0)
+	share := githubsend.Share{Key: "ci-repair:7", Limit: 4, Window: 65 * time.Minute}
+	start := time.Date(2026, 12, 26, 6, 59, 0, 0, time.UTC)
+	write := func(what string, do func(pgx.Tx) error) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := do(tx); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	take := func(at time.Time) bool {
+		t.Helper()
+		var taken bool
+		write("take a use of the share", func(tx pgx.Tx) error {
+			var err error
+			taken, err = githubsend.Take(ctx, tx, share, at)
+			return err
+		})
+		return taken
+	}
+	held := func() map[int64]int {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select minute, used from github_send_allowances where share = $1`, share.Key)
+		if err != nil {
+			t.Fatalf("read the share: %v", err)
+		}
+		defer rows.Close()
+		minutes := map[int64]int{}
+		for rows.Next() {
+			var minute time.Time
+			var used int
+			if err := rows.Scan(&minute, &used); err != nil {
+				t.Fatalf("read the share: %v", err)
+			}
+			minutes[minute.Unix()] = used
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the share: %v", err)
+		}
+		return minutes
+	}
+	for use := range 4 {
+		if !take(start) {
+			t.Fatalf("use %d of the share's 4 was refused, want taken", use+1)
+		}
+	}
+	for _, after := range []time.Duration{time.Minute, 64 * time.Minute} {
+		if take(start.Add(after)) {
+			t.Fatalf("a fifth use %s after the first four was taken, want refused: the share counts its 65 minutes", after)
+		}
+	}
+	later := start.Add(65 * time.Minute)
+	if !take(later) {
+		t.Fatal("a use 65 minutes after the first four was refused, want taken: they have left the share's window")
+	}
+	if minutes := held(); len(minutes) != 1 || minutes[later.Unix()] != 1 {
+		t.Fatalf("the share holds %v uses by Unix minute, want one use at %d: the minutes before its window deleted", minutes, later.Unix())
+	}
+	for range 4 {
+		write("count a use of the share", func(tx pgx.Tx) error { return githubsend.Count(ctx, tx, share, later) })
+	}
+	if minutes := held(); minutes[later.Unix()] != 5 {
+		t.Fatalf("the share holds %v uses by Unix minute after four counted uses, want 5 at %d: a counted use has no limit", minutes, later.Unix())
+	}
+	if take(later) {
+		t.Fatal("a use was taken while the share's window holds 5 of its 4, want refused")
+	}
+	for range 6 {
+		write("give back a use of the share", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, share.Key, later) })
+	}
+	if minutes := held(); len(minutes) != 0 {
+		t.Fatalf("the share holds %v uses by Unix minute after six uses given back, want none", minutes)
+	}
+	if taken := commitPullPermitsByInstallation(t, ctx, pool)[7]; taken != CommitPullReadsPerHour {
+		t.Fatalf("installation 7's commit-pulls share holds %d permits, want its %d: another share's uses are its own", taken, CommitPullReadsPerHour)
+	}
+	write("refuse a share whose window is not whole minutes", func(tx pgx.Tx) error {
+		if _, err := githubsend.Take(ctx, tx, githubsend.Share{Key: "ci-repair:7", Limit: 4, Window: 90 * time.Second}, later); err == nil {
+			return errors.New("a share of 90 seconds was taken from, want an error")
+		}
+		return nil
+	})
+}
+
 // installationSends counts the requests a fake GitHub receives with an installation token, by the
 // installation of that token (installationIDFromToken). The App's own requests, an installation
 // lookup or a token mint, carry the App's key and are not counted.
@@ -208,7 +310,10 @@ func (s *installationSends) snapshot() map[int64]int {
 
 func commitPullPermitsByInstallation(t *testing.T, ctx context.Context, pool *store.Pool) map[int64]int {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select installation, sum(used)::integer from commit_pull_read_minutes group by installation`)
+	rows, err := pool.Query(ctx, `
+		select split_part(share, ':', 2)::bigint, sum(used)::integer from github_send_allowances
+		where share like 'commit-pulls:%' group by 1
+	`)
 	if err != nil {
 		t.Fatalf("read the commit-pulls budget: %v", err)
 	}
@@ -231,7 +336,7 @@ func commitPullPermitsByInstallation(t *testing.T, ctx context.Context, pool *st
 func commitPullPermitsTaken(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	var used int64
-	if err := pool.QueryRow(ctx, `select coalesce(sum(used), 0) from commit_pull_read_minutes`).Scan(&used); err != nil {
+	if err := pool.QueryRow(ctx, `select coalesce(sum(used), 0) from github_send_allowances where share like 'commit-pulls:%'`).Scan(&used); err != nil {
 		t.Fatalf("read the commit-pulls budget: %v", err)
 	}
 	return used
@@ -240,8 +345,8 @@ func commitPullPermitsTaken(t *testing.T, ctx context.Context, pool *store.Pool)
 // leaveCommitPullPermits spends all but left of installation's budget in the database's minute.
 func leaveCommitPullPermits(t *testing.T, ctx context.Context, pool *store.Pool, installation int64, left int) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into commit_pull_read_minutes values ($1::bigint, date_trunc('minute', now()), $2)`,
-		installation, CommitPullReadsPerHour-left); err != nil {
+	if _, err := pool.Exec(ctx, `insert into github_send_allowances values ($1, date_trunc('minute', now()), $2)`,
+		CommitPullShare(installation).Key, CommitPullReadsPerHour-left); err != nil {
 		t.Fatalf("spend the commit-pulls budget of installation %d: %v", installation, err)
 	}
 }
@@ -532,7 +637,7 @@ func TestASendAgainPastTheBudgetIsCountedAndTheNextReadSendsNothing(t *testing.T
 	if err := errors.Join(readTogether(warmA, warmB)...); err != nil {
 		t.Fatalf("read the two commits whose answers leave two kept-alive connections: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes`); err != nil {
+	if _, err := pool.Exec(ctx, `delete from github_send_allowances`); err != nil {
 		t.Fatal(err)
 	}
 	leaveCommitPullPermits(t, ctx, pool, 1, 2)
@@ -604,7 +709,7 @@ func readAroundAMinuteEnd(t *testing.T, step time.Duration) minuteEndReads {
 	if err := read("a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9", boundary.Add(-100*time.Millisecond), 600*time.Millisecond); err != nil {
 		t.Fatalf("the read whose permit is taken 100 ms before %s: %v", boundary.Format(time.TimeOnly), err)
 	}
-	if _, err := pool.Exec(ctx, `insert into commit_pull_read_minutes values (1, $1, $2)`, boundary, CommitPullReadsPerHour-1); err != nil {
+	if _, err := pool.Exec(ctx, `insert into github_send_allowances values ($1, $2, $3)`, CommitPullShare(1).Key, boundary, CommitPullReadsPerHour-1); err != nil {
 		t.Fatalf("take the hour's other permits: %v", err)
 	}
 	mu.Lock()
@@ -1037,7 +1142,7 @@ func TestACommitPullsReadIsRefusedOnlyBeforeItsFirstRequest(t *testing.T) {
 		t.Fatalf("the client's earlier read: %v", err)
 	}
 	log.take()
-	if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes`); err != nil {
+	if _, err := pool.Exec(ctx, `delete from github_send_allowances`); err != nil {
 		t.Fatal(err)
 	}
 	leaveCommitPullPermits(t, ctx, pool, 1, 0)
@@ -1051,7 +1156,7 @@ func TestACommitPullsReadIsRefusedOnlyBeforeItsFirstRequest(t *testing.T) {
 	if taken := commitPullPermitsTaken(t, ctx, pool); taken != CommitPullReadsPerHour {
 		t.Fatalf("the budget holds %d permits after a refused read, want the %d before it", taken, CommitPullReadsPerHour)
 	}
-	if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes`); err != nil {
+	if _, err := pool.Exec(ctx, `delete from github_send_allowances`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := attributor.ReadCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
@@ -1088,7 +1193,7 @@ func TestAForkReadCountsItsParentsRequestsPastTheParentsBudget(t *testing.T) {
 		parentReads.Add(1)
 		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
 	})
-	if _, err := pool.Exec(ctx, `insert into commit_pull_read_minutes values (2, date_trunc('minute', now()), $1)`, CommitPullReadsPerHour); err != nil {
+	if _, err := pool.Exec(ctx, `insert into github_send_allowances values ($1, date_trunc('minute', now()), $2)`, CommitPullShare(2).Key, CommitPullReadsPerHour); err != nil {
 		t.Fatalf("spend the parent's commit-pulls budget: %v", err)
 	}
 	var sends installationSends
@@ -1125,7 +1230,7 @@ func TestASlowPermitLeavesTheSendItsWholeCallBound(t *testing.T) {
 			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		_, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('commit_pull_read_minutes'), hashtext('1'))`)
+		err = githubsend.Lock(ctx, tx, CommitPullShare(1).Key)
 		close(locked)
 		if err != nil {
 			return err
@@ -1299,7 +1404,7 @@ func TestAReadIsAskedOnlyOfTheInstallationItsClientHolds(t *testing.T) {
 	}
 	spend := func(installation int64) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes where installation = $1`, installation); err != nil {
+		if _, err := pool.Exec(ctx, `delete from github_send_allowances where share = $1`, CommitPullShare(installation).Key); err != nil {
 			t.Fatal(err)
 		}
 		leaveCommitPullPermits(t, ctx, pool, installation, 0)
@@ -1324,7 +1429,7 @@ func TestAReadIsAskedOnlyOfTheInstallationItsClientHolds(t *testing.T) {
 		t.Fatalf("the client's next read, for which it holds installation 1, answered %v and sent %q, want ErrCommitPullPaced and nothing", err, sent)
 	}
 	widgetsOn.Store(2)
-	if _, err := pool.Exec(ctx, `delete from commit_pull_read_minutes where installation = 1`); err != nil {
+	if _, err := pool.Exec(ctx, `delete from github_send_allowances where share = $1`, CommitPullShare(1).Key); err != nil {
 		t.Fatal(err)
 	}
 	before := sends.snapshot()
@@ -1478,14 +1583,14 @@ func moveCommitPullPermitLate(t *testing.T, token int64) {
 	if err != nil {
 		t.Fatalf("start the read: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `update commit_pull_read_minutes set minute = minute - interval '2 minutes' where installation = 7`); err != nil {
+	if _, err := pool.Exec(ctx, `update github_send_allowances set minute = minute - interval '2 minutes' where share = $1`, CommitPullShare(7).Key); err != nil {
 		t.Fatalf("place the read's permit two minutes earlier: %v", err)
 	}
 	pacing.paidAt, pacing.paidIn = pacing.paidAt.Add(-2*time.Minute), pacing.paidIn.Add(-2*time.Minute)
 	commits := watchCommitPullCommits(t, ctx, pool)
 	held := func(when string) {
 		t.Helper()
-		rows, err := pool.Query(ctx, `select minute, used from commit_pull_read_minutes where installation = 7`)
+		rows, err := pool.Query(ctx, `select minute, used from github_send_allowances where share = $1`, CommitPullShare(7).Key)
 		if err != nil {
 			t.Fatalf("read installation 7's budget: %v", err)
 		}
@@ -1533,12 +1638,12 @@ func watchCommitPullCommits(t *testing.T, ctx context.Context, pool *store.Pool)
 		`create function commit_pull_read_commit() returns trigger language plpgsql as $$
 		begin
 			insert into commit_pull_read_commits (seven, eight)
-			select coalesce(sum(used) filter (where installation = 7), 0),
-				coalesce(sum(used) filter (where installation = 8), 0)
-			from commit_pull_read_minutes;
+			select coalesce(sum(used) filter (where share = 'commit-pulls:7'), 0),
+				coalesce(sum(used) filter (where share = 'commit-pulls:8'), 0)
+			from github_send_allowances;
 			return null;
 		end $$`,
-		`create constraint trigger commit_pull_read_commit after insert or update or delete on commit_pull_read_minutes
+		`create constraint trigger commit_pull_read_commit after insert or update or delete on github_send_allowances
 			deferrable initially deferred for each row execute function commit_pull_read_commit()`,
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
@@ -1608,7 +1713,7 @@ func TestALaterSendWhoseCountCannotBeWrittenIsSentUncounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('commit_pull_read_minutes'), hashtext('7'))`); err != nil {
+	if err := githubsend.Lock(ctx, holder, CommitPullShare(7).Key); err != nil {
 		t.Fatalf("hold installation 7's budget lock: %v", err)
 	}
 	asking, asked := context.WithTimeout(ctx, 500*time.Millisecond)

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -326,19 +327,29 @@ const CommitPullReadsPerHour = 2000
 // and answers nothing.
 var ErrCommitPullPaced = errors.New("the installation's commit-pulls budget allows no request now")
 
+// CommitPullWindow is the window of an installation's commit-pulls share (CommitPullShare): the 63
+// minutes of the database's clock up to a take's minute (TakeCommitPullRead).
+const CommitPullWindow = 63 * time.Minute
+
+// CommitPullShare is installation's commit-pulls budget, its share of Dispatch's requests to GitHub
+// in github_send_allowances: CommitPullReadsPerHour in CommitPullWindow.
+func CommitPullShare(installation int64) githubsend.Share {
+	return githubsend.Share{Key: fmt.Sprintf("commit-pulls:%d", installation), Limit: CommitPullReadsPerHour, Window: CommitPullWindow}
+}
+
 // TakeCommitPullRead takes one permit from installation's commit-pulls budget for the first request
 // of a read, before the read sends anything. It takes nothing and reports false when the 63 minutes
-// of the database's clock up to its current minute already hold CommitPullReadsPerHour permits, the
-// later requests' permits (countCommitPullRead) among them: the 61 that hold any 60 minutes ending
-// in that minute; the one before them, since a permit's sends can go in the minute after its own
-// (CommitPullReadsPerHour); and one more, so a forward step of the database's clock of up to a
-// minute still counts each permit in every 60 minutes that hold a send of it. An isolated larger
-// forward step, of S seconds, can leave out up to max(0, ceil(S/60) - 1) of the oldest of those
-// minutes while their sends may still be in the last 60 minutes, so their permits can be taken
-// again, once; the step's phase in its minute and each send's lag decide which. The budget is one
-// row per installation and minute, shared by every process; an advisory lock per installation
-// orders the takes, and the minute is read once the lock is held, so a take that waited charges the
-// minute it was granted in.
+// of the database's clock up to its current minute (CommitPullWindow) already hold
+// CommitPullReadsPerHour permits, the later requests' permits (countCommitPullRead) among them: the
+// 61 that hold any 60 minutes ending in that minute; the one before them, since a permit's sends can
+// go in the minute after its own (CommitPullReadsPerHour); and one more, so a forward step of the
+// database's clock of up to a minute still counts each permit in every 60 minutes that hold a send
+// of it. An isolated larger forward step, of S seconds, can leave out up to max(0, ceil(S/60) - 1)
+// of the oldest of those minutes while their sends may still be in the last 60 minutes, so their
+// permits can be taken again, once; the step's phase in its minute and each send's lag decide which.
+// The budget is the installation's share of github_send_allowances (CommitPullShare), one row per
+// minute, shared by every process; the share's advisory lock orders the takes, and the minute is
+// read once the lock is held, so a take that waited charges the minute it was granted in.
 func TakeCommitPullRead(ctx context.Context, pool *store.Pool, installation int64) (bool, error) {
 	return takeCommitPullReadAt(ctx, pool, installation, time.Time{})
 }
@@ -364,16 +375,13 @@ func countCommitPullRead(ctx context.Context, pool *store.Pool, installation int
 func takeCommitPullPermit(
 	ctx context.Context, pool *store.Pool, installation int64, at time.Time, started bool, from time.Time,
 ) (time.Time, bool, error) {
-	var literal any
-	if !at.IsZero() {
-		literal = at
-	}
+	share := CommitPullShare(installation)
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockCommitPullBudget(ctx, tx, installation); err != nil {
+	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
 		return time.Time{}, false, err
 	}
 	if started {
@@ -381,49 +389,31 @@ func takeCommitPullPermit(
 		ctx, cancel = context.WithTimeout(ctx, commitPullCountSpan)
 		defer cancel()
 	}
-	var minute time.Time
-	if err := tx.QueryRow(ctx, `select date_trunc('minute', coalesce($1::timestamptz, clock_timestamp()))`, literal).Scan(&minute); err != nil {
-		return time.Time{}, false, fmt.Errorf("read the database's minute: %w", err)
+	minute, err := githubsend.Minute(ctx, tx, at)
+	if err != nil {
+		return time.Time{}, false, err
 	}
-	if !started {
-		var used int64
-		if err := tx.QueryRow(ctx, `
-			select coalesce(sum(used), 0) from commit_pull_read_minutes
-			where installation = $1 and minute >= $2::timestamptz - interval '62 minutes'
-		`, installation, minute).Scan(&used); err != nil {
-			return time.Time{}, false, fmt.Errorf("read the commit-pulls budget of installation %d: %w", installation, err)
-		}
-		if used >= CommitPullReadsPerHour {
+	if started {
+		err = githubsend.Count(ctx, tx, share, minute)
+	} else {
+		var taken bool
+		taken, err = githubsend.Take(ctx, tx, share, minute)
+		if err == nil && !taken {
 			return time.Time{}, false, nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into commit_pull_read_minutes (installation, minute, used) values ($1, $2, 1)
-		on conflict (installation, minute) do update set used = commit_pull_read_minutes.used + 1
-	`, installation, minute); err != nil {
-		return time.Time{}, false, fmt.Errorf("take a commit-pulls permit of installation %d: %w", installation, err)
+	if err != nil {
+		return time.Time{}, false, err
 	}
 	if !from.IsZero() {
-		if err := giveBackCommitPullPermit(ctx, tx, installation, from); err != nil {
+		if err := githubsend.GiveBack(ctx, tx, share.Key, from); err != nil {
 			return time.Time{}, false, err
 		}
-	}
-	if _, err := tx.Exec(ctx, `
-		delete from commit_pull_read_minutes where installation = $1 and minute < $2::timestamptz - interval '1 day'
-	`, installation, minute); err != nil {
-		return time.Time{}, false, fmt.Errorf("sweep the spent minutes of installation %d: %w", installation, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return time.Time{}, false, fmt.Errorf("commit a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	return minute, true, nil
-}
-
-func lockCommitPullBudget(ctx context.Context, tx pgx.Tx, installation int64) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('commit_pull_read_minutes'), hashtext(($1::bigint)::text))`, installation); err != nil {
-		return fmt.Errorf("lock the commit-pulls budget of installation %d: %w", installation, err)
-	}
-	return nil
 }
 
 // returnCommitPullPermit gives back one permit installation's budget charged in minute.
@@ -433,31 +423,11 @@ func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation 
 		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockCommitPullBudget(ctx, tx, installation); err != nil {
-		return err
-	}
-	if err := giveBackCommitPullPermit(ctx, tx, installation, minute); err != nil {
+	if err := githubsend.GiveBack(ctx, tx, CommitPullShare(installation).Key, minute); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit a return to the commit-pulls budget of installation %d: %w", installation, err)
-	}
-	return nil
-}
-
-// giveBackCommitPullPermit gives back, in tx, which holds installation's budget lock, one permit
-// installation's budget charged in minute.
-func giveBackCommitPullPermit(ctx context.Context, tx pgx.Tx, installation int64, minute time.Time) error {
-	kept, err := tx.Exec(ctx, `
-		update commit_pull_read_minutes set used = used - 1 where installation = $1 and minute = $2 and used > 1
-	`, installation, minute)
-	if err == nil && kept.RowsAffected() == 0 {
-		_, err = tx.Exec(ctx, `
-			delete from commit_pull_read_minutes where installation = $1 and minute = $2 and used = 1
-		`, installation, minute)
-	}
-	if err != nil {
-		return fmt.Errorf("give back a commit-pulls permit of installation %d: %w", installation, err)
 	}
 	return nil
 }
