@@ -14,6 +14,7 @@ interface Member {
 }
 
 interface Told {
+  readonly num_connections?: number;
   readonly status?: string;
   readonly routes?: readonly { readonly remote_name?: string }[];
 }
@@ -110,6 +111,15 @@ ${this.#authorization}
 
   async stop(): Promise<void> {
     await Promise.all([...this.#members.keys()].map((index) => this.stopServer(index)));
+  }
+
+  /** A server logs what it refused a client at the latest when it ends that client's connection. */
+  async emptied(): Promise<void> {
+    await until("the servers to have ended each client connection", async () =>
+      (await this.#read("connz", ({ num_connections }) => num_connections)).every(
+        (count) => count === 0
+      )
+    );
   }
 
   refusals(): string[] {
