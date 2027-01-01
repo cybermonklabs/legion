@@ -200,6 +200,7 @@ func fillMyAnswer(row *displaymodel.MyAnswerRow, said asks.Said, reader *texttre
 	row.At, row.Kind, row.AskID, row.Ref, row.Question, row.AskKind = said.At, said.Kind, said.AskID, said.Ref, said.Question, said.AskKind
 	row.AskState, row.EditedAt, row.WaitingOnPerson = said.State, apiform.TimestampPtr(said.EditedAt), said.Person
 	row.EventID, row.Current, row.ThroughToken = said.Event, said.Current, said.Token
+	row.WithdrawnAt = said.WithdrawnAt
 	row.NamedDocument, row.Root = model.NamedDocumentOf(said.Scope), said.Root
 	if issue := said.Issue; issue != nil {
 		row.Owner.Issue, row.Project = &model.OpenAskIssue{Key: issue.Key, Title: issue.Title}, issue.Project

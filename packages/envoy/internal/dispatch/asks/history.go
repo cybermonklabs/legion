@@ -146,13 +146,42 @@ func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func
 		}
 		return askID, given, nil
 	})
+	type answerKey struct {
+		user string
+		at   time.Time
+	}
+	type withdrawal struct {
+		answerKey
+		withdrawnAt time.Time
+	}
+	withdrawals := queueEach(b, "ask answer withdrawals", `
+		select e.payload->>'id', e.payload->'withdrawn_answer'->>'user',
+		       (e.payload->'withdrawn_answer'->>'at')::timestamptz, min(e.created_at)
+		from `+from+`
+		where e.type = 'ask.opened' and e.payload ? 'withdrawn_answer' and `+filter+`
+		group by 1, 2, 3
+	`, ids, func(row pgx.Row) (string, withdrawal, error) {
+		var askID string
+		var one withdrawal
+		err := row.Scan(&askID, &one.user, &one.answerKey.at, &one.withdrawnAt)
+		one.answerKey.at = one.answerKey.at.UTC()
+		return askID, one, err
+	})
 	return func() map[string][]model.AskAnswer {
 		answers := make(map[string][]model.AskAnswer, len(given))
 		for askID, all := range given {
+			marked := make(map[answerKey]time.Time, len(withdrawals[askID]))
+			for _, one := range withdrawals[askID] {
+				marked[one.answerKey] = one.withdrawnAt.UTC()
+			}
 			slices.SortFunc(all, func(a, b answered) int { return cmp.Compare(a.event, b.event) })
 			answers[askID] = make([]model.AskAnswer, len(all))
 			for index := range all {
-				answers[askID][index] = all[index].answer
+				answer := all[index].answer
+				if at, ok := marked[answerKey{user: answer.User, at: answer.At.UTC()}]; ok {
+					answer.WithdrawnAt = &at
+				}
+				answers[askID][index] = answer
 			}
 		}
 		return answers

@@ -57,6 +57,7 @@ function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined
   const head = [item.at, actorActText(`user ${item.author.id}`, item.author.act), relation];
   if (item.edited_at !== undefined) head.push(editedMark(item.edited_at));
   if (item.deleted_at !== undefined) head.push(deletedMark(item.deleted_at, item.deleted_by));
+  if (item.withdrawn_at !== undefined) head.push(`Withdrawn at ${item.withdrawn_at}`);
   const owner = item.owner === null ? undefined : ownerTitle(item.owner);
   const where =
     item.ref === null
@@ -117,6 +118,7 @@ export function sessionAnswersWords(items: readonly SessionAnswer[]): string[] {
       item.relation,
     ];
     if (item.command_outcome !== undefined) fields.push(item.command_outcome);
+    if (item.withdrawn_at !== undefined) fields.push(item.withdrawn_at);
     return JSON.stringify(fields);
   });
 }

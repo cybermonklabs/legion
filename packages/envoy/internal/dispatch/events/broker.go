@@ -224,6 +224,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			return err
 		}
 	}
+	namesOpening := e.Type == "ask.opened" && opened.WithdrawnAnswer == nil
 	refreshed, takesOpenedEventID := refreshNamingNoOpenedEvent(e)
 	event := &e
 	var ownerProject *string
@@ -340,12 +341,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		if takesEligibility {
 			event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
 		}
-		if event.Type != "ask.opened" {
+		if !namesOpening {
 			appended(*event)
 		}
 		return nil
 	})
-	if e.Type == "ask.opened" {
+	if namesOpening {
 		batch.Queue("record ask.opened event identity", `
 			update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
 			where id = `+store.LatestEventID+`

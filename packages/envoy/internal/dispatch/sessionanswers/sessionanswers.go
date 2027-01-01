@@ -268,6 +268,9 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 			item.Text = *current.Text
 		}
 		item.Selected = current.Selected
+		if current.WithdrawnAt != nil {
+			item.WithdrawnAt = new(current.WithdrawnAt.UTC())
+		}
 	case model.SessionAnswerKindDeclined:
 		// The person who declined, with the agent that acted for them beside them where the
 		// resolution's actor carries one, as an answer's author carries its act.

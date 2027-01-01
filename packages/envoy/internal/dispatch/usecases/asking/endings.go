@@ -110,6 +110,59 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	return written, nil
 }
 
+// WithdrawAnswer takes back the person's answer, or reads back the same withdrawal on a retry.
+func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.Time, who model.Actor, read ReadBack) (Written, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
+		var written Written
+		var event *model.Event
+		var lock store.OwnerLock
+		if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+			current, err := a.heldAsk(joined, ledger, lock, askID)
+			if err != nil {
+				return err
+			}
+			written.Ask = current.Ask
+			if current.Ask.Kind == "approval" {
+				return apicode.Refuse(apicode.AskApprovalReview, "an approval is a review of a document version")
+			}
+			if current.Ask.State == asks.StateOpen {
+				repeats, err := asks.RepeatsWithdrawal(joined, tx, askID, who, expected)
+				if err != nil || repeats {
+					return err
+				}
+			}
+			if err := refuseAnswered(current.Ask, &expected); err != nil {
+				return err
+			}
+			answer := current.Ask.Answer
+			if answer == nil || !answer.At.Equal(expected) {
+				return errAnswerChanged()
+			}
+			if model.CanonicalLogin(answer.User) != model.CanonicalLogin(who.ID) {
+				return apicode.Refuse(apicode.NotAnswerer, "only the person who gave the current answer may take it back")
+			}
+			now, err := ledger.Now(joined)
+			if err != nil {
+				return err
+			}
+			open := current.Ask
+			open.State, open.Answer = asks.StateOpen, nil
+			if err := a.keepBlock(joined, current.Ask, open, who); err != nil {
+				return err
+			}
+			ending := asks.NowAnswerWithdrawn(who, now, asks.Given{User: answer.User, At: expected})
+			written.Ask, event, err = a.settle(joined, ledger, lock, askID, ending, who, nil)
+			return err
+		}); err != nil {
+			return Written{}, err
+		}
+		if event != nil {
+			written.Events = stored([]*model.Event{event})
+		}
+		return written, nil
+	})
+}
+
 // AnswerRequest answers an open approval request in the transaction of a review of its document.
 func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor) (asks.Ask, *model.Event, error) {
 	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)

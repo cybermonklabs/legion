@@ -793,6 +793,12 @@ function dispatchCompact(
   );
   if (!ask.success) return undefined;
   let record: CompactDispatchRecord = { question: textHead(ask.data.question ?? "") };
+  if (event.type === "ask.opened" && ask.data.withdrawn_answer !== undefined) {
+    return {
+      askId: ask.data.id,
+      record: { ...record, withdrawn_answer: askAnswerText(ask.data.withdrawn_answer) },
+    };
+  }
   switch (event.type) {
     case "ask.opened":
     case "ask.edited": {

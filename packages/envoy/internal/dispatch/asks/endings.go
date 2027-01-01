@@ -109,6 +109,29 @@ func NowReopened(who model.Actor, at time.Time) Ending {
 	}
 }
 
+// NowAnswerWithdrawn reopens an ask when the answer that given names still stands.
+func NowAnswerWithdrawn(who model.Actor, at time.Time, given Given) Ending {
+	ending := NowReopened(who, at)
+	ending.from, ending.given = StateAnswered, &given
+	return ending
+}
+
+// RepeatsWithdrawal checks the newest state event of an open ask under its owner's lock.
+func RepeatsWithdrawal(ctx context.Context, q store.Queryer, askID string, who model.Actor, at time.Time) (bool, error) {
+	var repeats bool
+	err := q.QueryRow(ctx, `
+		select coalesce((
+			select type = 'ask.opened' and actor->>'kind' = 'user' and actor->>'id' = $2
+			       and (payload->'withdrawn_answer'->>'at')::timestamptz = $3
+			from events
+			where type in ('ask.opened', 'ask.answered', 'ask.resolved')
+			  and created_at is not null and payload->>'id' = $1
+			order by id desc limit 1
+		), false)
+	`, askID, model.CanonicalLogin(who.ID), at).Scan(&repeats)
+	return repeats, err
+}
+
 // NowRestored returns an ask to the state it had before its block left the document, because the
 // block came back.
 func NowRestored(who model.Actor, at time.Time) Ending {
@@ -180,6 +203,10 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	if answer := ending.change.Answer; answer != nil {
 		answerer = append(answerer, model.CanonicalLogin(answer.User))
 	}
+	withdrawing := ending.given != nil && ending.change.State == StateOpen
+	if withdrawing {
+		answerer = append(answerer, model.CanonicalLogin(previous.User))
+	}
 	u.change(next)
 	ask := next.bare()
 	if ending.routeEvent {
@@ -187,6 +214,9 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	}
 	payload := model.NewAskEventPayload(ask.Wire(), changes, current.scope)
 	payload.Restored = ending.restores
+	if withdrawing {
+		payload.WithdrawnAnswer = previous
+	}
 	event := Event{
 		logins: events.ThreadLoginsOf(id, answerer...), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}, index: index,
 		namesOpening: ending.routeEvent && opening,

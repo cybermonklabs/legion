@@ -441,6 +441,27 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test("renders an ask reopening as the person's withdrawal of the answer", () => {
+    const withdrawn = dispatchEvent(
+      "ask.opened",
+      {
+        ...openAsk,
+        withdrawn_answer: { ...answeredAsk.answer, user: "sami" },
+      },
+      { kind: "user", id: "sami" }
+    );
+    const rendered = renderInbound(withdrawn, reader);
+    const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
+    expect(decoded.envoy["dispatch"]).toEqual({
+      owner: "DSP-1",
+      type: "ask.opened",
+      actor: { kind: "user", id: "sami" },
+      ask: "dispatch://DSP-1/ask/ask-1",
+      question: apiQuestion,
+      withdrawn_answer: "JSON - Use JSON HTTP.",
+    });
+  });
+
   test("an answer's card says it named the reading session and gives the reply in the ask's thread", () => {
     const roleHolder = "01a02222-3333-7444-5555-666666666666";
     const asker = "01a03333-4444-7555-6666-777777777777";
