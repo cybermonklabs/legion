@@ -78,10 +78,11 @@ The listener reports `/healthz` 503 `waiting` while a required bucket is missing
 The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch an identity accepted for role-marked sends.
 It starts the real listener with that issuer's audience and principal.
 The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
-The issuer writes a token of an account of its own for each of the listener, Dispatch and the role service, and the broker gives each the rights that a deployment has.
+The issuer writes a token of an account of its own for each of the two listeners, Dispatch and the role service, and the broker gives each the rights that a deployment has.
 `fixturebuckets` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
 `fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener.
-It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoints`): the listener serves them in every case, under the machine id that it shares with Dispatch.
+It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoints`).
+A second listener serves them in every case, under the machine id that it shares with Dispatch, and no session registers at it: the broker lets only the listener beside Dispatch serve them.
 The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
@@ -200,12 +201,12 @@ They send nothing to a role, so the role service does not run.
 
   The driver issues both tokens itself and serves the listener the route that says what a token holds ([`lib/scoped-sessions.ts`](../lib/scoped-sessions.ts)), since the run's broker has no sign-in for a person
 
-A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
+A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the listener, the role service and every server the driver started.
+The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the two listeners, the role service and every server the driver started.
 It is removed when the run passes and named when it fails.
 Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json`, the keys of the callout and the identity tokens that the run made.
 Shell tracing stops before the listener token, agent token and signing key are generated.
