@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `envoy-dispatch row-security status` no longer asks for 24 hours with row security on, since a repeated request judges
+  a kept refusal by what its caller sees then. In its place it asks for one complete pass of the check that reads every
+  table with rules as a request, and for the times of one busy hour beside those of the same hour before.
+time: 2026-12-31T20:42:00Z
+custom:
+  Issue: INFRA-10021
