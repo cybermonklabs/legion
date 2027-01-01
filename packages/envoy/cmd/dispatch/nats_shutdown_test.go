@@ -113,7 +113,7 @@ func TestNATSClientsCloseAtExitInOneBound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn, err := envoybustest.Dial(name, []string{via}, bootEnvironment(nil).lookup, options...)
+		conn, err := envoybustest.Dial(name, []string{via}, bootEnvironment(nil).lookup, append(options, envoybustest.WithLogger(envoybustest.Logger(t)))...)
 		if err != nil {
 			t.Fatalf("dial %s: %v", name, err)
 		}
