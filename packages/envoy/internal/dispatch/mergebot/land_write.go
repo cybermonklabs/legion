@@ -182,20 +182,6 @@ func (a MergeAction) landingStop() string {
 	return ""
 }
 
-// leavesAtOnce holds for a stack merge that GitHub refused or failed with a layer unmerged: a layer
-// leaves the landing at once (LeftRefused), with the layers above it. That is the top where no
-// layer merged, else the first layer that did not merge (refusedLayer). A direct merge that GitHub
-// refused is called once more instead (directRefusalLimit).
-func (a MergeAction) leavesAtOnce() bool {
-	return len(a.Layers) > 1 && a.landingStop() != ""
-}
-
-// directRefusal holds for a direct merge call, of one pull request, that GitHub refused. The bot
-// waits, as after a failed call, and calls it once more (directRefusalLimit).
-func (a MergeAction) directRefusal() bool {
-	return len(a.Layers) == 1 && a.RefusedKind == RefusedByGitHub
-}
-
 func (a MergeAction) refusedByGitHub() bool {
 	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
 }
