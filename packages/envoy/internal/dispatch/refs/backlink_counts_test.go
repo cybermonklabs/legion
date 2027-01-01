@@ -566,7 +566,7 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
 	ctx := context.Background()
-	if _, err := fixture.database.Pool.Exec(ctx, unmeasuredTables); err != nil {
+	if err := storetest.RunScript(ctx, fixture.database.Pool, unmeasuredTables); err != nil {
 		t.Fatalf("clear the statistics the clone holds: %v", err)
 	}
 

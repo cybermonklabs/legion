@@ -225,9 +225,9 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 
 // TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal: a close by FENCEA's daemon
 // at FENCEA/2 asks GitHub for the pull requests of a result's commit that no record holds, and
-// learns of one.
-// A raise to 3 overtakes the transaction that stores it. Each way to close answers 409 STALE_EPOCH,
-// not 503 ISSUE_CHECKS_CHANGED, stores nothing that GitHub answered and leaves the issue open.
+// learns of one. A raise to 3 overtakes the transaction that stores it. Each way to close answers
+// 409 STALE_EPOCH and not a refusal for the issue's checks, stores nothing that GitHub answered and
+// leaves the issue open.
 func TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
 	const (
