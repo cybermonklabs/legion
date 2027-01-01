@@ -83,6 +83,25 @@ describe("the -file flags that the tool schemas name", () => {
     expect([...named].sort()).toEqual([...declared].sort());
   });
 
+  test("JSON string values may equal any standard-input path", () => {
+    for (const path of ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]) {
+      const json = JSON.stringify(path);
+      for (const argv of [["--components-json", json], [`--components-json=${json}`]]) {
+        const parsed = parseCommand(["issue", ...argv], {
+          readText: () => {
+            throw new Error("inline JSON does not read a file");
+          },
+        });
+        expect(parsed, argv.join(" ")).toEqual({
+          kind: "call",
+          tool: "dispatch_issue",
+          args: { components: path },
+          dryRun: false,
+        });
+      }
+    }
+  });
+
   test("config takes its fields as words and --project as given, and an options list is given by --option or --options-json, so none of them reads a file", () => {
     const refused: Record<string, boolean> = {};
     for (const row of schemaFlagsWithoutAFile()) {
