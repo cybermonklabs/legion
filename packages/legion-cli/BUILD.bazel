@@ -27,6 +27,7 @@ bun_test(
         "//:LICENSE",
         "//packages/claude-envoy:.mcp.json",
         "//packages/claude-envoy:package.json",
+        "//packages/daemon/internal/runtime:codex.go",
         "//packages/pi-shared:src/role-skills.json",
         "//packages/test-fixtures:srcs",
         "//tools/legion-cli-release/cmd/legion-cli-release",

@@ -16,7 +16,7 @@ const pluginRoot = "${CLAUDE_PLUGIN_ROOT}/";
 // the checker: each role's generated plugin for each skill source of its row in
 // packages/pi-shared/src/role-skills.json (claude-envoy's scripts/build.ts builds one at
 // legion/roles/<row>/<source> for each), each file under the plugin root that .mcp.json starts, and the
-// Codex role server the daemon runs (CodexRoleEntry in packages/daemon/internal/runtime/codex.go).
+// Codex role server the daemon runs (codexRoleEntry).
 function claudeMembers(): string[] {
   const rows = JSON.parse(readFileSync(join(source, "packages/pi-shared/src/role-skills.json"), "utf8")) as Record<string, object>;
   const roles = Object.entries(rows)
@@ -28,7 +28,18 @@ function claudeMembers(): string[] {
   const servers = Object.values(mcp.mcpServers).flatMap(({ args }) =>
     args.filter((arg) => arg.startsWith(pluginRoot)).map((arg) => arg.slice(pluginRoot.length))
   );
-  return [...servers, "legion/codex-role-server.js", ...roles];
+  return [...servers, codexRoleEntry(), ...roles];
+}
+
+// The plugin file the daemon runs as the Codex role server: the value of the CodexRoleEntry constant in
+// packages/daemon/internal/runtime/codex.go.
+function codexRoleEntry(): string {
+  const daemon = readFileSync(join(source, "packages/daemon/internal/runtime/codex.go"), "utf8");
+  const entries = [...daemon.matchAll(/^\s*CodexRoleEntry\s*=\s*"([^"\n]+)"\s*$/gmu)].map(([, entry]) => entry);
+  if (entries.length !== 1) {
+    throw new Error(`packages/daemon/internal/runtime/codex.go: want one CodexRoleEntry constant, found ${entries.length}`);
+  }
+  return entries[0]!;
 }
 
 const members = claudeMembers();
