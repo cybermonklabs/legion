@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,8 @@ func TestShapesReportPostsEachRunsTablesBeforeTheLoadAndMovesNoVerdict(t *testin
 	filled.files = map[string]any{"start-tables.json": map[string]any{"at": "2027-01-06T12:30:00Z",
 		"worker_start":             map[string]any{"table": true, "most": 500, "first_rows": 812, "rows": 0, "reached_at": "2027-01-06T12:01:12Z", "since_worker_start_s": 72},
 		"search_items_unwritten":   map[string]any{"table": true, "most": 500, "first_rows": 31, "rows": 31, "reached_at": "2027-01-06T12:30:00Z"},
-		"document_scope_questions": map[string]any{"table": true, "documents": 900, "with_row": 900}}}
+		"document_scope_questions": map[string]any{"table": true, "documents": 900, "with_row": 900},
+		"search_read":              map[string]any{"expected": true, "left_out": "long texts: 16384 of 24576 bytes, no room in memory"}}}
 	partly.files = map[string]any{"start-tables.json": map[string]any{"at": "2027-01-06T12:30:00Z",
 		"search_items_unwritten":   map[string]any{"table": true, "not_waited": "the base's build clears no such table", "rows": 640},
 		"document_scope_questions": map[string]any{"table": true, "documents": 900, "with_row": 899}}}
@@ -41,6 +43,12 @@ func TestShapesReportPostsEachRunsTablesBeforeTheLoadAndMovesNoVerdict(t *testin
 			if strings.HasPrefix(line, "| "+name+" | "+run.Dir+" | ") {
 				rows = append(rows, line)
 			}
+		}
+		leftOut := slices.ContainsFunc(rows, func(row string) bool {
+			return strings.Contains(row, "| family.search.read.p95 |") && strings.Contains(row, run.Instance.Tier+" left out long texts: 16384 of 24576 bytes, no room in memory")
+		})
+		if leftOut != (name == "a") {
+			t.Errorf("%s says beside run %s's search times that its machine had no room for search_items: %t\n%s", shapesReportMarkdownFile, name, leftOut, strings.Join(rows, "\n"))
 		}
 		for _, want := range wants {
 			if !strings.Contains(strings.Join(rows, "\n"), want) {

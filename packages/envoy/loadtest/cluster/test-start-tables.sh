@@ -121,12 +121,16 @@ pass "with --expect-search-read the servers are rolled and the load starts only 
 }
 
 part_start_tables_replay_search_read_stopped() {
-local stop="dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it"
+local stop n=0
 FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-search-read-stopped"
-FAKE_SEARCH_READ=2026-12-22T09:00:40Z search_read_replay never 'SEARCH_READ_LIMIT_SECONDS=10 SEARCH_READ_POLL_SECONDS=1' "$stop"
-{ ((RC != 0)) && grep -qE "replay-mix never: dispatch-[^ ]+ logged '$stop' since the database's start at 2026-12-22T09:00:00.25Z" "$tmp/out"; } ||
-  fail "replay-mix waited on after a server said that it will not read, or does not name the line (exit $RC): $(cat "$tmp/out")"
-[ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load that no read will come before"
+for stop in "dispatch: the pages of search_items cannot be read ahead: pg_prewarm is not installed and this login may not create it" \
+  "dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one"; do
+  n=$((n + 1))
+  FAKE_SEARCH_READ=2026-12-22T09:00:40Z search_read_replay "never-$n" 'SEARCH_READ_LIMIT_SECONDS=10 SEARCH_READ_POLL_SECONDS=1' "$stop"
+  { ((RC != 0)) && grep -qE "replay-mix never-$n: dispatch-[^ ]+ logged '$stop' since the database's start at 2026-12-22T09:00:00.25Z" "$tmp/out"; } ||
+    fail "replay-mix waited on after a server said that it will not read, or does not name the line (exit $RC): $(cat "$tmp/out")"
+  [ -z "$(rline 'run -source mix')$(rline 'loadgen pg-statements')" ] || fail "replay-mix started a load that no read will come before"
+done
 FAKE_SEARCH_READ_REFUSED="it read 7340032 bytes of 9437184" FAKE_SEARCH_READ=2026-12-22T09:00:40Z search_read_replay short SEARCH_READ_POLL_SECONDS=1
 { ((RC != 0)) && grep -qE "replay-mix short: dispatch-[^ ]+ logged '$search_read_line' .*but it read 7340032 bytes of 9437184" "$tmp/out"; } ||
   fail "replay-mix took a read that left out what the machine has room for, or does not name its bytes (exit $RC): $(cat "$tmp/out")"

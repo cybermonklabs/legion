@@ -355,10 +355,10 @@ func TestARunsRecordHoldsTheReadOfSearchItemsBeforeTheLoadAndAfterEachRestart(t 
 }
 
 type checkedSearchRead struct {
-	Bytes         int64    `json:"bytes"`
-	ExpectedBytes int64    `json:"expected_bytes"`
-	LeftOut       []string `json:"left_out"`
-	Refused       string   `json:"refused"`
+	Bytes         int64  `json:"bytes"`
+	ExpectedBytes int64  `json:"expected_bytes"`
+	LeftOut       string `json:"left_out"`
+	Refused       string `json:"refused"`
 }
 
 func newSearchReadRig(t *testing.T) (r *startTablesRig, whole, longTexts int64) {
@@ -398,17 +398,18 @@ func TestAReadOfSearchItemsWithTooFewBytesDoesNotCount(t *testing.T) {
 	file := filepath.Join(r.dir, "read.json")
 	short := fmt.Sprintf("bytes=%d", whole-longTexts)
 	got := r.checkSearchRead(file, short)
-	if !strings.Contains(got.Refused, strconv.FormatInt(whole-longTexts, 10)) || !strings.Contains(got.Refused, strconv.FormatInt(whole, 10)) || got.Bytes != whole-longTexts || got.ExpectedBytes != whole || got.LeftOut != nil {
+	if !strings.Contains(got.Refused, strconv.FormatInt(whole-longTexts, 10)) || !strings.Contains(got.Refused, strconv.FormatInt(whole, 10)) || got.Bytes != whole-longTexts || got.ExpectedBytes != whole || got.LeftOut != "" {
 		t.Errorf("a read without the long texts, %d of %d bytes, on a machine with room for them gives %+v", whole-longTexts, whole, got)
 	}
-	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d", whole)); got.Refused != "" || got.LeftOut != nil {
+	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d", whole)); got.Refused != "" || got.LeftOut != "" {
 		t.Errorf("a read of all %d bytes gives %+v", whole, got)
 	}
 	if got := r.checkSearchRead(file, short+" complete=true"); got.Refused != "" {
 		t.Errorf("a read that the server calls complete is judged by its bytes: %+v", got)
 	}
-	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d complete=false", whole)); got.Refused == "" {
-		t.Errorf("a read that the server calls incomplete counts on a machine with room for it: %+v", got)
+	const late = `complete=false left_out="long texts: 8192 of 24576 bytes, out of time; long texts: 16384 of 24576 bytes, no room in memory"`
+	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d %s", whole, late)); !strings.Contains(got.Refused, late) {
+		t.Errorf("a read that ran out of time is not refused with the line's own text: %+v", got)
 	}
 }
 
@@ -416,11 +417,12 @@ func TestAReadOfSearchItemsMayLeaveOutWhatTheMachineHasNoRoomFor(t *testing.T) {
 	r, whole, longTexts := newSearchReadRig(t)
 	r.exec(fmt.Sprintf(`do $$ begin execute format('alter database %%I set effective_cache_size = %%L', current_database(), '%dkB'); end $$`, (whole-longTexts)/1024))
 	file := filepath.Join(r.dir, "read.json")
-	for _, fields := range []string{"", " complete=false"} {
-		got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d%s", whole-longTexts, fields))
-		if got.Refused != "" || got.ExpectedBytes != whole-longTexts || !slices.Equal(got.LeftOut, []string{"long texts"}) {
-			t.Errorf("with room for all but the long texts, a read without them (%q) gives %+v", fields, got)
-		}
+	const left = "long texts: 16384 of 24576 bytes, no room in memory; index by words: 8192 of 8192 bytes, no room in memory"
+	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=8192 complete=false left_out=%q", left)); got.Refused != "" || got.LeftOut != left {
+		t.Errorf("a read that left out only what has no room in memory gives %+v", got)
+	}
+	if got := r.checkSearchRead(file, fmt.Sprintf("bytes=%d", whole-longTexts)); got.Refused != "" || got.ExpectedBytes != whole-longTexts || got.LeftOut != "long texts" {
+		t.Errorf("with room for all but the long texts, a read without them gives %+v", got)
 	}
 	if err := r.run(r.clk, "-limit", "30m", "-search-read", file); err != nil {
 		t.Fatal(err)
