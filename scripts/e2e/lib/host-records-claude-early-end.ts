@@ -49,6 +49,8 @@ const FAILS_MS = 75_000;
 const COMES_BY_ITSELF_MS = 30_000;
 /** Envoy sends a message again that the host gave back. */
 const COMES_AGAIN_MS = 120_000;
+/** Two terminals of one session register in turn. Until the one with a plugin is the last, Dispatch refuses a person's message: 180 s were seen. */
+const BOTH_REGISTER_MS = 240_000;
 /** The turn of the message itself, and one more that the plugin may start for it. */
 const MOST_FAILED_TURNS = 2;
 /** Claude Code sends the request of one turn two times after a 529 and four times after a 400. */
@@ -3256,7 +3258,7 @@ async function unsavedOnItsLine(
     // A session that goes on is judged to its end, also where the plugin did nothing with the line.
     const comes = !isStopped ? (_: string, read: () => boolean | Promise<boolean>) => soon(read, COMES_AGAIN_MS) : orRefuse;
     if (how === "a-new-server")
-      await comes("The plugin refused and replaced no line of the message", async () => (await isRefused()) || isReplaced());
+      await comes("The plugin refused and replaced no line of the message", async () => (await isRefused()) || isReplaced() || (comesAgain && isRead()));
     await comes("The turn asked the model nothing after its call", () =>
       model.requests.slice(asked).some((each) => reads(each, typed))
     );
@@ -3365,7 +3367,8 @@ async function unsavedOnItsLine(
     if (cameBeforeTheServer === 0)
       throw new Refusal(`The line came in only after the new server: ${JSON.stringify(seen)}`);
     if (how === "a-new-server") {
-      if (!wasRefused && !seen.isReplaced)
+      // A plugin that asks again with the newer name keeps the line. That the copy came meanwhile is judged above.
+      if (!wasRefused && !seen.isReplaced && !comesAgain)
         throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
     } else {
       assert(!wasRefused && !seen.isReplaced, `The plugin gave the line up in a short outage: ${JSON.stringify(seen)}`);
@@ -5207,7 +5210,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       try {
         steer("mod-before-next", "hold");
         const isHeld = async (): Promise<boolean> => (await events("mod-before-next")).length > 0;
-        await sendsAsAPerson(host.id, words, isHeld, sentAt + COMES_AGAIN_MS);
+        await sendsAsAPerson(host.id, words, isHeld, sentAt + BOTH_REGISTER_MS);
         if (!(await isHeld())) throw new Refusal(`No plugin asked to write the message's row: ${JSON.stringify(refusals)}`);
         await beside.kill();
       } finally {
