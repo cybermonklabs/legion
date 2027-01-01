@@ -1226,3 +1226,197 @@ func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
 		}
 	}
 }
+
+func TestPGDiskAResetWaitsForABindAliasHolder(t *testing.T) {
+	requireUserNamespaces(t)
+	r := newPGDiskRig(t)
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	r.script(t, "stop")
+	data, err := filepath.EvalSymlinks(filepath.Join(r.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(filepath.Dir(data), "bind-alias")
+	if err := os.Mkdir(alias, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	control := t.TempDir()
+	holderPIDFile := filepath.Join(control, "holder")
+	begin := filepath.Join(control, "start-reset")
+	hold, release, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	defer release.Close()
+
+	ctx, cancel := context.WithTimeout(testwait.Context(t), testPGResetBound)
+	defer cancel()
+	// The shell keeps the mount namespace when it execs reset. The child
+	// keeps its cwd at the bind alias until the test closes the pipe.
+	cmd := exec.CommandContext(ctx, "unshare", "--map-current-user", "--mount", "--keep-caps", "--propagation", "private",
+		"sh", "-c", `set -eu
+mount --bind -- "$1" "$2"
+(
+	cd "$2"
+	exec cat <&3 3<&- >/dev/null 2>&1
+) &
+printf '%s\n' "$!" > "$3"
+exec 3<&-
+while [ ! -f "$4" ]; do sleep 0.05; done
+exec "$5" reset
+`, "_", data, alias, holderPIDFile, begin, r.link)
+	run := resetRun(pgDiskUnder, pgDiskSize)
+	env := append(append([]string{}, r.cfg.testPG.env...), run.env...)
+	cmd.Env = mergeEnv(os.Environ(), append(env,
+		TestPGVariable+"="+r.dsn, testPGDirVariable+"="+r.dir, testPGLogVariable+"="+testPGLog(r.cfg.RolesDir)))
+	cmd.ExtraFiles = []*os.File{hold}
+	cmd.WaitDelay = time.Second
+	killGroupAtBound(cmd)
+	cmd.Stdout, _ = r.roleLog().writers(testPGProgram)
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = hold.Close()
+	resetPID := cmd.Process.Pid
+	done := make(chan struct{})
+	var resetErr error
+	go func() {
+		resetErr = cmd.Wait()
+		close(done)
+	}()
+	defer func() {
+		_ = release.Close()
+		cancel()
+		<-done
+	}()
+
+	var holderPID int
+	var holderCwd string
+	testwait.Holds(testPGBound, 50*time.Millisecond, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+		}
+		raw, err := os.ReadFile(holderPIDFile)
+		if err != nil {
+			return false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid < 2 {
+			return false
+		}
+		path := fmt.Sprintf("/proc/%d/cwd", pid)
+		cwd, err := os.Readlink(path)
+		if err != nil || cwd != alias {
+			return false
+		}
+		holderPID, holderCwd = pid, path
+		return true
+	})
+	if holderPID == 0 {
+		select {
+		case <-done:
+			t.Fatalf("the mount namespace exited before its bind holder reached %s: %v\n%s", alias, resetErr, r.log)
+		default:
+			t.Fatalf("the bind holder never reported cwd %s\n%s", alias, r.log)
+		}
+	}
+	held, err := os.Stat(holderCwd)
+	if err != nil || !os.SameFile(original, held) {
+		t.Fatalf("pid=%d with cwd %s does not hold the inode of %s (%v)", holderPID, alias, data, err)
+	}
+	resetNS, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", resetPID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	holderNS, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", holderPID))
+	if err != nil || holderNS != resetNS {
+		t.Fatalf("holder pid=%d mount namespace=%q (%v), want reset pid=%d mount namespace=%q", holderPID, holderNS, err, resetPID, resetNS)
+	}
+	id := original.Sys().(*syscall.Stat_t)
+	t.Logf("LC5 BIND before holder_pid=%d reset_pid=%d holder_ns=%s reset_ns=%s holder_cwd=%q data=%q device=%d inode=%d",
+		holderPID, resetPID, holderNS, resetNS, alias, data, id.Dev, id.Ino)
+	lock, err := os.OpenFile(filepath.Join(r.dir, ".lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := os.WriteFile(begin, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	aside := filepath.Join(r.dir, testPGSetAsideName)
+	var moved string
+	var checkErr error
+	var lockedAt time.Time
+	observed := testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+		held, err := os.Stat(holderCwd)
+		if err != nil || !os.SameFile(original, held) {
+			checkErr = fmt.Errorf("holder pid=%d no longer holds the original inode (%v)", holderPID, err)
+			return true
+		}
+		active, err := os.Stat(data)
+		if errors.Is(err, os.ErrNotExist) {
+			moved = data + " disappeared"
+			return true
+		}
+		if err != nil {
+			checkErr = err
+			return true
+		}
+		if !os.SameFile(original, active) {
+			newID := active.Sys().(*syscall.Stat_t)
+			moved = fmt.Sprintf("%s now has device=%d inode=%d", data, newID.Dev, newID.Ino)
+			return true
+		}
+		if _, err := os.Lstat(aside); err == nil {
+			moved = aside + " exists"
+			return true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			checkErr = err
+			return true
+		}
+		select {
+		case <-done:
+			checkErr = fmt.Errorf("reset returned with the holder still in place (%v)", resetErr)
+			return true
+		default:
+		}
+		if lockedAt.IsZero() {
+			err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			switch {
+			case errors.Is(err, syscall.EWOULDBLOCK):
+				lockedAt = time.Now()
+			case err == nil:
+				checkErr = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+			default:
+				checkErr = err
+			}
+		}
+		return checkErr != nil || (!lockedAt.IsZero() && time.Since(lockedAt) >= 5*time.Second)
+	})
+	if moved != "" {
+		t.Fatalf("LC5 BIND: reset moved the original data inode while its bind-alias holder was alive (pid=%d cwd=%q device=%d inode=%d): %s\n%s",
+			holderPID, alias, id.Dev, id.Ino, moved, r.log)
+	}
+	if !observed || checkErr != nil {
+		t.Fatalf("could not observe the reset holding its lock for five seconds with the bind holder in place: %v\n%s", checkErr, r.log)
+	}
+	t.Logf("LC5 BIND kept device=%d inode=%d in place while holder_pid=%d was alive", id.Dev, id.Ino, holderPID)
+	if err := release.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if resetErr != nil {
+		t.Fatalf("reset after releasing the bind holder: %v\n%s", resetErr, r.log)
+	}
+	r.assertReset(t)
+	t.Log("LC5 BIND reset completed after holder release")
+}
