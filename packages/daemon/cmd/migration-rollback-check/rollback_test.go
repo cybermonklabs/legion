@@ -2253,13 +2253,15 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // which white space is _ and each other non-printing rune is its Go escape. go test also leaves out
 // every subtest below a left-out one, also one that t.Run names <table>.<column>/<more>, so the replay
 // leaves a column's subtest in the run when an untouched subtest ran below one of that name, and says
-// that the subtests below a left-out one are left out too. It still refuses a failure on a column both
-// schemas have, a subtest with no untouched result that names no column the candidate adds or only
-// resembles one, a failure on a column that the candidate adds but the untouched schema already has,
-// and a column whose subtest go test names as a subtest that ran on the untouched schema, or as that
-// name followed by #. It runs each subtest whose name is a left-out name followed by a number, whether
-// go test or t.Run gave it that number, and the subtest for a column whose name holds /, which no skip
-// pattern matches. Each expected subtest name comes from go test. It runs no old catalog assertion.
+// that the subtests below a left-out one are left out too. It also leaves a column's subtest in the run
+// when an untouched line that go tool test2json splits holds its name, since a subtest whose name makes
+// such a line has no result of its own. It still refuses a failure on a column both schemas have, a
+// subtest with no untouched result that names no column the candidate adds or only resembles one, a
+// failure on a column that the candidate adds but the untouched schema already has, and a column whose
+// subtest go test names as a subtest that ran on the untouched schema, or as that name followed by #.
+// It runs each subtest whose name is a left-out name followed by a number, whether go test or t.Run
+// gave it that number, and the subtest for a column whose name holds /, which no skip pattern matches.
+// Each expected subtest name comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2284,6 +2286,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	// comparison refuses that too.
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
 	fields := strings.Fields
+	split := "claims.new_field/" + strings.Repeat("x", 5000)
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
@@ -2342,6 +2345,8 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a subtest below a column the candidate adds that runs on the candidate-migrated schema alone",
 			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.new_field", "claims.new_field/behavior"},
 			added: []string{"claims.new_field"}, wantNotRun: []string{"claims.new_field"}},
+		{name: "a column the candidate adds below whose name a subtest with a name test2json splits ran on the untouched schema",
+			untouched: []string{"claims.deaths", split}, migrated: []string{"claims.deaths", split}, added: []string{"claims.new_field"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2425,8 +2430,9 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 // returns with the names go test gives subtests named for the same columns. go test replaces each
 // white-space rune with _ and each other rune that strconv.IsPrint refuses with its Go escape; U+180E
 // and U+200B are not white space. A column stays in the run when an untouched subtest has its name, or
-// the part of its name before one of its # characters, when its name holds /, and when an untouched
-// subtest ran below one of its name, or of the part of its name before one of its # characters.
+// the part of its name before one of its # characters, when its name holds /, when an untouched subtest
+// ran below one of its name, or of the part of its name before one of its # characters, and when an
+// untouched line that go tool test2json splits holds its name or that part.
 func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T) {
 	t.Parallel()
 	columns := []string{"claims.launch failures", "claims.bell\ax", "claims.é日本", "claims.bad\xffbyte"}
@@ -2459,6 +2465,13 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	want = goSubtestNames(t, "claims.new")
 	if got := newColumnSubtests(below, []string{"claims.below", "claims.below#01", "claims.new"}); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests = %q after the untouched run had TestOld/%s, want %q", got, deep, want)
+	}
+
+	split := newReplaySuite()
+	split.cases["split"] = &replayCase{name: "TestOld", long: []string{"=== RUN   TestOld/claims.split/" + strings.Repeat("x", replaySplitLine)}}
+	split.packages["split"] = &replayCase{pkg: "split", long: []string{"=== RUN   TestOld/claims.package/" + strings.Repeat("x", replaySplitLine)}}
+	if got := newColumnSubtests(split, []string{"claims.split", "claims.split#01", "claims.package", "claims.new"}); !slices.Equal(got, want) {
+		t.Errorf("newColumnSubtests = %q after the untouched run wrote lines that test2json splits, want %q", got, want)
 	}
 }
 
