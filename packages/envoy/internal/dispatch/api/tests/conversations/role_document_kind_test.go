@@ -285,8 +285,8 @@ func TestOnlyARoleFilesConversionNamesNoVersion(t *testing.T) {
 						t.Fatalf("the conversion of %s answered %s; want version 2 of %s, a document", role.name, converted.Body.String(), file)
 					}
 					replaced := upload(role.markdown + "\nThe second draft.\n")
-					if code, _ := testserver.RefusalOf(t, replaced); replaced.Code != http.StatusBadRequest || code != "PRECONDITION_REQUIRED" {
-						t.Fatalf("a replacement of the converted %s that names no version: status=%d body=%s; want 400 PRECONDITION_REQUIRED", role.name, replaced.Code, replaced.Body.String())
+					if code, _ := testserver.RefusalOf(t, replaced); replaced.Code != apitest.PreconditionRequiredStatus(version) || code != "PRECONDITION_REQUIRED" {
+						t.Fatalf("a replacement of the converted %s that names no version: status=%d body=%s; want PRECONDITION_REQUIRED", role.name, replaced.Code, replaced.Body.String())
 					}
 				})
 			}

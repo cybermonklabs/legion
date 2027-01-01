@@ -16,16 +16,18 @@ var (
 )
 
 var (
-	IssueMissing = Condition{"issue missing"}
+	IssueMissing = shared("issue missing", IssueNotFound)
 )
 
 var (
-	NearCopyCheckMissing = Condition{"near-copy check missing"}
+	NearCopyCheckMissing = shared("near-copy check missing", NearCopyCheckNotFound)
 )
 
 // The conditions of an issue's tree.
 var (
-	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeQueryInvalid = Condition{"invalid issue tree query or continuation"}
+	// TreeBranchMissing is a branch named by its node's address, which an issue, an ask, a comment or
+	// a document's block can be.
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
@@ -80,11 +82,6 @@ var (
 	IssueRefInvalid          = Condition{"issue reference invalid"}
 	ExternalOfAnotherProject = Condition{"external reference linked to another project"}
 	TitleNearCopy            = Condition{"title a near copy of another issue's"}
-	// IssueProjectOutOfReach is the project a create names (POST /api/v2/issues) when the
-	// request's credential names one project and the named project is another: one that does not
-	// exist, or a private one the credential does not name, which is refused as a project that does
-	// not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (readIssueCreate, projectVisibility).
-	IssueProjectOutOfReach = Condition{"project of a new issue that the credential does not reach"}
 )
 
 var (

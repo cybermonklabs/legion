@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, rewriteAskIDRefusal,
-			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
+			{Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

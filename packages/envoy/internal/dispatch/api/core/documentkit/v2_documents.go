@@ -24,8 +24,8 @@ var (
 )
 
 var (
-	DocumentPreconditionRefusal = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
-	UploadVersionMissingRefusal = apicode.Refusal{Condition: apicode.UploadVersionMissing, Code: apicode.PreconditionRequired}
+	DocumentPreconditionRefusal = apicode.Refusal{Condition: apicode.RevisionMoved, Code: apicode.PreconditionFailed}
+	UploadVersionMissingRefusal = apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired}
 	SpecFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
