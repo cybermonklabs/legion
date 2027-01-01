@@ -146,7 +146,7 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 		{Role: "tester", Session: "ses-own", Claim: testserver.ClaimTokenOf(issue, "tester")},
 		{Role: "tester", Session: "ses-keyed", Claim: testserver.ClaimTokenOf(issue, "implementer"), WorksStep: true},
 	})
-	apitest.WantStatus(t, "write an attestation", mixed.Call(t, http.MethodPut, "/attestations/1/default/default/3", testserver.TourBearer("agent-token"), map[string]any{
+	apitest.WantStatus(t, "write an attestation", mixed.Call(t, http.MethodPut, "/attestations/1/default/default/3", mixed.Daemon, map[string]any{
 		"actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)),
 		"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
 	}), http.StatusOK)
