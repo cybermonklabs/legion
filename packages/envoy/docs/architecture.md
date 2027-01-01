@@ -2110,6 +2110,7 @@ Where it starts no later than the create, the session gets its messages from it 
 The listener makes no such consumer again until 60 s after the create was sent, since that would send a second create beside the first.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
 That look sends the create again, at the start that the lost one carried or at an earlier one that a failed restart had left, so the session needs no new registration and gets every message from the start that it was told.
+Where the lost create started after a loss of messages and no registration was answered 200 while it was under way, a message of the new consumer tells the session of the gap (`bus.SessionConsumers.LossTold`).
 A registration that asks for an earlier start than the create's is answered with its own start.
 Before the relay delivers from the consumer that it finds, it compares the consumer's start with the one in the session's record, and makes the consumer again where the record promises an earlier one (`bus.SessionConsumers.SetPromised`).
 A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.

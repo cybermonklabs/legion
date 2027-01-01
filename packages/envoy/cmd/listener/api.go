@@ -4146,6 +4146,9 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		told = d.tellExpiry(r.Context(), final, *body, delivery, &answer, logger)
 	}
 	d.presence.registered(r.Context(), present, budgetEnds)
+	if d.consumers != nil {
+		d.consumers.consumers.LossTold(record.SessionID)
+	}
 	notice.answeredOK()
 	move.answeredOK()
 	if answer.RegistrationProof != "" {

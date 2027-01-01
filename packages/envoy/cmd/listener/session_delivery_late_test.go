@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliversAtTheAnsweredStart(t *testing.T) {
@@ -175,6 +180,9 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 	requireUnchanged()
 }
 
+// longestEndReread is the longest pause between two reads of the stream's end (internal/bus).
+const longestEndReread = 200 * time.Millisecond
+
 type unansweredCreateRig struct {
 	*relayRig
 	fake, grant   *clocktest.Fake
@@ -187,9 +195,19 @@ type unansweredCreateRig struct {
 	began, unsent time.Time
 	reads         int
 	let           func()
+	release       chan struct{}
+	landed        chan string
 }
 
 func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig {
+	t.Helper()
+	r := newUnansweredCreateRig(t, sessionID)
+	r.relays.setOwned(true)
+	r.answer = decodeSubscribed(t, "the registration whose create is slow", r.registerUnanswered(testwait.Context(t), t, consumerRegistration(sessionID, "epoch-1")))
+	return r
+}
+
+func newUnansweredCreateRig(t *testing.T, sessionID string) *unansweredCreateRig {
 	t.Helper()
 	name, url := fixedConsumerName(t, sessionID), testnats.URL(t)
 	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name)
@@ -202,30 +220,60 @@ func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig 
 	delivery.consumerCounts, delivery.now = newSessionConsumerCounts(met), grant.Now
 	landed := make(chan string, 1)
 	delivery.afterLand = func(id string) { landed <- id }
-	rig.relays.setOwned(true)
 	release := make(chan struct{})
-	r := &unansweredCreateRig{relayRig: rig, fake: fake, grant: grant, met: met, create: create, looks: looks, sessionID: sessionID, began: fake.Now(),
-		let: sync.OnceFunc(func() { close(release) })}
+	r := &unansweredCreateRig{relayRig: rig, fake: fake, grant: grant, met: met, create: create, looks: looks, sessionID: sessionID,
+		let: sync.OnceFunc(func() { close(release) }), release: release, landed: landed}
 	t.Cleanup(r.let)
-	r.unsent = r.began.Add(delivery.createBound() - consumerCreateInfoShare)
 	r.standIn = startSessionStandIn(t, url, sessionID, answerDone)
 	r.item, _ = storeAs(t, rig, sessionID, "slow-create-")
+	return r
+}
 
-	create.HoldNext(release)
+func (r *unansweredCreateRig) registerUnanswered(ctx context.Context, t *testing.T, registration string) *httptest.ResponseRecorder {
+	t.Helper()
+	r.create.HoldNext(r.release)
 	answers := make(chan *httptest.ResponseRecorder, 1)
-	registerInBackground(rig.sessionConsumerRig, sessionID, answers)
-	testwait.Until(t, "the create of "+sessionID+" to be sent", func() (int, bool) {
-		sent := create.Sent()
+	go func() {
+		recorder := httptest.NewRecorder()
+		r.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", registration).WithContext(ctx))
+		answers <- recorder
+	}()
+	testwait.Until(t, "the create of "+r.sessionID+" to be sent", func() (int, bool) {
+		sent := r.create.Sent()
+		if sent == 0 {
+			r.fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 || armed[0].Sub(now) > longestEndReread {
+					return now, false
+				}
+				return armed[0], true
+			})
+		}
 		return sent, sent == 1
 	})
-	fake.AwaitArmedAt(t, "the registration's grace for its create", r.began.Add(consumerCreateGrace))
-	fake.Set(r.began.Add(consumerCreateGrace))
-	r.answer = decodeSubscribed(t, "the registration whose create is slow", testwait.Receive(t, "the registration's answer", answers))
-	fake.AwaitArmedAt(t, "the end of the create's send", r.unsent)
-	fake.Set(r.unsent)
-	testwait.Receive(t, "the landing of the create that brought no answer", landed)
-	r.reads = looks.Sent()
-	return r
+	r.began = r.fake.Now()
+	r.unsent = r.began.Add(r.deps.consumers.createBound() - consumerCreateInfoShare)
+	r.fake.AwaitArmedAt(t, "the registration's grace for its create", r.began.Add(consumerCreateGrace))
+	r.fake.Set(r.began.Add(consumerCreateGrace))
+	answer := testwait.Receive(t, "the registration's answer", answers)
+	r.fake.AwaitArmedAt(t, "the end of the create's send", r.unsent)
+	r.fake.Set(r.unsent)
+	testwait.Receive(t, "the landing of the create that brought no answer", r.landed)
+	r.reads = r.looks.Sent()
+	return answer
+}
+
+func (r *unansweredCreateRig) lookUntilLost(t *testing.T) time.Time {
+	t.Helper()
+	lost, wait := r.began.Add(time.Minute), firstCreateLook(r.sessionID)
+	at := r.unsent.Add(wait)
+	for ; at.Before(lost); at = at.Add(wait) {
+		r.fake.AwaitArmedAt(t, "a look while the server can still make the consumer", at)
+		r.fake.Set(at)
+		wait = nextConsumerLook(wait)
+	}
+	r.fake.AwaitArmedAt(t, "the first look that can find the create lost", at)
+	r.requireOneCreate(t)
+	return at
 }
 
 func (r *unansweredCreateRig) awaitMade(t *testing.T) {
@@ -308,15 +356,7 @@ func TestARegistrationWhileTheServerStillMakesTheConsumerSendsNoSecondCreate(t *
 func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T) {
 	t.Parallel()
 	r := startUnansweredCreate(t, "ses_create_lost")
-	lost, wait := r.began.Add(time.Minute), firstCreateLook(r.sessionID)
-	at := r.unsent.Add(wait)
-	for ; at.Before(lost); at = at.Add(wait) {
-		r.fake.AwaitArmedAt(t, "a look while the server can still make the consumer", at)
-		r.fake.Set(at)
-		wait = nextConsumerLook(wait)
-	}
-	r.fake.AwaitArmedAt(t, "the first look that can find the create lost", at)
-	r.requireOneCreate(t)
+	at := r.lookUntilLost(t)
 	r.fake.Set(at)
 	testwait.Until(t, "the relay to send the lost create again", func() (int, bool) {
 		sent := r.create.Sent()
@@ -339,6 +379,107 @@ func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T
 	}
 }
 
+func TestALostCreateAfterALossTellsTheSessionOfTheGapOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID             string
+		confirms, confirmed, refuse bool
+		answerTells, frameTells     bool
+	}{
+		{name: "the session's record tells a client that confirms gaps", sessionID: "ses_gap_by_record", confirms: true, frameTells: true},
+		{name: "the answer tells a client that confirmed the same front before", sessionID: "ses_gap_by_answer", confirms: true, confirmed: true, answerTells: true},
+		{name: "the answer tells a client that confirms no gap", sessionID: "ses_gap_unconfirmed", answerTells: true},
+		{name: "the next consumer's start tells a client whose registration was refused", sessionID: "ses_gap_refused", confirms: true, refuse: true, frameTells: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnansweredCreateRig(t, row.sessionID)
+			r.serve(openKnownSessionsOn(t, r.harness.client.Conn, time.Now))
+			r.subscribe(t, gapRegistration(t, r.sessionID, "epoch-1", row.confirms, nil))
+			if err := r.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, r.sessionID)); err != nil {
+				t.Fatalf("delete the consumer of %s: %v", r.sessionID, err)
+			}
+			streamID := r.streamID(t)
+			first, last := r.streamSeqs(t)
+			front, past := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: max(first, 2) - 1}, last+2
+			if row.confirmed {
+				confirmBefore(t, r.relayRig, r.sessionID, front)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			if row.refuse {
+				r.deps.consumers.beforeAnswer = cancel
+			}
+
+			answered := r.registerUnanswered(ctx, t, gapRegistration(t, r.sessionID, "epoch-2", row.confirms, &listenerwire.SubscribeResume{StreamID: streamID, Seq: &past}))
+			if row.refuse {
+				if answered.Code == http.StatusOK {
+					t.Fatalf("control: the registration whose record could not be written answered 200 %s, want a refusal", answered.Body)
+				}
+			} else {
+				requireAnswerGap(t, decodeSubscribed(t, "the registration past the stream's end", answered), row.answerTells)
+			}
+			if start, underWay := r.deps.consumers.consumers.StartUnderWay(r.sessionID); !underWay || !start.Clamped {
+				t.Fatalf("control: the create under way is %+v, %t; want one that starts after a loss", start, underWay)
+			}
+			for range 3 {
+				r.store(t, contracts.LegacyAgentSubject(r.sessionID+"_bystander"))
+			}
+			r.relays.setOwned(true)
+			r.fake.Set(r.lookUntilLost(t))
+
+			frames := r.standIn.receive(t, 1)
+			requireFrames(t, frames, r.item)
+			next := func() {
+				item, _ := r.storeEvent(t, contracts.LegacyAgentSubject(r.sessionID))
+				came := r.standIn.receive(t, 1)
+				requireFrames(t, came, item)
+				frames = append(frames, came...)
+			}
+			for row.frameTells && len(frames) < 100 && len(gapKeys(t, frames)) == 0 {
+				next()
+			}
+			next()
+			var want []session.ExpiryKey
+			if row.frameTells {
+				want = []session.ExpiryKey{front}
+			}
+			if told := gapKeys(t, frames); !slices.Equal(told, want) {
+				t.Fatalf("%d frames tell %s of the gaps %v, want %v", len(frames), r.sessionID, told, want)
+			}
+		})
+	}
+}
+
+func gapRegistration(t *testing.T, sessionID, epoch string, confirms bool, resume *listenerwire.SubscribeResume) string {
+	t.Helper()
+	registration, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: sessionID, SelfSubscribed: true, Topics: []string{},
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch, ConfirmsGap: confirms, Resume: resume}})
+	if err != nil {
+		t.Fatalf("encode the registration of %s: %v", sessionID, err)
+	}
+	return string(registration)
+}
+
+func gapKeys(t *testing.T, frames []relayedFrame) (keys []session.ExpiryKey) {
+	t.Helper()
+	for _, frame := range frames {
+		header := frame.msg.Header
+		if header.Get(bus.RelayHeaderGap) != "true" {
+			continue
+		}
+		key := session.ExpiryKey{StreamID: header.Get(bus.RelayHeaderGapStreamID)}
+		if seq := header.Get(bus.RelayHeaderGapStreamSeq); seq != "" {
+			var err error
+			if key.Sequence, err = strconv.ParseUint(seq, 10, 64); err != nil {
+				t.Fatalf("the gap of stream sequence %d names the sequence %q: %v", frame.seq, seq, err)
+			}
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
 func TestARelayMakesALaterConsumerOfAnotherCallAgainAtTheStartThatTheSessionWasTold(t *testing.T) {
 	t.Parallel()
 	r := startUnansweredCreate(t, "ses_create_lost_beside_another")
@@ -349,15 +490,7 @@ func TestARelayMakesALaterConsumerOfAnotherCallAgainAtTheStartThatTheSessionWasT
 		t.Fatalf("make the consumer of %s at %d as another call: %+v, %v", r.sessionID, later, standing, err)
 	}
 	awaitSessionConsumerStored(t, r.harness.client.Conn, r.sessionID)
-	lost, wait := r.began.Add(time.Minute), firstCreateLook(r.sessionID)
-	at := r.unsent.Add(wait)
-	for ; at.Before(lost); at = at.Add(wait) {
-		r.fake.AwaitArmedAt(t, "a look while the server can still make the consumer", at)
-		r.fake.Set(at)
-		wait = nextConsumerLook(wait)
-	}
-	r.fake.AwaitArmedAt(t, "the first look that can find the create lost", at)
-	r.requireOneCreate(t)
+	at := r.lookUntilLost(t)
 	if info, err := r.consumers.Info(ctx, r.sessionID); err != nil || !info.Created.Equal(standing.CreatedAt) {
 		t.Fatalf("the other call's consumer of %s reads %+v, %v while the create can still be made, want it untouched", r.sessionID, info, err)
 	}

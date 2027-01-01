@@ -1155,6 +1155,10 @@ func (s *SessionConsumers) setPendingReadLocked(name string, read ConsumerRead) 
 func (s *SessionConsumers) setPendingPastEnd(name string) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
+	s.setPendingPastEndLocked(name)
+}
+
+func (s *SessionConsumers) setPendingPastEndLocked(name string) {
 	if s.pendingPastEnd == nil {
 		s.pendingPastEnd = map[string]bool{}
 	}
@@ -1799,6 +1803,7 @@ type SessionConsumerCreate struct {
 	clamped      bool
 	unclamped    uint64
 	bound        sessionStreamState
+	told         atomic.Bool
 }
 
 func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
@@ -1877,12 +1882,12 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	return start, err
 }
 
-func (s *SessionConsumers) sendCreate(ctx context.Context, name string, start SessionConsumerStart, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) sendCreate(ctx context.Context, name string, start SessionConsumerStart, told *atomic.Bool, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	return s.aroundCreateForTest(name, func() (*jetstream.ConsumerInfo, error) {
 		if s.fresh != nil {
 			return s.upsert(ctx, name, config, "create")
 		}
-		began, ok := s.beginCreate(name, start)
+		began, ok := s.beginCreate(name, start, told)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
 		}
@@ -1905,11 +1910,12 @@ func createUnanswered(err error) bool {
 type sentCreate struct {
 	at    time.Time
 	start SessionConsumerStart
+	told  *atomic.Bool
 	found bool
 }
 
-func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart) (sent sentCreate, ok bool) {
-	sent = sentCreate{at: s.client.ownClock().Now(), start: start}
+func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart, told *atomic.Bool) (sent sentCreate, ok bool) {
+	sent = sentCreate{at: s.client.ownClock().Now(), start: start, told: told}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if earlier, ok := s.creating[name]; ok && !earlier.found {
@@ -1971,6 +1977,9 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 	}
 	s.setPendingStartLocked(name, sent.start.StartSeq)
 	s.setPendingReadLocked(name, read)
+	if sent.start.Clamped && !sent.told.Load() {
+		s.setPendingPastEndLocked(name)
+	}
 }
 
 // CreateUnderWay reports whether a create of sessionID's consumer was sent and can still be made: it
@@ -1985,7 +1994,8 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 // 60 s or more after the create was sent. One that finds no consumer then shows that the create was
 // lost, and its start becomes the pending start at which the next RestartAtFloor or registration makes
 // the consumer, unless an earlier one is pending already, or one past the stream's end, at which the
-// next create too answers Clamped. A consumer with another start is another
+// next create too answers Clamped. The next one also does so where the lost one was Clamped and no
+// answer told the session of that loss (LossTold). A consumer with another start is another
 // call's, so it settles nothing before those 60 s have passed: to make it again would send a second
 // create beside this one. A younger "not found" proves nothing:
 // nats-server also answers it for a consumer that it is still making, for a create that its meta group
@@ -2013,9 +2023,23 @@ func (s *SessionConsumers) StartUnderWay(sessionID string) (SessionConsumerStart
 	return sent.start, underWay
 }
 
+// LossTold records that a registration of sessionID was answered 200 while the create of its consumer
+// is under way. Where that create starts after a loss (Clamped), the answer tells the session of the
+// loss, or the session's record keeps it for a later notice. So where the create is lost, the one that
+// replaces it does not answer Clamped for that loss. A refused registration tells the session nothing.
+func (s *SessionConsumers) LossTold(sessionID string) {
+	name, ok := SessionConsumerName(sessionID)
+	if !ok || s == nil {
+		return
+	}
+	if sent, underWay := s.createUnderWay(name); underWay {
+		sent.told.Store(true)
+	}
+}
+
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
-	info, err := s.sendCreate(ctx, name, c.Start, c.config)
+	info, err := s.sendCreate(ctx, name, c.Start, &c.told, c.config)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
