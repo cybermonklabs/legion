@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -116,7 +118,7 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	}
 	post := notices[4+direct].ID
 	testserver.RelaySeededIntents(t, f.Served, f.Database, post)
-	delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, post, 1)
+	delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, post, 1)
 	if err != nil || delivery.State != model.DeliveryStateSent || delivery.SessionID != apitest.TourRecipient || delivery.EnvelopeID == nil {
 		t.Fatalf("relay delivery of %s = %+v, %v, want a sent envelope for %s", post, delivery, err, apitest.TourRecipient)
 	}
@@ -197,7 +199,7 @@ func TestTaskAcceptanceDoesNotAnnounceAnAttestation(t *testing.T) {
 
 	owner := f.Worker(t, "session-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	accept := f.Take(t, "accept", f.Team)
 	f.ReportFor(t, accept, f.ConfirmAt(t, accept, owner, apitest.TaskWorkflowHead), owner,
 		report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
@@ -311,9 +313,9 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 				Name:  tc.name,
 				Steps: steps,
 				Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
-					notices := []core.TaskNoticeMessageForTest{
-						*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: "First task notice."}),
-						*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s2", Body: "Second task notice."}),
+					notices := []legionkit.TaskNoticeMessageForTest{
+						*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: "First task notice."}),
+						*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s2", Body: "Second task notice."}),
 					}
 					return apitest.StoreWriterRun{Write: func() error {
 						appended, err := testserver.WriteTaskNoticeBatch(ctx, rig.CallStore, api.ServerDepsForTest(rig.Direct).Events, tc.issue, cause, notices)
@@ -326,8 +328,8 @@ func TestTaskNoticeMessagesTakeTheStoreLockOrder(t *testing.T) {
 						for i, notice := range notices {
 							event := appended[i]
 							payload, ok := event.Payload.(model.MessageEventPayload)
-							if !ok || payload.Target == nil || *payload.Target != "session:"+core.TaskNoticeMessageSessionForTest(&notice) || payload.Body != core.TaskNoticeMessageBodyForTest(&notice) {
-								return fmt.Errorf("event %d has payload %+v, want the notice to %s", event.ID, event.Payload, core.TaskNoticeMessageSessionForTest(&notice))
+							if !ok || payload.Target == nil || *payload.Target != "session:"+legionkit.TaskNoticeMessageSessionForTest(&notice) || payload.Body != legionkit.TaskNoticeMessageBodyForTest(&notice) {
+								return fmt.Errorf("event %d has payload %+v, want the notice to %s", event.ID, event.Payload, legionkit.TaskNoticeMessageSessionForTest(&notice))
 							}
 							wantCause := cause
 							if wantCause == graphstore.LatestEvent {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -70,14 +71,14 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("initial exact launch = %+v, found %t, %v", first, found, err)
 	}
 	c, found, err := st.ReadClaim(ctx, first.Claim)
-	if err != nil || !found || c.TreeEpoch != 0 || c.State != supervise.StateLaunching || c.Session != "" {
+	if err != nil || !found || c.State != supervise.StateLaunching || c.Session != "" {
 		t.Fatalf("initial claim has to be a task-only process that never registered: %+v, found %t, %v", c, found, err)
 	}
 	if c.EndedWork.Generation != 1 || c.EndedWork.Death != runtime.DeathMissingCheckout || c.Generation == c.EndedWork.Generation {
 		t.Fatalf("the earlier checkout marker was not preserved on the new process: %+v, generation %d", c.EndedWork, c.Generation)
 	}
-	if err := st.CheckLaunch(ctx, c); err == nil || !strings.Contains(err.Error(), "unbound lifecycle epoch") {
-		t.Fatalf("legacy launch check for this same process = %v, want the unbound epoch refusal", err)
+	if err := st.CheckLaunch(ctx, c); !errors.Is(err, treelifecycle.ErrLifecycleAbsent) {
+		t.Fatalf("legacy launch check for this same process = %v, want the refusal of a tree with no lifecycle", err)
 	}
 
 	const other = "LEGION-210"

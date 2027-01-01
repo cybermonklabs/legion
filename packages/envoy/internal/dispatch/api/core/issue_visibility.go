@@ -5,15 +5,9 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func visibleIssueKeyColumn(key, viewerParam string) string {
-	return "case when not " + access.IssueKeyHiddenClause(key, viewerParam) + " then " + key + " end"
-}
 
 type IssueKeyProjection struct {
 	Fields   []**string          `json:"-" dispatch:"private"`
@@ -87,10 +81,4 @@ func (p IssueKeyProjection) Withhold(withheld func(key string) bool) {
 		child.Needs = slices.DeleteFunc(child.Needs, withheld)
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(blocker model.IssueBlocker) bool { return withheld(blocker.Key) })
 	}
-}
-
-func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
-	var projection IssueKeyProjection
-	projection.Issue(issue)
-	_ = projection.Apply(ctx, q, true)
 }

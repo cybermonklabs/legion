@@ -54,7 +54,7 @@ type inventoryRow struct {
 func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
-	older := baseBuild(t)
+	older := baseRelease(t)
 	_, natsURL := testnats.Start(t)
 
 	before := startDispatchProcessWith(t, databaseURL, dispatchOptions{

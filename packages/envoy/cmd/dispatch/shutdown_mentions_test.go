@@ -18,7 +18,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const deliverySweepInterval = api.MaintenanceSweepInterval
+const deliverySweepInterval = usecases.MaintenanceSweepInterval
 
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
