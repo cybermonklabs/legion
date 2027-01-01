@@ -66,8 +66,8 @@ func namesVault(names []string) bool {
 // TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
 // A nonmember can read the private-at-the-cut project once it is public, and cannot read the
 // public-at-the-cut project after it becomes private, and neither can an agent of theirs or an agent of the owner whose
-// token names another project. The owner is a positive control in both. A search of every project at the cut while VAULT
-// was public answers a nonmember as where VAULT was never written, each hit at its rank.
+// token names another project. The owner is a positive control in both. A search of every project, at the cut while VAULT
+// was public and at one after it became private, answers a nonmember as where VAULT was never written, each hit at its rank.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
 	f, absent := testserver.SeedProjectAccess(t, true), testserver.SeedProjectAccess(t, false)
@@ -115,17 +115,27 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	check(publicCut, "alice", true)
 
 	word := url.QueryEscape(apitest.ProjectAccessWord)
-	for _, query := range []string{word, word + "&keywords_only=true", "1"} {
-		route := "/api/v1/search/results?q=" + query
-		target := testserver.WithAsOf(t, route, publicCut)
-		never := absent.Search(t, testserver.WithAsOf(t, route, absentCut), "bob")
-		for _, reader := range privateProjectOutsiders {
-			got := f.Search(t, target, reader)
-			requireAsNeverWritten(t, f, reader, target, "bob where VAULT was never written", got, never)
-			requirePublicHit(t, reader, target, got)
-		}
-		if got := f.Search(t, target, "alice"); !slices.Contains(got.Hits, "issue VAULT-1") {
-			t.Errorf("alice reads %v at %s, want VAULT-1", got.Hits, target)
+	for _, at := range []struct {
+		name string
+		cut  asof.Cut
+	}{{"while VAULT was public", publicCut}, {"after it became private", cutOf(f)}} {
+		for _, query := range []string{word, word + "&keywords_only=true", "1"} {
+			t.Run(at.name+" q="+query, func(t *testing.T) {
+				route := "/api/v1/search/results?q=" + query
+				target := testserver.WithAsOf(t, route, at.cut)
+				never := absent.Search(t, testserver.WithAsOf(t, route, absentCut), "bob")
+				if query == "1" && !slices.Contains(never.Hits, "issue WHARF-1") {
+					t.Errorf("bob reads %v at %s where VAULT was never written, want WHARF-1, the hit whose rank a counted VAULT-1 would shift", never.Hits, route)
+				}
+				for _, reader := range privateProjectOutsiders {
+					got := f.Search(t, target, reader)
+					requireAsNeverWritten(t, f, reader, target, "bob where VAULT was never written", got, never)
+					requirePublicHit(t, reader, target, got)
+				}
+				if got := f.Search(t, target, "alice"); !slices.Contains(got.Hits, "issue VAULT-1") {
+					t.Errorf("alice reads %v at %s, want VAULT-1", got.Hits, target)
+				}
+			})
 		}
 	}
 }
