@@ -692,7 +692,7 @@ func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.WriteHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := conversationkit.LoadMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, messageID, attempt)
+	read, err := conversationkit.LoadReadersAttempt(r.Context(), s.Deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.WriteHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

@@ -406,6 +406,8 @@ type callerRun struct {
 	capture  bool
 	rules    []core.CallerRuleForTest
 	moved    func(callerSend) callerSend
+	bodies   map[string]string
+	beside   map[string]string
 	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
@@ -443,7 +445,9 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 	var built callerBuilt
 	untouched := false
 	for _, kind := range capturedCallers {
-		if !kind.sentTo(w.server, mount) {
+		_, beside := run.beside[kind.id]
+		sent := kind.sentTo(w.server, mount)
+		if !sent && !beside {
 			continue
 		}
 		if untouched {
@@ -459,14 +463,25 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 		}
 		request := kind.present(t, selected, call.send, call.target)
 		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		send := func() callerReply { return selected.Send(t, bound, request) }
+		var body string
+		send := func() (reply callerReply) {
+			reply, body = selected.SendForBody(t, bound, request)
+			return reply
+		}
 		var reply callerReply
 		if run.capture || callerRuleChecks == nil {
 			reply = send()
 		} else {
 			reply = callerRuleChecks.observed(t, run, selected, bound, kind, send)
 		}
+		if run.bodies != nil && reply.status < http.StatusBadRequest {
+			run.bodies[kind.id] = body
+		}
 		untouched = !mount.Writes() || reply.leavesItsTarget()
+		if !sent {
+			run.beside[kind.id] = reply.String()
+			continue
+		}
 		answer := callerAnswer{
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
 			Projects: w.server.projectsSetting(), Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge,
@@ -512,11 +527,18 @@ func (run *callerRun) Take(got callerAnswer) (callerReply, bool) {
 
 func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Request) callerReply {
 	t.Helper()
+	reply, _ := w.SendForBody(t, mount, request)
+	return reply
+}
+
+func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http.Request) (reply callerReply, body string) {
+	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.socket {
 		response := httptest.NewRecorder()
 		w.handler.ServeHTTP(response, request)
-		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key)
+		body = response.Body.String()
+		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), body
 	}
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -529,7 +551,7 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 	if w.socketServed != nil {
 		w.socketServed(t)
 	}
-	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
+	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key), ""
 }
 
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit and its parts, the tests callerParts lists,
