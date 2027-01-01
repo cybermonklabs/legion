@@ -14,7 +14,7 @@ set -Eeuo pipefail
 
 usage() {
   printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop --source CHECKOUT [--kit DIR] [--control CONTROL]' \
-    '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
+    '  two-merges:      --expect refused (register_plan refuses the plan: the control of a release that refuses two merging tasks, which predates the task model and reads only positional plans, so its plan gives the same work in positional form) or two-merges' \
     '  counter-control: the counter'\''s own controls' \
     '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request' \
     '  tree-stop:       takes no --expect; --control child-left-running counts the moved child among the sessions the parent'\''s stop must end, so the run must FAIL'
