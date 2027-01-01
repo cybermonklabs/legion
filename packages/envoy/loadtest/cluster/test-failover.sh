@@ -93,7 +93,17 @@ failover_setup failover-log-clone
 FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster "${failover_args[@]}"
 ((RC == 1)) && grep -qF 'log_statement not set, not none' "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
   fail "failover went on with a clone whose log can hold statements, or did not name the flag: exit $RC: $(tail -n 20 "$tmp/out")"
-pass "failover refuses an instance or a clone whose log can hold statements before up; it refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of another mean than 1 or for a part of its hour and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
+
+failover_setup failover-insights
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_INSIGHTS='{"recordClientAddress": true}' run_cluster "${failover_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $run_inst: its Query Insights has to be on" "$tmp/out" && [ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|set $run_inst --insights" ] ||
+  fail "failover went on with an instance whose Query Insights keeps client addresses, or did not name it: exit $RC, $(scratch_verbs): $(tail -n 20 "$tmp/out")"
+
+failover_setup failover-insights-clone
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_INSIGHTS='{"queryInsightsEnabled": true}' run_cluster "${failover_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $inst: its Query Insights has to be off" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "failover went on with a clone whose Query Insights is on, or did not name it: exit $RC: $(tail -n 20 "$tmp/out")"
+pass "failover refuses an instance or a clone whose log can hold statements, or whose Query Insights is not as its part of the run needs it, before up; it refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of another mean than 1 or for a part of its hour and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
 }
 
 part_failover_run() {
@@ -112,7 +122,7 @@ jq -e '.version_pass == {flag: "--dispatch-env", value: "off", set: true}' "$fak
 ! grep -qF 'will hold no value of DISPATCH_VERSION_PASS' "$tmp/out" || fail "failover given the version pass says that its record will lack it: $(grep -F DISPATCH_VERSION_PASS "$tmp/out")"
 { grep -qE '^scrape-failover .* -out /work/steps/failover/envoy-processes\.jsonl$' "$fake/runner-starts" && grep -qF -- 'judge-input -step /work/steps/failover ' "$fake/judge-input-runs"; } ||
   fail "failover's measured step does not record its servers' metrics: $(grep '^scrape-' "$fake/runner-starts"); $(cat "$fake/judge-input-runs")"
-[ "$(scratch_verbs | paste -sd'|')" = "set $run_inst --regional|clone $run_inst $part $da|failover $run_inst|delete $inst" ] ||
+[ "$(scratch_verbs | paste -sd'|')" = "set $run_inst --regional --insights|clone $run_inst $part $da|failover $run_inst|delete $inst" ] ||
   fail "failover did not make its instance regional, clone it before the load, fail it over and delete the clone alone: $(scratch_verbs)"
 grep -qF 'for at most 3600 s' "$tmp/out" || fail "failover states no bound of the change to regional: $(cat "$tmp/out")"
 started=$(grep '^replay-mix-failover ' "$fake/runner-starts")

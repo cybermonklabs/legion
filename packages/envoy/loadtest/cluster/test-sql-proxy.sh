@@ -138,7 +138,7 @@ FAKE_GUARD=other-instance run_cluster shape "${up_args[@]}" --dispatch-commit "$
   fail "a shape whose proxy reaches another instance exited $RC, or does not name both: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|neighbour|pg)-' "$fake/runner-starts" 2>/dev/null && [ -z "$(kline 'scale deployment dispatch --replicas 1')" ] ||
   fail "a shape whose proxy reaches another instance sent it load"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "a shape whose proxy reaches another instance did not run down and delete its clone: $(scratch_verbs)"
 pass "a driver's proxy that reaches another instance than the direct address stops the shape before Dispatch serves or a load is sent, naming both, and the run runs down and deletes its clone"
 }

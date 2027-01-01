@@ -2818,7 +2818,8 @@ case $verb in
       # Its disk is FAKE_SCRATCH_DISK_GB or 7000 GiB, and its data cache is on where the call gives
       # --data-cache or FAKE_SCRATCH_DATA_CACHE is set. Its flags are those of FAKE_SCRATCH_FLAGS, a JSON
       # object, which a clone has from its source beside CLOSED_FLAGS, then each --flag of the call, but
-      # for the flag that FAKE_LOG_FLAG_GONE names for the call's verb, as VERB:NAME. Its track_io_timing flag
+      # for the flag that FAKE_LOG_FLAG_GONE names for the call's verb, as VERB:NAME. Query Insights is
+      # off until a call gives --insights, but as FAKE_INSIGHTS, a JSON object, says. Its track_io_timing flag
       # is on, but where FAKE_SCRATCH_TRACK_IO is off (every answer but a set's, which turns it on as the
       # tool's does) or stuck (every answer).
       *" job/scratch-sql-"*)
@@ -2884,19 +2885,23 @@ case $verb in
           [ "$prev" != --storage-type ] || disk=$a
           [ "$a" != --data-cache ] || cache=true
           [ "$a" != --regional ] || available=REGIONAL
+          [ "$a" != --insights ] || : >"$FAKE_DIR/insights.$inst"
           [ "$prev" != --flag ] || set_flags+=("$a")
           prev=$a
         done
+        insights='{"queryInsightsEnabled": false, "queryPlansPerMinute": null, "recordClientAddress": null}'
+        [ ! -e "$FAKE_DIR/insights.$inst" ] || insights='{"queryInsightsEnabled": true, "queryPlansPerMinute": 0, "recordClientAddress": false}'
+        insights=$(jq -cn --argjson i "$insights" --argjson f "${FAKE_INSIGHTS:-null}" '$i + $f')
         # prepare's 1x clone (PART ending in -m1) answers an address of its own.
         addr=${FAKE_SCRATCH_ADDRESS:-10.9.8.7}
         [[ ${sq[0]} != clone || ${sq[2]} != *-m1 ]] || addr=10.9.8.11
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
-          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --arg gone "$gone" --argjson held "$held" --arg av "$available" '{name: $n,
+          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --argjson insights "$insights" --arg gone "$gone" --argjson held "$held" --arg av "$available" '{name: $n,
           secret: ($n + "-login"), address: $a, privateNetwork: "projects/example-project/global/networks/example-network",
           databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
           availabilityType: $av, dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
-          dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: (($held
+          dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, insights: $insights, databaseFlags: (($held
             + ($ARGS.positional | map(capture("^(?<key>[^=]*)=(?<value>.*)$")) | from_entries) + {track_io_timing: $tio}) | del(.[$gone]))}' --args ${set_flags[@]+"${set_flags[@]}"} | tee "$FAKE_DIR/answer.$inst")"
         ;;
       *" job/migrate-probe "*)
@@ -4328,7 +4333,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_COPY_CHECK FAKE_COPY_CHECK_FAIL FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_WORKERS_STUCK FAKE_DEADLOCK_STUCK FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_WORKERS_STUCK FAKE_DEADLOCK_STUCK FAKE_INSIGHTS FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
@@ -4447,7 +4452,7 @@ reset_fake() {
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
-    "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" "$fake/written-reads" \
+    "$fake"/sq.*.yaml "$fake"/insights.* "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" "$fake/written-reads" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-rules-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
@@ -8131,7 +8136,7 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@
   fail "shape without --probe on a clone whose probe projects are private exited $RC, or its refusal lacks the projects, the prepared copy or the command: $(cat "$tmp/out")"
 ! grep -qE 'scale deployment (listener|dispatch) --replicas 1' "$fake/kubectl.log" && ! grep -qF 'copy -check-complete' "$fake/kubectl.log" ||
   fail "shape started a server on a clone it refuses: $(grep -E 'scale deployment' "$fake/kubectl.log")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] || fail "the refused shape did not run down and delete its clone: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ ! -f "$fake/lock.json" ] || fail "the refused shape did not run down and delete its clone: $(scratch_verbs)"
 pass "shape without --probe starts no server on a clone that holds a private project: it names the projects, the copy the clone was made from and the command, runs down and deletes the clone"
 }
 
@@ -11604,6 +11609,7 @@ for bad in "create Bad_Part $da|PART 'Bad_Part' is not" "create $long $da|PART '
   "create $part $da --tier db-custom-2-7680;id|--tier 'db-custom-2-7680;id' is not" "create $part $da --flag max_connections|--flag 'max_connections' is not" \
   "create $part $da --no-flag deadlock_timeout|--no-flag is set's alone" "set $inst --no-flag deadlock_timeout=1|--no-flag 'deadlock_timeout=1' is not" "set $inst --no-flag|--no-flag needs a value" \
   "create $part $da --edition STANDARD|--edition 'STANDARD' is not" "set $inst|set takes NAME and at least one SHAPE flag" \
+  "create $part $da --insights|--insights is set's alone" \
   "set $inst --tier db-custom-2-7680 --zone us-central1-a|--zone is create's alone" "keep $inst $da|VERB 'keep' is not one of" \
   "clone $inst $da|clone takes SOURCE PART DELETE_AFTER" "clone other-instance $part $da|'other-instance' is not a scratch instance's name" \
   "restart other-instance|'other-instance' is not a scratch instance's name"; do
@@ -12469,6 +12475,12 @@ FAKE_LOG_FLAG_GONE=create:log_duration run_cluster prepare "${up_args[@]}" --dis
   fail "prepare went on with an instance that lacks one of the flags that close its log, or did not name it: exit $RC, $(scratch_verbs): $(cat "$tmp/out")"
 
 reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-insights
+FAKE_INSIGHTS='{"queryInsightsEnabled": true}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $inst: its Query Insights has to be off" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "prepare went on with an instance whose Query Insights is on, or did not name it: exit $RC: $(cat "$tmp/out")"
+
+reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-log-setting
 FAKE_LOG_SETTINGS='{"log_statement": "all", "log_min_duration_sample": "100"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 1)) && grep -qF 'log_min_duration_sample 100, not -1; log_statement all, not none' "$tmp/out" && [ "$(sed -n 1p "$fake/pod-calls")" = "guard postgres restore-create" ] &&
@@ -12481,7 +12493,7 @@ FAKE_LOG_SETTINGS='{"log_min_error_statement": "error"}' FAKE_LOG_SETTINGS_DB=di
 ((RC == 1)) && grep -qF 'database dispatch does not run with the log settings it must have' "$tmp/out" && grep -qF 'log_min_error_statement error, not panic' "$tmp/out" &&
   grep -qx restore "$fake/pod-calls" && ! grep -qF 'meaning_vectors_fill' "$fake/kubectl.log" ||
   fail "prepare went on to the fill with a log setting that the database dispatch or the role overrides: exit $RC: $(cat "$tmp/out")"
-pass "track_io_timing off stops prepare naming it before the fill, and leaves the instance with its delete command; an instance made without a flag that closes its log stops it before up, a setting that is not in force before the restore, and one that dispatch overrides before the fill"
+pass "track_io_timing off stops prepare naming it before the fill, and leaves the instance with its delete command; an instance made without a flag that closes its log, or with Query Insights on, stops it before up, a setting that is not in force before the restore, and one that dispatch overrides before the fill"
 }
 
 part_prepare_no_build() {
@@ -13126,7 +13138,7 @@ shape_prewarm_run() {
 shape_prewarm_own() {
   local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|fixed-calculation)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
   [ "$(scratch_verbs)" = "clone $prep $part $da
-set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200$1
+set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200 --insights$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
   [ "$(paste -sd' ' "$fake/steps-current" 2>/dev/null)" = "$2" ] ||
     fail "the steps did not each write their name into the runner's /work/steps/current as they started: $(cat "$fake/steps-current" 2>/dev/null)"
@@ -13640,7 +13652,7 @@ jq -e '[.prewarm_steps[].step] == ["prewarm-restart", "prewarm-stop"] and .prewa
   and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("ended at its yield file")) and (.prewarm_steps[1] | has("past_60") | not)' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "shape.json does not name how the step past 60 minutes ended and the stop step skipped with why: $(jq -c .prewarm_steps "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-[ ! -e "$run_dir/hub-store-cut-step.txt" ] && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone restart delete" ] ||
+[ ! -e "$run_dir/hub-store-cut-step.txt" ] && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set restart delete" ] ||
   fail "the run with a step past 60 minutes left the store watch cutting a step that had ended, or did not end with its restart and the clone's delete: $(scratch_verbs)"
 pass "a step past 60 minutes (--prewarm-past-60, here the first restart) runs its window up to the instance's life with the hub's claims sized for --prewarm-past-60-size, ends at its yield file with its graph wait stopped and its window-end file touched, ships prewarm-end-<id>.json, its prewarm-report given its prewarm-rate file, and the stop step after it does not run, recorded skipped with why"
 }
@@ -13653,7 +13665,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-yield
 local fake_image
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 4m --prewarm-at 33m --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s \
   --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
@@ -13668,15 +13680,15 @@ run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -ty
 grep -qE '^replay-mix-prewarm-restart .* -duration 4m -window-end-file /work/steps/prewarm-restart/window-end -warmup 30m ' "$fake/runner-starts" &&
   [ -e "$fake/runner/work/steps/prewarm-restart/window-end" ] && jq -e '.window.ended_by == "file"' "$run_dir/steps/prewarm-restart/summary.json" >/dev/null ||
   fail "the yielded prewarm step's window did not end at its window-end file: $(grep '^replay-mix-prewarm-' "$fake/runner-starts")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ "$(scratch_verbs | sed -n 2p)" = "set $inst --flag track_io_timing=on" ] &&
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ "$(scratch_verbs | sed -n 2p)" = "set $inst --insights" ] &&
   ! grep -q 'prewarm-report' "$fake/prewarm-runs" ||
-  fail "the run did not set the clone's track_io_timing flag on alone, or the prewarm step that yielded before its restart restarted the instance or ran prewarm-report: $(scratch_verbs)"
+  fail "the run did not turn the clone's Query Insights on alone, or the prewarm step that yielded before its restart restarted the instance or ran prewarm-report: $(scratch_verbs)"
 jq -e '[.prewarm_steps[].step] == ["prewarm-restart", "prewarm-stop"] and (.prewarm_steps[0].yield_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
   and (.prewarm_steps[0] | has("restart_at") or has("skipped") | not)
   and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("prewarm-restart ended at its yield file"))
-  and .track_io_flag == {read: "off", set: true, after: "on"}' \
+  and .track_io_flag == {read: "on", set: false, after: "on"}' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null && jq -e '.databaseFlags.track_io_timing == "on"' "$fake/runner/work/steps/shape/instance.json" >/dev/null ||
-  fail "shape.json does not name the prewarm step's yield, the stop step skipped with why and the clone's flag set on: $(jq -c '{prewarm_steps, track_io_flag}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  fail "shape.json does not name the prewarm step's yield, the stop step skipped with why and the clone's flag on: $(jq -c '{prewarm_steps, track_io_flag}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 jq -e '.hub_claim_gi == 5 and .hub_claim_bytes == 5000000000' "$run_dir/state.json" >/dev/null && grep -qF "each hub claim is 5Gi, --hub-claim-bytes 5000000000" "$tmp/out" &&
   [ "$(grep -c '^ *storage: 5Gi$' "$fake/applied.yaml")" = 1 ] &&
   jq -e '.hub_claim == {basis: "hub_claim_bytes", bytes: 5000000000, claim_gi: 5}' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
@@ -13772,7 +13784,7 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_unboun
 grep -qF 'loadgen graph-walkable refused its wait (exit 4)' "$tmp/out" && grep -qF 'with no -bound: message_block' "$tmp/out" ||
   fail "a kind no --graph-bound gives did not stop the run naming graph-walkable's refusal: $(cat "$tmp/out")"
 ! grep -qE '^(replay-mix|pg)-' "$fake/runner-starts" || fail "a replay ran after graph-walkable refused a kind: $(grep -E '^(replay-mix|pg)-' "$fake/runner-starts")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "the run stopped by an unbound kind did not run down and delete its clone: $(scratch_verbs)"
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#$reuse/$reuse_nosnap}" --drop-neighbours
 { ((RC != 0)) && grep -qF 'names no source.snapshot_time' "$tmp/out"; } || fail "shape took a --reuse-copy that names no snapshot: $(cat "$tmp/out")"
@@ -13795,7 +13807,7 @@ in_order "reuse=$(kline 'copy -check-complete')" "drop-broker=$(kline 'drop data
   "drop-daemons=$(kline 'drop database "loadtest_neighbour_daemons" with (force)')" "replay=$(kline 'run -source mix')"
 [ "$(grep -cxF 'psql dispatch drop database "loadtest_neighbour_broker" with (force)' "$fake/pod-calls")" = 2 ] || fail "the alone run did not try the drop of a neighbour database that Cloud SQL's agent held a second time: $(cat "$fake/pod-calls")"
 ! grep -q '^neighbour-' "$fake/runner-starts" || fail "an alone run started a neighbour load: $(grep '^neighbour-' "$fake/runner-starts")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] || fail "shape whose replay stopped did not delete its clone: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] || fail "shape whose replay stopped did not delete its clone: $(scratch_verbs)"
 [ ! -f "$fake/lock.json" ] || fail "shape whose replay stopped did not run down"
 in_order "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)" "delete=$(awk '$2 == "delete" { print $1 }' "$fake/scratch-sql-calls")"
 pass "an alone run (--drop-neighbours) drops the clone's neighbour databases after the reuse's guard and before the replay, each again while Cloud SQL's agent holds it, and runs no neighbour load; shape runs down and deletes the clone also after a replay that stopped the run"
@@ -13810,7 +13822,7 @@ FAKE_JUDGE_INPUT_FAIL=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$co
   --fault-delay 'GET /api/v1/search=2s' --drop-neighbours --keep-instance
 ((RC == 1)) || fail "shape --keep-instance whose replay stopped exited $RC, not 1: $(cat "$tmp/out")"
 in_order "delay=$(kline 'DISPATCH_TEST_ROUTE_DELAY=GET /api/v1/search=2s')" "replay=$(kline 'run -source mix -allow-foreign -name shape ')"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = clone ] || fail "shape --keep-instance deleted its clone: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set" ] || fail "shape --keep-instance deleted its clone: $(scratch_verbs)"
 grep -qF -- "delete $inst" "$tmp/out" || fail "shape --keep-instance does not name the kept clone's delete command: $(cat "$tmp/out")"
 pass "unless --keep-instance (a control-delay run with its search delay here), shape deletes the clone after a replay that stopped the run; with it, it keeps the clone and names its delete command"
 }
@@ -13841,7 +13853,7 @@ for k in track flag cache; do
     FAKE_SCRATCH_DATA_CACHE=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
     want="has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on"
   fi
-  shape_stopped "$k" -F "$want" "clone $([ "$k" != flag ] || echo 'set ')delete"
+  shape_stopped "$k" -F "$want" "clone set $([ "$k" != flag ] || echo 'set ')delete"
 done
 pass "track_io_timing off, a track_io_timing flag the tool's set leaves off and a data cache no --data-cache turned on each stop the run, naming it, before any replay, and the run runs down and deletes the clone"
 }
@@ -13852,19 +13864,25 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-lacking
 FAKE_MAX_WAL_SIZE=1504 FAKE_WAL_COMPRESSION=off run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
-shape_stopped lacking -E "$inst.*max_wal_size[^;]*16384[^;]*1504[^;]*;.*wal_compression[^;]*lz4[^;]*off" "clone delete"
+shape_stopped lacking -E "$inst.*max_wal_size[^;]*16384[^;]*1504[^;]*;.*wal_compression[^;]*lz4[^;]*off" "clone set delete"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-inherited
 FAKE_SCRATCH_FLAGS='{"max_wal_size": "4096", "work_mem": "4096"}' FAKE_MAX_WAL_SIZE=4096 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
-shape_stopped inherited -E "$inst.*max_wal_size[^;]*16384[^;]*4096[^;]*;.*work_mem[^;]*none[^;]*4096" "clone delete"
+shape_stopped inherited -E "$inst.*max_wal_size[^;]*16384[^;]*4096[^;]*;.*work_mem[^;]*none[^;]*4096" "clone set delete"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-log
-FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
-shape_stopped log -E "nothing connects to $inst, .*: log_statement not set, not none" "clone delete"
+FAKE_LOG_FLAG_GONE=set:log_statement run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+shape_stopped log -E "nothing connects to $inst, .*: log_statement not set, not none" "clone set delete"
 [ ! -s "$fake/applied.yaml" ] || fail "shape made a part of its run for a clone whose log can hold statements"
-pass "a clone whose log can hold statements stops the run before up; a database that lacks two of production's flags, and a wrong flag and one of its own that a clone has from its source, each stop the run, naming each flag with both values, before any replay, and the run runs down and deletes the clone"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-insights
+FAKE_INSIGHTS='{"queryPlansPerMinute": 5}' run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+shape_stopped insights -F "nothing connects to $inst: its Query Insights has to be on with 0 plans a minute and no client address, and the tool answers enabled true, plans 5, addresses false" "clone set delete"
+[ ! -s "$fake/applied.yaml" ] || fail "shape made a part of its run for a clone whose Query Insights keeps plans"
+pass "a clone whose log can hold statements, or whose Query Insights keeps plans, stops the run before up; a database that lacks two of production's flags, and a wrong flag and one of its own that a clone has from its source, each stop the run, naming each flag with both values, before any replay, and the run runs down and deletes the clone"
 }
 
 part_shape_data_cache() {
@@ -13946,7 +13964,7 @@ jq -e --arg c "$prep" '.kind == "control" and .wave == 2 and .copy == $c and .du
   "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "the control run's run.json does not record its kind, wave, copy and replay start: $(cat "$fake/runner/work/steps/shape/run.json" 2>/dev/null)"
 in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on')" "serves=$(kline 'scale deployment dispatch --replicas 1')"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] || fail "shape --base-build's tool calls are not the clone and the delete: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] || fail "shape --base-build's tool calls are not the clone and the delete: $(scratch_verbs)"
 [ ! -f "$fake/lock.json" ] || fail "shape --base-build did not run down"
 pass "shape --base-build, the base's control run: its measured replay runs with no loadgen graph-walkable before or in it, pg-statements without -meaning-graphs and judge-input -base-build; shape.json records base_build true with its sentence; --dispatch-env is still set before Dispatch serves; --graph-bound and --prewarm-log-pattern are refused with it, --headroom and --prewarm with its control run, and --graph-start-bound by every shape"
 }
@@ -14513,7 +14531,7 @@ grep -qxE "shape [^ ]+ instance.json" "$fake/job-files-runs" && grep -qxE "shape
 jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
   ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
   fail "a run past its --start-by, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "a run past its --start-by did not run down and delete its clone: $(scratch_verbs)"
 pass "a run past --start-by before its replay starts no graph wait and no replay, records late {cause: own_steps, at, start_by} and no pause, ships its records, runs down, deletes its clone and exits 75"
 }
@@ -14544,7 +14562,7 @@ shape_start_by_graph() {
   grep -qxE "shape [^ ]+ graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json" "$fake/job-files-runs" &&
     grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" ||
     fail "a run whose graph wait ended past its --start-by ($end_case) did not ship the wait's files, then verbs.json, shape.json and run.json: $(cat "$fake/job-files-runs")"
-  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
+  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] && [ ! -f "$fake/lock.json" ] ||
     fail "a run whose graph wait ended past its --start-by ($end_case) did not run down and delete its clone: $(scratch_verbs)"
 }
 
@@ -14792,6 +14810,7 @@ scratch-sql.yaml 9900" ] ||
   fail "a calibrate in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(scratch_verbs)" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 72 --flag track_io_timing=on --flag max_wal_size=16384
+set $inst --insights
 delete $inst" ] || fail "calibrate's tool calls are not the create at the tier, Enterprise, zonal, PD-SSD of 72 GB with track_io_timing on, and the instance's delete: $(scratch_verbs)"
 jq -e --arg h "$scratch_addr" --arg i "$inst" '.cloudsql.host == $h and .cloudsql.instance == $i and .cloudsql.login_secret == ($i + "-login")' "$run_dir/state.json" >/dev/null ||
   fail "up did not name the instance by the tool's answer: $(jq -c .cloudsql "$run_dir/state.json")"
@@ -14864,7 +14883,7 @@ jq -e --arg ps "$nprofile_sha" --arg as "$(sha256sum <"$another" | cut -d' ' -f1
   and .trial_start_minute == 40 and .trial_minutes == 10 and .trial_duration_s == 2580
   and [.steps[].step][-5:] == ["drive-trial", "profile-wait", "drive-trial-2", "profile-wait", "drive-whole"]' "$cal_json" >/dev/null ||
   fail "calibrate.json does not name the profile of each trial and of the hour, the last trial's minutes and each trial's and pause's step: $(cat "$cal_json" 2>/dev/null)"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = create ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set" ] && [ ! -f "$fake/lock.json" ] ||
   fail "calibrate --keep-instance deleted the instance or did not run down: $(scratch_verbs)"
 grep -qF -- "instance --namespace $ns --instance-prefix $cloudsql_prefix --tool-configmap $tool_configmap --tool-key $tool_key delete $inst" "$tmp/out" ||
   fail "calibrate --keep-instance does not name the instance's delete command: $(cat "$tmp/out")"
@@ -14880,7 +14899,7 @@ run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core
 { ((RC == 1)) && grep -qF 'reached /work/steps/calibrate/profile.json within 30s' "$tmp/out"; } ||
   fail "calibrate with no profile by --profile-wait exited $RC or does not say so: $(cat "$tmp/out")"
 ! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate drove the hour with no profile handed in"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "calibrate with no profile did not run down and delete the instance: $(scratch_verbs)"
 
 reset_fake
@@ -14888,7 +14907,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-dead-runner
 FAKE_RUNNER_ENDED="Failed OOMKilled" run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
 { ((RC == 1)) && grep -qF 'ended (Failed OOMKilled) while it waited for the profile' "$tmp/out"; } ||
   fail "calibrate whose runner died in its pause exited $RC or does not say so: $(cat "$tmp/out")"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate whose runner died in its pause did not delete the instance: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] || fail "calibrate whose runner died in its pause did not delete the instance: $(scratch_verbs)"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-leftover
@@ -14931,7 +14950,7 @@ for file in "$stopped" "$by_hand"; do
     fail "calibrate handed the stop $file did not ship calibrate.json: $(cat "$fake/job-files-runs")"
   jq -e --arg r "$reason" --slurpfile f "$file" --arg ps "$nprofile_sha" '.stop == {reason: $r, setting: $f[0].setting} and .trial_profiles_sha256 == [$ps] and .whole_profile_sha256 == null and [.steps[].step][-2:] == ["drive-trial", "profile-wait"]' "$cal_json" >/dev/null ||
     fail "calibrate.json does not record the stop $file, its setting, its trial and no hour: $(cat "$cal_json" 2>/dev/null)"
-  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] && [ ! -f "$fake/lock.json" ] ||
     fail "calibrate handed the stop $file did not run down and delete the instance: $(scratch_verbs)"
   [ "$file" = "$by_hand" ] || { grep -qE 'broker: .*[^0-9.]0\.9[^0-9].*[^0-9.]2[^0-9.].*[^0-9.]0\.999([^0-9]|$)' "$tmp/out" && grep -qE 'legion_infra: .*[^0-9.]1\.267[^0-9].*[^0-9.]1\.1[^0-9].*[^0-9.]1\.025([^0-9]|$)' "$tmp/out"; } ||
     fail "calibrate handed the stop $file does not print the cost and the number of each database's reads and its CPU of its target: $(cat "$tmp/out")"
@@ -14964,7 +14983,7 @@ jq -e --arg ps "$nprofile_sha" '[.steps[].step] == ["create", "up", "guard", "pg
   and .trial_start_minute == null and .trial_minutes == null and .trial_duration_s == null and .profile_wait_s == null
   and .trial_profiles_sha256 == [] and .whole_profile_sha256 == $ps and .conns == 1 and .stop == null' "$cal_json" >/dev/null ||
   fail "calibrate.json of --no-trial names a trial or a pause, or not the hour's profile: $(cat "$cal_json" 2>/dev/null)"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "calibrate --no-trial did not run down and delete the instance: $(scratch_verbs)"
 unset FAKE_FAST_SLEEP
 pass "calibrate --no-trial drives the hour alone on the profile given, with no pause, and ships its records"
@@ -15011,7 +15030,7 @@ for k in lacking extra; do
     fail "calibrate on $k went on or did not name each flag with both values: exit $RC: $(jq -c .flags "$cal_json" 2>/dev/null) $(cat "$tmp/out")"
   [ ! -s "$fake/neighbour-runs" ] && ! grep -q '^calibrate-' "$fake/runner-starts" ||
     fail "calibrate on $k seeded or drove the instance: $(cat "$fake/neighbour-runs" "$fake/runner-starts" 2>/dev/null)"
-  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+  [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] && [ ! -f "$fake/lock.json" ] ||
     fail "calibrate on $k did not run down and delete the instance: $(scratch_verbs)"
 done
 unset FAKE_FAST_SLEEP
@@ -15048,11 +15067,17 @@ part_calibrate_run_stops() {
 
 calibrate_setup
 reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-insights
+FAKE_INSIGHTS='{"queryInsightsEnabled": false}' run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+((RC == 1)) && grep -qF "nothing connects to $inst: its Query Insights has to be on" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] ||
+  fail "calibrate went on with an instance whose Query Insights is off, or did not name it and delete the instance: exit $RC, $(scratch_verbs): $(cat "$tmp/out")"
+
+reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-guard
 FAKE_GUARD=broker run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
 { ((RC == 1)) && grep -qF 'the copy target guard refused the database postgres' "$tmp/out"; } || fail "calibrate whose guard refused exited $RC or does not say so: $(cat "$tmp/out")"
 [ ! -s "$fake/neighbour-runs" ] && ! grep -qF 'pg_stat_statements' "$fake/pod-calls" 2>/dev/null || fail "calibrate opened an instance its guard refused"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "calibrate whose guard refused did not run down and delete the instance: $(scratch_verbs)"
 
 reset_fake
@@ -15060,7 +15085,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-trial-failed
 FAKE_CALIBRATE_PROFILE=$nprofile FAKE_RC_FAIL_JOB=calibrate-trial run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
 { ((RC == 1)) && grep -qF 'loadgen neighbour-drive (trial) ended with 1' "$tmp/out"; } || fail "calibrate whose trial failed exited $RC or does not say so: $(cat "$tmp/out")"
 [ -z "$(kline '/work/steps/calibrate/paused')" ] && ! grep -q '^calibrate-whole ' "$fake/runner-starts" || fail "calibrate paused or drove the hour after its trial failed"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate whose trial failed did not delete the instance: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set delete" ] || fail "calibrate whose trial failed did not delete the instance: $(scratch_verbs)"
 unset FAKE_FAST_SLEEP
 pass "a refused guard and a failed trial each stop calibrate, deleting the instance"
 }
