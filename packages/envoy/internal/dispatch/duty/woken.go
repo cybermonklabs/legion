@@ -53,25 +53,10 @@ type WokenLoop struct {
 		NewTimer(time.Duration) clock.Timer
 	}
 	Hooks WokenHooks
-	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
-	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
-	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
-	// after Idle. Before it reports a rest it takes a wake already waiting, as its wait would at
-	// once, so a rest it reports is one that only a wake sent after the report ends. It runs on
-	// the loop's goroutine, which waits for it. Production leaves it nil: a test reads through it
-	// where the loop's timer stands and when the loop rests, where it would otherwise time how
-	// long the loop's work stops.
-	Waiting func(at time.Time, ok bool)
 	// Pass does the work, on the loop's goroutine, and returns when the loop next needs to run
 	// with no wake - an attempt's retry time, a claim's expiry - or the zero time for never.
 	// Each pass's answer replaces the last one's, and a due time is held to MinGap like a wake.
 	Pass func(context.Context) (next time.Time)
-	// Idle, when set, is called on the loop's own goroutine each time it is about to wait with
-	// nothing owed and nothing due: it holds no timer and will make no statement until a wake
-	// arrives or ctx ends. That is the state this loop shape exists for, and a test that must
-	// know the loop has reached it waits on this rather than on a window of its own. Production
-	// leaves it nil.
-	Idle func()
 }
 
 // RunWoken runs loop until ctx is cancelled: one pass at once, then a pass on each wake and at each
@@ -213,20 +198,6 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 				timer.Stop()
 				armed = time.Time{}
 			}
-			if l.Idle != nil {
-				l.Idle()
-			}
-		}
-		if l.Waiting != nil {
-			if !ok {
-				select {
-				case <-l.Wake:
-					owed = true
-					continue
-				default:
-				}
-			}
-			l.Waiting(at, ok)
 		}
 		l.Hooks.reportWait(wake, at, ok)
 		select {

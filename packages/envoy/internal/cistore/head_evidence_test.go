@@ -128,7 +128,7 @@ func TestHeadEvidenceBatchRetryDoesNotKeepEarlierChangedResult(t *testing.T) {
 	})
 	attempts := 0
 	var webhookRevision uint64
-	writer.store.casHook = func(string) {
+	writer.store.testHooks.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
 			if _, err := s.RecordSuite(t.Context(), h.suite("100", "in_progress", "", "2026-12-01T00:06:00Z")); err != nil {

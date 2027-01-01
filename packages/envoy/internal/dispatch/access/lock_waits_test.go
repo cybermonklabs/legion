@@ -44,7 +44,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	personChange := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, tx)
+		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext($1), hashtext($2))", advisorystore.SessionOwnerName, login)
 		return err
 	}
 	otherProof := func(ctx context.Context, tx pgx.Tx) error {

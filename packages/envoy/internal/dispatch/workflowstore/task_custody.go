@@ -26,12 +26,11 @@ var (
 const PlanningTaskKey = "@plan"
 
 type (
-	TaskTake       = report.TaskTake
-	TaskGrant      = report.TaskGrant
-	TaskCapability = report.TaskCapability
-	TaskAuthority  = report.TaskAuthority
-	TaskRelease    = report.TaskRelease
-	LaunchEnd      = report.LaunchEnd
+	TaskTake      = report.TaskTake
+	TaskGrant     = report.TaskGrant
+	TaskAuthority = report.TaskAuthority
+	TaskRelease   = report.TaskRelease
+	LaunchEnd     = report.LaunchEnd
 )
 
 type storedTaskDefinition struct {

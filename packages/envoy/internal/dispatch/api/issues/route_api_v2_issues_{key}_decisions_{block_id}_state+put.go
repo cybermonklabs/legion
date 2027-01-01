@@ -37,11 +37,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		IDs: &routing.IDRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},
-		Refusals: core.DocumentRefusals(
+		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, documentkit.BlockMissingRefusal, core.DocumentDeletedRefusal,
-			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
-			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
-		),
-		RefusalForm: routing.RefusalProblem,
+			{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
+			{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
+		},
 	}
 })

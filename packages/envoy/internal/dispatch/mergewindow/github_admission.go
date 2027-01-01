@@ -13,10 +13,11 @@ import (
 
 // AdmissionProducer names the check runs of Dispatch's own that the admission treats apart. App and
 // Check are the check the caller will publish after admission: App identifies that producer, not
-// the App that reads the pull request, and no source is exempt when App is zero. DispatchApp is
-// Dispatch's own GitHub App, which the setting DISPATCH_APP_ID names: a required `Dispatch
-// verification` counts only from it, beside each App the rules take it from, and with
-// DispatchApp zero it never passes.
+// the App that reads the pull request, and with App zero no source of Check is exempt. DispatchApp
+// is Dispatch's own GitHub App, which the setting DISPATCH_APP_ID names: a required `Dispatch
+// verification` counts only from it, beside each App the rules take it from, and with DispatchApp
+// zero it never passes. Readiness counts no `merge-window` run from DispatchApp, the App the window
+// posts that check with.
 type AdmissionProducer struct {
 	App         int64
 	Check       string
@@ -40,10 +41,6 @@ func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
-// ownApp is the App that posts the required check name itself, or zero: the producer's own check
-// from the producer's App, and the window's check `merge-window`, which the window posts on every
-// route, from Dispatch's own App. Neither is a condition of readiness (INFRA-7964's R1): where the
-// rules pin the check to that App alone it is skipped, and elsewhere a run of that App is.
 func (p AdmissionProducer) ownApp(name string) int64 {
 	switch {
 	case p.ownsName(name):

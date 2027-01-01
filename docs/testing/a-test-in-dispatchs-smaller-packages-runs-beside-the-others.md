@@ -38,7 +38,7 @@ Settlement tests wait for a scheduling decision from a completed pass that match
 Filing alone precedes verify-mode publication and is not an absence witness.
 Every test of the package runs in parallel beside the others.
 
-Under Bazel, `cmd/dispatch` splits its default untagged tests among `dispatch_test` and `dispatch_test_shard_*`.
+Under Bazel, `cmd/dispatch` splits its default untagged tests among the shards `dispatch_test_shard_*`.
 Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
 Each shard reserves two CPUs (`cpu:2`) of the machine that runs Bazel, since most of its tests run a built Dispatch beside the shard's PostgreSQL server.
 The targets that take `dispatch_test`'s tags and give none of their own reserve the same: its shared parts, `dispatch_openapi_document_test` and the `dispatch_production_build_test` part of it, and the 16 shards of `dispatch_multiprocess_test`.

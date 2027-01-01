@@ -64,16 +64,12 @@ type attempt struct {
 	keys                     *KeyAnswer
 	rankGrants               []string
 	ownerGrant               string
+	site                     takeSite
 	ownerGrants              map[string]struct{}
-	site                     string
 }
 
 func newAttempt(t Take) *attempt {
-	a := &attempt{take: t, metrics: activeMetrics.Load()}
-	if recording() {
-		a.site = callSite()
-	}
-	return a
+	return &attempt{take: t, metrics: activeMetrics.Load(), site: siteOfTake()}
 }
 
 func (a *attempt) context(ctx context.Context) context.Context {
@@ -195,11 +191,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	}
 	var waits uint8
 	var holds [3]*hold
-	rec := state != nil && recording()
-	var held, takes []Taken
-	if rec {
-		held = state.heldClasses()
-	}
+	record := newTakeRecord(a, state)
 	for idx, id := range t.unheld(state) {
 		row, key := id.row, id.key
 		if timers != nil && waits&(1<<idx) == 0 {
@@ -214,10 +206,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			if timers != nil {
 				h.metric = timers.hold
 			}
-			if rec {
-				h.class, h.site = classOf(ctx, row, key), a.site
-				takes = append(takes, Taken{h.class, h.site})
-			}
+			h.recorded = record.take(ctx, row, key)
 			holds[idx] = h
 		}
 		h := holds[idx]
@@ -233,9 +222,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			h.end(at)
 		}
 	}
-	if len(takes) != 0 {
-		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
-	}
+	record.end()
 }
 
 func (a *attempt) hasGrant(key string) bool {
@@ -265,11 +252,11 @@ type lockID struct {
 }
 
 type hold struct {
-	row         *Row
-	started     time.Time
-	metric      *metrics.Histogram
-	ended       atomic.Bool
-	class, site string
+	row      *Row
+	recorded recordedTake
+	started  time.Time
+	metric   *metrics.Histogram
+	ended    atomic.Bool
 }
 
 func (h *hold) end(at time.Time) {
