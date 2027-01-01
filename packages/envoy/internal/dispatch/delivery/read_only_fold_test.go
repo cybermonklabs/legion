@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,7 @@ const (
 	foldReadThrough foldWriter = "a writer's read-through"
 	foldLegacyRule  foldWriter = "a row of rule 0"
 	foldAnswered    foldWriter = "an answer of the request"
+	foldStamped     foldWriter = "a refresh of the request that GitHub answered 404"
 )
 
 type foldStep struct {
@@ -311,6 +313,21 @@ func foldHistories() []foldHistory {
 			answered(timed(foldHead("Acme/Gadgets", 70, sha("1")), at(3), read(10))),
 			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
 		}},
+		{"a merged answer with GitHub's ids and no stored row", []foldStep{
+			answered(numbered(timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(1), read(20)), 501)),
+		}},
+		{"a merged answer of another repository's pull request over a stored merged row", []foldStep{
+			delivered(numbered(timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(1), read(10)), 501)),
+			answered(inRepository(timed(credited(merged(head(5, sha("2")), "release", sha("n")), foldIssue), at(2), read(20)), 32, 502)),
+		}},
+		{"a merged answer without GitHub's ids over a stored merged row with them", []foldStep{
+			delivered(numbered(timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(1), read(10)), 501)),
+			answered(timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(2), read(20))),
+		}},
+		{"a refresh GitHub answered 404 over a stored merged row with GitHub's ids", []foldStep{
+			delivered(numbered(timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(1), read(10)), 501)),
+			refreshStamped(numbered(timed(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), at(1), read(10)), 501), read(20)),
+		}},
 	}
 }
 
@@ -355,9 +372,20 @@ func foldSetup(t *testing.T, steps []foldStep) (*store.Pool, context.Context, He
 	var answers HeadAnswers
 	answering := false
 	for index, step := range steps {
-		if step.writer == foldAnswered {
+		switch step.writer {
+		case foldAnswered:
 			answering = true
 			answers.Add(step.pulls)
+			continue
+		case foldStamped:
+			answering = true
+			for _, head := range step.pulls.Heads {
+				stamp, found, err := refreshStamp(ctx, pool, head.Repo, head.Number, *head.CheckedAt, answers)
+				if err != nil || !found {
+					t.Fatalf("step %d, %s of %s#%d, finds the row %t: %v", index, step.writer, head.Repo, head.Number, found, err)
+				}
+				answers.Add(stamp)
+			}
 			continue
 		}
 		if answering {
@@ -401,6 +429,11 @@ func numbered(head PullRequestHead, pullID int64) PullRequestHead {
 	return head
 }
 
+func inRepository(head PullRequestHead, repositoryID, pullID int64) PullRequestHead {
+	head.PullRepositoryID, head.PullRequestID = repositoryID, pullID
+	return head
+}
+
 func creditableByID(head PullRequestHead) PullRequestHead {
 	head.creditableByID = true
 	return head
@@ -435,6 +468,15 @@ func readThrough(head PullRequestHead) foldStep {
 
 func answered(head PullRequestHead) foldStep {
 	return foldStep{writer: foldAnswered, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
+}
+
+// refreshStamped is a read-only refresh of head's pull request that GitHub answered 404, or whose
+// repository the App cannot read, at readAt: the request lays the row as it reads it (refreshStamp),
+// and the writer's refresh stamps the stored row (MarkPullRequestHeadChecked). head names the row
+// and the questions asked of it.
+func refreshStamped(head PullRequestHead, readAt *time.Time) foldStep {
+	head.CheckedAt = readAt
+	return foldStep{writer: foldStamped, pulls: CommitPulls{Heads: []PullRequestHead{head}}}
 }
 
 func foldHead(repo string, number int, commit string) PullRequestHead {
@@ -524,7 +566,11 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 					key := [2]string{head.Repo, argument}
 					if !asked[key] {
 						asked[key] = true
-						questions = append(questions, foldQuestion{read: read.read, args: key[:]})
+						args := key[:]
+						if read.read == "LandingOf" {
+							args = append(args, fmt.Sprint(creditedRepository))
+						}
+						questions = append(questions, foldQuestion{read: read.read, args: args})
 					}
 				}
 			}
@@ -543,12 +589,18 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for index, step := range steps {
-		if step.writer != foldAnswered {
-			continue
-		}
-		for _, head := range step.pulls.Heads {
-			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
-				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+		switch step.writer {
+		case foldAnswered:
+			for _, head := range step.pulls.Heads {
+				if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
+					t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+				}
+			}
+		case foldStamped:
+			for _, head := range step.pulls.Heads {
+				if _, err := tx.Exec(ctx, stampPullRequestHeadChecked, head.Repo, head.Number, *head.CheckedAt, AttributionRuleVersion, int64(math.MaxInt64)); err != nil {
+					t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
+				}
 			}
 		}
 	}
@@ -572,7 +624,7 @@ func foldAnswerRuns(steps []foldStep) int {
 	held := 0
 	runs := map[string]run{}
 	for _, step := range steps {
-		if step.writer != foldAnswered {
+		if step.writer != foldAnswered && step.writer != foldStamped {
 			continue
 		}
 		for _, head := range step.pulls.Heads {
@@ -615,23 +667,27 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
 		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
 	case "mergeOfIssueQuery":
-		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
+		merged, err := attributor.MergeOfIssue(ctx, q, args[0], store.RepositoryWalk{}, answers)
 		return fmt.Sprintf("%+v", merged), err
 	case "mergeInQuery":
-		merged, err := attributor.MergeIn(ctx, q, args[0], args[1], answers)
+		merged, err := attributor.MergeIn(ctx, q, args[0], args[1], store.RepositoryWalk{}, answers)
 		return fmt.Sprintf("%+v", merged), err
 	case "NewestPullRequestHead":
 		head, found, err := NewestPullRequestHead(ctx, q, args[0], answers)
 		return describeNewestHead(head, found), err
 	case "LandingOf":
-		merged, err := LandingOf(ctx, q, args[0], args[1], answers)
+		var repositoryID int64
+		if _, err := fmt.Sscan(args[2], &repositoryID); err != nil {
+			return "", err
+		}
+		merged, err := LandingOf(ctx, q, store.RepositoryWalk{Source: args[0], Expected: repositoryID}, args[1], answers)
 		return fmt.Sprintf("%+v", merged), err
 	case "MergedPullRequestOf":
 		var number int
 		if _, err := fmt.Sscan(args[1], &number); err != nil {
 			return "", err
 		}
-		merged, found, err := MergedPullRequestOf(ctx, q, args[0], number, answers)
+		merged, found, err := MergedPullRequestOf(ctx, q, args[0], number, store.RepositoryWalk{}, answers)
 		return fmt.Sprintf("%+v, %t", merged, found), err
 	case "headForRefresh":
 		var number int

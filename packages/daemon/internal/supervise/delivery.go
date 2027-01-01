@@ -1840,7 +1840,7 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 		return controllerAbandonedTask(c, last)
 	}
 	branch := ""
-	if d.RetroRun == 0 {
+	if d == nil || d.RetroRun == 0 {
 		branch = "your branch " + d.BranchOf(c.Issue) + " and "
 	}
 	read := fmt.Sprintf("read the issue, then %sthe handoff records its phases wrote on "+
