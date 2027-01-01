@@ -20,7 +20,7 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, in its place among the ways back of a rollback to a release that does not
+-- release before starts, in a rollback to a release that does not
 -- hold this migration.
 -- Migration stamps do not identify release order.
 -- This migration ships with 20261204085751_cap_prompt, after several migrations with larger stamps.

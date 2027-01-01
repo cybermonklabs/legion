@@ -299,7 +299,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
   const options = issueStatusOptionsOf(args);
-  if (args.ended === true) {
+  if (args["ended"] === true) {
     return await endedCloseCommand(context, issueKey, reason, expectedSequence);
   }
   let before: IssueDetails;
