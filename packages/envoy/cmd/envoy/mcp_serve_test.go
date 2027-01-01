@@ -85,8 +85,12 @@ func TestMCPServeGivesTheVersionThatEnvoyVersionOfTheSameBinaryPrints(t *testing
 		t.Fatalf("connect: %v; stderr %s", err, stderr.String())
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	if init := session.InitializeResult(); init == nil || init.ServerInfo == nil || init.ServerInfo.Name != "envoy" || init.ServerInfo.Version != printed {
-		t.Errorf("serverInfo %+v; want the name envoy and the version %q that %s --version prints (NC-6, r5/rulings-nc.md item 2)", init, printed, cmd.Path)
+	var info *mcp.Implementation
+	if init := session.InitializeResult(); init != nil {
+		info = init.ServerInfo
+	}
+	if info == nil || info.Name != "envoy" || info.Version != printed {
+		t.Errorf("serverInfo %+v; want the name envoy and the version %q that %s --version prints (NC-6, r5/rulings-nc.md item 2)", info, printed, cmd.Path)
 	}
 }
 
