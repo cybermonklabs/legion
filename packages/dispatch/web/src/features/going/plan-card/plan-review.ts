@@ -153,15 +153,21 @@ function newTitles(rows: readonly PlanRow[]): ReadonlyMap<number, unknown> {
   );
 }
 
-function named(value: unknown, titles: ReadonlyMap<number, unknown>): unknown {
+function named(
+  value: unknown,
+  titles: ReadonlyMap<number, unknown>,
+  needs?: readonly number[]
+): unknown {
   if (typeof value === "string") {
     const at = NEW_ISSUE_REFERENCE.exec(value)?.[1];
-    return at === undefined ? value : { newIssue: titles.get(Number(at)) ?? null };
+    return at === undefined || (needs !== undefined && !needs.includes(Number(at)))
+      ? value
+      : { newIssue: titles.get(Number(at)) ?? null };
   }
-  if (Array.isArray(value)) return value.map((inner: unknown) => named(inner, titles));
+  if (Array.isArray(value)) return value.map((inner: unknown) => named(inner, titles, needs));
   if (typeof value === "object" && value !== null) {
     return Object.fromEntries(
-      Object.entries(value).map(([key, inner]) => [key, named(inner, titles)])
+      Object.entries(value).map(([key, inner]) => [key, named(inner, titles, needs)])
     );
   }
   return value;
@@ -173,7 +179,13 @@ function changeOf(row: PlanRow, titles: ReadonlyMap<number, unknown>, edits?: Fi
   if (row.class === "create_plain") {
     return stable([row.tool, row.class, item, (after as Readonly<Record<string, unknown>>).title]);
   }
-  return stable([row.tool, row.class, [...(row.fields ?? [])].sort(), item, named(after, titles)]);
+  return stable([
+    row.tool,
+    row.class,
+    [...(row.fields ?? [])].sort(),
+    item,
+    named(after, titles, row.needs ?? []),
+  ]);
 }
 
 function editsFit(edits: FieldEdits | undefined, target: PlanRow): boolean {

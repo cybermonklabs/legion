@@ -193,6 +193,21 @@ func TestAReviewEditsOnlyTheValuesItsRouteSchemaTypes(t *testing.T) {
 	}
 }
 
+// TestATextShapedLikeAReferenceIsItsOwnTextWhereItsRowNeedsNoSuchChange: a comment whose words are
+// exactly "$5", on a row that needs no earlier change, is those words, as the approval sends them:
+// the row shows "$5", not what a sixth change makes, and the person may edit it.
+func TestATextShapedLikeAReferenceIsItsOwnTextWhereItsRowNeedsNoSuchChange(t *testing.T) {
+	t.Parallel()
+	world := newCallWorld(t)
+	shown, err := Observe(context.Background(), world.lookups(), callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"$5"}}`))
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	if strings.Join(shown.Editable, ",") != "body" || !strings.Contains(shown.Says, "$5") || strings.Contains(shown.Says, "what change") {
+		t.Errorf("the comment whose words are $5 says %q and lets the person edit %v, want the words $5 and its body editable", shown.Says, shown.Editable)
+	}
+}
+
 func TestACallRowNamesARecordAnEarlierChangeMakes(t *testing.T) {
 	t.Parallel()
 	post := agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)}

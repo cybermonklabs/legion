@@ -165,7 +165,7 @@ func TestAQueryKeyWhoseSchemaTakesAListSendsEachValueAndAnyOtherKeyOne(t *testin
 	if again, err := ParseCall(raw); err != nil || again.Target(operation) != read.Target(operation) {
 		t.Errorf("the stored call reads back as %v (%v), want the call it stored", again, err)
 	}
-	shown := catalogue.Values(operation, read, nil)
+	shown := catalogue.Values(operation, read, nil, nil)
 	at := slices.IndexFunc(shown, func(value Value) bool { return value.Name == "id" })
 	if at < 0 || string(shown[at].Value) != `["session-b","session-a"]` {
 		t.Errorf("the row shows the ids as %v, want both of them", shown)

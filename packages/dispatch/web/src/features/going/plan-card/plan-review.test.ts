@@ -13,6 +13,7 @@ import {
   approveWords,
   changedRows,
   isTicked,
+  placeChoices,
   reviewOf,
   setTick,
   tickedCount,
@@ -187,4 +188,13 @@ test("Approve is held while a ticked call value does not fit its type", () => {
     "No change is ticked."
   );
   expect(approveHeld([issueCall], {}, {}, { 0: { priority: "3" } })).toBeUndefined();
+});
+
+test("a revised plan finds a row by its words where a text shaped like $5 names no change the row needs", () => {
+  const was = planRow(0, { after: { title: "$5" }, fields: ["title"], needs: [] });
+  const now = planRow(0, { after: { title: "$6" }, fields: ["title"], needs: [] });
+  expect(placeChoices([was], { 0: false }, {}, [now]).missed).toEqual([was]);
+  expect(
+    placeChoices([was], { 0: false }, {}, [{ ...now, after: { title: "$5" } }]).missed
+  ).toEqual([]);
 });

@@ -416,19 +416,20 @@ class RowReader {
     };
   }
 
-  reference(value: string): Part | undefined {
+  reference(value: string, needs?: readonly number[]): Part | undefined {
     const symbolic = NEW_ISSUE.exec(value);
     if (symbolic === null) {
       return this.plan.titles?.[value] === undefined ? undefined : this.issue(value);
     }
     const at = Number(symbolic[1]);
+    if (needs !== undefined && !needs.includes(at)) return undefined;
     const earlier = this.plan.rows?.[at];
     return earlier === undefined || (earlier.created === undefined && this.newTitle(earlier) === "")
       ? text(`what change ${at + 1} makes`)
       : this.issue(value);
   }
 
-  callParts(name: string, value: unknown): readonly Part[] {
+  callParts(name: string, value: unknown, needs?: readonly number[]): readonly Part[] {
     const none: Part = { kind: "none", text: NO_VALUE_WORD };
     if (Array.isArray(value)) {
       if (value.length === 0) return [none];
@@ -437,7 +438,7 @@ class RowReader {
       }
       return value.map(
         (item): Part =>
-          (typeof item === "string" ? this.reference(item) : undefined) ?? {
+          (typeof item === "string" ? this.reference(item, needs) : undefined) ?? {
             kind: "item",
             text: plainWords(item),
           }
@@ -450,7 +451,7 @@ class RowReader {
         text(`${valueName(member)} ${plainWords(inner)}${at < members.length - 1 ? "," : ""}`)
       );
     }
-    const named = typeof value === "string" ? this.reference(value) : undefined;
+    const named = typeof value === "string" ? this.reference(value, needs) : undefined;
     if (named !== undefined) return [named];
     const known = FIELD_LABELS[name] === undefined ? [] : this.value(name, value);
     if (known.length > 0) return known;
@@ -462,6 +463,7 @@ class RowReader {
     const edit = input === undefined ? undefined : typed;
     const now = editedValue(value, edit);
     const prose = isProse(value);
+    const needs = value.in === "body" ? (row.needs ?? []) : undefined;
     const was = before?.[value.name];
     const changed =
       !prose &&
@@ -472,11 +474,11 @@ class RowReader {
     const choices = (value.allowed ?? []).map((option) => ({
       key: stable(option),
       value: option,
-      words: partsText(this.callParts(value.name, option)),
+      words: partsText(this.callParts(value.name, option, needs)),
     }));
     const pathIssue = value.in === "path" && typeof now === "string" && ISSUE_KEY.test(now);
     return {
-      before: changed ? this.callParts(value.name, was) : [],
+      before: changed ? this.callParts(value.name, was, needs) : [],
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
       head: value.head === true,
@@ -489,7 +491,7 @@ class RowReader {
           ? [text(value.shown)]
           : pathIssue
             ? [this.issue(now)]
-            : this.callParts(value.name, now),
+            : this.callParts(value.name, now, needs),
       problem: valueProblem(row, value, edit),
       prose,
       text: inputText(value, edit),

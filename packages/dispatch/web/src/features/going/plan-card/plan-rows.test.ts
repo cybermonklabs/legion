@@ -460,6 +460,24 @@ test("a comment call row reads as its route's words on the linked issue and show
   expect(view.kept).toBe(false);
 });
 
+test("a call value shaped like $5 reads as what change 6 makes only where the row needs change 6", () => {
+  const value: PlanValue = {
+    editable: true,
+    in: "body",
+    name: "body",
+    type: "string",
+    value: "$5",
+  };
+  const worded = callRow(0, "POST", "/api/v2/issues/DEMO-1/comments", [value], { needs: [] });
+  expect(rowView(worded, changePlan([worded]), {}).values.map(valueLine)).toEqual(["Body: $5"]);
+  const bound = callRow(0, "POST", "/api/v2/issues/DEMO-1/comments", [{ ...value, value: "$0" }], {
+    needs: [0],
+  });
+  expect(rowView(bound, changePlan([bound]), {}).values.map(valueLine)).toEqual([
+    "Body: what change 1 makes",
+  ]);
+});
+
 test("a document edit row names the document as a person sees it and shows the change, with no id and no op", () => {
   const view = rowView(documentEditCall, changePlan([documentEditCall]), {});
   expect(partsText(view.sentence)).toBe("Edit the spec of DEMO-7");
