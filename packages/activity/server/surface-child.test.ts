@@ -7,7 +7,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { buildServer } from "./build";
-import type { ServiceEntry } from "./index";
+import { type ServiceEntry, start } from "./index";
 import { openModel, openReadModel } from "./model";
 import { processRow, processRowWithSetup } from "./process-row";
 import {
@@ -338,7 +338,8 @@ processRowWithSetup(
 );
 
 // Fails if a main route can start a child after the service has begun to stop, because the stop
-// kills only the children it knows of when it begins.
+// kills only the children it knows of when it begins. The service gives its main routes their
+// dependencies as it starts, so the row stops it before any read worker or writer starts.
 processRow("a main route cannot start a surface child once the service stops", async () => {
   const entry = await probeEntry();
   let deps: MainRouteDependencies | undefined;
@@ -349,7 +350,10 @@ processRow("a main route cannot start a surface child once the service stops", a
       return [];
     },
   };
-  const service = await startService(temp(), { ...entry, surfaces: [...entry.surfaces, capture] });
+  const service = await start(await serviceSettings(temp(), new URL("http://127.0.0.1:1/")), {
+    ...entry,
+    surfaces: [...entry.surfaces, capture],
+  });
   await service.stop();
   let child: SurfaceChild | undefined;
   try {
