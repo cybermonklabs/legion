@@ -33,8 +33,7 @@ type ChecksDeps struct {
 	// merger can launch and record that decision (R41). On also ends the merge bot's interim waiver
 	// (NoBranchNoResult) for a check that CI does not run, so such a check with no result keeps the
 	// pull request out. Off, the gate counts such a check's pass at the head the producer reported
-	// for the merge commit (carryManualChecks), and a carry the gate kept while it was on no longer
-	// lets the merger start (WorkflowContext).
+	// for the merge commit (carryManualChecks).
 	ForwardMergeManualResults bool
 }
 

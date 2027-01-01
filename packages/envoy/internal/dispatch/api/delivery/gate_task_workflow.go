@@ -37,9 +37,7 @@ type taskGateResult struct {
 	sourceReceipt     string
 	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
-	// awaiting is set where only checks that hold no result at a merge of the base fail
-	// (awaitsManualResults): the carry is recorded, and no joined approval stands.
-	awaiting bool
+	awaiting          bool
 }
 
 // taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and
@@ -211,7 +209,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
 		where h.issue_key = $1 and h.state in ('open', 'merged') and h.attribution_complete
-		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1 and not i.attests)
+		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1)
 		order by h.repo, h.number`, issue)
 	if err != nil {
 		return err
@@ -239,19 +237,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 			continue
 		}
 		if pull.Protected {
-			var source *workflowstore.TaskAttempt
-			for i := range w.Attempts {
-				attempt := &w.Attempts[i]
-				if !workflowstore.PlanTask(attempt.Definition).ProducesWork() || !w.JoinedDeliveryOwed(pull, attempt.Report) {
-					continue
-				}
-				if source != nil {
-					source = nil
-					break
-				}
-				source = attempt
-			}
-			if source != nil {
+			if source := w.OwedJoinedMergeSource(pull); source != nil {
 				if err := g.settleLandedJoinedTask(ctx, w, pull, source); err != nil {
 					return err
 				}
@@ -265,8 +251,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) ||
-				g.S.Deps.ForwardMergeManualResults && w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {

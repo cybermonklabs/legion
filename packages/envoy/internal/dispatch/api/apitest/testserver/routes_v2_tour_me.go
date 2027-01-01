@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -152,14 +152,6 @@ func meTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				apitest.ReviewDocument(t, tour.Handler, tour.Document(t), "alice", "approved", "")
 				return TourRequest{As: alice}
-			},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Body: map[string]any{
-					"command": "dispatch_issue_update", "targets": map[string]string{"issue": tour.Issue(t).Key}, "policy": map[string]any{"title": "Renamed by the tour"},
-				}, As: alice}
 			},
 		},
 		{
@@ -363,7 +355,7 @@ func credentialTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
 				tour.Secrets.Answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-					wire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
+					cipherwire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
 				return TourRequest{As: alice}
 			},
 		},

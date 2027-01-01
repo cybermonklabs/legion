@@ -41,7 +41,7 @@ func TestAConsumerMadeAfterALossWhoseCreateHadNoAnswerIsKeptAndToldOnce(t *testi
 				lost := errors.New("the create had no answer")
 				var landed *jetstream.ConsumerInfo
 				r.consumers.SetCreateFault(func(name string) error {
-					config := r.consumers.freshConfig(name, r.session, first, SessionConsumerFilters(SessionOwnSubjects(r.session), r.filters))
+					config := r.consumers.freshConfig(name, r.session, first, SessionConsumerFilters(SessionOwnSubjects(r.session), r.filters), 0)
 					if mode == consumernames.ModeFixed {
 						config.Metadata = nil
 					}

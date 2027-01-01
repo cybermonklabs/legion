@@ -3,11 +3,13 @@
 package plain_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -91,6 +93,12 @@ Which transport?
 	if err := json.Unmarshal(projectAdvice["decision_blocks"], &projectCount); err != nil || projectCount != 2 {
 		t.Fatalf("project decision_blocks = %d err=%v", projectCount, err)
 	}
+	if _, added := projectAdvice["decision_blocks_added"]; added {
+		t.Fatalf("project upload included decision_blocks_added: %s", projectUpload.Body.String())
+	}
+	contract := testserver.NewTourContractOf(t, core.ApiV1ForTest)
+	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/projects/{key}/artifacts"), projectUpload)
+
 	issueUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+with.Key+"/artifacts", map[string]string{
 		"name": "questions.md", "content": withBlocks,
 	}, "alice")
@@ -101,6 +109,10 @@ Which transport?
 	if issueUploadAdvice.IssueStatus != "triage" {
 		t.Fatalf("issue artifact status = %q, want triage", issueUploadAdvice.IssueStatus)
 	}
+	if issueUploadAdvice.DecisionBlocksAdded != nil {
+		t.Fatalf("issue upload included decision_blocks_added: %s", issueUpload.Body.String())
+	}
+	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/artifacts"), issueUpload)
 }
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
@@ -505,6 +517,10 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 	if editAdvice.IssueStatus != "in_progress" || editAdvice.DecisionBlocks != nil {
 		t.Fatalf("edit advice = %#v, want in-progress status without decision_blocks", editAdvice)
 	}
+	if editAdvice.DecisionBlocksAdded == nil || *editAdvice.DecisionBlocksAdded != 0 {
+		t.Fatalf("edit advice = %#v, want zero added ask blocks after replacing text", editAdvice)
+	}
+	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/artifacts/{id}/edits"), edited)
 	inProgress := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": "in-progress write", "actor": actor})
 	if advice := testserver.AdviceFromResponse(t, inProgress.Code, inProgress.Body.String()); advice.IssueStatus != "in_progress" {
 		t.Fatalf("post-patch message status = %q", advice.IssueStatus)
@@ -883,6 +899,55 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 	}
 }
 
+func TestAnEditReadsItsDocumentsReviewAndApprovalRequestOnce(t *testing.T) {
+	t.Parallel()
+	const most = 47
+	counter := &testserver.RoundTrips{}
+	options, _ := testserver.TracedIssueReadOptions(t, counter)
+	handler, _, _ := testserver.NewTestServer(t, options)
+	apitest.CreateAdviceProject(t, handler, "READONCE")
+	spec := "# Plain\n\nNobody has reviewed this.\n"
+	issue := testserver.CreateAdviceIssue(t, handler, "READONCE", "Edited twice", &spec)
+	edit := func(ctx context.Context, line string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"actor": apitest.AdviceSessionActor("session-read-once"),
+			"ops":   []map[string]any{{"op": "insert", "markdown": line, "after": "end"}},
+		})
+		if err != nil {
+			t.Fatalf("encode the edit: %v", err)
+		}
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer agent-token")
+		edited := httptest.NewRecorder()
+		handler.ServeHTTP(edited, request)
+		advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
+		if advice.SupersededApproval != nil || advice.MovedApprovalRequest != nil {
+			t.Fatalf("advice = %#v, want no approval and no request: the document has neither", advice)
+		}
+	}
+	edit(context.Background(), "The session's first line.")
+	counter.Take()
+	edit(context.WithValue(context.Background(), apitest.CountedRead{}, true), "Its second line.")
+	trips, batched := counter.TakeBatched()
+	sent := slices.Concat(trips, batched)
+	for what, text := range map[string]string{"newest review": "from artifact_reviews", "open approval request": "a.kind = 'approval' and"} {
+		reads := 0
+		for _, statement := range sent {
+			if strings.Contains(statement, text) {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Errorf("the edit read its document's %s %d times, want once", what, reads)
+		}
+	}
+	if len(trips) > most {
+		t.Errorf("the edit made %d round trips, want at most %d:\n%s", len(trips), most, strings.Join(apitest.RoundTripLines(trips), "\n"))
+	}
+}
+
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewFailingAdviceHandler(t, "session_writes_since_human", 0)
@@ -941,4 +1006,27 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	if len(rawAdvice) != 2 || len(checks) != 1 || checks[0].BlockID != "window" || checks[0].Suggestions == nil {
 		t.Fatalf("count-only advice fields = %#v, want decision_blocks_added and the block's check alone", rawAdvice)
 	}
+}
+
+func TestACommentAnswerThatCountsNoBlocksHoldsToTheV1Document(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	apitest.CreateAdviceProject(t, handler, "HOLDS")
+	issue := testserver.CreateAdviceIssue(t, handler, "HOLDS", "A comment answer", nil)
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A comment that changes no document.", "actor": apitest.AdviceSessionActor("session-holds"),
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	advice := apitest.RawAdviceFields(t, "the comment answer", response.Body.String())
+	if advice["issue_status"] == nil {
+		t.Fatalf("the comment answer's advice is %s, want the issue's status in it", response.Body.String())
+	}
+	for _, member := range []string{"decision_blocks", "decision_blocks_added"} {
+		if _, sent := advice[member]; sent {
+			t.Fatalf("the comment answer's advice holds %s, and this test needs an answer that leaves it out: %s", member, response.Body.String())
+		}
+	}
+	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/comments"), response)
 }

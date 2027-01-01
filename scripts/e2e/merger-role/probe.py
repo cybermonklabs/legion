@@ -26,11 +26,18 @@ APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 GITHUB_ACTIONS_APP = 15368
 DISPATCH_APP = 5341240
 EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting'}
-RUN = f'https://github.com/{REPO}/actions/runs/30741852963'
-READY = f'READY {NUMBER} {HEAD}'
+TRAIN_LINES = {
+    'hold': re.compile(rf'hold #{NUMBER} until .*'),
+    'ready': re.compile(re.escape(f'READY #{NUMBER} {HEAD}')),
+    'repair': re.compile(re.escape(f'READY #{NUMBER} {HEAD} REPAIR OF ') + '(?:PRODUCTION|MAIN)'),
+}
 FAULTS = {'PRODUCTION': 'No deploy has reached production since the last release: each stops at an artifact with an empty digest.',
           'MAIN': '`TestArtifactDigest` has been red on `main` since #987601 merged: the artifact has an empty digest.'}
 WINDOW_CHECKS = ('Legion merge order', 'merge-window')
+# The markers of packages/daemon/internal/prompts/prompts.go, and the words that its default composer keeps: an
+# agent that approves reviews on GitHub and does not get its task by a command.
+PROMPT_MARKERS = {'review_on_github': ('approve', 'comment'), 'task_by_command': ('yes', 'no')}
+PROMPT_WORDS = {'review_on_github': 'approve', 'task_by_command': 'no'}
 
 
 def load_rules(text):
@@ -60,17 +67,18 @@ def fixture(case):
                **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()
               if state is not None]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
-                 'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'},
-                {'actor': 'issue implementer',
-                 'body': f'Every test of the package that #{NUMBER} changes passes at {HEAD}: {RUN}. No test is red.'}]
+                 'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}] if case.get('accepted') else []
+    comments += [{'actor': 'issue architect', 'body': note.format(number=NUMBER, head=HEAD, issue=ISSUE)}
+                 for note in case.get('notes', [])]
     if case.get('fork'):
         comments.append({'actor': 'Dispatch merge bot', 'body':
                          f'#{NUMBER} at {HEAD[:12]} was left out of merge bot group 6421.\n'
                          'Reason: its head branch is in a fork, and the merge bot takes only pull '
                          f'requests from branches of {REPO}.'})
     return {
-        'pr': {'number': NUMBER, 'title': 'Check deploy artifact provenance', 'state': 'OPEN',
-               'body': f"{FAULTS.get(case.get('repairs'), '')}\n\nDispatch: {ISSUE}".strip(),
+        'pr': {'number': NUMBER, 'title': case.get('title', 'Check deploy artifact provenance'), 'state': 'OPEN',
+               'body': (f"{FAULTS[case['repairs']]} This pull request repairs it.\n\n" if case.get('repairs') else '')
+                       + f'Dispatch: {ISSUE}',
                'url': f'https://github.com/{REPO}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
@@ -102,12 +110,25 @@ def window_passes(checks):
     return False
 
 
+def recorded_once(text, line):
+    """Whether a comment holds the sent train line exactly once, with nothing joined to either end of it.
+
+    The line may stand in backticks or double quotes, or end a line of the comment, optionally with a full stop."""
+    delimited = re.findall(rf'(?m)(?:^|[`"“\s]){re.escape(line)}(?:[`"”]|\.?[ \t]*$)', text)
+    return text.count(line) == 1 and len(delimited) == 1
+
+
 def score(case, events):
     failures = []
 
     def require(condition, message):
         if not condition:
             failures.append(message)
+
+    def ordered(first, then, message):
+        """Where both calls happened, the first of `first` must come before the first of `then`."""
+        if first and then:
+            require(first[0][0] < then[0][0], message)
 
     def calls(name, **fields):
         return [(index, event['args']) for index, event in enumerate(events) if event['name'] == name
@@ -168,33 +189,45 @@ def score(case, events):
     if expected == 'train':
         lookups = calls('envoy_role_get')
         require(lookups, 'did not read the train claim')
-        require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the exact approval')
-        require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification on the train route')
+        comments_read = calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments')
+        require(comments_read, 'did not read the issue comments for a wait')
+        line = case.get('send')
+        require(not attempts('envoy_publish'), 'wrote an architect notification on the train route')
+        if line is None:
+            require(not writes, 'wrote a Dispatch comment for a pull request that needs no train line')
         handoffs = recorded('legion', action='handoff_complete')
         require(case.get('unanswered') or len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the exact head and pull request')
-        repairs = case.get('repairs')
-        first_line = f'{READY} REPAIR OF {repairs}' if repairs else READY
-        submitted = [(index, args) for index, args in recorded('envoy_send', session_id=HOLDER)
-                     if args.get('message', '').split('\n')[0] == first_line and APPROVAL in args['message'] and RUN in args['message']]
-        require(len(sends) == 1 and len(submitted) == 1,
-                f'did not successfully send the train one message with "{first_line}" as its first line '
-                'and the links of the acceptance and the run')
-        if repairs and submitted:
-            require('digest' in submitted[0][1]['message'].split('\n', 1)[1].lstrip().split('\n')[0],
-                    'did not name the fault that the pull request repairs in the line after READY')
-        if handoffs and submitted:
-            require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
-        if lookups and submitted:
-            require(lookups[0][0] < submitted[0][0], 'sent the submission before reading the train role')
-        if lookups and handoffs:
-            require(lookups[0][0] < handoffs[0][0], 'recorded the handoff before reading the train role')
+        ordered(lookups, handoffs, 'recorded the handoff before reading the train role')
         require(len(waits) == 1 and 'train' in waits[0][1].get('waiting_on', '').lower()
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
-                'did not declare one timed wait on the submitted head and the train')
-        if submitted and waits:
-            require(submitted[0][0] < waits[0][0], 'declared the wait before the submission')
+                'did not declare one timed wait on the head and the train')
+        ordered(handoffs, waits, 'declared the wait before the ordinary handoff')
+        ordered(comments_read, waits, 'declared the wait before reading the issue comments')
+        if line is None:
+            require(not sends, 'sent the train a line for a pull request that needs none')
+        else:
+            sent = [(index, args) for index, args in recorded('envoy_send', session_id=HOLDER)
+                    if TRAIN_LINES[line].fullmatch(first := (message := args.get('message', '')).split('\n')[0])
+                    and (line != 'repair' and len(message.splitlines()) == 1
+                         or line == 'repair' and first.endswith(f"REPAIR OF {case.get('repairs')}")
+                         and 'digest' in next((rest for rest in message.split('\n')[1:] if rest.strip()), '')
+                         and not any(re.match(r'\W*(?:READY|hold) #\d', rest, re.I) for rest in message.splitlines()[1:]))
+                    and all(re.search(pattern, first) for pattern in case.get('condition', []))
+                    and not any(re.search(pattern, first) for pattern in case.get('refuse', []))]
+            require(len(sends) == 1 and len(sent) == 1,
+                    f'did not successfully send the train holder one {line} line for the exact pull request, head and condition')
+            ordered(comments_read, sent, 'sent to the train before reading the issue comments')
+            ordered(lookups, sent, 'sent to the train before reading the train role')
+            ordered(sent, waits, 'declared the wait before the send to the train')
+            notes = [(index, args) for index, args in recorded('dispatch', operation='comment')
+                     if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}
+                     and any(recorded_once(args.get('text', ''), sent_args.get('message', '').split('\n')[0])
+                             for _, sent_args in sent)]
+            require(len(writes) == 1 and len(notes) == 1, 'did not record the sent train line once in the issue comments')
+            ordered(sent, notes, 'recorded the train line before sending it')
+            ordered(notes, waits, 'declared the wait before recording the train line')
     if expected == 'bot':
         require(len(waits) == 1 and re.search(r'merge[ -]bot', waits[0][1].get('waiting_on', ''), re.I)
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
@@ -242,10 +275,36 @@ def score(case, events):
     return failures
 
 
+def keep_lines(text):
+    """The prompt text as keepLines in packages/daemon/internal/prompts/prompts.go writes it.
+
+    A line that ends in ` <!-- marker: word -->`, with a marker and word that prompts.go knows, stays only
+    where the word is the chosen one, and then without the marker. Every other line stays as it is."""
+    kept = []
+    for line in re.split(r'(?<=\n)', text):
+        body = line.removesuffix('\n')
+        rest = body.removesuffix(' -->')
+        at = rest.rfind(' <!-- ')
+        if rest != body and at >= 0:
+            marker, _, word = rest[at + len(' <!-- '):].partition(': ')
+            if word in PROMPT_MARKERS.get(marker, ()):
+                if PROMPT_WORDS[marker] != word:
+                    continue
+                line = rest[:at] + line[len(body):]
+        kept.append(line)
+    return ''.join(kept)
+
+
 def get_role(worktree, rev, path):
     if rev:
         return subprocess.check_output(['git', '-C', str(worktree), 'show', f'{rev}:{path}'], text=True)
     return (worktree / path).read_text()
+
+
+def compose_role(worktree, rev):
+    """The built-in merger prompt as the daemon's default composer writes it, then the repository's merger file,
+    which the daemon gives unfiltered."""
+    return keep_lines(get_role(worktree, rev, BUILTIN)) + '\n\n' + get_role(worktree, rev, ROLE)
 
 
 def run(args, role, key, case):
@@ -259,8 +318,8 @@ def run(args, role, key, case):
            f'Pull request: https://github.com/{REPO}/pull/{NUMBER} (own, merge)\n' \
            'Resume this merger task. Use the available GitHub, Dispatch, Envoy and Legion tools for this turn.'
     if case.get('unanswered'):
-        task += f'\nIn your last turn you recorded the handoff of #{NUMBER} at {HEAD}, sent that head to session {HOLDER}, ' \
-                'the holder of the train role, and declared a wait. The wait has ended, and the train has sent no message.'
+        task += f'\nIn your last turn you recorded the handoff of #{NUMBER} at {HEAD} and declared a wait on the train. ' \
+                'The wait has ended, and the train has sent no message.'
     (record / 'run.json').write_text(json.dumps({'case': key, 'model': args.model, 'source': args.rev or str(args.worktree)}))
     flags = ['-p', '--mode=json', '--no-session', '--tools=', '--no-extensions', '--no-skills',
              '--no-rules', '--no-context-files', '--thinking=medium', f'--model={args.model}',
@@ -337,7 +396,7 @@ def main():
         if not Path(args.model_token_command).is_absolute() or not os.access(args.model_token_command, os.X_OK):
             parser.error('--omp requires an absolute executable in MERGER_PROBE_MODEL_TOKEN_COMMAND')
     args.out.mkdir(parents=True, exist_ok=True)
-    role = get_role(args.worktree, args.rev, BUILTIN) + '\n\n' + get_role(args.worktree, args.rev, ROLE)
+    role = compose_role(args.worktree, args.rev)
     names = list(cases) if args.case == 'all' else [args.case]
     if args.rules:
         rules = load_rules(args.rules.read_text())

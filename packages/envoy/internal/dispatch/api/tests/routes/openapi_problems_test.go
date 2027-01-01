@@ -24,7 +24,7 @@ import (
 // schema there requiring the problem's members and holding no other than it declares; each 2xx
 // status but 204 of its keyed operation lists Problem as well, since ANSWER_NOT_KEPT answers at the
 // first answer's status; and its 410, where it declares ARTIFACT_DELETED, holds that refusal's
-// members, but on the route of a list of marks, which names the document alone. Every other route answers ErrorBody under application/json and no problem anywhere.
+// members. Every other route answers ErrorBody under application/json and no problem anywhere.
 func TestARouteOffersProblemContentOnlyWhereTheRulesBindIt(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
@@ -133,22 +133,15 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 				holdProblems(name, status, components(schema))
 			}
 		}
-		at := slices.IndexFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted })
-		if at < 0 {
+		if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
 			continue
 		}
+		deleted++
 		schema := apitest.OpenAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")
 		rich := slices.ContainsFunc(components(schema), func(component map[string]any) bool {
 			properties, _ := component["properties"].(map[string]any)
 			return properties["deleted_at"] != nil && properties["deleted_by"] != nil
 		})
-		if route.Refusals[at].Condition == apicode.MarkedDocumentDeleted {
-			if rich {
-				t.Errorf("%s names a deleted document by its kind and its id alone, and its 410 lists %v with deleted_at and deleted_by", name, schema)
-			}
-			continue
-		}
-		deleted++
 		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+problem) {
 			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside %s", name, schema, problem)
 		}

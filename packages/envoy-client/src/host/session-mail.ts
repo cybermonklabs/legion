@@ -9,22 +9,10 @@ import type { ReplacedAnswer } from "./records-native";
 
 export type { TakeOrder } from "../native/mail-open";
 
-export interface CiWithoutText {
-  readonly reason: "ended" | "too_large" | "unavailable";
-  readonly kind: string;
-  readonly action: string;
-  readonly repository: string;
-  readonly commit: string;
-  readonly check?: string;
-  readonly id?: number;
-  readonly attempt?: number;
-}
-
 type GapWord = Parameters<Extract<RoleGiven, { readonly kind: "gap" }>["answer"]>[0];
 
 type MessageItem = Omit<Extract<LibraryItem, { readonly kind: "message" }>, "mail"> & {
   readonly mail: SessionMessageCopy;
-  readonly ciWithoutText?: CiWithoutText;
 };
 type NewsItem = Exclude<LibraryItem, { readonly kind: "message" }>;
 

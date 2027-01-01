@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s RouteShape) HasRequestBody() bool {
-	return s.Request != nil || s.Multipart || s.OpaqueRequest != ""
-}
-
 func (route ApiRoute) RichRefusals(shape RouteShape) []routing.StatusBody {
 	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument())
 }

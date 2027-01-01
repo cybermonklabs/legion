@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/hopheader",
+        "//packages/envoy/internal/cipher/tunnelconn",
         "//packages/envoy/internal/fold",
     ],
 )
@@ -35,5 +36,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/tunnelconn",
     ],
 )

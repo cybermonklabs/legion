@@ -12,7 +12,7 @@ func TestIsPersonIsThePersonsOwnCredentialAlone(t *testing.T) {
 		credential *Credential
 		want       bool
 	}{
-		{"a browser's cookie", browserCredential, true},
+		{"a browser's cookie", &Credential{Scopes: Scopes}, true},
 		{"a person-scoped token", personScoped, true},
 		{"a person's pod's token", &pod, false},
 		{"an agent's token", &Credential{Scopes: []string{ScopeP0}}, false},

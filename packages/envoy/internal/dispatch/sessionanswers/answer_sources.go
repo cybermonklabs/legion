@@ -54,7 +54,7 @@ func ownWrite(bound string) string {
 		  and i.created_at = (select own_write.created_at from events own_write where ` + condition + `)`
 }
 
-const deliveredSince = `$2 - interval '1 hour'`
+const deliveredSince = `$2::timestamptz - interval '1 hour'`
 
 // itemSources lists the items of each source of query, asOfQuery and cutQuery, answerEvents being
 // the from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents),
@@ -105,7 +105,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= ` + deliveredSince + filter.deliveries
 	answers := `answer_ids as (
-		select distinct id, null::text as answer_at from reached_by_destination where type = 'ask.answered'
+		select distinct id, null::text as answer_at, null::text as answer_by from reached_by_destination where type = 'ask.answered'
 	)`
 	moved := ""
 	if !atCut && bound != "" {
@@ -120,11 +120,12 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		// The ask's state events are aggregated rather than ordered and limited: with a limit the
 		// planner walks events_pkey down from the bound through every event until one of the ask's.
 		answers = `answer_ids as (
-		select x.id, latest.answer_at
+		select x.id, latest.answer_at, latest.answer_by
 		from (select distinct id from reached_by_destination where type = 'ask.answered') x
 		cross join lateral (
 			select (array_agg(state_event.type order by state_event.id desc))[1] as type,
-			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at
+			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at,
+			       (array_agg(state_event.payload->'answer'->>'user' order by state_event.id desc))[1] as answer_by
 			from events state_event
 			where state_event.type in ('ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
 			  and state_event.id <= ` + bound + `

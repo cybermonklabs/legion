@@ -3,6 +3,7 @@ import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants"
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
   Button,
+  CONTROL_GAP,
   Icon,
   Select,
   SelectItem,
@@ -63,7 +64,7 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
@@ -77,6 +78,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
+import { heldLine } from "./send-status";
 import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -391,13 +393,8 @@ export function AgentConversationPage({
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : endedWithoutVerdict(error)
-            ? stoppedWriteNote(
-                what,
-                made,
-                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
-              )
-            : apiErrorMessage(error, "Could not stop the turn.");
+          : (doubtedNote(error, what, made, anew) ??
+            apiErrorMessage(error, "Could not stop the turn."));
     } finally {
       stopping.current = false;
     }
@@ -484,11 +481,14 @@ export function AgentConversationPage({
           ← Agents
         </Link>
         {}
-        <h1 className={`min-w-0 truncate text-lg font-semibold ${textPrimaryOnCanvas}`}>
+        <h1
+          className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
+          title={label}
+        >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </h1>
         {presence === undefined ? null : (
-          <span className="flex items-center gap-1.5" title={presence.title}>
+          <span className="flex items-center gap-2" title={presence.title}>
             <span
               aria-hidden="true"
               className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
@@ -524,7 +524,7 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className={`ml-auto flex shrink-0 items-center ${CONTROL_GAP}`}>
           {paneHasRoom ? (
             <span className={paneFits ? "flex" : "invisible flex"}>
               <Button
@@ -532,7 +532,6 @@ export function AgentConversationPage({
                 aria-expanded={paneShown}
                 data-testid="agent-activity-toggle"
                 onClick={() => setPaneOpen(!paneOpen)}
-                variant="secondary-compact"
               >
                 Activity
               </Button>
@@ -557,14 +556,20 @@ export function AgentConversationPage({
           {noDelivery}
         </p>
       ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
+        </p>
+      ) : null}
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          {doubtedNote(
+            switchRefusal,
+            "the switch",
+            "sent",
+            "Picking a model or thinking level again sends a new switch."
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}
@@ -601,6 +606,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionHeld={current ? agent?.held_messages : undefined}
           sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:

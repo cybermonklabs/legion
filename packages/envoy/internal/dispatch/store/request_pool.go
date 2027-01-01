@@ -30,14 +30,52 @@ func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error)
 	return openRequestPool(ctx, system, asRequestRole, int32(size))
 }
 
-// OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
+// ErrRequestRolesUnusable refuses a request store where row security could not hold requests: the database lacks one of
+// their roles, the login may not work as it, or the role can pass the policies. The text around it names each fault.
+var ErrRequestRolesUnusable = errors.New("the database roles of requests cannot hold them")
+
+// OpenRequestStore copies system with a request pool in place of its owner-authorized pool. It answers
+// ErrRequestRolesUnusable before it opens a connection where the catalog shows a fault of a role.
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
+	unusable, err := requestRolesUnusable(ctx, system.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if len(unusable) > 0 {
+		return nil, fmt.Errorf("store: %w: %s", ErrRequestRolesUnusable, strings.Join(unusable, "; "))
+	}
 	request, _ := system.Pool.SharedParts()
 	pool, err := OpenRequestPool(ctx, system.Pool, request)
 	if err != nil {
 		return nil, err
 	}
 	return system.RequestStore(pool), nil
+}
+
+func requestRolesUnusable(ctx context.Context, q Queryer) ([]string, error) {
+	var unusable []string
+	for _, role := range requestRoles {
+		var login string
+		var exists, takes bool
+		if err := q.QueryRow(ctx, `select session_user::text, to_regrole($1) is not null, coalesce(pg_catalog.pg_has_role(session_user, to_regrole($1)::oid, 'SET'), false)`, role).Scan(&login, &exists, &takes); err != nil {
+			return nil, fmt.Errorf("store: read whether the login may work as the role %s: %w", role, err)
+		}
+		if !exists {
+			unusable = append(unusable, fmt.Sprintf("the database has no role %s, which the migrations make with its rights and policies: make the role, and restore those with it", role))
+			continue
+		}
+		if !takes {
+			unusable = append(unusable, fmt.Sprintf("the login %q may not work as the role %s, which a database administrator allows with GRANT %[2]s TO %[3]s WITH SET TRUE, INHERIT FALSE", login, role, pgx.Identifier{login}.Sanitize()))
+		}
+		_, faults, err := roleFaults(ctx, q, &role)
+		if err != nil {
+			return nil, err
+		}
+		if len(faults) > 0 {
+			unusable = append(unusable, fmt.Sprintf("the role %s %s, so row security would not hold a request that works as it", role, strings.Join(faults, " and ")))
+		}
+	}
+	return unusable, nil
 }
 
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
@@ -79,7 +117,8 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		turns: system.turns, request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
+		identity: system.identity, turns: system.turns,
+		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -98,7 +137,20 @@ func checkRoleOfRequests(ctx context.Context, pool *pgxpool.Pool, role string) e
 }
 
 func checkRequestRole(ctx context.Context, q Queryer, want string) error {
-	var role string
+	role, faults, err := roleFaults(ctx, q, nil)
+	if err != nil {
+		return err
+	}
+	if role != want {
+		faults = slices.Insert(faults, 0, "is not "+want)
+	}
+	if len(faults) == 0 {
+		return nil
+	}
+	return fmt.Errorf("store: requests would run as the role %q, which %s, so row security would not hold them", role, strings.Join(faults, " and "))
+}
+
+func roleFaults(ctx context.Context, q Queryer, named *string) (role string, faults []string, err error) {
 	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions, inheritsOpen bool
 	var owned, inherited int
 	if err := q.QueryRow(ctx, `select r.rolname::text, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolreplication,
@@ -110,13 +162,9 @@ func checkRequestRole(ctx context.Context, q Queryer, want string) error {
 		exists (select from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and (pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE, TRIGGER') or pg_catalog.has_any_column_privilege(r.oid, c.oid, 'REFERENCES'))),
 		exists (select from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, p.proowner, 'USAGE')),
 		exists (select from pg_catalog.pg_roles other where other.rolname = '`+OpenRole+`' and other.oid <> r.oid and pg_catalog.pg_has_role(r.oid, other.oid, 'USAGE'))
-		from pg_catalog.pg_roles r where r.rolname = current_user`).Scan(&role, &superuser, &bypasses, &createsRoles, &replicates,
+		from pg_catalog.pg_roles r where r.rolname = coalesce($1::text, current_user::text)`, named).Scan(&role, &superuser, &bypasses, &createsRoles, &replicates,
 		&owned, &inherited, &createsObjects, &administersRoles, &serverFiles, &unfiltered, &ownsFunctions, &inheritsOpen); err != nil {
-		return fmt.Errorf("store: read the role that requests run as: %w", err)
-	}
-	var faults []string
-	if role != want {
-		faults = append(faults, "is not "+want)
+		return "", nil, fmt.Errorf("store: read the role that requests run as: %w", err)
 	}
 	if superuser {
 		faults = append(faults, "is a superuser")
@@ -154,10 +202,7 @@ func checkRequestRole(ctx context.Context, q Queryer, want string) error {
 	if inheritsOpen {
 		faults = append(faults, "inherits from "+OpenRole+", whose policy shows every row")
 	}
-	if len(faults) == 0 {
-		return nil
-	}
-	return fmt.Errorf("store: requests would run as the role %q, which %s, so row security would not hold them", role, strings.Join(faults, " and "))
+	return role, faults, nil
 }
 
 // IsRequest reports whether p enforces request-local viewer state.
@@ -339,12 +384,14 @@ var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, sw
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	p.request.observeBatch(ctx, settings, queued)
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
-	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, queued)}
+	attempt := AttemptFrom(ctx)
+	callers := attempt.batch(&pgx.Batch{QueuedQueries: queued})
+	batch := &pgx.Batch{QueuedQueries: slices.Concat([]*pgx.QueuedQuery{settings.statement()}, observation, callers.QueuedQueries)}
 	conn, err := checkedConn(ctx, p.pool)
 	if err != nil {
 		return nil, err
 	}
-	results := heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
+	results := heldResults{BatchResults: attempt.results(conn.SendBatch(ctx, batch)), release: conn.Release}
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err

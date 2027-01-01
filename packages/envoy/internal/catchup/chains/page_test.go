@@ -3,12 +3,14 @@ package chains
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -96,9 +98,11 @@ func storedAgo(age time.Duration) func(*stored) {
 	return func(c *stored) { c.at = time.Now().Add(-age) }
 }
 
-func (b *box) unreadable(seq uint64) {
+func (b *box) unreadable(seq uint64) { b.hasHeader(seq, "NATS/1.0\r\n\r\n") }
+
+func (b *box) hasHeader(seq uint64, block string) {
 	value := b.values[seq]
-	value.Header = []byte("NATS/1.0\r\n\r\n")
+	value.Header = []byte(block)
 	b.values[seq] = value
 }
 
@@ -125,6 +129,9 @@ func (b *box) read(ctx context.Context, seq uint64) (bus.StreamValue, error) {
 	}
 	if !stands {
 		return bus.StreamValue{}, bus.ErrNoMessage
+	}
+	if _, err := nats.DecodeHeadersMsg(value.Header); err != nil {
+		return value, fmt.Errorf("%w: %w", bus.ErrBrokenHeader, err)
 	}
 	return value, nil
 }
@@ -287,19 +294,20 @@ func TestTheLastCopyWaitsForTheNextOne(t *testing.T) {
 		plant  func(*box)
 		want   []uint64
 		stop   Stop
+		silent uint64
 		gets   int
 	}{
-		{"the_newest_goes_out", steps(10, 30), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 30), Complete, 3},
-		{"the_next_one_stands_there_and_names_an_earlier_one", steps(10, 30), Start{Copies: 100, Bytes: 1 << 20}, func(b *box) { b.holds(30, 10) }, []uint64{10}, More, 3},
-		{"the_next_one_does_not_come", steps(10, 50), Start{Copies: 100, Bytes: 1 << 20}, func(b *box) { b.says[40] = always(errors.New("no answer")) }, steps(10, 20), More, 5},
-		{"reach_goes_out", steps(10, 30), Start{Reach: 40, Copies: 100, Bytes: 1 << 20}, func(b *box) { b.holds(40, 30) }, steps(10, 40), Complete, 4},
-		{"the_rows_newest_goes_out_below_reach", steps(10, 30), Start{Reach: 50, Copies: 100, Bytes: 1 << 20}, func(b *box) { b.holds(50, 40) }, steps(10, 30), More, 4},
-		{"a_reach_inside_the_list_proves_nothing", steps(10, 50), Start{Reach: 30, Copies: 100, Bytes: 1 << 20}, func(b *box) { b.says[40] = always(errors.New("no answer")) }, steps(10, 20), More, 5},
-		{"room_for_one", steps(10, 50), Start{Copies: 1, Bytes: 1 << 20}, nil, []uint64{10}, More, 2},
-		{"a_page_can_have_a_hundred", steps(10, 1500), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 1000), More, 101},
-		{"the_newest_is_one_too_many", steps(10, 1010), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 1000), More, 101},
-		{"a_hundred_are_all", steps(10, 1000), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 1000), Complete, 100},
-		{"no_room_in_bytes", steps(10, 400), Start{Copies: 100, Bytes: 1}, nil, steps(10, 70), More, 8},
+		{"the_newest_goes_out", steps(10, 30), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 30), Complete, 0, 3},
+		{"the_next_one_stands_there_and_names_an_earlier_one", steps(10, 30), Start{Copies: 100, Bytes: 1 << 20}, func(b *box) { b.holds(30, 10) }, []uint64{10}, More, 0, 3},
+		{"the_next_one_does_not_come", steps(10, 50), Start{Copies: 100, Bytes: 1 << 20}, func(b *box) { b.says[40] = always(errors.New("no answer")) }, steps(10, 20), More, 40, 5},
+		{"reach_goes_out", steps(10, 30), Start{Reach: 40, Copies: 100, Bytes: 1 << 20}, func(b *box) { b.holds(40, 30) }, steps(10, 40), Complete, 0, 4},
+		{"the_rows_newest_goes_out_below_reach", steps(10, 30), Start{Reach: 50, Copies: 100, Bytes: 1 << 20}, func(b *box) { b.holds(50, 40) }, steps(10, 30), More, 0, 4},
+		{"a_reach_inside_the_list_proves_nothing", steps(10, 50), Start{Reach: 30, Copies: 100, Bytes: 1 << 20}, func(b *box) { b.says[40] = always(errors.New("no answer")) }, steps(10, 20), More, 40, 5},
+		{"room_for_one", steps(10, 50), Start{Copies: 1, Bytes: 1 << 20}, nil, []uint64{10}, More, 0, 2},
+		{"a_page_can_have_a_hundred", steps(10, 1500), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 1000), More, 0, 101},
+		{"the_newest_is_one_too_many", steps(10, 1010), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 1000), More, 0, 101},
+		{"a_hundred_are_all", steps(10, 1000), Start{Copies: 100, Bytes: 1 << 20}, nil, steps(10, 1000), Complete, 0, 100},
+		{"no_room_in_bytes", steps(10, 400), Start{Copies: 100, Bytes: 1}, nil, steps(10, 70), More, 0, 8},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -311,7 +319,12 @@ func TestTheLastCopyWaitsForTheNextOne(t *testing.T) {
 				}
 				row.start.Row = rowOf(0, row.listed...)
 				run, asked := b.walks(row.start)
-				requireRun(t, run, row.want, row.stop, "")
+				why := Why("")
+				if row.silent != 0 {
+					why = ForCopy
+				}
+				requireRun(t, run, row.want, row.stop, why)
+				require.Equal(t, row.silent, run.At)
 				require.Empty(t, asked)
 				require.Equal(t, row.gets, b.gets())
 				require.LessOrEqual(t, b.mostOnce, 8)
@@ -341,15 +354,21 @@ func TestEachEntryThatIsReadIsNamedAlsoWhereThePageHasNoRoom(t *testing.T) {
 		slices.Sort(took)
 		require.Equal(t, []uint64{10, 20}, took)
 
-		took = nil
-		for _, seq := range []uint64{30, 50, 60} {
-			w.one(t.Context(), from, reader, seq)
+		old := w.Old
+		for _, row := range []struct {
+			old  Old
+			want []uint64
+		}{{&oldReader{}, []uint64{30}}, {old, []uint64{30, 7, 7}}} {
+			took, w.Old = nil, row.old
+			for _, seq := range []uint64{30, 50, 60} {
+				w.one(t.Context(), from, reader, seq)
+			}
+			require.Equal(t, row.want, took, "one that cannot be read has no text, and the old reader alone can bring it, as one that the leader lacks")
 		}
-		require.Equal(t, []uint64{30}, took, "one that cannot be read and one that is not there have no text")
 
 		took, from.at.Info.State.LastSeq = nil, lastOfAll
 		w.one(t.Context(), from, reader, 30)
-		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}})
+		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}}, 30)
 		require.Equal(t, []uint64{7, 7}, took, "the old reader brings a single one and a run")
 	})
 }
@@ -467,11 +486,12 @@ func TestNoAnswerAsksNobody(t *testing.T) {
 					b.says[listed[row.place-1]] = says
 					run, asked := b.walks(Start{After: 5, Row: rowOf(row.before, listed...)})
 					require.Empty(t, asked)
+					stop := More
 					if row.want == nil {
-						requireRun(t, run, nil, Waits, ForCopy)
-					} else {
-						requireRun(t, run, row.want, More, "")
+						stop = Waits
 					}
+					requireRun(t, run, row.want, stop, ForCopy)
+					require.Equal(t, listed[row.place-1], run.At)
 				})
 			})
 		}
@@ -502,12 +522,14 @@ func TestNoGetBeginsAfterSixSeconds(t *testing.T) {
 		name string
 		ago  time.Duration
 		want []uint64
+		stop Stop
+		at   uint64
 		gets int
 		ends time.Duration
 	}{
-		{"the_page_has_what_is_there", 0, steps(10, 150), 24, 6 * time.Second},
-		{"the_call_has_begun_before", 3 * time.Second, steps(10, 70), 16, 3 * time.Second},
-		{"the_time_is_over", 6 * time.Second, nil, 0, 0},
+		{"the_page_has_what_is_there", 0, steps(10, 150), More, 170, 24, 6 * time.Second},
+		{"the_call_has_begun_before", 3 * time.Second, steps(10, 70), More, 90, 16, 3 * time.Second},
+		{"the_time_is_over", 6 * time.Second, nil, Waits, 10, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -519,25 +541,32 @@ func TestNoGetBeginsAfterSixSeconds(t *testing.T) {
 				require.Empty(t, asked)
 				require.Equal(t, row.gets, b.gets())
 				require.Equal(t, row.ends, time.Since(now))
-				if row.want == nil {
-					requireRun(t, run, nil, Waits, ForCopy)
-				} else {
-					requireRun(t, run, row.want, More, "")
-				}
+				requireRun(t, run, row.want, row.stop, ForTime)
+				require.Equal(t, row.at, run.At)
 			})
 		})
 	}
-	t.Run("one_get_ends_after_three_seconds", func(t *testing.T) {
-		testwait.Bubble(t, func(t testing.TB) {
-			b := newBox(t)
-			b.chain(0, listed...)
-			b.says[60] = silent
-			now := time.Now()
-			run, _ := b.walks(Start{Row: rowOf(0, listed...)})
-			requireRun(t, run, steps(10, 40), More, "")
-			require.Equal(t, 3*time.Second, time.Since(now))
+	for name, row := range map[string]struct {
+		ago, ends time.Duration
+		why       Why
+	}{
+		"one_get_ends_after_three_seconds":            {0, 3 * time.Second, ForCopy},
+		"the_walk_ends_after_two_seconds_of_silence":  {4 * time.Second, 2 * time.Second, ForCopy},
+		"the_walk_ends_before_two_seconds_of_silence": {4*time.Second + time.Millisecond, 2*time.Second - time.Millisecond, ForTime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				b := newBox(t)
+				b.chain(0, listed...)
+				b.says[60] = silent
+				now := time.Now()
+				run, _ := b.walks(Start{Row: rowOf(0, listed...), Began: now.Add(-row.ago)})
+				requireRun(t, run, steps(10, 40), More, row.why)
+				require.Equal(t, uint64(60), run.At)
+				require.Equal(t, row.ends, time.Since(now))
+			})
 		})
-	})
+	}
 }
 
 func TestARowThatIsBehindIsNoMisfit(t *testing.T) {

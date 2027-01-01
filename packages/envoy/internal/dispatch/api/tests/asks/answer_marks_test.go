@@ -10,11 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type answerMarks struct {
@@ -173,13 +176,90 @@ func TestAnAgreementThatIsRefusedLeavesItsWholeListUnwritten(t *testing.T) {
 		"an event that nothing holds":     {agreed(event+1_000_000, true), http.StatusNotFound, "ANSWER_NOT_FOUND", "no answer has the id " + strconv.FormatInt(event+1_000_000, 10)},
 		"an id that is no number":         {map[string]any{"kind": "answer", "id": "first", "agreed": true}, http.StatusNotFound, "ANSWER_NOT_FOUND", "no answer has the id first"},
 		"the number in another form":      {map[string]any{"kind": "answer", "id": "0" + named, "agreed": true}, http.StatusNotFound, "ANSWER_NOT_FOUND", "no answer has the id 0" + named},
-		"no agreed":                       {map[string]any{"kind": "answer", "id": named}, http.StatusBadRequest, "INVALID_STATE", "agreed is required"},
-		"an agreed that is no boolean":    {map[string]any{"kind": "answer", "id": named, "agreed": "yes"}, http.StatusBadRequest, "INVALID_JSON", "the answer mark on " + named},
-		"one answer named twice":          {agreed(good, false), http.StatusBadRequest, "INVALID_QUERY", "twice"},
+		"no agreed":                       {map[string]any{"kind": "answer", "id": named}, http.StatusBadRequest, "INVALID_INPUT", "agreed is required"},
+		"an agreed that is no boolean":    {map[string]any{"kind": "answer", "id": named, "agreed": "yes"}, http.StatusBadRequest, "INVALID_INPUT", "the answer mark on " + named},
+		"one answer named twice":          {agreed(good, false), http.StatusBadRequest, "INVALID_INPUT", "twice"},
 	} {
 		pin := map[string]any{"kind": "issue", "id": issue.Key, "pinned": true}
-		apitest.ExpectRefusal(t, what, alice.patch(t, pin, agreed(good, true), refused.mark), refused.status, refused.code, refused.says)
+		t.Run(what, func(t *testing.T) {
+			apitest.RequireRefused(t, alice.patch(t, pin, agreed(good, true), refused.mark), refused.status, refused.code, refused.says)
+		})
 		alice.requireNoPinOrAgreement(t, what)
+	}
+}
+
+// TestAListOfMarksWhoseFirstRunMeetsAnotherWriteIsJudgedAnewAndWrittenOnce has Postgres end the first run of a list, which
+// Dispatch then runs again. The second run writes each mark and each event once. Where the answer or the issue's mark moved
+// between the two runs, it refuses the whole list.
+func TestAListOfMarksWhoseFirstRunMeetsAnotherWriteIsJudgedAnewAndWrittenOnce(t *testing.T) {
+	t.Parallel()
+	const marks = "/api/v2/me/marks"
+	type marked struct{ issue, ask string }
+	for name, run := range map[string]struct {
+		ends   store.ConflictPlace
+		moves  func(t *testing.T, handler http.Handler, database *store.Store, on marked)
+		code   string
+		events int64
+	}{
+		"ended at its first write": {ends: store.BeforeFirstWrite, events: 2},
+		"ended at its commit":      {ends: store.CommitConflict, events: 2},
+		"the answer was replaced": {ends: store.CommitConflict, code: "ASK_ANSWER_CHANGED",
+			moves: func(t *testing.T, handler http.Handler, database *store.Store, on marked) {
+				answer := apitest.StoredAskAnswer(t, database, on.ask)
+				browserAnswer(t, handler, on.ask, "alice", "No", &answer.At)
+			}},
+		"another tab wrote the issue's mark": {ends: store.CommitConflict, code: "PRECONDITION_FAILED", events: 1,
+			moves: func(t *testing.T, handler http.Handler, _ *store.Store, on marked) {
+				apitest.RequireTaken(t, "the other tab's write", marksAs(handler, "alice")(t, http.MethodPatch, marks+"/issue/"+on.issue,
+					map[string]any{"pinned": false, "seq": 7}), http.StatusOK)
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+			issue := apitest.CreateInteractionIssue(t, handler, "AGAIN", "A list that runs twice", "A spec").Key
+			on := marked{issue: issue, ask: answeredAsk(t, handler, issue, "Which transport?")}
+			answer := apitest.AnswerEventIDsOf(t, database, on.ask)[0]
+			open := testserver.OpenAskAs(t, handler, issue, "session-asking", "Which region?")
+			alice := marksAs(handler, "alice")
+			events := func() int64 {
+				return apitest.CountRows(t, database, `select count(*) from events where type = 'user_state.updated'`)
+			}
+			apitest.ArmConflict(t, handler, http.MethodPatch, marks, 1, run.ends, "")
+			between := 0
+			api.SetServerWriteAttemptWaitForTest(served, func() time.Duration {
+				if between++; run.moves != nil {
+					run.moves(t, handler, database, on)
+				}
+				return 0
+			})
+			before := events()
+			response := alice.patch(t, agreed(answer, true), map[string]any{"kind": "issue", "id": issue, "pinned": true, "seq": 5},
+				map[string]any{"kind": "ask", "id": open, "snoozed_until": "2100-01-01T00:00:00Z"})
+			if attempts := testserver.AttemptsOf(t, handler, http.MethodPatch, marks); len(attempts) != 2 || between != 1 {
+				t.Fatalf("the list answered %d %s after %+v, want two runs of it", response.Code, response.Body, attempts)
+			}
+			stored := 1
+			if run.code == "" {
+				apitest.RequireTaken(t, "the list", response, http.StatusOK)
+				if wrote := apitest.DecodeBody[struct{ Updated int }](t, response).Updated; wrote != 3 {
+					t.Errorf("the list answered %s, want its three marks updated", response.Body)
+				}
+			} else {
+				stored = 0
+				apitest.RequireRefused(t, response, http.StatusConflict, run.code)
+			}
+			for _, narrowed := range []string{"kind=answer", "kind=issue&has=pinned", "kind=ask"} {
+				listed := alice(t, http.MethodGet, marks+"?"+narrowed, nil)
+				apitest.RequireTaken(t, "read the marks of "+narrowed, listed, http.StatusOK)
+				if page := apitest.DecodeBody[answerMarks](t, listed); page.Total != stored {
+					t.Errorf("the marks of %s are %s, want %d", narrowed, listed.Body, stored)
+				}
+			}
+			if wrote := events() - before; wrote != run.events {
+				t.Errorf("the two runs left %d events of marks, want %d", wrote, run.events)
+			}
+		})
 	}
 }
 
@@ -195,9 +275,9 @@ func TestOnlyTheAnswerThatTheAskHoldsNowIsAgreedWithThroughTheMarks(t *testing.T
 	holds := apitest.AnswerEventIDsOf(t, database, ask)[1]
 
 	pin := map[string]any{"kind": "issue", "id": issue.Key, "pinned": true}
-	apitest.ExpectRefusal(t, "agree with the replaced answer", bob.patch(t, pin, agreed(replaced, true)), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(replaced, 10))
+	apitest.RequireRefused(t, bob.patch(t, pin, agreed(replaced, true)), http.StatusConflict, "ASK_ANSWER_CHANGED", strconv.FormatInt(replaced, 10))
 	bob.requireNoPinOrAgreement(t, "the refused agreement")
-	apitest.ExpectRefusal(t, "take the mark off the replaced answer", alice.patch(t, agreed(replaced, false)), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(replaced, 10))
+	apitest.RequireRefused(t, alice.patch(t, agreed(replaced, false)), http.StatusConflict, "ASK_ANSWER_CHANGED", strconv.FormatInt(replaced, 10))
 	if mark := alice.one(t, replaced); !*mark.Agreed || mark.Current == nil || *mark.Current {
 		t.Fatalf("alice's mark on the replaced answer = %+v, want it where she put it, and not current", mark)
 	}
@@ -317,6 +397,6 @@ func TestARestoredAnswerIsOneMarkUnderEitherOfItsEvents(t *testing.T) {
 	requireOne("the agreement that the other route stored", true)
 	alice.write(t, "take that off by the later event", 1, nil, agreed(again, false))
 	requireOne("the withdrawal by the later event", false)
-	apitest.ExpectRefusal(t, "both events of one answer", alice.patch(t, agreed(first, true), agreed(again, false)), http.StatusBadRequest, "INVALID_QUERY", higher, "twice")
+	apitest.RequireRefused(t, alice.patch(t, agreed(first, true), agreed(again, false)), http.StatusBadRequest, "INVALID_INPUT", higher, "twice")
 	requireOne("the refused list", false)
 }

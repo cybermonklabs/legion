@@ -13,8 +13,10 @@ body: |-
   which it never sends to GitHub. A CONNECT with a Proxy-Authorization goes on through the
   secrets broker's airlock (`--upstream-proxy`, `--upstream-ca`) with that Proxy-Authorization
   unchanged. The proxy opens no tunnel to its own pod's addresses or to a link-local address. It
-  logs each switch armed and ended and each call changed, one JSON object a line, on standard
-  output and on `GET /log`.
+  passes each answer on as GitHub sends it, and ends a tunnel of bytes once no byte has crossed it
+  for 5 minutes, also after one side has half-closed. It logs each switch armed and ended and each
+  call changed, one JSON object a line, on standard output and on `GET /log`; a standard output
+  that blocks holds no call.
 time: 2027-01-01T08:53:55Z
 custom:
   Issue: INFRA-7964

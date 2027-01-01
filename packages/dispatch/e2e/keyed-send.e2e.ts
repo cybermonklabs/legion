@@ -321,7 +321,7 @@ for (const { arrived, name } of [
       await expect(
         arrived
           ? sends.getByText(
-              /it may have been delivered\. With a Retry, it can be delivered twice\./
+              /it may have been delivered\. Dispatch's last answer: .+ With a Retry, it can be delivered twice\./
             )
           : sends.getByRole("link", { name: "Sent to 2 agents" })
       ).toBeVisible();

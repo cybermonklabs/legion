@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -434,13 +435,23 @@ func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T
 
 func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
 	t.Parallel()
+	const registeredSessions = `[
+		{"session_id":"recorded","state":"unresponsive","last_seen":1,"machine_id":"m1","host":"m1","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]}
+	]`
+	var registered atomic.Bool
 	listener, listened := apitest.NewBroadcastListener(t, `[
 		{"session_id":"recorded","state":"unresponsive","last_seen":1,"title":"planner","capabilities":[],"topics":[],"from_record":true},
 		{"session_id":"live","state":"live","machine_id":"m1","host":"m1","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]},
 		{"session_id":"unresponsive","state":"unresponsive","machine_id":"m1","host":"m1","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]},
 		{"session_id":"legacy","state":"unresponsive","machine_id":"","host":"","dir":"/work","title":"planner","capabilities":[],"topics":[],"roles":[]},
 		{"session_id":"other-modes","state":"unresponsive","last_seen":1,"title":"planner","capabilities":["aside","btw"],"topics":[],"from_record":true}
-	]`)
+	]`, func(w http.ResponseWriter, r *http.Request) bool {
+		if !registered.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/recorded" {
+			return false
+		}
+		apitest.WriteSessionRecord(t, w, registeredSessions, "recorded")
+		return true
+	})
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
 	steer := func(session string) (model.Message, model.MessageDelivery) {
@@ -456,7 +467,9 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: delivery %#v, sends to %v; want it sent once", delivery, sent)
 	}
 
+	registered.Store(true)
 	for _, row := range []struct{ name, session string }{
+		{"the same session once it has registered", "recorded"},
 		{"a live session read from its entry", "live"},
 		{"an unresponsive session read from its entry", "unresponsive"},
 		{"an unresponsive session read from a legacy entry that names no machine", "legacy"},

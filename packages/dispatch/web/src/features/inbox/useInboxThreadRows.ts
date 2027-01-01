@@ -1,6 +1,7 @@
+import type { MyAgreementRow, MyReplyRow } from "@legion/contracts";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
-
+import { errorWorthRetry } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -9,7 +10,6 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import { doneRows } from "./done";
@@ -32,14 +32,15 @@ interface RetriedRead {
   readonly refetch: () => Promise<unknown>;
 }
 
-function retryOf(reads: readonly RetriedRead[]): ReadRetry {
+function retryOf(reads: readonly RetriedRead[], error: unknown): ReadRetry {
   return {
+    error,
     onRetry: () => Promise.all(reads.map((read) => read.refetch())),
     retrying: reads.some((read) => read.fetchStatus !== "idle"),
   };
 }
 
-const NO_RETRY = retryOf([]);
+const NO_RETRY = retryOf([], undefined);
 
 function marksByAnswer(
   results: readonly (RetriedRead & {
@@ -60,13 +61,15 @@ function marksByAnswer(
       known = false;
     }
   }
+  const failed = results.filter((result) => result.error !== null);
   return {
     marks: { byEvent, error, known },
-    marksRetry: retryOf(results.filter((result) => result.error !== null)),
+    marksRetry: retryOf(failed, errorWorthRetry(failed.map((result) => result.error))),
   };
 }
 
 export interface ReadRetry {
+  readonly error: unknown;
   readonly onRetry: () => Promise<unknown>;
   readonly retrying: boolean;
 }
@@ -214,9 +217,9 @@ export function useInboxThreadRows({
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: readsDone ? answersError : undefined,
-    answersRetry: retryOf([answers]),
+    answersRetry: retryOf([answers], answersError),
     dismissedError: readsDone ? dismissedError : undefined,
-    dismissedRetry: retryOf([dismissed]),
+    dismissedRetry: retryOf([dismissed], dismissedError),
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     marksRetry,

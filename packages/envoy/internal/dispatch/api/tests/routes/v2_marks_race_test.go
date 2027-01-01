@@ -220,7 +220,7 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 			hold.Release()
 			apitest.RequireTaken(t, "the change of the answer", apitest.AwaitResponse(t, changed), http.StatusOK)
 			events := apitest.AnswerEventIDsOf(t, database, ask.ID)
-			apitest.ExpectRefusal(t, "the list behind the change", apitest.AwaitResponse(t, answered), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(events[0], 10))
+			apitest.RequireRefused(t, apitest.AwaitResponse(t, answered), http.StatusConflict, "ASK_ANSWER_CHANGED", strconv.FormatInt(events[0], 10))
 			requireStored("after the refused list", 0)
 
 			taken := apitest.PatchMarksV2(t, handler, "bob", map[string]any{"items": list(events[1])})

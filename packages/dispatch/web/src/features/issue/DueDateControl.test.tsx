@@ -3,12 +3,12 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { realClock } from "../../__tests__/fake-clock";
+import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
@@ -17,17 +17,10 @@ import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/useWrites";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
-import {
-  HeaderDetails,
-  HeaderDetailsPanel,
-  HeaderDetailsRow,
-  HeaderDetailsRows,
-  HeaderDetailsToggle,
-} from "./HeaderDetails";
 
 const KEY = "CORE-1";
 const HELD = "2026-12-03";
@@ -87,20 +80,7 @@ function renderControl(
   const host = <Host layout={layout} read={read} />;
   const view = render(
     <QueryClientProvider client={client}>
-      {inHeaderDetails ? (
-        <HeaderDetails>
-          <HeaderDetailsToggle />
-          <HeaderDetailsPanel>
-            <HeaderDetailsRows>
-              <HeaderDetailsRow id="due-date" label="Due date">
-                {host}
-              </HeaderDetailsRow>
-            </HeaderDetailsRows>
-          </HeaderDetailsPanel>
-        </HeaderDetails>
-      ) : (
-        host
-      )}
+      {inHeaderDetails ? <InDetails label="Due date">{host}</InDetails> : host}
     </QueryClientProvider>
   );
   return {
@@ -459,31 +439,33 @@ test("a day Dispatch refuses for another reason says Dispatch's words, with a Re
   }
 });
 
-test("a day whose save the reader stopped says what the stopped save may have done, naming the due date", async () => {
-  const view = renderControl("today", { due_date: HELD });
-  view.patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  try {
-    await openBox(view.user, "today", HELD);
-    await enterDay(view.user, "2026-12-10");
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await stopTheLateWrite(view.client);
-    const alert = screen.getByRole("alert");
-    expect(
-      within(alert).getByText(
-        stoppedWriteNote(`the due date of ${KEY}`, "saved", {
-          method: "PATCH",
-          stopped: new SendStoppedError(),
-        })
-      )
-    ).toBeInTheDocument();
-  } finally {
-    realClock();
-    view.unmount();
+test.each(lateEndings)(
+  "a day whose save %s says what that save may have done, naming the due date",
+  async (_ending, { end, stopped }) => {
+    const view = renderControl("today", { due_date: HELD }, { inHeaderDetails: true });
+    view.patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    try {
+      pressDetails(true);
+      await openBox(view.user, "today", HELD);
+      await enterDay(view.user, "2026-12-10");
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("{Enter}");
+      await end(view.client, view.patchIssue);
+      const words = stoppedWriteNote(`the due date of ${KEY}`, "saved", {
+        method: "PATCH",
+        stopped,
+      });
+      expect(within(screen.getByRole("alert")).getByText(words)).toBeInTheDocument();
+      expectSaidUnderClosedDetails("Due date", words, stopped);
+    } finally {
+      realClock();
+      view.unmount();
+      window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.details"));
+    }
   }
-});
+);
 
 test("a day another writer sets draws on the new page's row, and sends nothing", async () => {
   const view = renderControl("page", { due_date: HELD });

@@ -297,20 +297,21 @@ func TestAMarksWriteRefusesATypeItCannotNarrowBy(t *testing.T) {
 	for name, refused := range map[string]struct {
 		query string
 		body  map[string]any
+		code  string
 	}{
 		"beside items": {"?type=comment", map[string]any{"items": []map[string]any{
 			{"kind": "thread", "id": seed.comment, "read_through": set["read_through"]},
-		}}},
-		"beside filter.kind": {"?type=comment", map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": set}},
-		"without a set":      {"?type=comment", map[string]any{"filter": map[string]any{}}},
-		"empty list":         {"?type=", map[string]any{"set": set}},
-		"empty member":       {"?type=comment,", map[string]any{"set": set}},
-		"unknown value":      {"?type=comment,ask", map[string]any{"set": set}},
-		"a kind":             {"?type=reply", map[string]any{"set": set}},
+		}}, "INVALID_INPUT"},
+		"beside filter.kind": {"?type=comment", map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": set}, "INVALID_INPUT"},
+		"without a set":      {"?type=comment", map[string]any{"filter": map[string]any{}}, "INVALID_INPUT"},
+		"empty list":         {"?type=", map[string]any{"set": set}, "INVALID_QUERY"},
+		"empty member":       {"?type=comment,", map[string]any{"set": set}, "INVALID_QUERY"},
+		"unknown value":      {"?type=comment,ask", map[string]any{"set": set}, "INVALID_QUERY"},
+		"a kind":             {"?type=reply", map[string]any{"set": set}, "INVALID_QUERY"},
 	} {
 		response := patchMarksOfType(t, seed.Handler, refused.query, refused.body)
-		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-			t.Errorf("type %s: status=%d body=%s, want 400 INVALID_QUERY", name, response.Code, response.Body.String())
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != refused.code {
+			t.Errorf("type %s: status=%d body=%s, want 400 %s", name, response.Code, response.Body.String(), refused.code)
 		}
 		if got := apitest.UnreadThreads(t, seed.Handler, "alice"); !slices.Equal(got, unread) {
 			t.Errorf("type %s was refused, and unread = %v, want %v as before", name, got, unread)

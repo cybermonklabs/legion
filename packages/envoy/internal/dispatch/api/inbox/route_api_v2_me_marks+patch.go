@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPatch, Pattern: "/me/marks", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
 			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, or of an answer, every " +
@@ -31,28 +32,28 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message for an issue message thread and agent for an Agent row, so type=comment,message takes no ask's " +
 			"thread. The rest of the filter narrows beside it. A server that does not know the key refuses it 400 " +
 			"QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. " +
-			"Both forms at once, neither, a malformed filter, type beside items or beside filter.kind, an empty type or " +
-			"one outside those six, and items naming one mark twice are 400 INVALID_QUERY. An item that leaves id out or empty is " +
-			"400 INVALID_JSON. The refusal of an item whose target is missing or deleted names the target by its kind and by the id " +
+			"An empty type or one outside those six is 400 INVALID_QUERY. Both forms at once, neither, a malformed filter, a set of " +
+			"none of its forms or of two, type beside items or beside filter.kind, an item of an unknown kind, with id left out or empty " +
+			"or with a field of the wrong JSON type, and items naming one mark twice are 400 INVALID_INPUT. An item that is no object, or whose " +
+			"kind or id is no string, is 400 INVALID_JSON. The refusal of an item whose target is missing or deleted names the target by its kind and by the id " +
 			"as the item sent it, and says no more of it, also where it is 410 ARTIFACT_DELETED. " +
-			markWriteText + " " + answerMarkWriteText + "Needs the person scope, which a project-scoped session's token does not hold. A " +
+			markWriteText + " " + answerMarkWriteText +
+			"Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
 			"written. The filter form names no session, so with kind agent or type=agent it marks the agent replies of " +
 			"each session whose conversation the caller may read.",
 		Handler:  (&Server{Server: s}).patchMarksV2,
-		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
+		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
 		Query: marksPatchV2Query{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: marksPatchV2Input{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: marksPatchV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: markUpdatesV2{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope: core.ScopeSessionForAPI,
-		Refusals: append(markWriteRefusals(apicode.Refusal{Condition: apicode.MarkedDocumentDeleted, Code: apicode.ArtifactDeleted}),
+		Scope: routing.ScopeSession,
+		Refusals: append(markWriteRefusals(),
 			apicode.Refusal{Condition: apicode.AnswerMissing, Code: apicode.AnswerNotFound},
-			apicode.Refusal{Condition: apicode.AnswerMarkReplaced, Code: apicode.AnswerNotCurrent},
-			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
-			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
+			apicode.Refusal{Condition: apicode.AnswerMoved, Code: apicode.AskAnswerChanged}),
 	}
 })

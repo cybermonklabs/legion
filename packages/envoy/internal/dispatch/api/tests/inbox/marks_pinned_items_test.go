@@ -131,14 +131,18 @@ func TestPinnedItemsAreNamedByKindAndIDAndKeepTheirStoredStrings(t *testing.T) {
 	require("after a second tab's write at the same seq", items, pinned...)
 
 	for refused, code := range map[string]string{
-		`[{"kind":"event","id":"8"},{"kind":"note","id":"1"}]`: "INVALID_KIND", `[{"kind":"message","id":"` + message + `"}]`: "INVALID_KIND", `[{"id":"1"}]`: "INVALID_KIND",
-		`[{"kind":"event","id":"8"},{"kind":"ask","id":""}]`: "INVALID_STATE", `[{"kind":"ask"}]`: "INVALID_STATE", `["pinned_items:event:8"]`: "INVALID_JSON",
+		`[{"kind":"event","id":"8"},{"kind":"note","id":"1"}]`: "INVALID_INPUT", `[{"kind":"message","id":"` + message + `"}]`: "INVALID_INPUT", `[{"id":"1"}]`: "INVALID_INPUT",
+		`[{"kind":"event","id":"8"},{"kind":"ask","id":""}]`: "INVALID_INPUT", `[{"kind":"ask"}]`: "INVALID_INPUT", `["pinned_items:event:8"]`: "INVALID_JSON",
 	} {
 		for path, body := range map[string]map[string]any{
 			"/api/v2/me/marks/issue/" + issue: {"pinned_items": json.RawMessage(refused), "seq": 4},
 			"/api/v2/me/marks": {"items": []map[string]any{{"kind": "issue", "id": other, "pinned": true},
 				{"kind": "issue", "id": issue, "pinned_items": json.RawMessage(refused), "seq": 4}}},
 		} {
+			code := code
+			if path == "/api/v2/me/marks" {
+				code = "INVALID_INPUT"
+			}
 			response := rig.send(t, http.MethodPatch, path, body)
 			if got, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || got != code {
 				t.Errorf("PATCH %s with pinned_items %s: %d %s, want 400 %s", path, refused, response.Code, response.Body.String(), code)

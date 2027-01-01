@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -137,8 +138,11 @@ func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
-	t.Parallel()
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
 	ts := newTestServer(t)
 	ts.signIn(t, signInAda, adaBoxOne, signInFleetOne)
 	ts.signIn(t, signInAda, adaBoxTwo, signInFleetTwo)
@@ -165,6 +169,14 @@ func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 		if answer.State != "revoked" || answer.TokensEnded != 0 {
 			t.Fatalf("revoke %d answered %+v, want revoked with no token ended: nothing was minted under it", i, answer)
 		}
+	}
+	theirs := ts.personSignIns(t, signInGrace)[0].SignInID
+	if status, body := ts.ui(t, http.MethodPost, "/v1/person-signins/"+theirs+"/revoke", map[string]any{"person": signInAda}); status != http.StatusNotFound || strings.Contains(string(body), graceBox) {
+		t.Fatalf("%s's revoke of %s's sign-in = %d: %s, want 404 naming no key", signInAda, signInGrace, status, body)
+	}
+	logged := loggedAs(capture, "person sign-in revoked")
+	if len(logged) != 2 || logged[0]["thumbprint"] != adaBoxOne || logged[1]["thumbprint"] != adaBoxOne {
+		t.Errorf("the revoke, its repeat and the refused one logged %v, want two lines, each with the thumbprint %s", logged, adaBoxOne)
 	}
 	left := ts.personSignIns(t, signInAda)
 	if len(left) != 1 || left[0].Thumbprint != adaBoxTwo {

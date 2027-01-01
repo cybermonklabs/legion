@@ -11,8 +11,10 @@
 // in the proxy's own pod). Give an address that both Dispatch's worker and the conflict worker
 // reach, since the conflict worker runs in a pod of its own. A CONNECT to api.github.com on port
 // 443 is opened with a leaf of the proxy's own CA, and each request on it is forwarded to
-// api.github.com with the switches applied. A CONNECT to any other host or port, github.com of
-// the conflict worker's Git among them, is a tunnel of bytes that the proxy never reads. A direct
+// api.github.com with the switches applied, and each answer reaches the caller as GitHub sends
+// it. A CONNECT to any other host or port, github.com of the conflict worker's Git among them, is
+// a tunnel of bytes that the proxy never reads; it ends once no byte has crossed it for 5
+// minutes, also after one side has half-closed. A direct
 // CONNECT to a loopback or unspecified address, or to an address of the proxy's own network
 // interfaces, is refused, so a caller cannot reach the control listener through the proxy, and so
 // is a direct CONNECT to a link-local address, such as a cloud's metadata server. A CONNECT that
@@ -77,8 +79,9 @@
 // # The log
 //
 // The proxy writes one JSON object a line on standard output, and GET /log answers the same
-// lines. There is one line for each switch armed, each switch ended, and each call that a switch
-// changed. Every line has these fields:
+// lines. A standard output that blocks holds no call and no read of the log: its lines wait in
+// memory, and an exit waits up to 5 seconds for them. There is one line for each switch armed,
+// each switch ended, and each call that a switch changed. Every line has these fields:
 //
 //	time    when it happened: RFC 3339 in UTC, with nine digits of nanoseconds
 //	event   "switch-armed", "call-changed" or "switch-ended"
@@ -267,5 +270,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, ready fun
 	defer cancel()
 	_ = controlServer.Shutdown(shutdown)
 	_ = proxyServer.Shutdown(shutdown)
+	if !switches.awaitWritten(shutdown) {
+		logger.Warn("merge-bot-fault-proxy: standard output did not take every log line before the exit; GET /log had them")
+	}
 	return code
 }

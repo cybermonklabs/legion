@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var ErrDashboardAssetNotFound = errors.New("no dashboard build stored the asset")
@@ -47,7 +48,7 @@ func SourceMapRoute(s *core.Server) core.ApiRoute {
 	return core.ApiRoute{
 		RouteRow: core.RouteRow{
 			Method: http.MethodGet, Pattern: sourceMapPath + "{" + sourceMapWildcard + "}" + sourceMapSuffix,
-			Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Sight: core.SightDeploymentForAPI, Read: core.ReadNoHistory,
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Read: core.ReadNoHistory,
 			Handler: (&Server{Server: s}).getSourceMap,
 			Shape: core.RouteShape{
 				Status: http.StatusOK,

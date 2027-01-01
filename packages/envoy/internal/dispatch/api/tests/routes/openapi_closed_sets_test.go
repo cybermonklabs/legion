@@ -26,7 +26,7 @@ import (
 var openAPIMembersOfOtherSets = map[string]string{
 	"AcceptDeliveryStateInput.state":  "the state that a write asks for a message's delivery",
 	"AcceptedMessageDeliveryV2.state": "a delivery attempt's state",
-	"Agent.state":                     "an agent session's state",
+	"AgentRow.state":                  "an agent session's state",
 	"AnswerAskStateInput.state":       "the change that a write asks for, which its operation's oneOf lists",
 	"ArtifactApproval.state":          "a document's approval state",
 	"ArtifactApprovalWithTrees.state": "a document's approval state",
@@ -36,6 +36,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"AskThread.route_status":          "how far a route reaches",
 	"BlockPin.state":                  "how a pinned block stands now",
 	"BlockPinRead.state":              "how a pinned block stands now",
+	"BuildTestCase.status":            "a Bazel test case's status",
 	"CommentDelivery.state":           "a delivery attempt's state",
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",

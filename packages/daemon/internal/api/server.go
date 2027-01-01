@@ -387,6 +387,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
+		{"POST " + issueRetryPath, s.retryIssues},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST " + cancelTurnPath, s.claimCancelTurn},
@@ -439,6 +440,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},
+		{"POST " + OperatorActorDeleteRoute, s.operator(s.operatorActorDelete)},
 
 		{"/", s.noRoute},
 	}

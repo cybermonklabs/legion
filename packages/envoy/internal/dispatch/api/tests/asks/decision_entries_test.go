@@ -776,7 +776,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 	keptHistory := func() (int, int) {
 		t.Helper()
-		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.TupleKeptBy)
+		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleKeptBy)
 		if err != nil {
 			t.Fatalf("read d1's kept_by history: %v", err)
 		}
@@ -787,7 +787,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		return len(by), len(sums)
 	}
 	byBefore, sumsBefore := keptHistory()
-	apitest.ExpectRefusal(t, "a Keep of the sum d1 had before its words changed", apitest.DispatchRequest(t, handler, http.MethodPost,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": first.sum}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
 	if byAfter, sumsAfter := keptHistory(); byAfter != byBefore || sumsAfter != sumsBefore {

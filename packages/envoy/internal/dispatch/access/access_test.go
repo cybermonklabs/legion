@@ -31,6 +31,13 @@ const (
 
 func seedAccess(t *testing.T) *store.Store {
 	t.Helper()
+	database := seedAccessAsReleased(t)
+	storetest.TurnRowSecurityOn(t, database)
+	return database
+}
+
+func seedAccessAsReleased(t *testing.T) *store.Store {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into people (email, member_kind) values
@@ -49,7 +56,6 @@ func seedAccess(t *testing.T) *store.Store {
 	`); err != nil {
 		t.Fatalf("seed access: %v", err)
 	}
-	storetest.TurnRowSecurityOn(t, database)
 	return database
 }
 
@@ -91,19 +97,19 @@ func seededCallers() []seededCaller {
 		{"carol", cookie(carol), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"dave", cookie(dave), model.Viewer{Person: dave, AtOwnSignIn: true, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
-		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
-		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
+		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
+		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
+		{"carol's token naming no project", personalToken(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, LoginProjects: []string{}}},
+		{"the shared agent token", model.Actor{Credential: &model.Credential{}}, model.Viewer{Open: true, Sees: []string{"PUB"}, AnyPrivate: true, LoginProjects: []string{}}},
 		{"a service-account token naming PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
-			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
+			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}, LoginProjects: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
-			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, LoginProjects: []string{}}},
 		{"alice's broker token that lost PRIV and kept PUB", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", Projects: []string{"PUB"}, LostProjects: []string{"PRIV"}}},
-			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}, LoginProjects: []string{"PUB"}}},
 		{"alice's broker token that lost its only project PRIV", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", LostProjects: []string{"PRIV"}}},
-			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}, LoginProjects: []string{}}},
 	}
 }
 
@@ -244,34 +250,47 @@ func TestALimitedMemberIsAdmittedThroughAGroup(t *testing.T) {
 
 func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	for name, fragment := range map[string]string{
-		"PersonSeesProjectSQL":       accessrule.PersonSeesProjectSQL("$1", "$2", "p"),
-		"VisibleProjectsSQL":         VisibleProjectsSQL,
-		"ProjectClause":              ProjectClause("p.key", "$1"),
-		"EveryProjectClause":         EveryProjectClause("$1"),
-		"OpenClause":                 OpenClause("$1"),
-		"SeesEveryRowClause":         SeesEveryRowClause("$1"),
-		"WorkflowWriterClause":       WorkflowWriterClause("e.actor", "$1"),
-		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
-		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
-		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
-		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
-		"ItemClause":                 ItemClause("c", "$1"),
-		"MessageClause":              MessageClause("m", "$1"),
-		"ConversationClause":         ConversationClause("m", "$1"),
-		"AttemptClause":              AttemptClause("m", "$1"),
-		"DirectEventClause":          DirectEventClause("e.type", "e.payload->>'id'", "$1"),
-		"PersonClause":               PersonClause("u.email", "$1"),
-		"SessionClause":              SessionClause("s.id", "$1"),
-		"SessionContentClause":       SessionContentClause("s.id", "$1"),
-		"RoleClause":                 RoleClause("r.id", "$1"),
-		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
-		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
-		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
-		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
-		"PartyClause":                PartyClause("n.parties", "$1"),
-		"DeliveryClause":             DeliveryClause("d.target", "d.session_id", "$1"),
-		"HiddenProjectsCTE":          HiddenProjectsCTE,
-		"ProtectedProjectsSQL":       ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
+		"PersonSeesProjectSQL":         accessrule.PersonSeesProjectSQL("$1", "$2", "p"),
+		"VisibleProjectsSQL":           VisibleProjectsSQL,
+		"ProjectClause":                ProjectClause("p.key", "$1"),
+		"EveryProjectClause":           EveryProjectClause("$1"),
+		"OpenClause":                   OpenClause("$1"),
+		"SeesEveryRowClause":           SeesEveryRowClause("$1"),
+		"WorkflowWriterClause":         WorkflowWriterClause("e.actor", "$1"),
+		"IssueProjectClause":           IssueProjectClause("i.key", "$1"),
+		"ItemOwnerClause":              ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
+		"OwnedRowClause":               OwnedRowClause("p.key", "a.session_id", "$1"),
+		"ConversationFilePostClause":   ConversationFilePostClause("p.key", "a.session_id", "$1"),
+		"ItemClause":                   ItemClause("c", "$1"),
+		"MessageClause":                MessageClause("m", "$1"),
+		"ConversationClause":           ConversationClause("m", "$1"),
+		"AttemptClause":                AttemptClause("m", "$1"),
+		"DirectEventClause":            DirectEventClause("e.type", "e.payload->>'id'", "$1"),
+		"PersonClause":                 PersonClause("u.email", "$1"),
+		"SessionClause":                SessionClause("s.id", "$1"),
+		"SessionContentClause":         SessionContentClause("s.id", "$1"),
+		"RoleClause":                   RoleClause("r.id", "$1"),
+		"RoleProjectClause":            RoleProjectClause("p.key", "$1"),
+		"HiddenPrivateProjectClause":   HiddenPrivateProjectClause("p.key", "$1"),
+		"HiddenProjectClause":          HiddenProjectClause("p.key", "$1"),
+		"HiddenSessionClause":          HiddenSessionClause("s.id", "$1"),
+		"HiddenSessionOfRequestClause": HiddenSessionOfRequestClause("s.id", "$1"),
+		"SessionLoginClause":           SessionLoginClause("s.id", "$1"),
+		"UnfoundSessionClause":         UnfoundSessionClause("s.id", "$1"),
+		"PartyClause":                  PartyClause("n.parties", "$1"),
+		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),
+		"HiddenProjectsCTE":            HiddenProjectsCTE,
+		"ProtectedProjectsSQL":         ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
+		"LimitedPeopleCTE":             LimitedPeopleCTE,
+		"AnyLimitedMemberSQL":          AnyLimitedMemberSQL,
+		"WriterLoginsSQL":              WriterLoginsSQL("e.actor", "e.caused_by"),
+		"LoginProjectsSQL":             LoginProjectsSQL("e.caused_by", "e.project_key"),
+		"LoginClause":                  LoginClause("e.caused_by", "e.project_key", "$1"),
+		"ShownJoin":                    ShownJoin("array[c.author]"),
+		"WordsSQL":                     WordsSQL("c.id::text", "c.author", "c.edited_at", "comment.edited", "null"),
+		"AnsweredSQL":                  AnsweredSQL("m.in_reply_to::text", "null"),
+		"OthersLoginsSQL":              OthersLoginsSQL("shown.authors", "$1"),
+		"LoginsSQL":                    LoginsSQL("e.caused_by", "'{}'::text[]", "e.project_key"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
@@ -391,9 +410,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
 		insert into session_owners (session_id, login) values ('ses_pub', 'alice@example.com'), ('ses_priv', 'bob@other.example'),
 			('ses_pub_carol', 'carol@example.com');
-		insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
-			'[{"session_id":"ses_new_priv","projects":["PRIV"]},{"session_id":"ses_new_pub","projects":["PUB"]},{"session_id":"ses_new_mixed","projects":["PRIV","PUB"]},{"session_id":"ses_new_empty","projects":[]},{"session_id":"ses_new_none"},{"session_id":"ses_priv","projects":["PRIV"]}]',
-			now(), now() + interval '1 hour');
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
 			('role', 'priv-architect', 'held_by', 'session', 'ses_priv', now(), '{}', 0),
 			('role', 'pub-architect', 'held_by', 'session', 'ses_priv', now() - interval '1 hour', '{}', 0);
@@ -436,11 +452,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"SessionClause ses_pub", SessionClause("$2", "$1"), "ses_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"SessionClause ses_both", SessionClause("$2", "$1"), "ses_both", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(byBob), openAnd(byBob, byBobPriv)},
-		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv), openAnd()},
-		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(), openAnd()},
-		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(), openAnd()},
-		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", passes(), openAnd()},
-		{"SessionClause ses_new_none", SessionClause("$2", "$1"), "ses_new_none", passes(), openAnd()},
 		{"SessionClause ses_neither", SessionClause("$2", "$1"), "ses_neither", passes(), openAnd()},
 		{"RoleClause priv-architect", RoleClause("$2", "$1"), "priv-architect", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"RoleClause pub-architect", RoleClause("$2", "$1"), "pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
@@ -451,7 +462,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"RoleClause legion-pub-architect", RoleClause("$2", "$1"), "legion-pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause mixed-architect", RoleClause("$2", "$1"), "mixed-architect", everyone, openAnd(byBob, byBobPriv)},
 		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
+		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byCarol, byCarolPriv), openAnd(byBob)},
 		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
@@ -534,5 +545,6 @@ func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 
 func viewersEqual(a, b model.Viewer) bool {
 	return a.Person == b.Person && a.Session == b.Session && a.AtOwnSignIn == b.AtOwnSignIn && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued)
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued) &&
+		(a.LoginProjects == nil) == (b.LoginProjects == nil) && slices.Equal(a.LoginProjects, b.LoginProjects)
 }

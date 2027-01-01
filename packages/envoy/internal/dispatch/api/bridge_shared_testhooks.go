@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"sync"
 	"sync/atomic"
@@ -142,6 +143,16 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
+// RawFieldGoTypeForTest gives the Go type that rawFieldSchemas names for the member name of owner,
+// where a row names one.
+func RawFieldGoTypeForTest(owner reflect.Type, name string) (reflect.Type, bool) {
+	row, named := rawFieldSchemas[rawFieldKeyOf{Owner: owner, Field: name}]
+	if !named || row.GoType == nil {
+		return nil, false
+	}
+	return reflect.TypeOf(row.GoType), true
+}
+
 var ReadClassRefusalsForTest = readClassRefusals
 
 // RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
@@ -167,6 +178,8 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 
 var RegisterWithForTest = registerWith
 
+var RegistryRoutesForTest = registryRoutes
+
 var RouteContextForTest = routeContext
 
 var RouteFactsOfForTest = routeFactsOf
@@ -174,6 +187,8 @@ var RouteFactsOfForTest = routeFactsOf
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
 var RouteLayerTableForTest = routeLayerTable
+
+var RouteMountedAtForTest = routeMountedAt
 
 var RoutePolicyReportForTest = &routePolicyReport
 
@@ -241,7 +256,7 @@ var ServerCallerOfForTest = func(s *server, r *apihttp.Request) (apicore.RuleCal
 
 var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
-func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
+func ServerV2RoutesForTest(v *server) []core.ApiRoute { return v.V2Routes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
@@ -257,13 +272,13 @@ func ServerCommentListsForTest(v *server) **core.CommentListCache { return &v.Co
 
 func ServerCommitPullsForTest(v *server) *delivery.CommitPullReads { return &v.CommitPulls }
 
+func ServerConflictHookForTest(v *server) **core.WriteConflictHook { return &v.Hooks.ConflictHook }
+
 func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossProjectWait }
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
 func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
-
-func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
@@ -338,8 +353,6 @@ func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimi
 var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
 }
-
-var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
@@ -478,7 +491,7 @@ func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestK
 func ServerRequestKeyRenewalForTest(v *server) *time.Duration { return &v.RequestKeyRenewal }
 
 var ServerReplayThroughForTest = func(s *server, arg0 apicontext.Context, arg1 int64, arg2 int64, arg3 time.Time, arg4 bool, arg5 int) ([]int64, int64, bool, error) {
-	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, arg0, arg1, arg2, arg3, arg4, arg5)
+	return apiaccess.ReplayThroughForTest(&apiaccess.Server{Server: s.Server}, model.WithSocketReader(arg0, model.ServerReader), arg1, arg2, arg3, arg4, arg5)
 }
 
 var ServerRequestReaderForTest = (*server).RequestReader
@@ -583,8 +596,18 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion) (conversations.BroadcastRead, []apimodel.Event, error) {
-	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5)
+func SetServerWriteAttemptWaitForTest(v *server, wait func() time.Duration) {
+	v.Hooks.SetWriteAttemptWait(wait)
+}
+
+var ServerWriteAttemptsForTest = (*server).writeAttempts
+
+var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion, arg6 apicore.RecoveryHandle[apicore.BroadcastRecovery]) (conversations.BroadcastRead, []apimodel.Event, time.Time, error) {
+	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+}
+
+func ServerWriteConflictedForTest(v *server) *func(route string, err error) {
+	return &v.Hooks.WriteConflicted
 }
 
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
@@ -607,3 +630,5 @@ var V1RouteForTest = func(s *server, arg0 apicore.RouteDecl) apicore.ApiRoute {
 var WithAPIVersionForTest = withAPIVersion
 
 var WithMountedRouteForTest = withMountedRoute
+
+type WriteAttemptsAnswerForTest = writeAttemptsAnswer
