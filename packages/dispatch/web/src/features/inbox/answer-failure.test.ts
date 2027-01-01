@@ -67,3 +67,11 @@ test("findings that main's build kept with their message alone are said by that 
   );
   expect(answerFailure({ error: stored, method: "POST" })).toEqual({ message, retryable: false });
 });
+
+test("a refusal that names no code is said by Dispatch's own words, with Retry", () => {
+  const error = new ApiError(503, { error: "the server is busy" });
+  expect(answerFailure({ error, method: "POST" })).toEqual({
+    message: "the server is busy",
+    retryable: true,
+  });
+});
