@@ -73,7 +73,8 @@ func (m *Memory) heldLocked(pair Key, now time.Time) (Attempt, bool) {
 	return Attempt{Verdict: InFlight, pair: pair}, true
 }
 
-// Record marks the attempt's pair delivered with forwards, beside those of a delivered record there, as KV's Record does.
+// Record marks the attempt's pair delivered with forwards, keeping the forwards of a delivered
+// record already there, as KV's Record does.
 func (m *Memory) Record(attempt Attempt, forwards ...Forward) error {
 	if attempt.Verdict != Proceed {
 		return nil
@@ -81,12 +82,10 @@ func (m *Memory) Record(attempt Attempt, forwards ...Forward) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	record := memoryRecord{delivered: true, at: m.now()}
-	if len(forwards) > 0 {
-		if earlier := m.records[attempt.pair]; earlier.delivered {
-			record.forwards = earlier.forwards
-		}
-		record.forwards = withForward(record.forwards, forwards...)
+	if earlier := m.records[attempt.pair]; earlier.delivered {
+		record.forwards = earlier.forwards
 	}
+	record.forwards = withForward(record.forwards, forwards...)
 	m.records[attempt.pair] = record
 	return nil
 }

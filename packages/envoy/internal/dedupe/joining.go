@@ -1,6 +1,7 @@
 package dedupe
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -29,6 +30,7 @@ import (
 type Joining struct {
 	memory *Memory
 	kv     atomic.Pointer[KV]
+	join   sync.RWMutex
 }
 
 // NewJoining makes the Joining ledger of a listener that starts without the listener state bucket,
@@ -38,19 +40,25 @@ func NewJoining(takeoverAfter time.Duration) *Joining {
 }
 
 // Join hands the ledger kv, the machine's KV ledger under the lease the listener joined: every
-// Attempt from here on is kv's, but for a pair the Memory still holds a record of. It is called
-// once.
+// Attempt from here on is kv's, but for a pair the Memory still holds a record of. It waits for
+// every Attempt the Memory is answering, so a pair one of them wrote is one the Memory holds a
+// record of after the join. It is called once.
 func (j *Joining) Join(kv *KV) {
+	j.join.Lock()
+	defer j.join.Unlock()
 	j.kv.Store(kv)
 }
 
 // Attempt is the Memory's before the join. After it, a pair the Memory still holds a record of is
 // answered from it (Delivered or InFlight), and any other pair is the KV ledger's.
 func (j *Joining) Attempt(dedupeKey, sessionID string) (Attempt, error) {
+	j.join.RLock()
 	kv := j.kv.Load()
 	if kv == nil {
+		defer j.join.RUnlock()
 		return j.memory.Attempt(dedupeKey, sessionID)
 	}
+	j.join.RUnlock()
 	if attempt, held := j.memory.held(Key{DedupeKey: dedupeKey, SessionID: sessionID}); held {
 		return attempt, nil
 	}
