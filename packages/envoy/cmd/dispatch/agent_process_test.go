@@ -178,7 +178,7 @@ func TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain(t *testing.T) { //nolin
 	setAgentClock(t, clock, 0)
 	s := startRunServer(t, runSeed{targets: 1, spec: 1 << 10, comments: 2, roster: len(runBoundsPeople)},
 		agentClockFileEnv+"="+clock, agentStuckProseEnv+"="+agentStuckWords)
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	key := s.targets[0].Key
 	var stuck []string
 	for _, login := range []string{"alice", "alice", "bob", "bob"} {
@@ -264,7 +264,7 @@ func TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain(t *testing.T) { //nolin
 func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:paralleltest // it counts one server's agent processes
 	s := startRunServer(t, runSeed{targets: 1, spec: 1 << 10, comments: 2, roster: len(runBoundsPeople)},
 		runBoundsAgentPanicEnv+"="+agentPanicWords, agentCallbackPanicEnv+"="+agentCallbackWords)
-	ctx := testwait.Context(t)
+	ctx := testwait.ReadingContext(t)
 	key := s.targets[0].Key
 	first, _ := s.agentPID(t)
 	panicking, err := s.queueRun("alice", runBoundsWords(key)+" "+agentPanicWords, "")
@@ -280,8 +280,11 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 		t.Fatal(err)
 	}
 	all := []string{panicking, callback, beside}
-	testwait.Until(t, "the three runs to end", func() (string, bool) {
+	testwait.Until(t, "the three runs to end, or a second agent process", func() (string, bool) {
 		runs := s.agentRuns(t, ctx, all)
+		if pids := s.agentPIDs(); len(pids) > 1 {
+			return fmt.Sprintf("agent processes %v; %s", pids, told(runs, all)), true
+		}
 		for _, id := range all {
 			if state := runs[id].state; state == "queued" || state == "working" {
 				return told(runs, all), false
@@ -290,6 +293,9 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 		return told(runs, all), true
 	})
 	runs := s.agentRuns(t, ctx, all)
+	if pids := s.agentPIDs(); !slices.Equal(pids, []int{first}) {
+		t.Fatalf("the server started the agent as process %d, and as processes %v by the panics' end; want the one process: %s", first, pids, told(runs, all))
+	}
 	if run := runs[panicking]; run.state != "failed" || run.reason != agentKilledPanicked {
 		t.Errorf("the run that panicked in its goroutine ended %s %q, want failed %q", run.state, run.reason, agentKilledPanicked)
 	}
@@ -302,9 +308,6 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 	}
 	if !strings.Contains(output, agentCallbackLine) {
 		t.Error("no model loop's callback panicked: the ask run's model sent no text")
-	}
-	if pids := s.agentPIDs(); !slices.Equal(pids, []int{first}) {
-		t.Errorf("the server started the agent as process %d, and as processes %v by the panics' end; want the one process", first, pids)
 	}
 	s.requireServing(t)
 	t.Logf("server process %d; agent process %d; %s", s.pid, first, told(runs, all))
