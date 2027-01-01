@@ -420,7 +420,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", nil, err
 	}
 	bindLayerCommits(layers, commits)
-	if err := l.store.ConfirmMerge(ctx, id, layers, found); err != nil {
+	if err := l.store.ConfirmMerge(ctx, id, layers, !found); err != nil { // N1 control: not for merging
 		return unitOpen, "", nil, err
 	}
 	return unitLanded, layers[len(layers)-1].Commit, nil, nil
