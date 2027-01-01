@@ -11,7 +11,7 @@ Do not add a route, and do not start a new version.
 - To close, move or assign a thing, `PATCH` it.
   Its state is a field, never an address such as `/close`.
 
-- These are parameters, never routes: a count, many things at once, another order, an earlier moment, a try that writes nothing, a live stream.
+- These are parameters, never routes: a count, a part of a thing (`include`), many things at once, another order, an earlier moment, a try that writes nothing, a live stream.
 
 - Many routes of today break these rules.
   They stand in `routes/v2/going/` and get deleted, so copy none of them and add nothing to them.
