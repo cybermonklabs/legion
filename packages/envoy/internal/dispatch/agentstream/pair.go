@@ -173,24 +173,24 @@ func (p *Pair) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	}), nil
 }
 
-func (p *Pair) afterSubscribe(sessionID string, do func(set int, source *NATS)) {
+func (p *Pair) subscribed(sessionID string) [2]<-chan struct{} {
 	p.mu.Lock()
-	subscribed := [2]<-chan struct{}{p.followed[0], p.followed[1]}
+	defer p.mu.Unlock()
 	if views := p.views[sessionID]; views != nil {
-		subscribed = views.subscribed
+		return views.subscribed
 	}
-	p.mu.Unlock()
-	for set, source := range p.sets {
-		go func() {
-			<-subscribed[set]
-			do(set, source)
-		}()
-	}
+	return [2]<-chan struct{}{p.followed[0], p.followed[1]}
 }
 
 // Watch returns no error: a set that cannot take it is down, which the views learn from Disconnected.
 func (p *Pair) Watch(sessionID string) error {
-	p.afterSubscribe(sessionID, func(_ int, source *NATS) { _ = source.Watch(sessionID) })
+	subscribed := p.subscribed(sessionID)
+	for set, source := range p.sets {
+		go func() {
+			<-subscribed[set]
+			_ = source.Watch(sessionID)
+		}()
+	}
 	return nil
 }
 
@@ -247,30 +247,33 @@ func (p *Pair) ask(send, receive context.Context, sessionID string, body []byte,
 	defer stopReceiving()
 	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
 	answers := make(chan setAnswer)
-	p.afterSubscribe(sessionID, func(set int, source *NATS) {
-		messages, stop, err := source.sendOrder(send, sessionID, reply, body, true)
-		if err != nil {
-			select {
-			case answers <- setAnswer{set: set, err: err}:
-			case <-receive.Done():
-			}
-			return
-		}
-		defer stop()
-		for {
-			select {
-			case message := <-messages:
-				frame, err := readAnswer(message)
+	subscribed := p.subscribed(sessionID)
+	for set := range p.sets {
+		go func() {
+			messages, stop, err := p.sendOrder(send, set, subscribed[set], sessionID, reply, body)
+			if err != nil {
 				select {
-				case answers <- setAnswer{set, frame, err}:
+				case answers <- setAnswer{set: set, err: err}:
+				case <-receive.Done():
+				}
+				return
+			}
+			defer stop()
+			for {
+				select {
+				case message := <-messages:
+					frame, err := readAnswer(message)
+					select {
+					case answers <- setAnswer{set, frame, err}:
+					case <-receive.Done():
+						return
+					}
 				case <-receive.Done():
 					return
 				}
-			case <-receive.Done():
-				return
 			}
-		}
-	})
+		}()
+	}
 
 	var failed [2]error
 	var unsettled Frame
@@ -306,6 +309,15 @@ func (p *Pair) ask(send, receive context.Context, sessionID string, body []byte,
 			return nil, receive.Err()
 		}
 	}
+}
+
+func (p *Pair) sendOrder(send context.Context, set int, subscribed <-chan struct{}, sessionID, reply string, body []byte) (<-chan *nats.Msg, func(), error) {
+	<-p.followed[set]
+	if !p.isUp(set) {
+		return nil, nil, nats.ErrDisconnected
+	}
+	<-subscribed
+	return p.sets[set].sendOrder(send, sessionID, reply, body, true)
 }
 
 func (p *Pair) isUp(set int) bool {

@@ -430,27 +430,22 @@ func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []str
 	}
 	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	answers := make([]bool, len(ids))
+	var probes sync.WaitGroup
+	for i, id := range ids {
+		if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
+			continue
+		}
+		probes.Go(func() {
+			_, err := source.Replay(ctx, id)
+			answers[i] = err == nil
+		})
+	}
+	probes.Wait()
 	var live []string
-	for batch := range slices.Chunk(ids, 8) {
-		if ctx.Err() != nil {
-			break
-		}
-		answers := make([]bool, len(batch))
-		var probes sync.WaitGroup
-		for i, id := range batch {
-			if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
-				continue
-			}
-			probes.Go(func() {
-				_, err := source.Replay(ctx, id)
-				answers[i] = err == nil
-			})
-		}
-		probes.Wait()
-		for i, id := range batch {
-			if answers[i] {
-				live = append(live, id)
-			}
+	for i, id := range ids {
+		if answers[i] {
+			live = append(live, id)
 		}
 	}
 	return live

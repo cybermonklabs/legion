@@ -389,12 +389,12 @@ func TestAPairReachesTheAgentOfASetThatComesUpLater(t *testing.T) {
 	}
 }
 
-func (r *pairRig) requireUnknown(t *testing.T, sessionID string) {
+func (r *pairRig) requireUnknown(t *testing.T, sessionID string, want error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if _, err := r.pair.Replay(ctx, sessionID); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("replay of a session that nobody serves = %v, want its deadline: one set has said nothing", err)
+	if _, err := r.pair.Replay(ctx, sessionID); !errors.Is(err, want) {
+		t.Errorf("replay of the session %s, which nobody serves = %v, want %v: one set has not said that nobody serves it", sessionID, err, want)
 	}
 }
 
@@ -425,7 +425,10 @@ func TestASetWhoseServerIsSilentHoldsNoCallOnTheOther(t *testing.T) {
 			if got := testwait.Receive(t, "the answer to an interrupt of a turn that has ended", rig.interrupt(t)); got != nothingAnswer {
 				t.Errorf("interrupt = %s, want %s", got, nothingAnswer)
 			}
-			rig.requireUnknown(t, "unheard")
+			rig.view(t, "opened-in-the-silence")
+			for _, sessionID := range []string{"unheard", "opened-in-the-silence"} {
+				rig.requireUnknown(t, sessionID, natsgo.ErrDisconnected)
+			}
 			view.close()
 			testnats.RequireLockHeld(t, rig.conns[silent])
 		})
@@ -447,7 +450,7 @@ func TestASetThatRefusesDispatchHoldsNothingBack(t *testing.T) {
 					t.Errorf("%s: %v", call.name, err)
 				}
 			}
-			rig.requireUnknown(t, "unheard")
+			rig.requireUnknown(t, "unheard", context.DeadlineExceeded)
 		})
 	}
 }
