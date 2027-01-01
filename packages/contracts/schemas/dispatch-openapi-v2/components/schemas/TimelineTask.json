@@ -17,6 +17,16 @@
     "in_plan": {
       "type": "boolean"
     },
+    "issue_closed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "issue_status": {
+      "type": "string"
+    },
     "key": {
       "type": "string"
     },
@@ -40,6 +50,9 @@
         "$ref": "#/components/schemas/TimelineRun"
       },
       "type": "array"
+    },
+    "task_state_known": {
+      "type": "boolean"
     }
   },
   "required": [

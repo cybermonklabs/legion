@@ -27,16 +27,21 @@ import (
 )
 
 type issueTimeline struct {
-	IssueKey string           `json:"issue_key"`
-	AsOf     time.Time        `json:"as_of"`
-	DueDate  *string          `json:"due_date" format:"date"`
-	ClosedAt *time.Time       `json:"closed_at" required:"true"`
-	Tasks    []timelineTask   `json:"tasks" nullable:"false"`
-	Outputs  []timelineOutput `json:"outputs" nullable:"false"`
+	IssueKey     string           `json:"issue_key"`
+	AsOf         time.Time        `json:"as_of"`
+	DueDate      *string          `json:"due_date" format:"date"`
+	ClosedAt     *time.Time       `json:"closed_at" required:"true"`
+	Tasks        []timelineTask   `json:"tasks" nullable:"false"`
+	OmittedTasks int              `json:"omitted_tasks" required:"true"`
+	Outputs      []timelineOutput `json:"outputs" nullable:"false"`
 }
 
 type timelineTask struct {
 	Key             string           `json:"key"`
+	IssueKey        string           `json:"issue_key,omitempty"`
+	IssueStatus     string           `json:"issue_status,omitempty"`
+	IssueClosedAt   *time.Time       `json:"issue_closed_at,omitempty"`
+	TaskStateKnown  *bool            `json:"task_state_known,omitempty"`
 	Label           string           `json:"label"`
 	EstimateMinutes *int             `json:"estimate_minutes"`
 	Needs           []string         `json:"needs" nullable:"false"`
@@ -44,6 +49,9 @@ type timelineTask struct {
 	DoneAt          *time.Time       `json:"done_at"`
 	Runs            []timelineRun    `json:"runs" nullable:"false"`
 	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
+	documentRef     string
+	planTaskKey     string
+	qualifiedNeeds  []workflowstore.TaskNeed
 }
 
 type timelineRun struct {
@@ -151,6 +159,10 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	answer.Tasks = slices.DeleteFunc(answer.Tasks, func(task timelineTask) bool {
 		return overtaken[task.Key] && len(task.Runs) == 0 && len(task.Outputs) == 0
 	})
+	if err := answer.readDescendantTasks(ctx, q, viewer); err != nil {
+		return err
+	}
+	answer.finishTaskRoster()
 	return nil
 }
 
@@ -193,9 +205,9 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 			}
 		}
 	}
-	keys := make(map[string]string, len(plan.Tasks))
+	blockKeys := make(map[string]string, len(plan.Tasks))
 	for _, task := range plan.Tasks {
-		keys[task.TaskKey()] = task.ID
+		blockKeys[cmp.Or(task.BlockID, task.ID)] = task.TaskKey()
 	}
 	for _, task := range plan.Tasks {
 		if doc != nil && !unmarked[task.ID] {
@@ -208,16 +220,12 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 				label = title
 			}
 		}
-		entry := newTimelineTask(task.ID, label, true)
-		if task.Needs != nil {
-			entry.Needs = append(entry.Needs, *task.Needs...)
+		answer.Tasks = append(answer.Tasks, timelineStoredPlanTask(task, label))
+	}
+	for i := range answer.Tasks {
+		if task := &answer.Tasks[i]; task.documentRef != "" {
+			task.planTaskKey = blockKeys[task.Key]
 		}
-		for _, need := range task.QualifiedNeeds {
-			if key := keys[need.TaskKey]; need.Issue == answer.IssueKey && key != "" && !slices.Contains(entry.Needs, key) {
-				entry.Needs = append(entry.Needs, key)
-			}
-		}
-		answer.Tasks = append(answer.Tasks, entry)
 	}
 	return documentID, overtaken, nil
 }
@@ -236,20 +244,33 @@ func timelineOvertakenTasks(ctx context.Context, q pgx.Tx, doc *documentkit.Issu
 	if !ok {
 		return nil, core.ErrNoAdmittedCaller
 	}
-	rows, err := q.Query(ctx, `
-		select n.id from graph_nodes n where n.kind = $1 and n.state = $2 and n.id = any($3)
-		and `+refs.VisibleKindRow(refs.BlockNodeKind, "n", "$4"),
-		refs.BlockNodeKind, graphstore.StateOvertaken, slices.Collect(maps.Keys(addresses)), refs.VisibilityArg(caller))
-	if err != nil {
-		return nil, fmt.Errorf("read overtaken timeline tasks: %w", err)
-	}
+	blocks, err := readTimelineSuppressedBlocks(ctx, q, refs.VisibilityArg(caller), slices.Collect(maps.Keys(addresses)), false)
 	overtaken := make(map[string]bool)
+	for address := range blocks {
+		overtaken[addresses[address]] = true
+	}
+	return overtaken, err
+}
+
+func readTimelineSuppressedBlocks(ctx context.Context, q pgx.Tx, actor any, addresses []string, hideUnreadable bool) (map[string]bool, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	sight := refs.VisibleKindRow(refs.BlockNodeKind, "n", "$4")
+	rows, err := q.Query(ctx, `
+		select n.id from graph_nodes n where n.kind = $1 and n.id = any($3)
+		and (n.state = $2 and `+sight+` or $5 and not `+sight+`)`,
+		refs.BlockNodeKind, graphstore.StateOvertaken, addresses, actor, hideUnreadable)
+	if err != nil {
+		return nil, fmt.Errorf("read suppressed timeline tasks: %w", err)
+	}
+	suppressed := make(map[string]bool)
 	var address string
 	_, err = pgx.ForEachRow(rows, []any{&address}, func() error {
-		overtaken[addresses[address]] = true
+		suppressed[address] = true
 		return nil
 	})
-	return overtaken, err
+	return suppressed, err
 }
 
 func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument, labels map[string]string, overtaken map[string]bool) map[string]bool {
@@ -265,6 +286,7 @@ func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument
 			continue
 		}
 		task := newTimelineTask(block.ID, label, true)
+		task.documentRef = doc.RefKey
 		for _, attr := range block.Attributes {
 			switch attr.Name {
 			case "size":
@@ -273,8 +295,8 @@ func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument
 				}
 			case "needs":
 				for _, need := range strings.Fields(attr.Value) {
-					if target, ok := text.CanonicalBlockRef(need); ok && target.IssueKey+"/"+target.ID == doc.RefKey {
-						task.Needs = append(task.Needs, target.Block)
+					if target, ok := text.CanonicalBlockRef(need); ok && (target.IssueKey != answer.IssueKey || target.IssueKey+"/"+target.ID == doc.RefKey) {
+						task.Needs = append(task.Needs, need)
 					}
 				}
 			}
@@ -306,10 +328,6 @@ func (answer *issueTimeline) addRuns(steps []model.StepTask, labels map[string]s
 	inPlan := make(map[string]int, len(answer.Tasks))
 	for i := range answer.Tasks {
 		inPlan[answer.Tasks[i].Key] = i
-	}
-	for i := range answer.Tasks {
-		task := &answer.Tasks[i]
-		task.Needs = slices.DeleteFunc(task.Needs, func(key string) bool { _, ok := inPlan[key]; return !ok })
 	}
 	var historical []timelineTask
 	for _, records := range steps {

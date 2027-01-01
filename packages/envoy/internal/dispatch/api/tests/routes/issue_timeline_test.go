@@ -41,23 +41,28 @@ type timelineTestRun struct {
 }
 
 type timelineTestTask struct {
-	Key      string               `json:"key"`
-	Label    string               `json:"label"`
-	Estimate *int                 `json:"estimate_minutes"`
-	Needs    []string             `json:"needs"`
-	InPlan   bool                 `json:"in_plan"`
-	DoneAt   json.RawMessage      `json:"done_at"`
-	Runs     []timelineTestRun    `json:"runs"`
-	Outputs  []timelineTestOutput `json:"outputs"`
+	Key            string               `json:"key"`
+	IssueKey       string               `json:"issue_key"`
+	IssueStatus    string               `json:"issue_status"`
+	IssueClosedAt  *time.Time           `json:"issue_closed_at"`
+	TaskStateKnown *bool                `json:"task_state_known"`
+	Label          string               `json:"label"`
+	Estimate       *int                 `json:"estimate_minutes"`
+	Needs          []string             `json:"needs"`
+	InPlan         bool                 `json:"in_plan"`
+	DoneAt         json.RawMessage      `json:"done_at"`
+	Runs           []timelineTestRun    `json:"runs"`
+	Outputs        []timelineTestOutput `json:"outputs"`
 }
 
 type timelineTestAnswer struct {
-	Key      string               `json:"issue_key"`
-	AsOf     time.Time            `json:"as_of"`
-	DueDate  json.RawMessage      `json:"due_date"`
-	ClosedAt json.RawMessage      `json:"closed_at"`
-	Tasks    []timelineTestTask   `json:"tasks"`
-	Outputs  []timelineTestOutput `json:"outputs"`
+	Key          string               `json:"issue_key"`
+	AsOf         time.Time            `json:"as_of"`
+	DueDate      json.RawMessage      `json:"due_date"`
+	ClosedAt     json.RawMessage      `json:"closed_at"`
+	Tasks        []timelineTestTask   `json:"tasks"`
+	OmittedTasks int                  `json:"omitted_tasks"`
+	Outputs      []timelineTestOutput `json:"outputs"`
 }
 
 const timelinePlan = `:::plan_task{#ready steps="planner"}

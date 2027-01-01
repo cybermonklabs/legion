@@ -81,7 +81,7 @@ func TestIssueTimelineUsesRewrittenOwnerPlanVersionForUnmarkedTask(t *testing.T)
 }
 
 // Not parallel: enables writing staged cross-issue needs in this test process.
-func TestIssueTimelineKeepsOnlySameDocumentNeedsInPlanOrder(t *testing.T) {
+func TestIssueTimelineKeepsVisibleCrossIssueNeedsInPlanOrder(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
@@ -123,10 +123,10 @@ Prepare local inputs
 	for _, task := range answer.Tasks {
 		keys = append(keys, task.Key)
 	}
-	if !slices.Equal(keys, []string{"work", "omega", "zeta", "alpha"}) {
-		t.Errorf("want document task order work, omega, zeta, alpha, got %v", keys)
+	if !slices.Equal(keys, []string{"work", "omega", "zeta", "alpha", "zeta"}) || answer.Tasks[4].IssueKey != other.Key {
+		t.Fatalf("want the four own tasks then the other issue's zeta, got %+v", answer.Tasks)
 	}
-	if work := timelineTaskByKey(t, answer, "work"); !slices.Equal(work.Needs, []string{"alpha"}) {
-		t.Errorf("work should have only its dependency in the same document, got %v", work.Needs)
+	if work := timelineTaskByKey(t, answer, "work"); !slices.Equal(work.Needs, []string{other.Key + "/zeta", "alpha"}) {
+		t.Errorf("work should need its own alpha and the descendant's zeta, got %v", work.Needs)
 	}
 }

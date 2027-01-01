@@ -22,6 +22,9 @@
     "issue_key": {
       "type": "string"
     },
+    "omitted_tasks": {
+      "type": "integer"
+    },
     "outputs": {
       "items": {
         "$ref": "#/components/schemas/TimelineOutput"
@@ -41,6 +44,7 @@
     "due_date",
     "closed_at",
     "tasks",
+    "omitted_tasks",
     "outputs"
   ],
   "type": "object"
