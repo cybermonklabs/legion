@@ -1,0 +1,4 @@
+conversations.agentInterruptInput turn_id none
+conversations.agentSettingInput model none
+conversations.agentSettingInput thinking none
+path agents/{session_id} none

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,12 +72,15 @@ type SessionEntry struct {
 	// fan-out reads as today: the consumer holds every stored message of it.
 	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
 	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
-	Plugin            string    `json:"plugin,omitempty"`
-	PluginVersion     string    `json:"plugin_version,omitempty"`
-	ClientInstanceID  string    `json:"client_instance_id,omitempty"`
-	Projects          []string  `json:"projects"`
-	BrokerToken       bool      `json:"broker_token,omitempty"`
-	CredentialAt      int64     `json:"credential_at,omitempty"`
+	// ConsumerUnconfirmed marks a registration that was answered ConsumerStart before it knew its
+	// consumer (MarkConsumerUnconfirmed, PromisedStart).
+	ConsumerUnconfirmed string   `json:"consumer_unconfirmed,omitempty"`
+	Plugin              string   `json:"plugin,omitempty"`
+	PluginVersion       string   `json:"plugin_version,omitempty"`
+	ClientInstanceID    string   `json:"client_instance_id,omitempty"`
+	Projects            []string `json:"projects"`
+	BrokerToken         bool     `json:"broker_token,omitempty"`
+	CredentialAt        int64    `json:"credential_at,omitempty"`
 	// NarrowedUntil is set while Projects holds only what a registration that is still under way
 	// left of them (SessionRegistry.NarrowTokenProjectsWithin): the latest moment that registration
 	// can end, in Unix milliseconds on the clock that stamps UpdatedAt. Narrowing reads it. A role
@@ -219,6 +223,51 @@ func (e SessionEntry) ConsumerHoldsStored(storedSeq uint64) bool {
 
 func (e SessionEntry) HostOrMachine() string {
 	return cmp.Or(e.Host, e.MachineID)
+}
+
+// MarkConsumerUnconfirmed records that e's registration is answered its ConsumerStart while its
+// consumer is not known yet.
+func (e *SessionEntry) MarkConsumerUnconfirmed() {
+	e.ConsumerUnconfirmed = e.unconfirmedMark()
+}
+
+// PromisedStart is the stream sequence that the session was told and that its consumer must start no
+// later than, and 0 where its registration knew its consumer. The mark counts only for the
+// registration and the start that it names: an earlier build carries the mark over as a field that it
+// does not know when it writes a registration of its own.
+func (e SessionEntry) PromisedStart() uint64 {
+	if e.Delivery != DeliveryConsumer || e.ConsumerUnconfirmed == "" || e.ConsumerUnconfirmed != e.unconfirmedMark() {
+		return 0
+	}
+	return e.ConsumerStart
+}
+
+// OwedSince is the start that a consumer of e's session must have at the latest when a call makes it
+// again after read, its last read of the one before, and 0 where e is no later than that read. A mark
+// (PromisedStart) from before the read counts for nothing here: the position that was read holds what
+// the session has confirmed since, and only a registration makes a consumer that starts too late again.
+func (e SessionEntry) OwedSince(read bus.ConsumerRead) uint64 {
+	order, named := e.ConsumerOrder(read.Created)
+	// A registration can be answered before its create lands, and its record then names no consumer.
+	// Only the record's own time tells whether such a record came after the read.
+	if order > 0 || !named && e.UpdatedAt >= read.At.UnixMilli() {
+		return e.ConsumerStart
+	}
+	return 0
+}
+
+// ConsumerOrder compares the consumer that e names with the one that a call read, by their creation
+// times, since each consumer of a session has the same name: 0 is the same consumer, and 1 is one that
+// was created after it. named is false where one of the two times is not known.
+func (e SessionEntry) ConsumerOrder(read time.Time) (order int, named bool) {
+	if e.ConsumerCreatedAt.IsZero() || read.IsZero() {
+		return 0, false
+	}
+	return e.ConsumerCreatedAt.Compare(read), true
+}
+
+func (e SessionEntry) unconfirmedMark() string {
+	return e.AdmissionToken + "/" + strconv.FormatUint(e.ConsumerStart, 10)
 }
 
 type SessionRegistryOption func(*sessionRegistryOpts)
@@ -837,8 +886,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
-// bound to sessionID (stampClaim). Every other field is entry's, so against another listener's
-// write it is last-writer-wins, as it always was.
+// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised
+// (SessionEntry.PromisedStart), marked again. Every other field is entry's, so against another
+// listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
