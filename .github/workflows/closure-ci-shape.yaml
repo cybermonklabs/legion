@@ -1,0 +1,149 @@
+name: Closure timing in the plan job and ci's wait (scratch, INFRA-10310)
+# A scratch measurement for cybermonklabs/legion #19718 (round 3): plan() as ci.yaml's wait step runs it. The script
+# comes from this branch at the workspace root; the merge is checked out at .worktrees/source with depth 1,
+# then unshallowed with blob:none as ci's steps do; go is Bazel's Go SDK through setup-bazel's host-go,
+# with export-go-env, as in ci. Only the scratch branch runs it; the branch is deleted after the run.
+on:
+  push:
+    branches: [scratch/infra-10310-closure-ci-shape]
+
+permissions:
+  contents: read
+
+jobs:
+  wait-plan:
+    name: wait plan ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BAZELISK_SKIP_WRAPPER: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: intake
+            merge: cc34ba529eef0e5841d45c87c2100ef0698086f1
+          - case: envoy-test
+            merge: 1c04f8a6661b19e117a532dc51d4484a95509ac5
+          - case: docs
+            merge: 28a7407c63def543e581d5f1ca43684bf2737781
+          - case: supervise-test-only
+            merge: d11fc09adf6bce9d7123aeed44fb09018796b18a
+          - case: build-bazel-only
+            merge: 324b174c61f892cd65a4f0d9d4bc7cc443da0157
+          - case: launcher-test-only
+            merge: 17d884518ee9f11a76af2f8117ea631f20a70bb3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Reserve the merge checkout directory
+        run: mkdir .worktrees
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.merge }}
+          path: .worktrees/source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Fetch the history as ci's steps do
+        working-directory: .worktrees/source
+        env:
+          MERGE: ${{ matrix.merge }}
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --quiet --no-tags --unshallow --filter=blob:none origin "$MERGE"
+          git config --get remote.origin.promisor || echo "no promisor remote"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'false'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - name: plan() as the wait runs it
+        working-directory: .worktrees/source
+        env:
+          MERGE: ${{ matrix.merge }}
+        run: |
+          set -euo pipefail
+          go version; go env GOROOT GOMODCACHE GOTOOLCHAIN GOFLAGS
+          cat > "$RUNNER_TEMP/time-plan.py" <<'PY'
+          import hashlib, importlib.util, json, sys, time
+          spec = importlib.util.spec_from_file_location("rollback", sys.argv[1])
+          rollback = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(rollback)
+          print("script sha256", hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+          started = time.monotonic()
+          result = rollback.plan(sys.argv[2], sys.argv[3])
+          print(json.dumps(dict(result=result, seconds=round(time.monotonic() - started, 2))))
+          PY
+          base=$(git rev-parse "$MERGE^1")
+          before=$(df -B1 --output=avail / | tail -1)
+          (while :; do df -B1 --output=avail / | tail -1; sleep 0.2; done) > "$RUNNER_TEMP/free.log" &
+          sampler=$!
+          python3 -I "$RUNNER_TEMP/time-plan.py" "$GITHUB_WORKSPACE/.github/scripts/ci-daemon-rollback.py" "$base" "$MERGE"
+          kill "$sampler"
+          after=$(df -B1 --output=avail / | tail -1)
+          least=$(sort -n "$RUNNER_TEMP/free.log" | head -1)
+          echo "free bytes before $before, least during $least, after $after"
+          echo "most used during plan: $((before - least)) bytes; left used after: $((before - after)) bytes"
+          du -sb "$(go env GOMODCACHE)" .git || true
+      - name: The same plan again, with go's module cache warm
+        working-directory: .worktrees/source
+        env:
+          MERGE: ${{ matrix.merge }}
+        run: |
+          set -euo pipefail
+          python3 -I "$RUNNER_TEMP/time-plan.py" "$GITHUB_WORKSPACE/.github/scripts/ci-daemon-rollback.py" "$(git rev-parse "$MERGE^1")" "$MERGE"
+
+  plan-job:
+    name: plan job ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: intake
+            merge: cc34ba529eef0e5841d45c87c2100ef0698086f1
+          - case: envoy-test
+            merge: 1c04f8a6661b19e117a532dc51d4484a95509ac5
+          - case: docs
+            merge: 28a7407c63def543e581d5f1ca43684bf2737781
+          - case: supervise-test-only
+            merge: d11fc09adf6bce9d7123aeed44fb09018796b18a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: plan() as the plan job runs it
+        env:
+          MERGE: ${{ matrix.merge }}
+        run: |
+          set -euo pipefail
+          go version
+          cat > "$RUNNER_TEMP/time-plan.py" <<'PY'
+          import importlib.util, json, sys, time
+          spec = importlib.util.spec_from_file_location("rollback", ".github/scripts/ci-daemon-rollback.py")
+          rollback = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(rollback)
+          started = time.monotonic()
+          result = rollback.plan(sys.argv[1], sys.argv[2])
+          print(json.dumps(dict(result=result, seconds=round(time.monotonic() - started, 2))))
+          PY
+          python3 -I "$RUNNER_TEMP/time-plan.py" "$(git rev-parse "$MERGE^1")" "$MERGE"
+          df -B1 --output=avail / | tail -1
+          du -sb "$(go env GOMODCACHE)" || true
+      - name: The same plan again, with go's module cache warm
+        env:
+          MERGE: ${{ matrix.merge }}
+        run: python3 -I "$RUNNER_TEMP/time-plan.py" "$(git rev-parse "$MERGE^1")" "$MERGE"
