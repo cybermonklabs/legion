@@ -86,9 +86,24 @@ LEVEL_FOLLOW = [
 LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 
 # keep
+# The moves of one level to the next, which natscallout_level_rolls_test runs and
+# natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs its
+# four at once, in one round, inside a small test's deadline.
+LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/" + anchored([
+    "level_1_to_2",
+    "level_2_to_3",
+    "level_3_to_4",
+    "level_4_to_5",
+])
+
+# keep
 LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-2.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-3.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-4.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
@@ -967,6 +982,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(LEVEL_MOVES),
+        "-test.skip",
+        LEVEL_ROLLS,
+        "-test.parallel=4",
+    ],
+    data = LEVEL_GOLDENS,
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_rolls_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        LEVEL_ROLLS,
         "-test.parallel=4",
     ],
     data = LEVEL_GOLDENS,

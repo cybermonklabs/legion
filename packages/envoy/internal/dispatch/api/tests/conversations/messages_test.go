@@ -1719,8 +1719,7 @@ func strandMessageIntent(t *testing.T, database *store.Store, messageID string, 
 // the one receipt this attempt owes must say "sent" too - built from that row, not from the
 // send's own failed outcome. The receipt as the relay's send reported it already
 // reads "failed" with the send's error text at the point the settle discovers the row was
-// answered first; only receiptOf, built from the row settleDeliveryAttempt just read, gets this
-// right.
+// answered first; only a receipt built from the row that the settle just read gets this right.
 // If this test fails because it is brittle, delete it.
 func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T) {
 	t.Parallel()
