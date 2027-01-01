@@ -79,6 +79,14 @@ func projectDeploysFixture(t *testing.T) *timelineFixture {
 	selected(d("20:01"), rocket(16, "capsule", d("20:00")), false)
 	selected(d("21:01"), rocket(17, "capsule", d("21:00")), false)
 	selected(d("21:30"), rocket(16, "capsule", d("20:00")), true)
+	// While a rollout serves an older release beside this one, the older release's rerun can move deploy 21
+	// behind deploy 22 and append an event for deploy 21 alone, which says nothing of current; deploy 22's
+	// newest event still says current false, as this release wrote it.
+	selected(d("22:01"), rocket(21, "fairing", d("22:00")), true)
+	selected(d("22:02"), rocket(22, "fairing", d("21:45")), false)
+	written(d("22:03"), rocket(21, "fairing", d("21:30")), deployCurrentProject)
+	written(d("22:31"), rocket(31, "nozzle", d("22:30")), deployCurrentProject)
+	selected(d("23:01"), rocket(32, "nozzle", d("23:00")), false)
 	return f
 }
 
@@ -122,6 +130,10 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 		{"booster", "11", "the deploy its write made current, not deploy 12 of a later time nor deploy 13 of the same time and a greater id, whose writes did not"},
 		{"lander", "15", "of deploys whose events say nothing of current, the greatest deployed_at, then the greatest id"},
 		{"capsule", "16", "the deploy whose newest event says current, though its first said not, and not deploy 17 of a later time, whose write did not"},
+		{"fairing", "22", "the greatest deployed_at, as the older release reads current, since the program's newest event says nothing of current; " +
+			"not deploy 21, which that release's rerun moved behind deploy 22"},
+		{"nozzle", "31", "the program's newest event says current, so deploy 31, whose event says nothing of current, counts as one the pointer may name; " +
+			"not deploy 32 of a later time, whose write said not"},
 	} {
 		if got := timelineRows(t, store, currentOf(program.name)); got != program.want {
 			t.Errorf("%s's current deploy of %s = %q, want %s: %s", deployCurrentProject, program.name, got, program.want, program.why)
@@ -134,11 +146,13 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	}{
 		{"takes the oldest write of each deploy", "argMax(payload, event_id) AS last_payload", "argMin(payload, event_id) AS last_payload",
 			deploysQuery, wantDeploys},
-		{"breaks a tie of deployed_at by the smaller id", pick, "argMaxIf(deploy_id, (deployed_at, -deploy_id), selected)", currentQuery, wantCurrent},
+		{"breaks a tie of deployed_at by the smaller id", "(deployed_at, deploy_id)", "(deployed_at, -deploy_id)", currentQuery, wantCurrent},
 		{"reads no selection fact", pick, "argMax(deploy_id, (deployed_at, deploy_id))", currentOf("booster"), "11"},
-		{"counts a write that says nothing of current as not selected", "NOT JSONHas(last_payload, 'current') OR ", "", currentOf("lander"), "15"},
+		{"counts a write that says nothing of current as not selected", "NOT JSONHas(last_payload, 'current') OR ", "", currentOf("nozzle"), "31"},
 		{"reads the selection fact of each deploy's first write", "JSONExtractBool(last_payload, 'current')",
 			"JSONExtractBool(argMin(payload, event_id), 'current')", currentOf("capsule"), "16"},
+		{"chooses the rule by each program's oldest event, not its newest", "argMax(JSONHas(last_payload, 'current'), last_event_id)",
+			"argMin(JSONHas(last_payload, 'current'), last_event_id)", currentOf("fairing"), "22"},
 	} {
 		restore := changedView(t, store, "project_deploys", control.from, control.to)
 		if got := timelineRows(t, store, control.query); got == control.want {
