@@ -216,14 +216,16 @@ func TestAMemberOfAHeadTheCapMayPlaceIsNotFreedOutsideTheCap(t *testing.T) {
 }
 
 // A queued upper layer lends its rank to the layer below it, so that layer's head contends for the
-// queue cap's place above a subject of lower rank: with one place free and #1 queued on #2, #2 takes
-// the place at #1's rank in a whole pass, and #10 waits for the cap. Where only #2's answer about
-// #8 is missing, #2 is not judged, and #10 is not judged rather than freed into the place #2 may take.
+// queue cap's place above a subject of lower rank: with one place free and #1 queued on #2, the head
+// of #2 and #3, which shares it, waits for the cap at #1's rank in a whole pass, and #10 waits
+// behind it. Where only #3's answer about #8 is missing, #2 and #3 are not judged, and #10 is not
+// judged rather than freed into the place their head may wait for.
 func TestAQueuedUpperLayerLendsItsRankToAHeadTheCapMayPlace(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1),
 		pull(1, issueAt("ACME", 1), queued, layerOf(5, "b2")),
-		pull(2, issueAt("ACME", 8)),
+		pull(2, issueAt("ACME", 5)),
+		pull(3, issueAt("ACME", 8), atHead(headOf(2))),
 		pull(8, issueAt("ACME", 7)),
 		pull(10, issueAt("ACME", 2)))
 	whole := answer(s)
@@ -235,9 +237,9 @@ func TestAQueuedUpperLayerLendsItsRankToAHeadTheCapMayPlace(t *testing.T) {
 	if !slices.Contains(needed, missing) {
 		t.Fatalf("Needed = %+v; want %+v", needed, missing)
 	}
-	cutEval := requireCutAgrees(t, "#2's answer about #8 missing", s, whole, func(k int) bool { return needed[k] != missing })
+	cutEval := requireCutAgrees(t, "#3's answer about #8 missing", s, whole, func(k int) bool { return needed[k] != missing })
 	if _, v := verdictOf(t, cutEval.Heads, 10); v.Kind != mergewindow.NotJudged {
-		t.Fatalf("#10 while #2's answer about #8 is missing: %+v, want not judged", v)
+		t.Fatalf("#10 while #3's answer about #8 is missing: %+v, want not judged", v)
 	}
 }
 
