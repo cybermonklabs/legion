@@ -131,8 +131,6 @@ go_library(
         "subscribe_accepted.go",
         "takeover.go",
         "testhooks.go",
-        "waiting_edge_names.go",
-        "waiting_items.go",
         "window_answers.go",
         "window_batch.go",
         "write_admission.go",
