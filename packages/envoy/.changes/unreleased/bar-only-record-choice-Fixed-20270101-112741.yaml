@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'With one ask, comment, document or message in sight, a plan in the command bar that answers, replies or resolves takes it when the record question chooses it and the words do not clearly describe another one, and no longer asks which one; a delete or a withdrawal still takes it only where the words name nothing of it or clearly fit it'
+time: 2027-01-01T11:27:41.000000000Z
+custom:
+  Issue: INFRA-1588

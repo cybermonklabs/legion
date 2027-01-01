@@ -766,10 +766,21 @@ func (f *filler) recordQuestions(s slot, open []string, questions map[string]age
 }
 
 // takesOnly is whether the only record is taken: where the person's words name nothing of it
-// beyond its noun, with no fits question asked, or where the words that call it fit it. A record
-// question that chooses it does not take it alone.
-func (f *filler) takesOnly(s slot, found answers) bool {
-	return f.namesNothingOf(s.noun) || found[fitsOf+s.id].Noul > clearly
+// beyond its noun, with no fits question asked, or where the words that call it fit it. A call that
+// removes nothing also takes it where the record question chooses it and the fits question does
+// not clearly say no, as the plan shows the record before anybody approves it, and a needless
+// question costs more there. A delete or a withdrawal takes it only by the first two, as a wrong
+// record costs more there.
+func (f *filler) takesOnly(s slot, only string, found answers) bool {
+	fits := found[fitsOf+s.id].Noul
+	switch {
+	case f.namesNothingOf(s.noun) || fits > clearly:
+		return true
+	case f.operation.Method == http.MethodDelete || f.operation.Picks["state"] == "retracted":
+		return false
+	}
+	answer := found[s.id]
+	return answer.Choice == only && chosenLikelihood(answer) > likely && fits >= perhaps
 }
 
 // namesNothingOf is whether the person's words name nothing of the record beyond its noun: "delete
@@ -1021,7 +1032,7 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 		if !fallback || found[s.id].Choice != only {
 			f.settle(s, found)
 		}
-		if fallback && !f.settled(s) && f.takesOnly(s, found) {
+		if fallback && !f.settled(s) && f.takesOnly(s, only, found) {
 			f.take(s, only)
 		}
 		if chosen, held := f.found[s.id].entryOf(f.path[s.name]); held && !s.member {
