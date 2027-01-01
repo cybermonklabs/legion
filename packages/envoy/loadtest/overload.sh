@@ -18,7 +18,8 @@
 #
 # Environment:
 #   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
-#   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file and its UTC hour (default: 30 November, 22)
+#   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file, a path or a name in testdata/mix, and its UTC
+#                          hour (default: mix-2026-11-30-routes.json, 22)
 #   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
 #   OVERLOAD_INBOX_COPIES  how many copies' questions and threads one person's Inbox holds (default 4)
 #   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
@@ -55,7 +56,8 @@ LOADGEN=$BIN/loadgen
 STACK=$ROOT/stack.json
 RUNS=$OV/runs
 STATE=$OV/state.json
-MIX=${OVERLOAD_MIX:-$here/testdata/mix/mix-2026-11-30-routes.json}
+MIX=${OVERLOAD_MIX:-mix-2026-11-30-routes.json}
+[[ $MIX == */* ]] || MIX=$here/testdata/mix/$MIX
 MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
 SCALE=${OVERLOAD_MINUTE_SCALE:-1}
 WARMUP=${OVERLOAD_WARMUP:-5m}
