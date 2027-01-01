@@ -17,9 +17,11 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 	const (
 		backlog     = 2250
 		mostInserts = 10
-		large       = 16
-		largeBytes  = 1_000_000
-		mostBytes   = 9 << 20
+		batchCount  = 500
+		large       = 24
+		largeBytes  = 1<<20 - 1
+		closesAt    = 7 << 20
+		mostBytes   = 8 << 20
 	)
 	store := migratedStoreNoReader(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -39,8 +41,9 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 	}
 	publish := func(name string, n, bytes int) {
 		t.Helper()
-		body := fmt.Appendf(nil, `{"batch":%q,"filler":%q}`, name, strings.Repeat("x", bytes))
-		for range n {
+		for i := range n {
+			head := fmt.Sprintf(`{"batch":%q,"n":%d,"filler":"`, name, i)
+			body := []byte(head + strings.Repeat("x", max(0, bytes-len(head)-len(`"}`))) + `"}`)
 			if _, err := store.JS.PublishAsync(noLossSubject, body); err != nil {
 				t.Fatal(err)
 			}
@@ -72,14 +75,19 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 	})
 	inserts, _ := stored("backlog")
 	t.Logf("%d messages in %d inserts and %s", backlog, inserts, time.Since(began).Round(time.Millisecond))
+	if most := count(t, store, "SELECT max(stored) FROM (SELECT count() AS stored FROM events.bus WHERE JSONExtractString(body, 'batch') = 'backlog' GROUP BY written_at)"); most != batchCount {
+		t.Errorf("the largest insert of the backlog holds %d messages, want %d", most, batchCount)
+	}
 
 	dropSlow()
 	publish("large", large, largeBytes)
-	testwait.Until(t, "the reader to store the large messages", func() (string, bool) {
-		_, rows := stored("large")
-		return strconv.Itoa(rows), rows == large
-	})
-	if most := count(t, store, "SELECT max(bytes) FROM (SELECT sum(length(body)) AS bytes FROM events.bus WHERE JSONExtractString(body, 'batch') = 'large' GROUP BY written_at)"); most > mostBytes {
-		t.Errorf("one insert holds %d bytes of messages of %d bytes each, want at most %d", most, largeBytes, mostBytes)
+	store.Settle(t)
+	if got := store.Query(t, telemetrytest.Admin, "SELECT count(), uniqExact(JSONExtractUInt(body, 'n')) FROM events.bus WHERE JSONExtractString(body, 'batch') = 'large'"); got != fmt.Sprintf("%d\t%d", large, large) {
+		t.Errorf("the rows and the messages of the %d large messages are %q, want each message once", large, got)
+	}
+	most := count(t, store, "SELECT max(bytes) FROM (SELECT sum(length(body)) AS bytes FROM events.bus WHERE JSONExtractString(body, 'batch') = 'large' GROUP BY written_at)")
+	t.Logf("the largest insert of messages of %d bytes holds %d bytes of them", largeBytes, most)
+	if most < closesAt || most > mostBytes {
+		t.Errorf("the largest insert of messages of %d bytes holds %d bytes of them, want %d to %d", largeBytes, most, closesAt, mostBytes)
 	}
 }
