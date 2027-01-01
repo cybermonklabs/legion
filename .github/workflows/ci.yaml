@@ -1075,15 +1075,16 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      # A pull request that changes daemon migrations or the rollback check (CHECK in
-      # .github/scripts/ci-daemon-rollback.py, or this step) passes only with the Daemon rollback run
-      # for the same pull request and head. The wait comes last, after the test reports are uploaded,
-      # so a slow run cannot cost them. Any other pull request waits for nothing here. The if: reads the
-      # event and the selection, as prepare-packages' does, and no env, which an earlier step could change
-      # through $GITHUB_ENV.
+      # A pull request that changes daemon migrations, the rollback check (CHECK in
+      # .github/scripts/ci-daemon-rollback.py, or this step), or the Go closure of the packages the
+      # template replay builds passes only with the Daemon rollback run for the same pull request and
+      # head. The wait comes last, after the test reports are uploaded, so a slow run cannot cost them.
+      # Any other pull request waits for nothing here. The if: reads the event and the selection, as
+      # prepare-packages' does, and no env, which an earlier step could change through $GITHUB_ENV. The
+      # wait lists that closure first, for up to 5 minutes, then waits up to 84 for the run.
       - name: Wait for the daemon rollback check
         if: github.job == 'ci' && github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required')
-        timeout-minutes: 80
+        timeout-minutes: 90
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
