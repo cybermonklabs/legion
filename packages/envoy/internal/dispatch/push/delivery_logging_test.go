@@ -72,7 +72,7 @@ func TestDeliveryWarningReportsTheDatabaseCodeWithoutCredentials(t *testing.T) {
 	f.clock.AwaitArmedAt(t, "retry after a failed wait check", f.clock.Now().Add(2*time.Second))
 	lines := output.String()
 	if !strings.Contains(lines, "could not process the push sender's deliveries") ||
-		!strings.Contains(lines, pgerrcode.InsufficientPrivilege) || strings.Contains(lines, d.Endpoint) {
+		!strings.Contains(lines, `error="PostgreSQL SQLSTATE `+pgerrcode.InsufficientPrivilege+`"`) || strings.Contains(lines, d.Endpoint) {
 		t.Fatal("delivery warning should give the PostgreSQL code without a credential")
 	}
 	f.requests(0)

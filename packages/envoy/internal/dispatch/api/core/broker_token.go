@@ -436,7 +436,7 @@ func (records *sessionRecords) Forget() {
 }
 
 func proofStoreFault(ctx context.Context, err error) string {
-	var refused *pgconn.PgError
+	refused := store.ReadSQLState(err).PgError()
 	var unconnected *pgconn.ConnectError
 	switch {
 	case store.ClientLeft(ctx, err):
@@ -445,7 +445,7 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	case refused != nil:
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
