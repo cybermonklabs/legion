@@ -441,7 +441,8 @@ describe("visibleInputs: names in any form", () => {
   // Fails if a project that only the records' words name hides more than its key at a word's
   // start: its key alone ("A chart"), its slug word ("a-plan-md"), or a key inside another word
   // ("beta-2", "data-1"). "Read UTF-8 names" stays hidden, as any capital key of a project not
-  // shown does, and the project UTF then hides only its key: "UTF fix" shows. The controls: the
+  // shown does, and the project UTF then hides only its key: "UTF fix" shows. Fails too if such a
+  // project hides anything from a reader who sees it or who sees everything. The controls: the
   // key at a word's start, in any case, is still hidden, and "a-1 notes.md" shows when no record
   // names A-1.
   test("a project only the records' words name hides only its key at a word's start", () => {
@@ -486,8 +487,8 @@ describe("visibleInputs: names in any form", () => {
       milestones: null,
       unknowns: [],
     });
-    const look = (rootTitle: string) => {
-      const visible = visibleInputs(input(rootTitle), shown);
+    const look = (rootTitle: string, visibility = shown) => {
+      const visible = visibleInputs(input(rootTitle), visibility);
       const root = visible.issues.get("PUB-1") as IssueRecord;
       return {
         chart: visible.issues.get("PUB-3")?.title,
@@ -515,6 +516,24 @@ describe("visibleInputs: names in any form", () => {
       "a-1 notes.md",
       "A document",
     ]);
+    // A reader who sees the projects A and UTF, or who sees everything, keeps every text.
+    const everything = [
+      ["A tester · PUB-1", "beta-2"],
+      ["Legion tester · UTF fix", "data-1"],
+      ["Read UTF-8 names", "box-a"],
+    ];
+    const documents = ["A plan.md", "notes on utf8.md", "a-1 notes.md", "utf-8 notes.md"];
+    for (const visibility of [
+      { ...shown, projects: new Set(["PUB", "A", "UTF"]) },
+      { projects: null, repositories: null },
+    ]) {
+      expect(hiddenNames(input("Option A-1"), visibility).wordProjects).toEqual(new Set());
+      expect(look("Option A-1", visibility)).toEqual({
+        chart: "A chart",
+        sessions: everything,
+        documents,
+      });
+    }
   });
 
   // Fails if a document whose title or slug names something hidden keeps its slug in the key or
@@ -602,6 +621,34 @@ describe("visibleInputs: names in any form", () => {
     for (const word of ["secret", "repo-2", "priv-board"]) expect(text).not.toContain(word);
   });
 
+  // Fails if a slug holds a hidden project's key glued to a letter (`xpriv-2a` from `xPRIV-2a`,
+  // `fixpriv-2-md` from `FixPRIV-2.md`) and reaches the key or link: a slug is lower case, so the
+  // check for a capital key never sees it. The control: the view that shows everything keeps them.
+  test("a slug that holds a hidden project's key glued to a letter is hidden", () => {
+    const input = records();
+    const root = input.issues.get("PUB-1") as IssueRecord;
+    const issues = new Map(input.issues);
+    issues.set("PUB-1", {
+      ...root,
+      artifacts: ["xPRIV-2a", "FixPRIV-2.md"].map((name) => ({
+        slug: slugOf(name),
+        title: "Notes.md",
+        at: h(2),
+        ref: ref(`PUB-1/artifacts/${slugOf(name)}`),
+        by: null,
+      })),
+    });
+    const keys = (records: ReadRecords) =>
+      rowsOf(records)
+        .rows.filter((row) => row.kind === "document" && row.key.startsWith("PUB-1/"))
+        .map((row) => row.key);
+    expect(keys(visibleInputs({ ...input, issues }, shown))).toEqual([
+      "PUB-1/document#1",
+      "PUB-1/document#2",
+    ]);
+    expect(keys({ ...input, issues })).toEqual(["PUB-1/xpriv-2a", "PUB-1/fixpriv-2-md"]);
+  });
+
   // Fails if a session's host, or a document author's host, that names something hidden reaches
   // the rows.
   test("a session's host that names something hidden is left out", () => {
@@ -645,7 +692,8 @@ describe("visibleInputs: names in any form", () => {
   });
 
   // Fails if a deploy of a program that runs a hidden project's work is shown, or a deploy's link
-  // to a hidden repository's run reaches the rows.
+  // to a hidden repository's run reaches the rows, or a link's repository is asked about in any
+  // case but lower case, the case of the visibility's names.
   test("a deploy of a program named for a hidden project is left out, and a link to a hidden repository gives way to the commit's", () => {
     const deploy = (program: string, href = "https://deploys/1") => ({
       program,
@@ -689,6 +737,11 @@ describe("visibleInputs: names in any form", () => {
     expect(visibleInputs(ops, shown).deploys?.map((item) => item.href)).toEqual([
       `https://github.com/acme/app/commit/${"a".repeat(40)}`,
     ]);
+    const capitals = {
+      ...records(),
+      deploys: [deploy("app", "https://github.com/Acme/Ops/actions/runs/3")],
+    };
+    expect(namedRepositories(capitals)).toEqual(["acme/app", "acme/ops", "secret/repo"]);
   });
 
   // Fails if a plan task id or milestone id that names something hidden is sent as a parent or a
@@ -945,7 +998,9 @@ describe("visibleInputs: names in any form", () => {
   });
 
   // Fails if the stretch of a span before its first record goes with that record when a record
-  // before the span started it, or if records at one instant count by the order of the issues.
+  // before the span started it, if records at one instant count by the order of the issues, or if
+  // a shown record at one instant with a hidden one takes the stretch before them when no record
+  // comes before the span.
   test("the stretch before a span's first record goes with the last record before the span", () => {
     const spanCase = (
       pubAt: number[],
@@ -981,8 +1036,9 @@ describe("visibleInputs: names in any form", () => {
         ]),
       };
     };
+    // A session whose spans are all cut has no hours field.
     const hours = (input: ReturnType<typeof spanCase>) =>
-      rowsOf(visibleInputs(input, shown)).attribution.active_hours;
+      rowsOf(visibleInputs(input, shown)).attribution.active_hours ?? 0;
     // A hidden record at h0 starts the span [1, 6]'s first stretch, up to the shown record at h5.
     expect(hours(spanCase([5], [0], [[1, 6]]))).toBe(1);
     // A shown record at h0 starts it, up to the hidden record at h5.
@@ -1004,6 +1060,15 @@ describe("visibleInputs: names in any form", () => {
     // order of the issues.
     expect(hours(spanCase([1, 3], [3], [[1, 6]]))).toBe(2);
     expect(hours(spanCase([1, 3], [3], [[1, 6]], true))).toBe(2);
+    // At h3 a shown and a hidden record, and no record before the span [1, 6]: the hidden one
+    // takes the stretch before them too. After the span [1, 3], with no record before or in it,
+    // such a tie takes the whole span. In either order of the issues.
+    for (const privFirst of [false, true]) {
+      expect(hours(spanCase([3], [3], [[1, 6]], privFirst))).toBe(0);
+      expect(hours(spanCase([5], [5], [[1, 3]], privFirst))).toBe(0);
+    }
+    // The control: the same tie after a shown record at h0 counts the stretch h1 to h3.
+    expect(hours(spanCase([0, 3], [3], [[1, 6]]))).toBe(2);
     // The controls: with every project shown, each span counts whole.
     expect(rowsOf(spanCase([5], [0], [[1, 6]])).attribution.active_hours).toBe(5);
   });

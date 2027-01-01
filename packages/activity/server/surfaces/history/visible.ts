@@ -38,8 +38,8 @@ export type NamingRecords = Pick<
  * The projects (in capitals) and repositories (`owner/name`, in lower case) that a read named and
  * the reader may not see. A text names these in the forms `textCheck` lists; other projects only
  * as capital issue keys. `projects` are those the records name as issues; `wordProjects` are
- * those only the records' words name, as a capital key in a title or reason, which a text names
- * only by a key of its own word.
+ * those only the records' words name, as a capital key in any of the words `freeTexts` reads (a
+ * title, a host, a slug, a reason), which a text names only by a key of its own word.
  */
 export type HiddenNames = {
   projects: ReadonlySet<string>;
@@ -90,7 +90,8 @@ export function textCheck(visibility: Visibility, hidden = noHiddenNames) {
       // A project's key alone names it too, as a Legion controller's title does.
       new RegExp(`(?<![A-Za-z0-9])${escaped(project)}(?![A-Za-z0-9])`),
     ]),
-    // A capital key in a title makes its project a word project; a key of its own word names it.
+    // A capital key in the records' words makes its project a word project; a key of its own
+    // word names it.
     ...[...hidden.wordProjects].map(
       (project) => new RegExp(`(?<![A-Za-z0-9])${escaped(project)}-\\d`, "i")
     ),
@@ -124,13 +125,18 @@ export const slugOf = (name: string) =>
 /**
  * `textCheck` for a document's slug, which Dispatch keeps when the document is renamed: it also
  * finds `hidden` in the slug's form, where `secret/repo` is `secret-repo`, `repo#2` is `repo-2`
- * and the key `PRIV` of a project the records name as an issue is the word `priv`.
+ * and the key `PRIV` of a project the records name as an issue is the word `priv`. A slug is in
+ * lower case, so such a project's key is found in it after a letter too (`xpriv-2a`), where
+ * `textCheck` finds it only in capitals.
  */
 export function slugCheck(visibility: Visibility, hidden = noHiddenNames) {
   const says = textCheck(visibility, hidden);
   const word = (form: string) => `(?<![a-z0-9])${escaped(form)}`;
   const forms = [
-    ...[...hidden.projects].map((project) => new RegExp(`${word(slugOf(project))}(?![a-z0-9])`)),
+    ...[...hidden.projects].flatMap((project) => [
+      new RegExp(`${word(slugOf(project))}(?![a-z0-9])`),
+      new RegExp(`${escaped(slugOf(project))}-\\d`),
+    ]),
     ...[...hidden.repositories].flatMap((repository) => [
       new RegExp(`${word(slugOf(repository))}(?![a-z0-9])`),
       new RegExp(`${word(slugOf(repository.slice(repository.indexOf("/") + 1)))}-\\d`),
@@ -425,7 +431,8 @@ export function visibleInputs<T extends ReadRecords>(input: T, visibility: Visib
  * record before the span, else with the first record in it or after it. The stretches that go with
  * records on issues not shown are cut out. Records at one instant are in a fixed order: a record on
  * a shown issue first, so that a record on a hidden issue at that instant starts the next stretch,
- * and that stretch is not counted.
+ * and that stretch is not counted. When no record comes before the span, the stretch before such
+ * an instant goes with its last record, so a hidden one there takes it too.
  */
 function shownSpans(
   input: ReadRecords,
@@ -455,10 +462,12 @@ function shownSpans(
       const from = Date.parse(span.from);
       const to = span.to === null ? input.now : Date.parse(span.to);
       const inside = records.filter((record) => record.at >= from && record.at <= to);
+      const lastAt = (at: number | undefined) =>
+        records.filter((record) => record.at === at).at(-1);
       const first =
         records.filter((record) => record.at < from).at(-1) ??
-        inside[0] ??
-        records.find((record) => record.at > to);
+        lastAt(inside[0]?.at) ??
+        lastAt(records.find((record) => record.at > to)?.at);
       if (first === undefined) return [];
       const starts = [{ at: from, shown: first.shown }, ...inside];
       const pieces: { start: number; end: number }[] = [];
