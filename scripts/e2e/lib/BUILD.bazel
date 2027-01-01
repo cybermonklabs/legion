@@ -167,6 +167,22 @@ bun_test(
     tools = ["jq"],
 )
 
+bun_test(
+    name = "bun_test_tmux_proof_tree_close",
+    size = "small",
+    srcs = ["tmux-proof-tree-close.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-tree-close.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
