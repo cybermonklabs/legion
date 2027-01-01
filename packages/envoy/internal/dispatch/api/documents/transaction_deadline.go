@@ -30,3 +30,5 @@ type boundedCommitTx struct{ pgx.Tx }
 func (tx boundedCommitTx) Commit(ctx context.Context) error {
 	return commitUnderBound(ctx, tx.Tx)
 }
+
+func (tx boundedCommitTx) Unwrapped() pgx.Tx { return tx.Tx }
