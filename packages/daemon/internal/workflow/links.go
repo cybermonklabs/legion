@@ -128,7 +128,15 @@ func (e *Engine) ReadLinkVersions(ctx context.Context, tx pgx.Tx, read intake.Di
 		return nil, err
 	}
 	if issue == nil {
-		issue = &record.Issue{Key: read.Key, GitHubRepo: read.ResolvedRepo}
+		resolution, err := e.ResolveIssueRepository(read)
+		if err != nil {
+			return nil, err
+		}
+		repo := resolution.GitHubRepo
+		if repo == "" {
+			repo = read.ResolvedRepo
+		}
+		issue = &record.Issue{Key: read.Key, GitHubRepo: repo}
 	}
 	return record.ReadPullRequestLinkVersions(ctx, tx, e.issueLinks(*issue, read.Links))
 }

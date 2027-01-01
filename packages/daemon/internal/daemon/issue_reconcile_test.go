@@ -1273,3 +1273,29 @@ func nonZeroOf(t *testing.T, typ reflect.Type, n int) reflect.Value {
 	}
 	return value
 }
+
+func TestTheListingAdmitsANewRootWithALinkToItsRenamedRepository(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	const oldRepo, newRepo = "acme/widgets-legacy", "acme/widgets"
+	renames := ghrepo.MustRenames(ghrepo.MustRename(oldRepo, newRepo))
+	w := rig.w
+	w.repositories = newRepositories("CAPTURE", renames)
+	w.repositories.fillRead(ghbranch.Repository{Name: ghrepo.MustParse(newRepo), DefaultBranch: "main"})
+	w.engine = workflow.New(w.records, workflow.Config{Project: "CAPTURE", Repositories: w,
+		Steps: config.DesignGateRootIssues.Steps(), RepositoryRenames: renames}, w.log, workflowtest.Core)
+	w.admission = admit.New(w.records, w.engine, 1, "CAPTURE", w.log)
+	rig.useTaskIssueWorker(t)
+	unrecordedRoot(t, rig)
+	const key = reconcileUnrecorded
+	rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) {
+		issue.Status, issue.ResolvedRepo = "todo", oldRepo
+	})
+	latest := rig.client.linkPullRequest(t, key, aloneLinkURL)
+	if err := w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+		t.Fatalf("boot admission: %v", err)
+	}
+	if got := readIssue(t, w.pool, key); got == nil || got.GitHubRepo != newRepo || got.LastDispatchSeq != latest.Seq {
+		t.Fatalf("boot left %s at %+v, want a root on %s at revision %d with its link", key, got, newRepo, latest.Seq)
+	}
+	linked(t, rig, key, "boot admission with a known repository rename", linkedPull{Repo: newRepo, Number: 8})
+}
