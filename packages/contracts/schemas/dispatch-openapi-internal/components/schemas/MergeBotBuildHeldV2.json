@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "max_running_parts": {
+      "type": "integer"
+    },
+    "running": {
+      "type": "integer"
+    },
+    "waiting": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "at",
+    "running",
+    "max_running_parts",
+    "waiting"
+  ],
+  "type": "object"
+}
