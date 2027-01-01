@@ -785,7 +785,7 @@ func (f *filler) takesOnly(s slot, only string, found answers) bool {
 	switch {
 	case f.namesNothingOf(s.noun) || fits > clearly:
 		return true
-	case f.operation.Method == http.MethodDelete || f.operation.Picks["state"] == "retracted":
+	case f.removes():
 		return false
 	}
 	answer := found[s.id]
@@ -812,7 +812,31 @@ func (f *filler) namesNothingOf(noun string) bool {
 		return true
 	}
 	opens := plain[at+1] == "that" || strings.ContainsAny(words[at][len(noun):], ":,;-—") || slices.Contains([]string{"-", "—", ":"}, words[at+1])
-	return opens && slices.ContainsFunc(plain[:at-1], func(word string) bool { return slices.Contains(saying, word) })
+	return opens && f.writesText() && slices.ContainsFunc(plain[commandStart(words, plain, at):at-1], func(word string) bool { return slices.Contains(saying, word) })
+}
+
+// commandStart is where the command that holds the word at starts: after the last "and" or "then"
+// before it, or after a word that ends a sentence or a clause with a period or a semicolon. A word
+// of saying before that start belongs to another command.
+func commandStart(words, plain []string, at int) int {
+	for before := at - 1; before > 0; before-- {
+		if slices.Contains([]string{"and", "then"}, plain[before-1]) || strings.ContainsAny(words[before-1][len(words[before-1])-1:], ".;!?") {
+			return before
+		}
+	}
+	return 0
+}
+
+// removes says whether the call takes a record away: a DELETE, or the state that withdraws it.
+func (f *filler) removes() bool {
+	return f.operation.Method == http.MethodDelete || f.operation.Picks["state"] == "retracted"
+}
+
+// writesText says whether the call writes words that the person gives, in a body member of prose.
+// A call that removes writes none, whatever reason its route keeps, so in a request of several
+// commands the text of another command never stands for words that name nothing of its record.
+func (f *filler) writesText() bool {
+	return !f.removes() && slices.ContainsFunc(f.fields(), func(field field) bool { return field.kind == fillProse && !field.query })
 }
 
 func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {
