@@ -1,0 +1,14 @@
+# nats-lists-renewal-reopens-the-mailboxes: a mere renewal opens the mailboxes behind the list again
+# package: ./internal/catchup/lists/
+# must fail: TestAListThatGoesBackReopensTheMailboxesBehindIt
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -175,7 +175,7 @@
+ }
+ 
+ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
+-	if Why(r.Copy.Writing.Why) != Lost || r.Copy.Writing.Noted {
++	if why := Why(r.Copy.Writing.Why); why != Lost && why != Renewal || r.Copy.Writing.Noted {
+ 		return nil
+ 	}
+ 	gap := r.owes

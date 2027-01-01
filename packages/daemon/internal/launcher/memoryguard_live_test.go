@@ -392,7 +392,7 @@ func (r *controllerLiveRun) prepare() string {
 		return err.Error()
 	}
 	page := uint64(os.Getpagesize())
-	r.settings = memoryguard.ControllerDefaults()
+	r.settings = memoryguard.ControllerStart()
 	r.limit = limit
 	r.mark = controllerLiveShare(limit, r.settings.ActPercent)
 	r.hold = int(limit / 4 / page * page)
@@ -467,13 +467,12 @@ func (r *controllerLiveRun) startGeneration() string {
 	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	cfg := Config{
-		Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-controller",
-		Role: "controller", PodUID: "pod-live", PrivateDir: shortTempDir(r.t),
+	cfg := oneRole(r.t, Config{
+		Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-controller", PodUID: "pod-live",
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
-	}
+	}, "controller", token)
 	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		guard.Observe = r.watch.observe
 		sink := guard.Sink

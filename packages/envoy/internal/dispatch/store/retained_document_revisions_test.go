@@ -142,7 +142,7 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Rollback(context.WithoutCancel(t.Context()))
-	if _, err := control.Exec(t.Context(), `do $control$
+	if _, err := pgxConnOf(control).Exec(t.Context(), `do $control$
 		declare source text := pg_get_functiondef('public.question_owner_bump(text, uuid)'::regprocedure);
 		begin
 			execute regexp_replace(source, '(where source\.key = \$1 for key share;\s+if not found then\s+)return;', '\1raise exception ''the issue is gone'';');
