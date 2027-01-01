@@ -13,6 +13,9 @@ type MetricFilter struct {
 	Pattern         string `json:"pattern"`
 	MetricName      string `json:"metricName"`
 	MetricNamespace string `json:"metricNamespace"`
+	// Dimensions names each dimension that the filter counts its line under, with the token of the
+	// line's field that gives its value. A filter with dimensions has no default value.
+	Dimensions map[string]string `json:"dimensions,omitempty"`
 }
 
 var natsMetricFilters = []struct{ name, pattern, metric string }{
@@ -226,9 +229,18 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
+// byRepository counts a line of the merge bot under the dimension Repository, from the line's repo:
+// the whole field repo=<owner>/<name> of the text form, whose space-delimited fields cannot be split
+// further, and the value of the JSON form.
+var (
+	byRepositoryText = map[string]string{"Repository": "$repo"}
+	byRepositoryJSON = map[string]string{"Repository": "$.repo"}
+)
+
 var dispatchMetricFilters = []struct {
 	name, pattern, metric string
 	broker                bool
+	dimensions            map[string]string
 }{
 	{
 		name:    "stream-subject-dropped-filter",
@@ -251,24 +263,28 @@ var dispatchMetricFilters = []struct {
 		metric:  "NestedPoolAcquire",
 	},
 	{
-		name:    "merge-bot-standstill-filter",
-		pattern: "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, ...]",
-		metric:  "MergeBotStandstill",
+		name:       "merge-bot-standstill-filter",
+		pattern:    "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, repo=%^repo=%, ...]",
+		metric:     "MergeBotStandstill",
+		dimensions: byRepositoryText,
 	},
 	{
-		name:    "merge-bot-standstill-json-filter",
-		pattern: `{ $.severity = "WARNING" && $.message = "dispatch: merge bot: landing stands still" }`,
-		metric:  "MergeBotStandstill",
+		name:       "merge-bot-standstill-json-filter",
+		pattern:    `{ $.severity = "WARNING" && $.message = "dispatch: merge bot: landing stands still" }`,
+		metric:     "MergeBotStandstill",
+		dimensions: byRepositoryJSON,
 	},
 	{
-		name:    "merge-bot-untested-tree-filter",
-		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, ...]",
-		metric:  "MergeBotUntestedTree",
+		name:       "merge-bot-untested-tree-filter",
+		pattern:    "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, repo=%^repo=%, ...]",
+		metric:     "MergeBotUntestedTree",
+		dimensions: byRepositoryText,
 	},
 	{
-		name:    "merge-bot-untested-tree-json-filter",
-		pattern: `{ $.severity = "ERROR" && $.message = "dispatch: merge bot: a merge gave an untested tree" }`,
-		metric:  "MergeBotUntestedTree",
+		name:       "merge-bot-untested-tree-json-filter",
+		pattern:    `{ $.severity = "ERROR" && $.message = "dispatch: merge bot: a merge gave an untested tree" }`,
+		metric:     "MergeBotUntestedTree",
+		dimensions: byRepositoryJSON,
 	},
 	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
 }
@@ -281,14 +297,15 @@ var dispatchMetricFilters = []struct {
 // <name>-merge-bot-untested-tree-filter and <name>-merge-bot-untested-tree-json-filter, and, when broker
 // (the component's broker input is set), <name>-broker-caller-token-written-filter. Each line of
 // Dispatch's server has a filter for its slog text form and one for the JSON form of a build
-// whose server writes through logging.NewCloudHandler, both counting into the same metric.
+// whose server writes through logging.NewCloudHandler, both counting into the same metric. The
+// merge bot's filters count under the dimension Repository, so that each repository pages alone.
 func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
 	var filters []MetricFilter
 	for _, f := range dispatchMetricFilters {
 		if f.broker && !broker {
 			continue
 		}
-		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace, Dimensions: f.dimensions})
 	}
 	return filters
 }

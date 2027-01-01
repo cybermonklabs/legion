@@ -3,6 +3,7 @@ package aws_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -206,6 +207,11 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 				a, ok := children["dispatch-"+w.alarm]
 				require.True(t, ok, "aws:Dispatch registers %s", w.alarm)
 				require.Equal(t, metricAlarmType, a.Type)
+				if len(rendered[i].Dimensions) > 0 {
+					// TestMergeBotAlarmsPageForEachRepository reads the query of an alarm grouped by a dimension.
+					require.Contains(t, a.Inputs["metricQueries"].ArrayValue()[0].ObjectValue()["expression"].StringValue(), fmt.Sprintf(`SUM(%s) FROM SCHEMA("%s",`, w.metric, namespace))
+					continue
+				}
 				require.Equal(t, w.metric, a.Inputs["metricName"].StringValue())
 				require.Equal(t, namespace, a.Inputs["namespace"].StringValue())
 			}
@@ -216,9 +222,17 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 					continue
 				}
 				transformation := r.Inputs["metricTransformation"].ObjectValue()
+				var dimensions map[string]string
+				if d := transformation["dimensions"]; d.IsObject() {
+					dimensions = map[string]string{}
+					for key, value := range d.ObjectValue() {
+						dimensions[string(key)] = value.StringValue()
+					}
+				}
 				registered = append(registered, rendering.MetricFilter{
 					LogicalName: name, Pattern: r.Inputs["pattern"].StringValue(),
 					MetricName: transformation["name"].StringValue(), MetricNamespace: transformation["namespace"].StringValue(),
+					Dimensions: dimensions,
 				})
 			}
 			require.ElementsMatch(t, registered, rendered)
