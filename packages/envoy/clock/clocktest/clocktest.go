@@ -382,8 +382,10 @@ func (c *Fake) AfterFunc(d time.Duration, f func()) clock.Timer {
 }
 
 func (c *Fake) Sleep(ctx context.Context, d time.Duration) error {
+	time.Sleep(10 * time.Millisecond)
 	t := c.NewTimer(d)
 	defer t.Stop()
+	time.Sleep(50 * time.Millisecond)
 	select {
 	case <-t.C():
 		return nil
