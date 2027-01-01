@@ -223,7 +223,7 @@ export function SnoozeControl({
           </button>
         ) : (
           <span className="inline-flex xl:any-pointer-coarse:my-2">
-            <Button {...unsnooze} pending={held} variant="secondary-compact">
+            <Button {...unsnooze} pending={held}>
               {pendingLabel ?? "Un-snooze"}
             </Button>
           </span>
