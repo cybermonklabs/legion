@@ -88,6 +88,7 @@ func TestARootArchitectsFailureAfterReadyCountsUnlessItsRunStayedUpForTheWindow(
 		ranOut bool
 	}{
 		{name: "the second run stayed up past the window: the count starts over", up: 61 * time.Minute},
+		{name: "the second run failed exactly at the window's end: it stayed up, so the count starts over", up: 60 * time.Minute, ranOut: false},
 		{name: "the second run failed inside the window: the failure counts", up: 59 * time.Minute, ranOut: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
