@@ -914,6 +914,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
+  The `Link` to the document stays the one of the address in hand, also on a kept answer.
   The row names each program that the call is for; the names are shown in the document and give no right.
   The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone.
   They change together with the program that calls them, so they carry no promise to another client.

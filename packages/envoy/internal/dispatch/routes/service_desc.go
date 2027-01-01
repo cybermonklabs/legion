@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
@@ -15,7 +16,7 @@ func ServiceDescLink(next http.Handler) http.Handler {
 			if namesRoot(path, internalRoots) {
 				document = api.OpenAPIInternalPath
 			}
-			header, link := w.Header(), "<"+document+`>; rel="service-desc"`
+			header, link := w.Header(), "<"+document+">"+core.ServiceDescRel
 			if !slices.Contains(header.Values("Link"), link) {
 				header.Add("Link", link)
 			}

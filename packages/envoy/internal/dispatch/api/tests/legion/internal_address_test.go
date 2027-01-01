@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -88,7 +91,16 @@ func TestARepeatAtTheOtherAddressGetsTheFirstAnswer(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newFenceRig(t)
+			rig.Handler = routes.ServiceDescLink(rig.Handler)
 			daemon := fenceDaemonTokenOf(fenceTestProject)
+			requireLink := func(what, path string, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				version, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/"), "/")
+				want := []string{"</api/" + version + `/openapi>; rel="service-desc"`}
+				if links := answer.Header().Values("Link"); !slices.Equal(links, want) {
+					t.Errorf("%s at %s carries Link %q, want %q", what, path, links, want)
+				}
+			}
 			repeated := func(what, path, key string, epoch int64, want *httptest.ResponseRecorder) {
 				t.Helper()
 				repeat := rig.Serve(rig.raiseAt(t, path, daemon, epoch, key))
@@ -96,12 +108,15 @@ func TestARepeatAtTheOtherAddressGetsTheFirstAnswer(t *testing.T) {
 					t.Errorf("%s answered %d %s (replayed: %t), want the first answer again: %s",
 						what, repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), want.Body.String())
 				}
+				requireLink(what, path, repeat)
 			}
 
 			const settled = "a-settled-raise"
 			first := rig.Serve(rig.raiseAt(t, order.first, daemon, 1, settled))
 			requireFenceAnswer(t, "the raise to 1", first, fenceTestProject, 1)
+			requireLink("the raise to 1", order.first, first)
 			repeated("the repeat", order.other, settled, 1, first)
+			repeated("the repeat at the first address", order.first, settled, 1, first)
 			reused := rig.Serve(rig.raiseAt(t, order.other, daemon, 2, settled))
 			if code, _ := testserver.RefusalOf(t, reused); code != apicode.KeyReused.Name() {
 				t.Errorf("another raise under the key answered %d %s, want %s", reused.Code, reused.Body.String(), apicode.KeyReused.Name())

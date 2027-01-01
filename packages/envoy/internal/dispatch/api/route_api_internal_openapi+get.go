@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:    core.SightDeploymentForAPI, Read: core.ReadNoHistory,
 		Description: "Read the OpenAPI 3.1 document of this server's calls under /api/internal, which only Dispatch's own " +
 			"programs make and which GET /api/v2/openapi and GET /api/v2 do not mention. It works as GET /api/v2/openapi does: " +
-			"it is public, rendered once before the server listens, and answers gzip, strong ETags and 304 in the same way.",
+			"it needs no credential, is rendered once before the server listens, and answers gzip, strong ETags and 304 in the same way. " +
+			"But an approve-only token, which reads the public document, is refused here: 403 APPROVE_ONLY_TOKEN.",
 		Handler:  func(w http.ResponseWriter, r *http.Request) { s.OpenAPIInternalHandler(w, r) },
 		Resource: "openapi", Kind: core.KindBytesForAPI,
 		Shape: core.RouteShape{
