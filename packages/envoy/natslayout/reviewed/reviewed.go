@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-//go:embed placements.json families.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
+//go:embed placements.json families.json native.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
 var files embed.FS
 
 var steps = []string{"first-hold", "containment"}
@@ -224,6 +224,7 @@ func cloneGrant(grant Grant) Grant {
 type reviewedData struct {
 	placements      map[string][]Placement
 	families        []Family
+	native          NativeLayout
 	closed          []string
 	legionLanes     []string
 	routeExclusions []string
@@ -239,6 +240,7 @@ var fileDecoders = []struct {
 }{
 	{"placements.json", decodePlacements},
 	{"families.json", decodeFamilies},
+	{"native.json", decodeNative},
 	{"crossings.json", decodeCrossings},
 	{"route-exclusion.json", decodeRouteExclusion},
 	{"residual-exceptions.json", decodeResidualExceptions},
