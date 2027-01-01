@@ -884,7 +884,7 @@ func signalOnceRead(count int, sig syscall.Signal) {
 //nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise; unix.Tgkill, in signalOnceRead)); it sets a package variable the package's other tests read (readTerminal, set by signalOnceRead).
 func TestPromptSignalHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_PROMPT_HELPER is unset: the parent sets it when it starts this child")
 	}
 	if number := os.Getenv(promptSignalEnv); number != "" {
 		sig, err := strconv.Atoi(number)
