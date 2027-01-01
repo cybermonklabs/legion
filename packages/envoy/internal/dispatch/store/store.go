@@ -743,9 +743,31 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
+type retainedSuffixTimingKey struct{}
+
+type retainedSuffixPhase struct {
+	calls int
+	spent time.Duration
+}
+
+func timeRetainedSuffixPhase(ctx context.Context, phase string) func() {
+	timings, _ := ctx.Value(retainedSuffixTimingKey{}).(map[string]retainedSuffixPhase)
+	if timings == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() {
+		value := timings[phase]
+		value.calls++
+		value.spent += time.Since(started)
+		timings[phase] = value
+	}
+}
+
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
+		defer timeRetainedSuffixPhase(ctx, "attempt")()
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
 		ran = ran || recorded
 		return err
@@ -768,7 +790,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		endLedger := timeRetainedSuffixPhase(ctx, "version-ledger")
 		applied, recorded, err := pgmigrate.RecheckRecordedSince(ctx, tx, versionTable, migrations, migration, step.judgedTable())
+		endLedger()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -803,13 +827,19 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return executeError{err}
 			}
 		}
-		if err := quietly(ctx, tx, migration.Version, func() error {
+		endSQL := timeRetainedSuffixPhase(ctx, "sql")
+		err = quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
-		}); err != nil {
+		})
+		endSQL()
+		if err != nil {
 			return executeError{err}
 		}
 		if equalRoles && changesRights.MatchString(migration.SQL) {
-			if err := equalRequestRoles(ctx, tx); err != nil {
+			endRoles := timeRetainedSuffixPhase(ctx, "role-reconciliation")
+			err := equalRequestRoles(ctx, tx)
+			endRoles()
+			if err != nil {
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
 				}
@@ -841,7 +871,9 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		if err := locking.PinSession(ctx, conn); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		endLedger := timeRetainedSuffixPhase(ctx, "version-ledger")
 		applied, fixes, err := pgmigrate.RecheckRecordedSince(ctx, conn, versionTable, migrations, migration, step.judgedTable())
+		endLedger()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -850,13 +882,18 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 			return nil
 		}
 		if index, ok := indexBuildOf(migration); ok {
+			endBuild := timeRetainedSuffixPhase(ctx, "nontransactional-build")
 			ran, err = s.applyMarkedBuild(ctx, locking, conn, step.buildStep(), markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
+			endBuild()
 			if ran && err == nil {
 				step.judgedTable().Recorded(migration)
 			}
 			return err
 		}
-		if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+		endSQL := timeRetainedSuffixPhase(ctx, "nontransactional-sql")
+		err = locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect)
+		endSQL()
+		if err != nil {
 			return err
 		}
 		if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {

@@ -342,7 +342,15 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	t.Logf("retained-document phase=seed-before-release ns=%d", time.Since(started).Nanoseconds())
 
 	started = time.Now()
-	migrateAbove(t, database, release, latestVersion)
+	timings := make(map[string]retainedSuffixPhase)
+	migrationCtx := context.WithValue(context.Background(), retainedSuffixTimingKey{}, timings)
+	if err := applyAboveWith(migrationCtx, database, shippedMigrations(t), release, latestVersion, (*Store).applyMigration); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"attempt", "version-ledger", "sql", "role-reconciliation", "nontransactional-build", "nontransactional-sql"} {
+		value := timings[phase]
+		t.Logf("retained-document-suffix phase=%s calls=%d ns=%d", phase, value.calls, value.spent.Nanoseconds())
+	}
 	t.Logf("retained-document phase=migrate-after-release ns=%d", time.Since(started).Nanoseconds())
 	started = time.Now()
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
