@@ -152,6 +152,7 @@ type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.

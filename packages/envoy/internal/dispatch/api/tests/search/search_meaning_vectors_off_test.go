@@ -191,7 +191,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	})
 	t.Run("the header before the fill is done", func(t *testing.T) {
 		apitest.SeedExec(t, w.database, "the meaning vector fill not done", `update meaning_vectors_fill set done = false`)
-		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDoneForTest))
+		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDone))
 		core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
 		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) || len(read) != 0 {
 			t.Errorf("the search ran the shape %q and read the slices %v, want main's statement", shape, read)

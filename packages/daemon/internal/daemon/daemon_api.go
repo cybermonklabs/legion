@@ -22,6 +22,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -79,7 +80,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if workflow.taskIssues == nil {
 			claimRegistered = workflow.prepareReport
 		} else {
-			wakeTaskIssue = workflow.wakeTaskIssue
+			wakeTaskIssue = func(ctx context.Context, issue string) error {
+				return workflow.wakeTaskIssue(ctx, issue, func() {})
+			}
 			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
 			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
@@ -119,6 +122,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
+		state.childWaits = workflow.admission.SuppressImplicitChildWaits
 	}
 	var workerStream http.Handler
 	tlsEnabled := cfg.APITLSRequested()
@@ -133,6 +137,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if launcher, ok := s.supervisor.deps.Runtime.(taskway.Launcher); ok && s.agentRuns != nil {
 		agentOrders = taskway.Orders{Runs: s.agentRuns, Launcher: launcher}
 	}
+	var deletePodOf func(ctx context.Context, issue, end string) (string, error)
+	if deleter, ok := s.runtime.(runtime.IssuePodDeleter); ok {
+		deletePodOf = deleter.DeleteIssuePod
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
 		DaemonURL:            cfg.DaemonURL,
@@ -144,6 +152,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AwaitStream:          s.awaitStream,
 		PodUpdateRounds:      s.podUpdateRoundsView,
 		RequestPodUpdate:     s.requestPodUpdate,
+		DeleteIssuePod:       deletePodOf,
 		BootTokens:           s.tokens,
 		Project:              p.project,
 		DispatchProject:      cfg.Project,
