@@ -334,7 +334,7 @@ func TestAnUnsignedOrReplayedHoldRowReadsUnknown(t *testing.T) {
 	now := time.Now()
 	registry := metrics.New()
 	read := func(ctx context.Context) (natshold.Reading, bool, error) {
-		return natshold.Read(ctx, pool, calloutFixtureSchema)
+		return natshold.Store{Pool: pool, Schema: calloutFixtureSchema}.Read(ctx)
 	}
 	running := Deps{
 		ServiceToken: serviceTokens(map[string]platformToken{"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)}}),
