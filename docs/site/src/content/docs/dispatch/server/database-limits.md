@@ -37,10 +37,14 @@ With neither setting it checks nothing and logs `dispatch: no connection budget 
 It never compares the budget with the `max_connections` of Postgres.
 Before you raise a budget, make sure that Postgres has room for the budgets of all role entries and for everything else that connects to it.
 
-The product leaves out four kinds of connection:
+The product leaves out five kinds of connection:
 
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
+
+- The session that a migration run holds on a key that all runs share, so that no `bm25` index build starts between its attempts.
+  The run keeps it through its retry pauses.
+  In a budget that you set by hand, leave one more connection for each migration run that can go at one time.
 
 - A connection that the server takes out of its pool to close it, because it could not release a session-level advisory lock on it, or could not roll back a room append.
   It closes within 15 seconds.
@@ -55,13 +59,13 @@ The product leaves out four kinds of connection:
   The `health` pool can too, while no other of its connections is still closing, but the product counts that one.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
-Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
+Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch and the runs' shared-key sessions.
 
 ## Connection lifetime
 
 The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.
 It closes the connection once its holder has given it back.
-A connection that nobody uses for 30 minutes closes before that.
+A connection that nobody uses for 30 minutes closes before that, except those of the delivery relay, which stay open for their whole time.
 The first saves on a new connection are slower, because its Postgres session has nothing cached yet.
 
 `pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
@@ -102,6 +106,7 @@ Requests for which Dispatch builds no line, such as checks on `/healthz`, scrape
 It only measures: it refuses no request for the time its caller spent.
 A request under `/assets/` for a file that this build does not have has a line when Dispatch looks for the file among those of other builds, which the database keeps.
 It is charged to its `address`, since Dispatch reads no sign-in for it.
+A read of a script's source map has a line too, and is charged to its caller as a request of the API is.
 The caller is the first of these that applies:
 
 - `person`: a signed-in person, by login.
@@ -152,7 +157,7 @@ The server's background work is charged to no one, so a low `process_db_ms` does
 ## Lock waits
 
 When a statement of the server does nothing but take a lock, it waits past the 30-second default, because the lock's holder can rightly hold it longer.
-For example, the block index of a large document holds its owner's lock for tens of seconds.
+For example, the write of a whole document version has a longer limit of its own, and it holds its owner's lock until it commits.
 
 The wait still ends in these cases:
 

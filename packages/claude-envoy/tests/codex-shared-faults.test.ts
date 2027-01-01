@@ -44,6 +44,7 @@ import { processStarted } from "../src/codex/codex-process-reads"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
+  noteSharedCodexNative,
   readCodexSessionRecord,
   readSharedCodexState,
   reclaimEndedSharedCodexRecords,
@@ -1542,6 +1543,19 @@ describe("cleanup of ended shared registrations", () => {
     run.time(60_000)
     await run.scan()
     await run.collect()
+    expect(existsSync(registration)).toBe(false)
+    expect(existsSync(run.threadFile)).toBe(false)
+  })
+
+  test("a thread that took its mail from the native path keeps its session at Envoy after its end", async () => {
+    const run = await cleanupFixture("cleanup-native")
+    const instance = "f".repeat(32)
+    const registration = await run.leave(instance)
+    await noteSharedCodexNative(run.threadFile, instance)
+    run.recover()
+    await run.scan()
+    await run.collect()
+    expect(run.attempts).toEqual([])
     expect(existsSync(registration)).toBe(false)
     expect(existsSync(run.threadFile)).toBe(false)
   })

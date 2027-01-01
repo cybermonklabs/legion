@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/limits",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightDeploymentForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightDeployment,
 	Description: "The bounds a write is held to: how long one block of a body may be and how many blocks a body may hold, how many options an ask may have and how long its question and options are together, how long a body an event carries whole may be, and the bytes a request, a document and a handoff body may hold." +
 		" The response takes each limit from the constant that the server uses to enforce it. block_units is " +
 		"the maximum length of one block in an item body, in UTF-16 code units. item_blocks is the maximum " +
@@ -24,10 +25,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"limit, in UTF-8 bytes. document_bytes is the maximum size of a Markdown document, in UTF-8 bytes. " +
 		"handoff_bytes is the maximum size of the decoded handoff body, in UTF-8 bytes. The dispatch limits " +
 		"command prints these values so clients do not need to copy the server's limits.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getLimits(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getLimits(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/limit-set"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: model.DispatchLimits{}},
 })

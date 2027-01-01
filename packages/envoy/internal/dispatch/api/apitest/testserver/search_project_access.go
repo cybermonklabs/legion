@@ -40,15 +40,36 @@ type ProjectAccessFixture struct {
 	agents   map[string]*BrokerCaller
 }
 
-var projectAccessAgentProjects = map[string][]string{"agent": {"OPEN"}, "agent-wide": {"OPEN", "VAULT"}}
+type projectAccessAgent struct {
+	projects        []string
+	person, session string
+}
 
-func projectAccessAgentToken(login string) string { return "the-broker-token-of-alice-as-" + login }
+// An agent that names no person is alice's, and those that name no session share one, so each of them owns what another
+// of them searched.
+var projectAccessAgents = map[string]projectAccessAgent{
+	"agent":       {projects: []string{"OPEN"}},
+	"agent-wide":  {projects: []string{"OPEN", "VAULT"}},
+	"agent-apart": {projects: []string{"OPEN"}, session: "ses_b2b2b2b2b2b2"},
+	"bob-session": {projects: []string{"OPEN"}, person: "bob", session: "ses_c3c3c3c3c3c3"},
+}
+
+func projectAccessAgentToken(login string) string { return "the-broker-token-of-" + login }
 
 func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
 }
 
+// SeedProjectAccessOn seeds the fixture on a server with the keyword settings of searching.
+func SeedProjectAccessOn(t *testing.T, vault bool, searching apitest.SearchTestOptions) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, nil, searching)
+}
+
 func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
+	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{})
+}
+
+func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
@@ -57,18 +78,18 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	if custom != nil {
 		answering = custom
 	}
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{
-		Embedder: embedder, Answerer: answering, SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
-	})
+	searching.Embedder, searching.SlotWait, searching.RelatedBound = embedder, apitest.PastTheRun, apitest.MeaningVerdictBound(t)
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching})
 	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	fixture := ProjectAccessFixture{Handler: handler, Database: database, Served: served, Embedder: embedder, answerer: answerer,
 		Items: map[string][]string{}, agents: map[string]*BrokerCaller{}}
-	for login, names := range projectAccessAgentProjects {
+	for login, agent := range projectAccessAgents {
 		caller := NewBrokerCaller(t)
 		token := apitest.PersonScopedTokenAnswer(caller.Jkt)
-		token.Projects = names
+		token.Projects = agent.projects
+		token.Person, token.Session = cmp.Or(agent.person, token.Person), cmp.Or(agent.session, token.Session)
 		rig.Broker.Says(projectAccessAgentToken(login), token)
 		fixture.agents[login] = caller
 	}
@@ -120,21 +141,16 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	apitest.ProcessAllPending(t, database, embedder)
 	SeedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
 	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token
@@ -152,7 +168,8 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 // whose list names no project; "bob-agent" sends bob's personal token, whose list names no project;
 // "agent" sends a broker token of alice's agent whose list names OPEN alone
 // (ciphertoken.ProjectScopePerson), so it reads no VAULT item; "agent-wide" sends one whose list names
-// OPEN and VAULT; any other login signs in as that person.
+// OPEN and VAULT; "agent-apart" and "bob-session" send one as "agent" does, of alice's and of bob's agent, each in a
+// session of its own; any other login signs in as that person.
 func (f ProjectAccessFixture) Request(t *testing.T, method, target, login string, body any) *http.Request {
 	t.Helper()
 	if login == "token" {

@@ -1,19 +1,20 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
@@ -49,7 +50,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	ctx := context.Background()
-	source, err := service.lockWindowSource(ctx, artifactID, pgx.TxOptions{})
+	source, err := service.lockWindowSource(ctx, artifactID, "", false)
 	if err != nil {
 		t.Fatalf("lock and read %s: %v", artifactID, err)
 	}
@@ -57,11 +58,10 @@ func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []
 	if source.live == source.stored {
 		t.Fatalf("the live text of %s is its latest version's, want it ahead: %q", artifactID, source.live)
 	}
-	markdown, blocks, err := source.windowText()
-	if err != nil {
-		t.Fatalf("render the latest version of %s: %v", artifactID, err)
+	if source.text.err != nil {
+		t.Fatalf("render the latest version of %s: %v", artifactID, source.text.err)
 	}
-	return markdown, blocks
+	return source.text.markdown, source.text.blocks
 }
 
 func heldParagraphs(markdown string, blocks []pmdoc.BlockOffset) (ids, texts []string) {
@@ -121,7 +121,7 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("CORE-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, true)
+		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{}, CopiesNow)
 	}); err != nil {
 		t.Fatalf("write the closed issue's ask states: %v", err)
 	}
@@ -275,6 +275,192 @@ func TestClosedVersionBlocksMatchesRepeatedTextWithNoRowOnlyWhenItsCountsAgree(t
 			ids, texts := heldParagraphs(markdown, blocks)
 			if !slices.Equal(ids, test.ids) || !slices.Equal(texts, test.texts) {
 				t.Fatalf("the version's paragraphs take %v holding %q, want %v holding %q", ids, texts, test.ids, test.texts)
+			}
+		})
+	}
+}
+
+func TestClosedVersionBlocksKeepsRepeatedTextInItsPlaceWhenALiveRepeatIsGone(t *testing.T) {
+	t.Parallel()
+	version := []*pmdoc.Node{
+		paragraphNode("a", "First."), paragraphNode("s1", "Same."), paragraphNode("b", "Second."),
+		paragraphNode("s2", "Same."), paragraphNode("c", "Third."),
+	}
+	stored, _, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: version})
+	if err != nil {
+		t.Fatalf("render the version: %v", err)
+	}
+	live, liveBlocks, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: slices.Delete(slices.Clone(version), 1, 2)})
+	if err != nil {
+		t.Fatalf("render the live document: %v", err)
+	}
+	markdown, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), rowsOfTree(t, version))
+	if err != nil {
+		t.Fatalf("match the version's blocks: %v", err)
+	}
+	ids, texts := heldParagraphs(markdown, blocks)
+	if want := []string{"a", "s1", "b", "s2", "c"}; !slices.Equal(ids, want) {
+		t.Fatalf("the version's paragraphs take %v holding %q, want %v", ids, texts, want)
+	}
+}
+
+// The rows hold the markers that the lists had before a list was added above them.
+func TestClosedVersionBlocksFindsAListWhoseMarkerChanged(t *testing.T) {
+	t.Parallel()
+	list := func(id, item, body string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{
+			{Type: "list_item", Children: []*pmdoc.Node{paragraphNode(item, body)}},
+		}}
+	}
+	document := func(nodes ...*pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "doc", Children: append(nodes, paragraphNode("end", "The end."))}
+	}
+	stored, _, err := documentBlocks(document(list("added", "p0", "Added."), list("one", "p1", "Same."), list("two", "p2", "Same.")))
+	if err != nil {
+		t.Fatalf("render the version: %v", err)
+	}
+	live, liveBlocks, err := documentBlocks(document(list("one", "p1", "Another."), list("two", "p2", "Yet another.")))
+	if err != nil {
+		t.Fatalf("render the live document: %v", err)
+	}
+	rows := rowsOfTree(t, document(list("one", "p1", "Same."), list("two", "p2", "Same.")).Children)
+	_, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), rows)
+	if err != nil {
+		t.Fatalf("match the version's blocks: %v", err)
+	}
+	var ids []string
+	for _, block := range blocks {
+		ids = append(ids, block.ID)
+	}
+	if want := []string{"one", "p1", "two", "p2", "end"}; !slices.Equal(ids, want) {
+		t.Fatalf("the version's blocks take %v, want %v", ids, want)
+	}
+}
+
+func headingNode(id, body string) *pmdoc.Node {
+	return &pmdoc.Node{
+		Type:     "heading",
+		Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some(id), Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}},
+		Children: []*pmdoc.Node{{Type: "text", Text: body}},
+	}
+}
+
+func nodesOf(count int, node func(at int) *pmdoc.Node) []*pmdoc.Node {
+	nodes := make([]*pmdoc.Node, count)
+	for at := range nodes {
+		nodes[at] = node(at)
+	}
+	return nodes
+}
+
+func rowsOfTree(t *testing.T, nodes []*pmdoc.Node) []indexedBlock {
+	t.Helper()
+	markdown, blocks, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: nodes})
+	if err != nil {
+		t.Fatalf("render the indexed document: %v", err)
+	}
+	rows := make([]indexedBlock, len(blocks))
+	for at, block := range blocks {
+		rows[at] = indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(markdown[block.From:block.To])}
+	}
+	slices.SortFunc(rows, func(a, b indexedBlock) int { return cmp.Compare(a.id, b.id) })
+	return rows
+}
+
+//nolint:paralleltest // it holds the match of two large texts to a wall-clock bound
+func TestTwoLargeTextsAreMatchedInSeconds(t *testing.T) {
+	const bound, giveUp = 2 * time.Second, 10 * time.Second
+	const count = 21_845
+	id := func(at int) string { return fmt.Sprintf("b%05d", at) }
+	changed := func(at int) bool { return at%2 == 1 }
+	paragraphs := func(unchanged, edited string) []*pmdoc.Node {
+		return nodesOf(count, func(at int) *pmdoc.Node {
+			body := unchanged
+			if changed(at) {
+				body = edited
+			}
+			if strings.Contains(body, "%d") {
+				body = fmt.Sprintf(body, at)
+			}
+			return paragraphNode(id(at), body)
+		})
+	}
+	headings := nodesOf(count, func(at int) *pmdoc.Node { return headingNode(id(at), "Same.") })
+	for _, test := range []struct {
+		name                  string
+		stored, live, indexed []*pmdoc.Node
+		kept                  func(at int) bool
+	}{{
+		name:    "equal headings between two new paragraphs",
+		stored:  headings,
+		live:    slices.Concat([]*pmdoc.Node{paragraphNode("top", "Typed at the top.")}, headings, []*pmdoc.Node{paragraphNode("end", "Typed at the end.")}),
+		indexed: headings,
+		kept:    func(int) bool { return true },
+	}, {
+		name:   "different paragraphs of which every second one changed since the version",
+		stored: paragraphs("Paragraph %d.", "Paragraph %d of the version."),
+		live:   paragraphs("Paragraph %d.", "Paragraph %d of the live text."),
+		kept:   func(at int) bool { return !changed(at) },
+	}, {
+		name:    "different paragraphs of which every second one changed since the index",
+		stored:  paragraphs("Paragraph %d.", "Paragraph %d of the version."),
+		live:    paragraphs("Paragraph %d.", "Paragraph %d of the live text."),
+		indexed: paragraphs("Paragraph %d.", "Paragraph %d of the index."),
+		kept:    func(at int) bool { return !changed(at) },
+	}, {
+		name:    "equal paragraphs of which every second one changed since the index",
+		stored:  paragraphs("Same.", "Paragraph %d of the version."),
+		live:    paragraphs("Same.", "Paragraph %d of the live text."),
+		indexed: paragraphs("Same.", "Paragraph %d of the index."),
+		kept:    func(at int) bool { return !changed(at) },
+	}} {
+		t.Run(test.name, func(t *testing.T) {
+			stored, _, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: test.stored})
+			if err != nil {
+				t.Fatalf("render the version: %v", err)
+			}
+			live, liveBlocks, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: test.live})
+			if err != nil {
+				t.Fatalf("render the live document: %v", err)
+			}
+			var indexed []indexedBlock
+			if test.indexed != nil {
+				indexed = rowsOfTree(t, test.indexed)
+			}
+			type match struct {
+				blocks []pmdoc.BlockOffset
+				took   time.Duration
+				err    error
+			}
+			matched := make(chan match, 1)
+			go func() {
+				start := time.Now()
+				_, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), indexed)
+				matched <- match{blocks: blocks, took: time.Since(start), err: err}
+			}()
+			got, ended := testwait.Within(matched, giveUp)
+			switch {
+			case !ended:
+				t.Fatalf("the match of two texts of %d blocks had not ended after %s, want it within %s", count, giveUp, bound)
+			case got.err != nil:
+				t.Fatalf("match the version's blocks: %v", got.err)
+			}
+			t.Logf("matched %d blocks in %s", count, got.took)
+			if got.took > bound {
+				t.Errorf("the match of two texts of %d blocks took %s, want it within %s", count, got.took, bound)
+			}
+			ids := make([]string, 0, count)
+			for _, block := range got.blocks {
+				ids = append(ids, block.ID)
+			}
+			var want []string
+			for at := range count {
+				if test.kept(at) {
+					want = append(want, id(at))
+				}
+			}
+			if !slices.Equal(ids, want) {
+				t.Errorf("the version's blocks take %d ids, want the %d of the unchanged blocks in their order", len(ids), len(want))
 			}
 		})
 	}

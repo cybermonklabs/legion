@@ -3,24 +3,24 @@
 # must fail: TestARefusedTokenRequestAsksNoPath
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -504,6 +504,12 @@
- 			return
- 		}
+@@ -482,6 +482,12 @@
+ 		p.writeError(ctx, w, request, err)
+ 		return
  	}
 +	if !placeholderTrade {
-+		if err := p.tellPath(txCtx, request, resp, binding.ID != ""); err != nil {
++		if err := p.tellPath(txCtx, request, resp); err != nil {
 +			p.writeError(ctx, w, request, err)
 +			return
 +		}
 +	}
- 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
+ 	taken, fixed, err := p.claimSession(txCtx, session, decided, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
  	if err != nil {
  		p.writeError(ctx, w, request, err)
-@@ -533,10 +539,6 @@
+@@ -511,10 +517,6 @@
  		}
  		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
  	}
--	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+-	if err := p.tellPath(ctx, request, resp); err != nil {
 -		p.writeError(ctx, w, request, err)
 -		return
 -	}

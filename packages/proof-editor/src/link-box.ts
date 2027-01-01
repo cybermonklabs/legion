@@ -1,4 +1,4 @@
-import { createButton, createField } from "@legion/design/dom";
+import { createButton, createField, createPopup } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
@@ -87,8 +87,8 @@ export function openLinkBox(view: EditorView, range: LinkRange): boolean {
 }
 
 function linkBox(view: EditorView) {
-  const form = document.createElement("form");
-  form.className = "proof-link-box";
+  const form = createPopup(document, { room: "form", tag: "form" });
+  form.classList.add("proof-link-box");
   form.setAttribute("role", "dialog");
   form.setAttribute("aria-label", "Link address");
   form.setAttribute("aria-modal", "true");

@@ -343,8 +343,7 @@ func loseHoldUntilSevered(t *testing.T, holdClock *clocktest.Fake, intake *Intak
 }
 
 func severWaits(d *heldDurable) bool {
-	inLostWith := fmt.Sprintf("(*heldDurable).lostWith(%p", d)
-	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool { return parkedInSelectOf(trace, inLostWith) })
+	return len(goroutinetest.AllParkedAt("select", fmt.Sprintf("(*heldDurable).lostWith(%p", d))) > 0
 }
 
 func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {

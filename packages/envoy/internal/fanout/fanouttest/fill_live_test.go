@@ -5,6 +5,7 @@ package fanouttest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -77,21 +79,58 @@ func onLists(t *testing.T, ctx context.Context, conn *nats.Conn, w *Window, fill
 	return err
 }
 
+// filledRig fills new servers where a lead moved by itself. It ends such a filling at once: an answer that the
+// move lost would hold it for a minute.
+func filledRig(t *testing.T, ctx context.Context, w *Window, f *Filling) (*Rig, *nats.Conn, *Filled, *FillRecord) {
+	t.Helper()
+	for try := 1; ; try++ {
+		rig, conn, made := startedRig(t, ctx, t.TempDir())
+		rec := f.Record()
+		filling, void := context.WithCancelCause(ctx)
+		done, watched := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(watched)
+			for {
+				select {
+				case <-done:
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
+				if leads, err := rig.ReadLeads(ctx); err == nil && leads.MovedSince(made) != "" {
+					void(fmt.Errorf("%w: %s", ErrVoid, leads.MovedSince(made)))
+					return
+				}
+			}
+		}()
+		var filled *Filled
+		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, oneSet(rig), "n2", made, rec); return err })
+		close(done)
+		<-watched
+		if err == nil {
+			void(nil)
+			return rig, conn, filled, rec
+		}
+		err = errors.Join(err, context.Cause(filling))
+		if !errors.Is(err, ErrVoid) || try == 3 {
+			t.Fatalf("the filling: %v", err)
+		}
+		t.Logf("filling new servers, since a lead moved by itself: %v", err)
+		if err := rig.Stop(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestAFillingGivesTheStoresThatItPlanned(t *testing.T) {
 	t.Parallel()
-	ctx, dir := testnats.Context(t), t.TempDir()
-	drops := kernelDrops(t, dir)
-	rig, conn, made := startedRig(t, ctx, dir)
+	ctx := testnats.Context(t)
+	drops := kernelDrops(t, t.TempDir())
 	w, day := fillWindow(t)
 	f, err := PlanFilling(w, day, smallFill)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := f.Record()
-	var filled *Filled
-	if err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(ctx, rig, "n2", made, rec); return err }); err != nil {
-		t.Fatalf("the filling: %v", err)
-	}
+	rig, conn, filled, rec := filledRig(t, ctx, w, f)
 	if len(filled.Rows) != 40 || filled.LastCopy != uint64(len(f.Copies)) || rec.LargestRow < 2000 || rec.RowBytes < 500 || rec.MailboxBytes < 13*8<<20 {
 		t.Fatalf("the filling: %d rows up to copy %d, %+v", len(filled.Rows), filled.LastCopy, rec)
 	}
@@ -169,7 +208,7 @@ func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
 		moved <- errors.Join(err, moveLeader(ctx, conn, "KV_"+native.FanoutBucket, "n3"))
 	}()
 	rec := f.Record()
-	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, rig, "n2", made, rec); return err })
+	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, oneSet(rig), "n2", made, rec); return err })
 	if err := <-moved; err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +225,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := FanoutBucket()
+	cfg := FanoutBucket("fanout")
 	if cfg.MaxBytes != 1200<<20 {
 		t.Errorf("the bucket's cap is %d bytes, want 1200 MiB", cfg.MaxBytes)
 	}
@@ -200,7 +239,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	}
 	states := state.New(kv)
 	row := native.FanoutRow{LogID: "l", MailboxID: "m", MessageID: filledMessageID, Copy: 1 << 20, StoredAt: 1, LogSeq: 1, LogTime: 1, Change: 1}
-	for i := range stepsMax {
+	for i := range native.FanoutStepsMax {
 		row.Steps = append(row.Steps, uint64(1<<20-1-i))
 	}
 	f := &Filling{}
@@ -231,8 +270,12 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	has, err := holds(ctx, js, rigStreams[2])
-	if err != nil || has.Msgs < 10 || has.Msgs < uint64(stored) || has.FirstSeq != 1 || has.NumDeleted != 0 || has.Bytes > 64<<10 {
+	var has jetstream.StreamState
+	testwait.Eventually(t, "the bucket to hold the rows that were on their way at the refusal", func() bool {
+		has, err = holds(ctx, js, rigStreams[2])
+		return err != nil || has.Msgs >= 10
+	})
+	if err != nil || has.Msgs < uint64(stored) || has.FirstSeq != 1 || has.NumDeleted != 0 || has.Bytes > 64<<10 {
 		t.Fatalf("%d rows were answered, and the bucket holds %d in %d bytes, from %d on and without %d, %v; want each row that it took, within the cap", stored, has.Msgs, has.Bytes, has.FirstSeq, has.NumDeleted, err)
 	}
 }

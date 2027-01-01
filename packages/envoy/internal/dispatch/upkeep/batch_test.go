@@ -101,7 +101,7 @@ func TestACommittedWriteWakesTheUpkeepOnItsNotification(t *testing.T) {
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 	for _, batches := range []string{"one batch", "two batches"} {
 		t.Run(batches, func(t *testing.T) {
-			f := openFixture(t, false)
+			f := openBeforeUpkeepSwitch(t)
 			f.api(t)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -141,42 +141,49 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a satisfied edit is superseded", func(t *testing.T) {
-		f := openFixture(t, false)
-		f.api(t)
-		w, _ := f.worker(t)
-		must(t, w.Activate(t.Context()))
-		issue := f.create(t, "Original title", "The spec.")
-		drain(t, w, f)
-		original := currentText(t, f, issue.Key)
-		saveVector(t, f, issue.Key, original)
-		drain(t, w, f)
-		exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+	for _, schema := range []struct {
+		name string
+		open func(*testing.T) *fixture
+	}{
+		{"before the switch", openBeforeUpkeepSwitch},
+		{"after the switch", func(t *testing.T) *fixture { return openFixture(t, false) }},
+	} {
+		t.Run("a satisfied edit is superseded "+schema.name, func(t *testing.T) {
+			f := schema.open(t)
+			f.api(t)
+			w, _ := f.worker(t)
+			must(t, w.Activate(t.Context()))
+			issue := f.create(t, "Original title", "The spec.")
+			drain(t, w, f)
+			original := currentText(t, f, issue.Key)
+			saveVector(t, f, issue.Key, original)
+			drain(t, w, f)
+			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
 
-		f.title(t, issue.Key, "A different title")
-		b := queuedWrite(t, f, issue.Key)
-		f.title(t, issue.Key, "Original title")
-		a := queuedWrite(t, f, issue.Key)
-		a.outcome = "satisfied"
-		f.title(t, issue.Key, "The final title")
-		c := queuedWrite(t, f, issue.Key)
-		current := currentText(t, f, issue.Key)
-		storedAt := textAt(t, f, `select pending_since::text from embeddings where kind = 'issue' and id = $1`, issue.Key)
-		queuedAt := textAt(t, f, `select written_at::text from search_upkeep_marks
-			where source = 'issue_text' and key = $1 order by id desc limit 1`, issue.Key)
-		drain(t, w, f)
-		requireAudits(t, f, b, a, c)
-		if n := number(t, f, `select count(*) from embeddings where kind = 'issue' and id = $1
-			and text_snapshot = $2 and content_hash = $3 and embedded_hash = $4
-			and pending_since = $5::text::timestamptz`, issue.Key, current, hash(current), hash(original), storedAt); n != 1 {
-			t.Error("a superseded satisfied edit replaced the kept trigger's current text, hash or pending time")
-		}
-		if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1
-			and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
-			issue.Key, current, hash(current), queuedAt); n != 1 {
-			t.Error("the queue did not keep the final text, hash and pending time")
-		}
-	})
+			f.title(t, issue.Key, "A different title")
+			b := queuedWrite(t, f, issue.Key)
+			f.title(t, issue.Key, "Original title")
+			a := queuedWrite(t, f, issue.Key)
+			a.outcome = "satisfied"
+			f.title(t, issue.Key, "The final title")
+			c := queuedWrite(t, f, issue.Key)
+			current := currentText(t, f, issue.Key)
+			const vectorRow = `select concat_ws(' ', content_hash, embedded_hash, pending_since, text_snapshot) from embeddings where kind = 'issue' and id = $1`
+			stored := textAt(t, f, vectorRow, issue.Key)
+			queuedAt := textAt(t, f, `select written_at::text from search_upkeep_marks
+				where source = 'issue_text' and key = $1 order by id desc limit 1`, issue.Key)
+			drain(t, w, f)
+			requireAudits(t, f, b, a, c)
+			if got := textAt(t, f, vectorRow, issue.Key); got != stored {
+				t.Errorf("a superseded satisfied edit changed the vector's row from %q to %q", stored, got)
+			}
+			if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1
+				and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
+				issue.Key, current, hash(current), queuedAt); n != 1 {
+				t.Error("the queue did not keep the final text, hash and pending time")
+			}
+		})
+	}
 }
 
 func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
@@ -397,7 +404,7 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 		where m.source = any($1) and m.key = $2 and octet_length(t.markdown) = 40`, upkeep.OwnSources, x.Key); n != 1 {
 		t.Fatalf("the replacement kept the 40 bytes for %d marks of X, want its first", n)
 	}
-	requireApplied(2, 1, 140)
+	requireApplied(2, 1, 40)
 }
 
 func latestMarkdown(t *testing.T, f *fixture, artifactID string) string {

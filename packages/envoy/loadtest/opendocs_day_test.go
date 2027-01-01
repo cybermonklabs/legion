@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,9 +45,15 @@ func openDocsTestWriteMemory(t *testing.T, path string, m openDocsMemoryExtract)
 }
 
 func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
-	artFixture, err := os.ReadFile(filepath.Join("testdata", "opendocs", "artifact-versions.json"))
+	artFile, err := os.ReadFile(filepath.Join("testdata", "opendocs", "artifact-versions.json"))
 	if err != nil {
 		t.Fatalf("read artifact fixture: %v", err)
+	}
+	var artFixture struct {
+		Versions []map[string]any `json:"versions"`
+	}
+	if err := json.Unmarshal(artFile, &artFixture); err != nil {
+		t.Fatalf("decode artifact fixture: %v", err)
 	}
 	const fixtureID = "490fe638-da20-4710-bcf8-977d6062ada9"
 	const wantToken = "test-bearer-secret"
@@ -55,15 +62,24 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 	dispatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
+		versions := func(rows ...map[string]any) {
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": rows[min(offset, len(rows)):min(offset+limit, len(rows))], "total": len(rows)})
+		}
 		switch r.URL.Path {
-		case "/api/v1/artifacts/" + fixtureID:
-			_, _ = w.Write(artFixture)
-		case "/api/v1/artifacts/doc-big":
-			_, _ = w.Write([]byte(`{"id":"doc-big","versions":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":300000}]}`))
-		case "/api/v1/artifacts/doc-zero":
-			_, _ = w.Write([]byte(`{"id":"doc-zero","versions":[{"number":1,"created_at":"2026-11-30T20:00:00Z","size":0}]}`))
-		case "/api/v1/artifacts/doc-future":
-			_, _ = w.Write([]byte(`{"id":"doc-future","versions":[{"number":1,"created_at":"2026-12-01T00:00:00Z","size":100}]}`))
+		case "/api/v2/artifacts/" + fixtureID + "/versions":
+			versions(artFixture.Versions...)
+		case "/api/v2/artifacts/doc-big/versions":
+			later := make([]map[string]any, 230)
+			for i := range later {
+				later[i] = map[string]any{"number": len(later) + 1 - i, "created_at": "2026-12-01T00:00:00Z", "size": 1}
+			}
+			versions(append(later, map[string]any{"number": 1, "created_at": "2026-11-30T20:00:00Z", "size": 300000})...)
+		case "/api/v2/artifacts/doc-zero/versions":
+			versions(map[string]any{"number": 1, "created_at": "2026-11-30T20:00:00Z", "size": 0})
+		case "/api/v2/artifacts/doc-future/versions":
+			versions(map[string]any{"number": 1, "created_at": "2026-12-01T00:00:00Z", "size": 100})
 		default:
 			http.Error(w, "not found", http.StatusNotFound)
 		}
@@ -127,8 +143,8 @@ func TestOpenDocsDayWritesTheMixFile(t *testing.T) {
 	if strings.Contains(stdout.String(), wantToken) {
 		t.Errorf("stdout leaked bearer token")
 	}
-	if len(gotAuth) != 3 {
-		t.Fatalf("dispatch requests = %d, want 3", len(gotAuth))
+	if len(gotAuth) != 4 {
+		t.Fatalf("dispatch requests = %d, want 4, two of them for the document of 231 versions", len(gotAuth))
 	}
 	for _, a := range gotAuth {
 		if a != "Bearer "+wantToken {

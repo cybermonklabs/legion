@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -77,7 +78,7 @@ type mergeBotLeftOutV2 struct {
 	Number       int            `json:"number"`
 	Head         string         `json:"head"`
 	Rank         mergeBotRankV2 `json:"rank"`
-	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
+	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging,cooling_down"`
 	Check        string         `json:"check"`
 	Behind       int            `json:"behind"`
 	Fact         string         `json:"fact"`
@@ -122,7 +123,7 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 }
 
 func parseReportRepo(w http.ResponseWriter, r *http.Request, raw string) (repo string, ok bool) {
-	owner, name, err := core.ParseSourceRepo(raw)
+	owner, name, err := checkkit.ParseSourceRepo(raw)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, raw))
 		return "", false

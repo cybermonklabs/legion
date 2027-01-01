@@ -10,6 +10,7 @@ import (
 const (
 	principalPerson    = "person:"
 	principalConsented = "consented:"
+	principalService   = "service:"
 	principalIdentity  = "oidc:"
 )
 

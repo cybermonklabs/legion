@@ -11,9 +11,6 @@ on:
       notes:
         required: true
         type: boolean
-    secrets:
-      DEPLOY_KEY:
-        required: true
   workflow_run:
     workflows: [Release Packages]
     types: [completed]
@@ -154,8 +151,8 @@ jobs:
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
           tag_commit "$IMAGE-merge-proofs" "$MERGE_PROOFS_DIGEST" "$MERGE_PROOFS_SIGNED"
 
-  # The version tag, the release, the latest image and the release pin run after the guard in the
-  # Listener's own queue, so a run that a newer release supersedes writes none of them.
+  # The version tag, the release and the latest image run after the guard in the Listener's own
+  # queue, so a run that a newer release supersedes writes none of them.
   publish:
     needs: publish_indexes
     if: >-
@@ -286,20 +283,27 @@ jobs:
             exit 1
           fi
           docker buildx imagetools create --tag "$ref" "$IMAGE@$DIGEST"
+          manifests="https://ghcr.io/v2/${IMAGE#ghcr.io/}/manifests"
           for attempt in {1..12}; do
-            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-            if [ "$stored" = "$DIGEST" ]; then
-              exit 0
+            if stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" 2>"$errors"); then
+              cat -- "$errors" >&2
+              if [ "$stored" = "$DIGEST" ]; then
+                exit 0
+              fi
+            else
+              cat -- "$errors" >&2
+              if [ "$attempt" -eq 12 ] ||
+                ! [[ $(tail -n 1 "$errors") =~ ^"ERROR: "("$ref"|(.*": ")?"content at $manifests/sha256:"[0-9a-f]{64}" not found")": not found"$ ]]; then
+                exit 1
+              fi
             fi
-            if [ "$attempt" -lt 12 ]; then sleep 5; fi
+            if [ "$attempt" -lt 12 ]; then
+              printf 'The registry does not show %s at %s yet; the next read follows in 5 seconds.\n' "$ref" "$DIGEST" >&2
+              sleep 5
+            fi
           done
           printf '%s holds digest %s after 12 reads; expected %s.\n' "$ref" "$stored" "$DIGEST" >&2
           exit 1
-      - name: Advance the previous-release test pin
-        if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
 
   # GitHub loads workflow_run receivers from the default branch.
   publish_test_images:
@@ -478,9 +482,24 @@ jobs:
           copy_image() {
             skopeo copy --all --preserve-digests "${archive_sources[$1]}" "docker://$2"
           }
+          registry_errors="$staging/registry-errors"
+          await_manifest() {
+            local image=$1 tries=$2 waits=(2 4 8 16 30) manifests
+            manifests="https://ghcr.io/v2/${image#ghcr.io/}/manifests"
+            cat -- "$registry_errors" >&2
+            if ((tries > ${#waits[@]})) ||
+              ! [[ $(tail -n 1 "$registry_errors") =~ ^"ERROR: "("$image"[:@][^[:space:]]+|(.*": ")?"content at $manifests/sha256:"[0-9a-f]{64}" not found")": not found"$ ]]; then
+              return 1
+            fi
+            printf 'The registry does not show a manifest of %s yet; the next try follows in %s seconds.\n' "$image" "${waits[tries - 1]}" >&2
+            sleep "${waits[tries - 1]}"
+          }
           record() {
-            local image=$1 tag=$2 expected=$3 stored
-            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag")
+            local image=$1 tag=$2 expected=$3 stored tries=0
+            until stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag" 2> "$registry_errors"); do
+              await_manifest "$image" "$((++tries))" || return
+            done
+            cat -- "$registry_errors" >&2
             if [[ $stored != "$expected" ]]; then
               printf '%s holds digest %s; expected %s.\n' "$image:$tag" "$stored" "$expected" >&2
               return 1
@@ -493,7 +512,7 @@ jobs:
             record "$image" "$tag" "${archive_digests[$archive]}"
           }
           publish_index() {
-            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum
+            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum tries=0
             local -a refs=()
             for arch in amd64 arm64; do
               path="$artifact-$arch/$archive-$arch.oci.tar"
@@ -502,9 +521,16 @@ jobs:
               copy_image "$path" "$image@$digest"
             done
             annotation="index:org.opencontainers.image.revision=$RELEASE_SHA"
-            manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}")
+            until manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}" 2> "$registry_errors"); do
+              await_manifest "$image" "$((++tries))" || return
+            done
+            cat -- "$registry_errors" >&2
             sum=$(printf '%s' "$manifest" | sha256sum)
-            docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}"
+            tries=0
+            until docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}" 2> "$registry_errors"; do
+              await_manifest "$image" "$((++tries))" || return
+            done
+            cat -- "$registry_errors" >&2
             record "$image" "$tag" "sha256:${sum%% *}"
             index_digests[$archive]="sha256:${sum%% *}"
           }

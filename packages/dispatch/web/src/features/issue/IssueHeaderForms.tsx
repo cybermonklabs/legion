@@ -230,11 +230,12 @@ export function IssueRouteDetails({
       ) : (
         <AgentName
           className="inline-flex min-w-0 max-w-full items-center"
-          control={routeButton}
           kind="control"
           sessionId={routeSession}
           storedTitle={undefined}
-        />
+        >
+          {routeButton}
+        </AgentName>
       )}
       <p className={`mt-1 text-xs ${textMutedOnSurface}`} id={routeHintId}>
         {routeHint}

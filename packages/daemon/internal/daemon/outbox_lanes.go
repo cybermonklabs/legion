@@ -329,7 +329,9 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 		case ok:
 			later = true
 			wake := func() { r.wakeLaneTimer(lane) }
-			if held, test := r.coreClock.(supervise.KindClock); test && lane.key.Lane == record.LaneCorePoint {
+			if lane.key.Lane != record.LaneCorePoint {
+				*next = clock.At(at, wake)
+			} else if held, test := r.coreClock.(supervise.KindClock); test {
 				*next = held.AtKind(corePointLaneTimer, at, wake)
 			} else {
 				*next = clock.AfterFunc(at.Sub(now), wake)
@@ -444,7 +446,7 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 	if err != nil {
 		return false
 	}
-	return record.HeldByProjectRelease(payload, r.release.ownRound())
+	return record.HeldByProjectRelease(payload)
 }
 
 func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {

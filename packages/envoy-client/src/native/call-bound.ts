@@ -1,3 +1,6 @@
+import { entriesOf, stretchOf } from "./given-again";
+import type { HostWord } from "./host";
+import type { Entry } from "./row";
 import { later, type Session, type SessionEvent, type Turn, update } from "./session-state";
 
 const MOST_IN_A_ROW = 64;
@@ -55,7 +58,7 @@ export function settle(turn: Turn, before: Session, event: SessionEvent): void {
   const paced = event.kind === "answer" ? pacedBy(before, event) : [];
   const reached = event.kind === "answer" ? reachedBy(before, event) : [];
   const further = reached.filter(({ what, seq }) => seq > (furthest.get(what) ?? seq));
-  const settling = [...found, ...further.filter(({ isBare }) => isBare)].map(({ kind }) => kind);
+  const settling = [...found, ...further.filter(({ settles }) => settles)].map(({ kind }) => kind);
   for (const kind of new Set([...settling, ...paced])) {
     const spentTo = turn.state.bound.spentTo[kind];
     if (spentTo !== undefined) spend(turn, kind, spentTo - STEP_MS);
@@ -81,7 +84,7 @@ interface Settled {
 
 interface Reached extends Settled {
   readonly seq: bigint;
-  readonly isBare: boolean;
+  readonly settles: boolean;
 }
 
 type Answer = Extract<SessionEvent, { kind: "answer" }>;
@@ -94,16 +97,26 @@ function reachedBy(before: Session, { call, answer }: Answer): readonly Reached[
       kind: "receipt",
       what: `place ${result.mailbox_id} ${session}`,
       seq,
-      isBare: true,
+      settles: true,
     }));
   if (!("copies" in result)) return [];
-  const isBare = result.more && result.copies.length === 0;
-  return [...result.through].map(([session, { seq }]) => ({
-    kind: "mail",
-    what: `page ${result.mailbox_id} ${session}`,
-    seq,
-    isBare,
-  }));
+  const given = result.given_again.map(
+    (copy): Reached => ({
+      kind: "mail",
+      what: `given ${stretchOf(copy)}`,
+      seq: copy.seq,
+      settles: true,
+    })
+  );
+  const pages = [...result.through].map(
+    ([session, { seq }]): Reached => ({
+      kind: "mail",
+      what: `page ${result.mailbox_id} ${session}`,
+      seq,
+      settles: result.more,
+    })
+  );
+  return [...pages, ...given];
 }
 
 function pacedBy(before: Session, { call, answer }: Answer): readonly CallKind[] {
@@ -118,6 +131,11 @@ const newsSince = (before: Session, { follows }: Session) =>
 
 const ownWishes = (before: Session, after: Session): readonly string[] =>
   newsSince(before, after).flatMap(({ changes = [] }) => changes.map(({ id }) => `wish ${id}`));
+
+const openOf = (entries: readonly Entry<unknown>[], call: number): readonly string[] =>
+  entries.flatMap(({ key, place }) => (place.kind === "open" && place.call === call ? [key] : []));
+
+const isHandled = (word: HostWord): boolean => word === "handled" || word === "handled-before";
 
 function settled(before: Session, after: Session, event: SessionEvent): readonly Settled[] {
   switch (event.kind) {
@@ -134,9 +152,17 @@ function settled(before: Session, after: Session, event: SessionEvent): readonly
     case "word":
       return event.word === "not-now"
         ? []
-        : before.row.entries
-            .filter(({ place }) => place.kind === "open" && place.call === event.call)
-            .map(({ key }) => ({ kind: "receipt", what: `done ${key}` }));
+        : [
+            ...openOf(before.row.entries, event.call).flatMap((key): readonly Settled[] => [
+              { kind: "receipt", what: `done ${key}` },
+              ...(isHandled(event.word)
+                ? []
+                : [{ kind: "refuse" as const, what: `turned away ${key}` }]),
+            ]),
+            ...openOf(entriesOf(before.again), event.call).map(
+              (key): Settled => ({ kind: "receipt", what: `done ${key}` })
+            ),
+          ];
     case "saved":
       return before.follows.news
         .filter(({ id }) => id === event.id)

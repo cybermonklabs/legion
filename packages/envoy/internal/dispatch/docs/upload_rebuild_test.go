@@ -236,6 +236,24 @@ func rebuildJoined(ctx context.Context, service *Service, artifactID string, kin
 	return op.write.loss, err
 }
 
+func TestAnEditThatOnlyRebuildsItsDocumentOwesItASettlement(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Text.\n")
+	if err := service.Evict(t.Context(), artifactID); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	settle(t, service.store, artifactID)
+
+	if _, err := attemptRebuild(service, artifactID, capRebuildEdit, func() {}); err != nil {
+		t.Fatalf("rebuild the document: %v", err)
+	}
+	if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || !owed {
+		t.Errorf("after the rebuild the document owes a settlement: %t (%v), want one: no other process would settle its new block IDs", owed, err)
+	}
+}
+
 func TestARebuildIsLoggedOnlyWhereItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -304,18 +322,32 @@ func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err
 
 func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func(), loaded <-chan error) {
 	t.Helper()
+	return holdRoomLoadAt(t, service, artifactID, false)
+}
+
+func holdRoomLoadAt(t *testing.T, service *Service, artifactID string, afterRead bool) (let func(), loaded <-chan error) {
+	t.Helper()
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	let = sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 	var holding atomic.Bool
-	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+	hold := func(room string) {
 		if room == artifactID && holding.CompareAndSwap(false, true) {
 			close(reached)
 			<-release
 		}
-		return load(ctx, room, doc)
+	}
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if !afterRead {
+			hold(room)
+		}
+		err := load(ctx, room, doc)
+		if afterRead {
+			hold(room)
+		}
+		return err
 	}
 	result := make(chan error, 1)
 	go func() { result <- service.warmLiveDocument(context.Background(), artifactID) }()

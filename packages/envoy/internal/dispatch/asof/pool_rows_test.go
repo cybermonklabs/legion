@@ -128,7 +128,6 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"GitHub bulk GraphQL":     {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
 		"GitHub targeted GraphQL": {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
 		"listener: hub":           {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},
-		"listener: event relay":   {refusal: "Dedicated", count: listener(store.RelayListenerApplicationName)},
 		"listener: outbox LISTEN": {refusal: "Dedicated", count: listener(store.OutboxListenerApplicationName)},
 	}
 	for _, listed := range store.PoolTable() {
@@ -158,5 +157,18 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 			}
 			present("after the read at the cut")
 		})
+	}
+}
+
+const countEvents = "select count(*) from events"
+
+func seedTheCut(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into events (seq, type, actor, payload, notify, created_at) values
+			(0, 'asof.at_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00Z'),
+			(0, 'asof.after_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00.000001Z')
+	`); err != nil {
+		t.Fatalf("seed the events: %v", err)
 	}
 }

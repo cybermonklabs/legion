@@ -231,7 +231,7 @@ func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 		t.Fatalf("read a row of the pool at the cut: %v", err)
 	}
 	batchAtCut(t, "a batch of the pool", func(batch *pgx.Batch) pgx.BatchResults { return database.Pool.SendBatch(atCut, batch) })
-	idle := database.Pool.AcquireAllIdle(ctx)
+	idle := storetest.IdleConnections(t, ctx, database.Pool)
 	if len(idle) == 0 {
 		t.Fatal("the pool holds no idle connection, so no connection's prepared statements are read")
 	}

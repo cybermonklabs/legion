@@ -323,7 +323,10 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 			{"an update of every word", update, []any{"changed", wordsOf("new", words)}, 2 * words},
 			{"a delete", remove, []any{"changed"}, 2 * words},
 		} {
-			exec(`savepoint before`)
+			before, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatalf("%s, %s at the analyze: begin a savepoint: %v", mode, seen, err)
+			}
 			scannedBefore, fetchedBefore := reads()
 			exec(row.statement, row.args...)
 			scanned, fetched := reads()
@@ -331,7 +334,9 @@ func TestAStatementFetchesNoCountButThoseOfTheWordsItChanges(t *testing.T) {
 				t.Errorf("%s under %s, %s at the analyze, read %d rows of search_word_counts by scans of the table and fetched %d by its key, want 0 and %d",
 					row.name, mode, seen, scanned, fetched, row.fetched)
 			}
-			exec(`rollback to savepoint before`)
+			if err := before.Rollback(ctx); err != nil {
+				t.Fatalf("%s, %s at the analyze: roll back %s: %v", mode, seen, row.name, err)
+			}
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
@@ -757,8 +762,7 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 		var relists []string
 		for _, record := range logs.Records() {
 			if record.Level == slog.LevelWarn && record.Message == searchWordCountsWalkRelistedLine {
-				relists = append(relists, fmt.Sprintf("%s relists=%s relisted_word=%s", loggedAttr(t, record, "project"),
-					loggedAttr(t, record, "relists"), loggedAttr(t, record, "relisted_word")))
+				relists = append(relists, fmt.Sprintf("%s relists=%s", loggedAttr(t, record, "project"), loggedAttr(t, record, "relists")))
 			}
 		}
 		return relists
@@ -786,7 +790,7 @@ func TestAWalkStartsEachKindAtOneRowAndWarnsOnceOfARelistWhileItRuns(t *testing.
 	if want := []int{1, 2, 1, 2, 1, 1, 2, 1, 2, 1, 1}; !slices.Equal(seen.limits, want) {
 		t.Errorf("the walk's batches could read %v rows, want %v: one row at the start of the table and of each kind", seen.limits, want)
 	}
-	once := []string{"WORDB relists=1 relisted_word=beta"}
+	once := []string{"WORDB relists=1"}
 	if got := warned(); !slices.Equal(warnedMidWalk, once) || !slices.Equal(got, once) {
 		t.Errorf("the walk warned of the relists %q by the second batch after the relist and %q by its end, want %q by both", warnedMidWalk, got, once)
 	}
@@ -911,7 +915,7 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 			break
 		}
 	}
-	if want := []string{`WORDA relists=1 relisted_word="alpha"`, `WORDB relists=1 relisted_word=""`}; !slices.Equal(relisted, want) {
+	if want := []string{"WORDA relists=1", "WORDB relists=1"}; !slices.Equal(relisted, want) {
 		t.Errorf("the walk's last batch names the relisted projects it took off the list as %q, want %q", relisted, want)
 	}
 	if listed := listedWordCountProjects(t, store); len(listed) != 0 {

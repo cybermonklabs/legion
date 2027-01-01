@@ -6,7 +6,6 @@ export const phoneControl = `inline-flex size-11 shrink-0 items-center justify-c
 
 const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",
-  close: "M4 4l8 8M12 4l-8 8",
   next: "M6 3.5 10.5 8 6 12.5",
   previous: "M10 3.5 5.5 8l4.5 4.5",
 } as const;

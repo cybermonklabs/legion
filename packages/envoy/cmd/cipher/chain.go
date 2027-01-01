@@ -422,6 +422,7 @@ func machineChainSource(revision string) signerSource {
 
 var noLauncherCredential = map[string]string{
 	cipherclient.IdentityKubernetes:    "a Kubernetes identity",
+	cipherclient.IdentityOIDC:          "an OIDC token",
 	cipherclient.IdentityGitHubActions: "a GitHub Actions run",
 }
 
