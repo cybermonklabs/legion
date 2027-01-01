@@ -415,6 +415,15 @@ func migrateFresh(ctx context.Context, url string) (map[string]string, error) {
 	if _, err := telemetry.Migrate(ctx, telemetry.NewClient(url, telemetrytest.Schema), telemetrytest.Unlocked); err != nil {
 		return nil, fmt.Errorf("migrate the fresh store: %w", err)
 	}
+	views, err := admin.Query(ctx, "SELECT view FROM system.view_refreshes WHERE database = 'events' ORDER BY view FORMAT TabSeparated")
+	if err != nil {
+		return nil, fmt.Errorf("list the fresh store's refreshable views: %w", err)
+	}
+	for _, view := range strings.Fields(views) {
+		if err := admin.Exec(ctx, "SYSTEM REFRESH VIEW events.`"+view+"`"); err != nil {
+			return nil, fmt.Errorf("refresh %s in the fresh store after its migration: %w", view, err)
+		}
+	}
 	return storeshape.Read(ctx, admin)
 }
 
