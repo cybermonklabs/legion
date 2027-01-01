@@ -219,17 +219,9 @@ function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): 
 }
 
 /** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1 or 7 days, else 28 days or the
- *  smallest whole multiple of 28 days that fits (`fourWeekAxis`). A step fits where it puts at
- *  most `most` ticks on the axis, each at least the share `apart` of it after the tick before. */
-export function axisOf(
-  from: number,
-  to: number,
-  most: number,
-  apart: number,
-  clock: WallClock
-): GanttAxis {
+ *  smallest whole multiple of 28 days that fits (`fourWeekAxis`). */
+export function axisOf(from: number, to: number, most: number, clock: WallClock): GanttAxis {
   const first = firstDayStart(from, clock);
-  const closest = apart * (to - from);
   const steps = [
     ...HOUR_STEPS.map((hours) => ({
       step: hours * HOUR,
@@ -243,23 +235,21 @@ export function axisOf(
   for (const { step, ticks } of steps) {
     if ((to - from) / step > most + 2) continue;
     const laid = ticks();
-    const gaps = laid.slice(1).map((tick, index) => tick.at - (laid[index]?.at ?? tick.at));
-    if (laid.length <= most && gaps.every((gap) => gap >= closest))
-      return { from, step, ticks: laid, to };
+    if (laid.length <= most) return { from, step, ticks: laid, to };
   }
-  return fourWeekAxis(from, to, first, most, closest, clock);
+  return fourWeekAxis(from, to, first, most, clock);
 }
 
 /**
- * The axis whose ticks stand the smallest whole multiple of 28 days apart that is at least
- * `closest` long and puts at most `most` ticks on it, and no tick where none is allowed (R4). It
- * works the step out from the first and the last day start on the axis and lays only the ticks it
- * keeps, so its work grows with `most`, not with the span.
+ * The axis whose ticks stand the smallest whole multiple of 28 days apart that puts at most
+ * `most` ticks on it, and no tick where none is allowed (R4). It works the step out from the
+ * first and the last day start on the axis and lays only the ticks it keeps, so its work grows
+ * with `most`, not with the span.
  *
  * Each local day starts after the day before it, so the ticks `step` days apart are the starts of
  * the dates `first + j * step` up to the last day start on the axis, `days` days after `first`:
  * `floor(days / step) + 1` of them. That is at most `most` exactly where
- * `days < step * most`, so the smallest multiple of 28 days that lays no more is
+ * `days < step * most`, so the smallest multiple of 28 days that fits is
  * `28 * (floor(days / (28 * most)) + 1)`, and the multiple before it lays at least `most + 1`.
  * Both count calendar days, so no clock change on the axis moves them.
  */
@@ -268,7 +258,6 @@ function fourWeekAxis(
   to: number,
   first: WallDate,
   most: number,
-  closest: number,
   clock: WallClock
 ): GanttAxis {
   const allowed = Math.floor(most);
@@ -277,7 +266,6 @@ function fourWeekAxis(
   const days =
     (utcOf(last.year, last.month, last.day, 0) - utcOf(first.year, first.month, first.day, 0)) /
     DAY;
-  const fewest = Math.floor(Math.max(days, 0) / (FOUR_WEEKS * allowed)) + 1;
-  const step = FOUR_WEEKS * Math.max(fewest, Math.ceil(closest / (FOUR_WEEKS * DAY)));
+  const step = FOUR_WEEKS * (Math.floor(Math.max(days, 0) / (FOUR_WEEKS * allowed)) + 1);
   return { from, step: step * DAY, ticks: dayTicks(first, to, step, clock), to };
 }

@@ -39,7 +39,7 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
-import { type AxisTicks, GanttChart, type GanttChartProps } from "./GanttChart";
+import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
 import { DEFAULT_TASK, estimateWords, planTaskRows } from "./gantt-rows";
 import {
@@ -143,9 +143,9 @@ export function PlanFilterBody({
       })
     );
   }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
-  // Which ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
+  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
   // reader's zone, which the chart is drawn in (`PlanChart`).
-  const [axisTicks, setAxisTicks] = useState<AxisTicks | undefined>(undefined);
+  const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
@@ -417,8 +417,8 @@ function PlanChart({
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
-  /** Which ticks the chart's axis column allows, where the chart has said. */
-  readonly axisTicks: AxisTicks | undefined;
+  /** How many ticks the chart's axis column allows, where the chart has said. */
+  readonly axisTicks: number | undefined;
   /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
   /** The chart's rows in their order (`planOrder`). */
@@ -428,7 +428,7 @@ function PlanChart({
   const now = useMinute();
   const { timeZone } = chart;
   const layout = useMemo(
-    () => planChart(entries, { ticks: 12, ...axisTicks, due, now, timeZone }),
+    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
     [axisTicks, due, entries, now, timeZone]
   );
   const landingHold = useRef<AbortController | undefined>(undefined);

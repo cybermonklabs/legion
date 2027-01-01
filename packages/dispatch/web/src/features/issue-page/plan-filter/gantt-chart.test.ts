@@ -969,34 +969,6 @@ test("the span of 30 hours with 4 ticks allowed", () => {
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(4);
 });
 
-test("with 12 ticks allowed, the step is the smallest whose ticks all stand the given share of the axis apart", () => {
-  const hours = (apart: number) =>
-    chartOf(asIssues([{ estimate: 60, label: "A" }]), {
-      apart,
-      due: "2026-11-25",
-      now: Date.parse("2026-11-25T02:00:00Z"),
-    }).axis.step;
-  expect([0, 0.1, 0.11, 0.21].map(hours), "30 hours").toEqual([
-    3 * HOUR,
-    3 * HOUR,
-    6 * HOUR,
-    12 * HOUR,
-  ]);
-  const skippedMidnight = (apart: number) =>
-    chartOf([], {
-      apart,
-      due: "2026-09-06",
-      now: Date.parse("2026-09-05T22:00:00Z"),
-      timeZone: "America/Santiago",
-    }).axis.step;
-  expect(
-    [2 / 29, 2.1 / 29].map(skippedMidnight),
-    "29 hours with a day start two hours before the next whole step"
-  ).toEqual([3 * HOUR, 6 * HOUR]);
-  const years = (apart: number) => chartOf(twoYears(), { apart }).axis.step;
-  expect([0, 0.12, 0.125].map(years), "two years").toEqual([84 * DAY, 84 * DAY, 112 * DAY]);
-});
-
 // R4: from now to the end of 2027-01-03 in Los Angeles, a day apart takes 41 ticks, more than 12,
 // and a week apart takes 6, at the local midnights from 2026-11-25.
 test("a span of six weeks has ticks 7 days apart, at the local midnights", () => {
