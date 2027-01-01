@@ -105,9 +105,18 @@ test("each row says its state, its hours against its estimate, its agents and wh
     const keys = ["a", "b", "c", "d", "e", "x"];
     expect(
       keys.map((key) => rowOf(view, key).querySelector(".sr-only")?.textContent ?? null)
-    ).toEqual(["Done: ", "Under way: ", "Not started: ", "Not started: ", "Not started: ", "Under way: "]);
+    ).toEqual([
+      "Done: ",
+      "Under way: ",
+      "Not started: ",
+      "Not started: ",
+      "Not started: ",
+      "Under way: ",
+    ]);
     expect(
-      keys.map((key) => rowOf(view, key).querySelector("[data-timeline-hours]")?.textContent ?? null)
+      keys.map(
+        (key) => rowOf(view, key).querySelector("[data-timeline-hours]")?.textContent ?? null
+      )
     ).toEqual([
       "9h of 3h expected",
       "4h of 10h expected",
@@ -118,7 +127,9 @@ test("each row says its state, its hours against its estimate, its agents and wh
     ]);
     expect(
       ["a", "b"].map((key) =>
-        rowOf(view, key).querySelector("[data-timeline-hours] b")?.classList.contains("text-page-failed")
+        rowOf(view, key)
+          .querySelector("[data-timeline-hours] b")
+          ?.classList.contains("text-page-failed")
       )
     ).toEqual([true, false]);
     const says = (key: string) => rowOf(view, key).textContent ?? "";
@@ -140,9 +151,11 @@ test("each row says its state, its hours against its estimate, its agents and wh
         )
       )
     ).toEqual([[], ["Still expected, 6h"], ["Still expected, 2h"], [], [], []]);
-    expect(rowOf(view, "x").querySelector('[role="img"][aria-label^="Merge"]')?.getAttribute("aria-label")).toBe(
-      "Merge 2h, running"
-    );
+    expect(
+      rowOf(view, "x")
+        .querySelector('[role="img"][aria-label^="Merge"]')
+        ?.getAttribute("aria-label")
+    ).toBe("Merge 2h, running");
     expect(view.container.querySelector("[data-timeline-agents]")?.textContent).toContain(
       "Agents2 now, up to"
     );
@@ -189,7 +202,9 @@ test("a pull request mark is a link named by its number, title and state, and a 
   try {
     expect(view.container.querySelectorAll("[data-timeline-task]")).toHaveLength(0);
     expect(
-      [...view.container.querySelectorAll("[data-timeline-key] li")].map((entry) => entry.textContent)
+      [...view.container.querySelectorAll("[data-timeline-key] li")].map(
+        (entry) => entry.textContent
+      )
     ).toEqual([
       TIMELINE_WORDS.pr_waits_key,
       TIMELINE_WORDS.pr_open_key,
@@ -209,7 +224,10 @@ test("a pull request mark is a link named by its number, title and state, and a 
       ["#10 Change 10, reviewed", "https://github.com/example/repo/pull/10"],
       ["#11 Change 11, waits for a first review", "https://github.com/example/repo/pull/11"],
       [`#9 Change 9, merged ${day(TIMELINE_NOW - HOUR)}`, "https://github.com/example/repo/pull/9"],
-      [`Document spec-md, ${day(TIMELINE_NOW - 3 * HOUR)}`, `/issues/${TIMELINE_KEY}/artifacts/spec-md`],
+      [
+        `Document spec-md, ${day(TIMELINE_NOW - 3 * HOUR)}`,
+        `/issues/${TIMELINE_KEY}/artifacts/spec-md`,
+      ],
     ]);
   } finally {
     view.unmount();
@@ -220,7 +238,10 @@ test("the first zoom is 4 days for work that began earlier, All draws the rest, 
   const user = userEvent.setup();
   const view = renderTimeline(
     timelineRead([
-      timelineTask("old", { done_at: hoursFromNow(-190), runs: [timelineRun("implement", -200, -190)] }),
+      timelineTask("old", {
+        done_at: hoursFromNow(-190),
+        runs: [timelineRun("implement", -200, -190)],
+      }),
       timelineTask("new", { runs: [timelineRun("implement", -2, null)] }),
     ])
   );
@@ -233,7 +254,8 @@ test("the first zoom is 4 days for work that began earlier, All draws the rest, 
     await user.click(view.getByRole("button", { name: TIMELINE_WORDS.zooms.all }));
     expect(oldRun()?.getAttribute("aria-label")).toBe("Implement 10h, passed");
 
-    const faded = () => ["old", "new"].map((key) => rowOf(view, key).classList.contains("opacity-40"));
+    const faded = () =>
+      ["old", "new"].map((key) => rowOf(view, key).classList.contains("opacity-40"));
     expect(faded()).toEqual([false, false]);
     await user.click(view.getByRole("button", { name: TIMELINE_WORDS.since.day }));
     expect(faded()).toEqual([true, false]);
@@ -251,12 +273,111 @@ test("work that began within 4 days opens on All, and the due date draws its fla
     })
   );
   try {
-    expect(view.getByRole("button", { name: TIMELINE_WORDS.zooms.all }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
+    expect(
+      view.getByRole("button", { name: TIMELINE_WORDS.zooms.all }).getAttribute("aria-pressed")
+    ).toBe("true");
     expect(view.container.querySelector("[data-timeline-due]")?.textContent).toBe("Due 26 Nov");
   } finally {
     view.unmount();
+  }
+});
+
+const CLOSED = timelineRead(
+  [
+    timelineTask("a", {
+      done_at: hoursFromNow(-60),
+      runs: [timelineRun("implement", -70, -62), timelineRun("test", -62, -61)],
+    }),
+    timelineTask("b", {
+      estimate_minutes: 600,
+      needs: ["a"],
+      runs: [
+        timelineRun("review", -55, -54, { result: "failed" }),
+        timelineRun("implement", -53, null),
+      ],
+    }),
+    timelineTask("c", { estimate_minutes: 120, needs: ["b"] }),
+    timelineTask("d", { estimate_minutes: null }),
+    timelineTask("e", { needs: ["d"] }),
+    timelineTask("old", {
+      done_at: hoursFromNow(-100),
+      runs: [timelineRun("implement", -110, -100)],
+    }),
+    timelineTask("x", {
+      estimate_minutes: null,
+      in_plan: false,
+      runs: [timelineRun("merge", -50, null)],
+    }),
+  ],
+  { closed_at: hoursFromNow(-48), due_date: "2026-11-26" }
+);
+
+test("a closed issue's timeline ends at its closing, forecasts nothing, keeps its open tasks open, and stays put as the clock moves", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(CLOSED);
+  let drawn: string | undefined;
+  try {
+    drawn = view.container.querySelector("[data-timeline]")?.innerHTML;
+    const closing = view.container.querySelector<HTMLElement>("[data-timeline-now]");
+    expect(closing?.textContent).toBe(TIMELINE_WORDS.closed);
+    expect(Number.parseFloat(closing?.style.left ?? "")).toBeCloseTo(100 / 1.03, 6);
+    expect(view.container.querySelector("[data-timeline-due]")).toBeNull();
+    const keys = ["a", "b", "c", "d", "e", "old", "x"];
+    expect(keys.map((key) => rowOf(view, key).querySelector(".sr-only")?.textContent)).toEqual([
+      "Done: ",
+      "Under way: ",
+      "Not started: ",
+      "Not started: ",
+      "Not started: ",
+      "Done: ",
+      "Under way: ",
+    ]);
+    const says = (key: string) => rowOf(view, key).textContent ?? "";
+    for (const key of keys) {
+      expect(says(key)).not.toContain("by ");
+      expect(says(key)).not.toContain(TIMELINE_WORDS.no_date);
+    }
+    expect(view.container.querySelector('[aria-label^="Still expected"]')).toBeNull();
+    expect(view.container.querySelector("[data-timeline-key]")?.textContent).not.toContain(
+      TIMELINE_WORDS.still_expected_key
+    );
+    const sign = rowOf(view, "b").querySelector("[data-timeline-sign]");
+    expect([sign?.textContent, sign?.classList.contains("text-page-muted")]).toEqual([
+      "sent back 1×",
+      true,
+    ]);
+    expect(
+      ["b", "x"].flatMap((key) =>
+        [...rowOf(view, key).querySelectorAll('[role="img"][aria-label]')].map((mark) =>
+          mark.getAttribute("aria-label")
+        )
+      )
+    ).toEqual([
+      "No step running",
+      "Review 1h, sent back",
+      "Implement 5h",
+      "No step running",
+      "Merge 2h",
+    ]);
+    expect(rowOf(view, "b").querySelector("[data-timeline-hours]")?.textContent).toBe(
+      "6h of 10h expected"
+    );
+    expect(view.container.querySelector("[data-timeline-agents]")?.textContent).toBe(
+      `${TIMELINE_WORDS.agents}${TIMELINE_WORDS.agents_most(2)}`
+    );
+
+    const faded = () => keys.filter((key) => rowOf(view, key).classList.contains("opacity-40"));
+    await user.click(view.getByRole("button", { name: TIMELINE_WORDS.since.day }));
+    expect(faded()).toEqual(["c", "d", "e", "old"]);
+  } finally {
+    view.unmount();
+  }
+  setSystemTime(TIMELINE_NOW + 30 * HOUR);
+  const later = renderTimeline({ ...CLOSED, as_of: hoursFromNow(30) });
+  try {
+    expect(later.container.querySelector("[data-timeline]")?.innerHTML).toBe(drawn);
+  } finally {
+    later.unmount();
   }
 });
 

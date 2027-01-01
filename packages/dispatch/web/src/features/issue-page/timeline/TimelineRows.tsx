@@ -29,6 +29,7 @@ import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface Frame {
   readonly axis: GanttAxis;
+  readonly closed: boolean;
   readonly cut: number | undefined;
   readonly day: (at: number) => string;
   readonly due: number | undefined;
@@ -240,9 +241,7 @@ function Hours({ task, used }: { task: TimelineTask; used: number }): ReactNode 
   const estimate = task.estimate_minutes === null ? undefined : task.estimate_minutes * MINUTE;
   const over = estimate !== undefined && used > estimate;
   const words = [
-    ...(used > 0 || estimate === undefined
-      ? []
-      : [TIMELINE_WORDS.expected(hoursWords(estimate))]),
+    ...(used > 0 || estimate === undefined ? [] : [TIMELINE_WORDS.expected(hoursWords(estimate))]),
     ...(!task.in_plan
       ? [TIMELINE_WORDS.not_in_plan]
       : estimate === undefined
@@ -364,7 +363,7 @@ export function TaskRow({
         <Hours task={task} used={used} />
         {back === 0 ? null : (
           <span
-            className={`text-xs ${state === "done" ? "text-page-muted" : "text-page-waiting-text"}`}
+            className={`text-xs ${state === "done" || frame.closed ? "text-page-muted" : "text-page-waiting-text"}`}
             data-timeline-sign=""
             {...pageChrome}
           >
@@ -382,8 +381,7 @@ export function TaskRow({
           />
         )}
         {runs.map(({ run, span }) => {
-          const failed =
-            run.result === "failed" && (run.role === "test" || run.role === "review");
+          const failed = run.result === "failed" && (run.role === "test" || run.role === "review");
           return (
             <Mark
               className={`top-[13px] h-2.5 max-[761px]:top-1 ${ROLE_LOOK[run.role]} ${
@@ -393,7 +391,7 @@ export function TaskRow({
               name={TIMELINE_WORDS.run(
                 TIMELINE_WORDS.roles[run.role],
                 hoursWords(span.to - span.from),
-                runOpen(run) ? null : (run.result ?? "")
+                runOpen(run) && !frame.closed ? null : (run.result ?? "")
               )}
               style={spanStyle(axis, span)}
             />
@@ -419,7 +417,9 @@ export function AgentsRow({ agents, frame }: { agents: AgentsAtOnce; frame: Fram
       <div className={`${NAME} pl-0`} {...pageChrome}>
         <span className="block font-semibold">{TIMELINE_WORDS.agents}</span>
         <span className={FACTS}>
-          {TIMELINE_WORDS.agents_now(agents.open, Math.round(agents.most))}
+          {frame.closed
+            ? TIMELINE_WORDS.agents_most(Math.round(agents.most))
+            : TIMELINE_WORDS.agents_now(agents.open, Math.round(agents.most))}
         </span>
       </div>
       <div

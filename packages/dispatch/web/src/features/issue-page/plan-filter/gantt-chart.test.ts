@@ -595,10 +595,7 @@ test("a due day before a midnight gap ends where the next day starts, and that s
 // there, as every other day draws its 00:00.
 test("an hour tick at the first instant of a day whose midnight the clock skips names its date", () => {
   const across = (timeZone: string, from: string, to: string) =>
-    chartOf(
-      [{ from: Date.parse(from), to: Date.parse(to) }],
-      { now: Date.parse(to), timeZone }
-    );
+    chartOf([{ from: Date.parse(from), to: Date.parse(to) }], { now: Date.parse(to), timeZone });
   const hourly = across("America/Santiago", "2026-09-06T02:00:00Z", "2026-09-06T06:00:00Z");
   expect(hourly.axis.step).toBe(HOUR);
   expect(ticksOf(hourly)).toEqual([
@@ -651,10 +648,11 @@ test("an hour tick at the first instant of a day whose midnight the clock skips 
 // off the whole hour, and gets none.
 test("a day start on a whole local hour that the hour grid steps over is a dated tick at every hour step", () => {
   const across = (timeZone: string, from: string, to: string, ticks = 12) =>
-    chartOf(
-      [{ from: Date.parse(from), to: Date.parse(to) }],
-      { now: Date.parse(to), ticks, timeZone }
-    );
+    chartOf([{ from: Date.parse(from), to: Date.parse(to) }], {
+      now: Date.parse(to),
+      ticks,
+      timeZone,
+    });
   const hourly = across("Asia/Singapore", "1981-12-31T13:30:00Z", "1981-12-31T19:00:00Z");
   expect(hourly.axis.step).toBe(HOUR);
   expect(ticksOf(hourly)).toEqual([
@@ -701,10 +699,10 @@ test("a due day before a midnight the clock repeats ends at the first midnight, 
   expect(
     chartOf([], { due: "2021-10-28", now: Date.parse("2021-10-28T12:00:00Z"), timeZone }).due
   ).toBe(start);
-  const hourly = chartOf(
-    [{ from: start - 2 * HOUR, to: start + 2 * HOUR }],
-    { now: start + 2 * HOUR, timeZone }
-  );
+  const hourly = chartOf([{ from: start - 2 * HOUR, to: start + 2 * HOUR }], {
+    now: start + 2 * HOUR,
+    timeZone,
+  });
   expect(ticksOf(hourly)).toEqual([
     "2021-10-28T19:00:00.000Z",
     "2021-10-28T20:00:00.000Z",

@@ -3,12 +3,14 @@ import type { Since, TaskState, Zoom } from "./timeline-arithmetic";
 
 export const TIMELINE_WORDS = {
   agents: "Agents",
+  agents_most: (most: number) => `up to ${most} at once`,
   agents_now: (open: number, most: number) => `${open} now, up to ${most} at once`,
   agents_strip: "Agents at work at once, by role",
   agent_count: (amount: number) => `${amount} agent${amount === 1 ? "" : "s"}`,
   by: (day: string) => `by ${day}`,
   changed: "Changed in the last",
   chart: "Timeline",
+  closed: "Closed",
   document: (name: string, day: string | undefined) =>
     day === undefined ? `Document ${name}` : `Document ${name}, ${day}`,
   document_key: "Document",
@@ -42,7 +44,7 @@ export const TIMELINE_WORDS = {
     test: "Test",
   } satisfies Record<TimelineRole, string>,
   run: (role: string, hours: string, result: string | null) =>
-    `${role} ${hours}${result === null ? ", running" : result === "failed" ? ", sent back" : `, ${result}`}`,
+    `${role} ${hours}${result === null ? ", running" : result === "" ? "" : `, ${result === "failed" ? "sent back" : result}`}`,
   sent_back: (amount: number) => `sent back ${amount}×`,
   sent_back_key: "Sent back",
   since: { day: "day", off: "Off", three_days: "3 days", week: "week" } satisfies Record<

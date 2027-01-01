@@ -51,20 +51,15 @@ import {
   PLAN_WORDS,
   STATE_LINES,
 } from "../page-words";
-import {
-  blockReads,
-  Publisher,
-  publishedChips,
-  publishedNames,
-} from "../projection-fixture";
+import { blockReads, Publisher, publishedChips, publishedNames } from "../projection-fixture";
 import { ProvidersSlot } from "../slots/providers";
 import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
-import { NO_FAILED_READS } from "../tree-read-state";
 import { timelineRead, timelineRun, timelineTask } from "../timeline/timeline-fixture";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
+import { NO_FAILED_READS } from "../tree-read-state";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 
 const KEY = "CORE-1";
@@ -1120,29 +1115,35 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
       retryOf(view, "plan")
     );
   });
-  await from(["plan"], "plan", async (view) => {
-    await userEvent.keyboard("{Enter}");
-    view.redraw(root, planRunsAgain);
-    inTheView(view, "the read Retry asked again is out");
-    runningAgain(view, "plan");
-    view.redraw(issue([]), ANSWERED);
-    await settled();
-    inTheView(view, "the read Retry asked again has answered with no task");
-    expect(
-      document.activeElement,
-      "the read Retry asked again answered with no task leaves the focus off the view's tree"
-    ).toBe(view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`));
-    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
-    const tree = document.activeElement;
-    const described = tree?.getAttribute("aria-describedby") ?? "";
-    expect(
-      described === "" ? undefined : document.getElementById(described)?.textContent,
-      "the view's tree is not described by the empty line"
-    ).toBe(EMPTY_STATE_LINES.plan);
-    expect(tree?.getAttribute("aria-busy"), "the tree of a view whose reads answered is busy").toBe(
-      "false"
-    );
-  }, timelineRead());
+  await from(
+    ["plan"],
+    "plan",
+    async (view) => {
+      await userEvent.keyboard("{Enter}");
+      view.redraw(root, planRunsAgain);
+      inTheView(view, "the read Retry asked again is out");
+      runningAgain(view, "plan");
+      view.redraw(issue([]), ANSWERED);
+      await settled();
+      inTheView(view, "the read Retry asked again has answered with no task");
+      expect(
+        document.activeElement,
+        "the read Retry asked again answered with no task leaves the focus off the view's tree"
+      ).toBe(view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`));
+      expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+      const tree = document.activeElement;
+      const described = tree?.getAttribute("aria-describedby") ?? "";
+      expect(
+        described === "" ? undefined : document.getElementById(described)?.textContent,
+        "the view's tree is not described by the empty line"
+      ).toBe(EMPTY_STATE_LINES.plan);
+      expect(
+        tree?.getAttribute("aria-busy"),
+        "the tree of a view whose reads answered is busy"
+      ).toBe("false");
+    },
+    timelineRead()
+  );
   await from(["plan", "statements"], "statements", async (view, asked) => {
     await userEvent.keyboard("{Enter}");
     expect(asked).toEqual(["statements"]);
@@ -1447,7 +1448,9 @@ test("a task stands just above the first task that needs it, not at the top", as
 test("the written order reads the cached blocks and sends no blocks read of its own", async () => {
   setViewport(1440);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
-  client.setQueryDefaults(issueTimelineQuery(KEY).queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  client.setQueryDefaults(issueTimelineQuery(KEY).queryKey, {
+    staleTime: Number.POSITIVE_INFINITY,
+  });
   const read = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const view = renderBody(issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2")]), {
     client,

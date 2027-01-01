@@ -22,7 +22,12 @@ export const ROLES: readonly TimelineRole[] = [
 export const ZOOM_SPANS = { all: undefined, two_weeks: 14 * DAY, four_days: 4 * DAY } as const;
 export type Zoom = keyof typeof ZOOM_SPANS;
 
-export const SINCE_SPANS = { off: undefined, day: DAY, three_days: 3 * DAY, week: 7 * DAY } as const;
+export const SINCE_SPANS = {
+  off: undefined,
+  day: DAY,
+  three_days: 3 * DAY,
+  week: 7 * DAY,
+} as const;
 export type Since = keyof typeof SINCE_SPANS;
 
 export interface Span {

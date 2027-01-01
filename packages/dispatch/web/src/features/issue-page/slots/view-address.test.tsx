@@ -15,8 +15,8 @@ import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
-import { FAILED_READ_RETRY, nodeRowSelectorOf } from "../tree-focus";
 import { timelineRead, timelineTask } from "../timeline/timeline-fixture";
+import { FAILED_READ_RETRY, nodeRowSelectorOf } from "../tree-focus";
 import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import {
   AddressedStage,

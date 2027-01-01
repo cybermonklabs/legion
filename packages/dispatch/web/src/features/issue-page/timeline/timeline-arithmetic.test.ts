@@ -23,8 +23,8 @@ import {
 } from "./timeline-arithmetic";
 import {
   hoursFromNow,
-  pullRequest,
   TIMELINE_NOW as NOW,
+  pullRequest,
   timelineDocument,
   timelineRun,
   timelineTask,

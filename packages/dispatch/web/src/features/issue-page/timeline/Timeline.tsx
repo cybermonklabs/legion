@@ -32,10 +32,11 @@ import {
   ROLES,
   SINCE_SPANS,
   type Since,
+  type Span,
   taskTimes,
   timeWindow,
-  type Zoom,
   waitsOnUnestimated,
+  type Zoom,
 } from "./timeline-arithmetic";
 import { useTimelineKeys } from "./timeline-keys";
 import { TIMELINE_WORDS } from "./timeline-words";
@@ -137,8 +138,9 @@ function TimelineChart({
   only,
   read,
 }: Omit<TimelineProps, "issueKey"> & { readonly read: IssueTimeline }): ReactNode {
-  const minute = useMinute();
-  const now = Math.max(instant(read.as_of) ?? minute, minute);
+  const closed = instant(read.closed_at);
+  const minute = useMinute(closed === undefined);
+  const now = closed ?? Math.max(instant(read.as_of) ?? minute, minute);
   const [zoom, setZoom] = useState<Zoom>(() =>
     firstZoom([...read.tasks.flatMap(taskTimes), ...read.outputs.flatMap(outputTimes)], now)
   );
@@ -160,8 +162,14 @@ function TimelineChart({
       }),
     [timeZone]
   );
-  const planned = useMemo(() => forecasts(read.tasks, now), [now, read.tasks]);
-  const waits = useMemo(() => waitsOnUnestimated(read.tasks), [read.tasks]);
+  const planned = useMemo(
+    () => (closed === undefined ? forecasts(read.tasks, now) : new Map<string, Span>()),
+    [closed, now, read.tasks]
+  );
+  const waits = useMemo(
+    () => (closed === undefined ? waitsOnUnestimated(read.tasks) : new Set<string>()),
+    [closed, read.tasks]
+  );
   const tasks = useMemo(
     () =>
       only === undefined
@@ -175,14 +183,21 @@ function TimelineChart({
     [...tasks.flatMap(taskTimes), ...outputs.flatMap(outputTimes)],
     [
       ...tasks.flatMap((task) => planned.get(task.key)?.to ?? []),
-      ...(due === undefined ? [] : [due]),
+      ...(due === undefined || closed !== undefined ? [] : [due]),
     ],
     now,
     zoom
   );
   const axis = axisOf(span.from, span.to, Math.min(12, Math.floor(room / TICK_ROOM)), clock);
   const reach = SINCE_SPANS[since];
-  const frame: Frame = { axis, cut: reach === undefined ? undefined : now - reach, day, due, now };
+  const frame: Frame = {
+    axis,
+    closed: closed !== undefined,
+    cut: reach === undefined ? undefined : now - reach,
+    day,
+    due,
+    now,
+  };
   const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to));
   const arrows = needArrows(tasks, planned, now);
   const box = useRef<HTMLDivElement | null>(null);
@@ -239,8 +254,7 @@ function TimelineChart({
     Math.abs(one - other) * (room / 100) >= gap;
   const dueLeft = dueShown && duePlace > 50;
   const clearOfDue = (place: number) =>
-    !dueShown ||
-    apart(place, duePlace, dueLeft === place < duePlace ? DUE_ROOM : LABEL_ROOM / 2);
+    !dueShown || apart(place, duePlace, dueLeft === place < duePlace ? DUE_ROOM : LABEL_ROOM / 2);
   const shownTicks = axis.ticks.filter((tick) => {
     const place = share(axis, tick.at);
     return apart(place, nowPlace, LABEL_ROOM) && clearOfDue(place);
@@ -307,7 +321,7 @@ function TimelineChart({
                 data-timeline-now=""
                 style={{ left: `${Math.min(100, Math.max(0, nowPlace))}%` }}
               >
-                {TIMELINE_WORDS.now}
+                {frame.closed ? TIMELINE_WORDS.closed : TIMELINE_WORDS.now}
               </span>
             ) : null}
             <div className="absolute inset-x-0 top-[18px] bottom-0">

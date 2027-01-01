@@ -376,6 +376,7 @@ export interface IssueTimeline {
   readonly issue_key: string;
   readonly as_of: string;
   readonly due_date: string | null;
+  readonly closed_at: string | null;
   readonly tasks: readonly TimelineTask[];
   readonly outputs: readonly TimelineOutput[];
 }

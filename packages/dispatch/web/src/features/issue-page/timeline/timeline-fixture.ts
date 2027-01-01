@@ -82,6 +82,7 @@ export function timelineRead(
 ): IssueTimeline {
   return {
     as_of: new Date(TIMELINE_NOW).toISOString(),
+    closed_at: null,
     due_date: null,
     issue_key: TIMELINE_KEY,
     outputs: [],
