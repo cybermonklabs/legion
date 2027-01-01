@@ -1265,6 +1265,9 @@ No other page ends such a pause, and no change of the mailbox.
 A new connection lets the next receipt and the next refusal go at once, one time.
 The pause that runs then holds those after it, and the next ones go on growing.
 The pause of a read runs on over it, and the first read of the connection goes at once without a name, since it would else keep back mail and receipts for the rest of that pause.
+A call without an answer goes again after 5, 10, 20 and then every 30 seconds, and a `list` after 10, 20 and then every 30.
+The service works on a `list` for up to 9 seconds and then names a pause itself, so a sooner try has the same work done twice, just when the service is slow.
+The `list` that ends a session goes again after a quarter of a second until the time of the end is over, and then with growing pauses: a lost end would else not go again before the program is gone.
 A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
 A wish that has to wait for a save of the host is still left to send, and a list with nothing left to send takes the pause of those tries with it.
 While the service refuses the list as malformed that pause goes on, also with nothing left to send, and the next wish begins the silence anew.
@@ -1442,7 +1445,7 @@ This is what a host does with the words about its list and the losses of it:
 | `list` | Saves it whole and gives it back unchanged as `savedList` at a start. Its `at` has four parts, `logId`, `listSeq`, `write` and, for a session that has moved, `cameBy`; a list that comes back without one of them is another list. Where it has `untold`, the agent has not heard of those topics yet: a later `takenOn` names them, though they are in the saved list |
 | `gap` | Saves it in the write of its list and always tells the agent. With `followsSlept` it names the topics of the `list` beside the gap, and the same write ends `listWasAsked`; no `listAskIsOver` comes for that recovery |
 | `listWasAsked`, `listAskIsOver` | Sets the mark, or ends it, and gives it back at a start |
-| `knewList` | Saves it in the same write. It says whether Envoy knew a list of the session, or the end of one, from before this start, so a host without any record can tell a lost record from a first start. It comes at most once in a run, and only where the host gave neither `savedList` nor `listWasAsked`. With `isNew` no word means `false`, so that no `save` holds the first list of a new session. A host that had a record at the start passes over it, since the run before can have stored that list |
+| `knewList` | Saves it in the same write. It says whether Envoy knew a list of the session, or the end of one, from before this start, so a host without any record can tell a lost record from a first start. It comes at most once in a run, and only where the host gave neither `savedList` nor `listWasAsked`. With `isNew` no word means `false`, so that no `save` holds the first list of a session that Envoy does not know either; where Envoy knows an end of its list, `true` has a `save` of its own. A host that had a record at the start passes over it, since the run before can have stored that list |
 | `changes`, `answered` | Adds the changes that the library made, and strikes those that are answered; no `save` does both to one change |
 | `takenOn`, `takenOff`, `refused` | Tells the agent, and brings its record of the topics in line. `takenOn` with the reason `move` names topics that the saved list lacks, and those that it has in `untold` |
 | `followsGone` | Empties its record of the topics |
@@ -1451,6 +1454,7 @@ This is what a host does with the words about its list and the losses of it:
 
 A gap of a page comes as an item of its own, outside a `save`: the host knows it by `gap_id` alone and answers it once it has saved it.
 It never comes before the host has saved `knewList`, since the sign-in waits for that `save` and the first page for the sign-in.
+That rests on the service, whose first answer to a start without a `base` is `changed` or `no_list`: after a first `gaps_full` the library would read a page of gaps before its list.
 The act `whole` asks for the host's topics, and it can come a second time in one recovery, for another stay.
 
 The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
