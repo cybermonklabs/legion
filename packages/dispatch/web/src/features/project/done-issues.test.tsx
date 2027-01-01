@@ -553,6 +553,29 @@ test.each([
   }
 );
 
+test("a later read of the projects that fails leaves the page and its list", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  const client = openProject();
+  await screen.findByRole("tab", { name: "Open 1" });
+  await rowShown("CORE-1");
+
+  server.failingProjects = true;
+  server.issues = [doneIssue(1)];
+  act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
+  await waitFor(() => expect(client.getQueryState(projectsQuery().queryKey)?.status).toBe("error"));
+  expect(screen.getByRole("heading", { level: 1, name: "Core" })).toBeVisible();
+  expect(keysShown()).toEqual(["CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+});
+
+test("a project page whose projects were never read says that it could not load", async () => {
+  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByText("Could not load this project.")).toBeVisible();
+});
+
 test("the Board picked in Done opens the Board of the open issues", async () => {
   answerBoardReads([]);
   answerDoneReads({ issues: doneIssues(1) });
