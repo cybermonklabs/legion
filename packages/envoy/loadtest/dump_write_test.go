@@ -298,7 +298,7 @@ func copyProgressBesideSource(t *testing.T, database *store.Store) string {
 
 // TestADumpOfAScrubbedCopyIsRestoredAndOnlyMultiplied restores a dump of production, scrubs it with
 // -scrub-only, dumps the scrubbed copy and restores that dump 30 hours after production's snapshot.
-// The command refuses the copy until its title check is recorded, and the second restore refuses the
+// The dump takes the title check that the scrub itself recorded, and the second restore refuses the
 // dump until -accept-dump names its snapshot. A restore that is given the hash of the second dump's
 // manifest refuses production's dump. The restored database holds the copy's rows and progress. Its
 // source record names production's snapshot and dump, the second restore's start and exception, and
@@ -352,13 +352,6 @@ func TestADumpOfAScrubbedCopyIsRestoredAndOnlyMultiplied(t *testing.T) {
 	first := copyOf(scrubbed, copyOptions{ScrubOnly: true, OutDir: t.TempDir()})
 	dir := t.TempDir()
 	args := []string{"-of-copy", "-dsn-file", dumpTestDSNFile(t, scrubbedDSN), "-out", dir}
-	if err := runDump(args); err == nil || !strings.Contains(err.Error(), "title check of copy "+first.CopyID+" is not recorded") {
-		t.Fatalf("the dump of a scrubbed copy with no title check recorded answered %v, want a refusal naming the check", err)
-	}
-	titles := copyTitleCheck{progress: copyProgress{pool: scrubbed.Pool, copyID: first.CopyID}}
-	if err := titles.record(ctx, scrubbed.Pool, &copyTitleCheckResult{Held: []copyTitleHeld{}, Accepted: []copyTitleHeld{}}); err != nil {
-		t.Fatal(err)
-	}
 	if err := runDump(args); err != nil {
 		t.Fatalf("loadgen dump -of-copy: %v", err)
 	}
