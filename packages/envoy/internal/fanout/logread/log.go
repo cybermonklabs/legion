@@ -89,8 +89,8 @@ func ReadInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info,
 // InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started
 // can answer with a count of nothing.
 func InfoOf(answer *jetstream.StreamInfo, stream string) (Info, error) {
-	if answer.Config.Name != stream {
-		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, stream, answer.Config.Name)
+	if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+		return Info{}, err
 	}
 	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 		return Info{}, fmt.Errorf("the state of stream %s: %w", stream, err)
@@ -324,7 +324,18 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	return InfoOf(stream.CachedInfo(), r.stream)
+	info := stream.CachedInfo()
+	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
+		return Info{}, err
+	}
+	id := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if id == "" {
+		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
+	}
+	return Info{
+		LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq,
+		At: info.TimeStamp, Config: info.Config,
+	}, nil
 }
 
 // Get reads an exact log message at the leader, never with a direct get. It leaves a header that cannot be

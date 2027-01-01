@@ -1,0 +1,436 @@
+{
+  "description": "A CI event's reference, and the call read for one stored message (src/envoy-native-session-read.ts and native's session_read.go). A row is a text that both decoders read as decoded and both encoders write back as it is, or as encoded where the row has one. A read_only row is one that a later release may send: both decoders read it, and both encoders refuse to write it. A refused row is a text that both decoders refuse, and both refusals end in reason; an empty reason says that the two texts differ. A refused row of one_answers has the request_id that both refusals give, where they give one. A row of ci_references has the subject of the message beside its body, and nothing writes it back. Its decoded is null for a message that is no reference, and it is refused where the message is a reference that cannot be read.",
+  "ci_references": [
+    {
+      "name": "a status, which has its check's name",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build / linux\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "status",
+        "action": "failure",
+        "context": "build / linux"
+      }
+    },
+    {
+      "name": "a check run, which has GitHub's id",
+      "subject": "notifications.github.acme.widgets.ci.check_run.completed",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.check_run.completed\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"check_run\\\",\\\"object_id\\\":1000001,\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "check_run",
+        "action": "completed",
+        "object_id": 1000001
+      }
+    },
+    {
+      "name": "a workflow run, which has its attempt too",
+      "subject": "notifications.github.acme.widgets.ci.workflow_run.completed",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.workflow_run.completed\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"workflow_run\\\",\\\"object_id\\\":1000006,\\\"attempt\\\":2,\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "workflow_run",
+        "action": "completed",
+        "object_id": 1000006,
+        "attempt": 2
+      }
+    },
+    {
+      "name": "a merge group, which has none of them",
+      "subject": "notifications.github.acme.widgets.ci.merge_group.checks_requested",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.merge_group.checks_requested\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"merge_group\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "merge_group",
+        "action": "checks_requested"
+      }
+    },
+    {
+      "name": "a renamed repository's, on the subject of its former name",
+      "subject": "notifications.github.acme.old-widgets.ci.merge_group.destroyed",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.old-widgets.ci.merge_group.destroyed\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"merge_group\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "merge_group",
+        "action": "destroyed"
+      }
+    },
+    {
+      "name": "a kind and fields of a later release",
+      "subject": "notifications.github.acme.widgets.ci.deployment.created",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.deployment.created\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"deployment\\\",\\\"place\\\":{\\\"region\\\":\\\"x\\\"},\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\",\"later\":true}",
+      "decoded": {
+        "repository": "acme/widgets",
+        "head_sha": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        "kind": "deployment",
+        "action": "created"
+      }
+    },
+    {
+      "name": "the event itself",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"github\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"state\\\":\\\"failure\\\"}\",\"trace_id\":\"t\"}",
+      "decoded": null
+    },
+    {
+      "name": "a receipt, which is on another subject",
+      "subject": "notifications.github.acme.widgets.ci.receipt",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.receipt\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": null
+    },
+    {
+      "name": "Envoy's word on a subject of another kind",
+      "subject": "notifications.github.acme.widgets.push.main",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.push.main\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "decoded": null
+    },
+    {
+      "name": "an envelope of a newer format",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\",\"format\":2}",
+      "decoded": null
+    },
+    {
+      "name": "a body that is no envelope",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "CI failed",
+      "decoded": null
+    },
+    {
+      "name": "on another subject than its topic",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.success\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: topic is not its subject"
+    },
+    {
+      "name": "without a payload",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: payload is not a string"
+    },
+    {
+      "name": "with a payload that is no JSON",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"CI failed\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "with a payload that is no JSON object",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"[]\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "with a payload that holds a lone surrogate",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"\\ud800\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "without a repository",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference repository: not a JSON object"
+    },
+    {
+      "name": "of a repository without its owner",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"widgets\\\"},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference repository: full_name is not an owner and a name"
+    },
+    {
+      "name": "of a part of a repository",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets/docs\\\"},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference repository: full_name is not an owner and a name"
+    },
+    {
+      "name": "without a commit",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: head_sha is not a whole commit id"
+    },
+    {
+      "name": "of a short commit",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: head_sha is not a whole commit id"
+    },
+    {
+      "name": "without a kind",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: kind is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "with an empty name of a check",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: context is not the name of a check"
+    },
+    {
+      "name": "with the id 0",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11,\\\"object_id\\\":0}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: object_id is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "with an attempt that is a text",
+      "subject": "notifications.github.acme.widgets.ci.status.failure",
+      "body": "{\"event_id\":\"e1\",\"source\":\"envoy\",\"source_event_id\":\"72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"topic\":\"notifications.github.acme.widgets.ci.status.failure\",\"dedupe_key\":\"github-ci.72d3162e-cc78-11e3-81ab-4c9367dc0958\",\"issued_at\":1798791798238,\"payload_summary\":\"CI copy reference\",\"payload\":\"{\\\"repository\\\":{\\\"full_name\\\":\\\"acme/widgets\\\",\\\"id\\\":42},\\\"head_sha\\\":\\\"6113728f27ae82c7b1a177c8d03f9e96e0adf246\\\",\\\"kind\\\":\\\"status\\\",\\\"context\\\":\\\"build\\\",\\\"raw_stream\\\":\\\"ENVOY_CI_COPIES\\\",\\\"raw_sequence\\\":7,\\\"raw_epoch\\\":1797856935123456,\\\"receipt_sequence\\\":11,\\\"attempt\\\":\\\"1\\\"}\",\"trace_id\":\"t\"}",
+      "refused": true,
+      "reason": "CI reference: attempt is not a whole number from 1 to 9007199254740991"
+    }
+  ],
+  "one_requests": [
+    {
+      "name": "a message on the session's own list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lENVOY_LOG.0a1b",
+        "log_seq": 90177
+      }
+    },
+    {
+      "name": "a message that a copy names",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\",\"seq\":48213}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lENVOY_LOG.0a1b",
+        "log_seq": 90177,
+        "copy": {
+          "mailbox_id": "mENVOY_MAILBOXES.0a1b",
+          "session": "ses_a",
+          "seq": 48213
+        }
+      }
+    },
+    {
+      "name": "fields of a later release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"later\":1},\"later\":true}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "log_id": "lENVOY_LOG.0a1b",
+        "log_seq": 90177
+      }
+    },
+    {
+      "name": "a mailbox alone",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\"}}",
+      "refused": true,
+      "reason": "session read request one: session is not a session id of the native path"
+    },
+    {
+      "name": "a copy without its mailbox",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"session\":\"ses_a\",\"seq\":48213}}",
+      "refused": true,
+      "reason": "session read request one: mailbox_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a copy without its number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177,\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"session\":\"ses_a\"}}",
+      "refused": true,
+      "reason": "session read request one: seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
+      "refused": true,
+      "reason": "session read request one: not a JSON object"
+    },
+    {
+      "name": "the number 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":0}}",
+      "refused": true,
+      "reason": "session read request one: log_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no id",
+      "body": "{\"one\":{\"log_id\":\"lENVOY_LOG.0a1b\",\"log_seq\":90177}}",
+      "refused": true,
+      "reason": "session read request: request_id is not 32 lowercase hexadecimal characters"
+    }
+  ],
+  "one_answers": [
+    {
+      "name": "the message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "message",
+          "message": {
+            "log_seq": 90177,
+            "kind": "message",
+            "message_id": "7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e",
+            "first_at": 1798387190000,
+            "publication_digest": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+            "publisher": "github",
+            "mention_dedupe_keys": {
+              "ada": "k1"
+            },
+            "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+            "origin_project": "",
+            "body": "{\"event_id\":\"e1\"}"
+          }
+        }
+      }
+    },
+    {
+      "name": "a message that is too large for an answer",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"too_large\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "too_large"
+        }
+      }
+    },
+    {
+      "name": "a message that has ended",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"ended\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "ended"
+        }
+      }
+    },
+    {
+      "name": "a message that is not the session's",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"not_for_you\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "not_for_you"
+        }
+      }
+    },
+    {
+      "name": "a status of a later release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"moved_2\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "moved_2"
+        }
+      },
+      "read_only": true
+    },
+    {
+      "name": "fields of a later release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\",\"later\":1},\"later\":true}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "message",
+          "message": {
+            "log_seq": 90177,
+            "kind": "message",
+            "message_id": "7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e",
+            "first_at": 1798387190000,
+            "publication_digest": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+            "publisher": "github",
+            "mention_dedupe_keys": {
+              "ada": "k1"
+            },
+            "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+            "origin_project": "",
+            "body": "{\"event_id\":\"e1\"}"
+          }
+        }
+      }
+    },
+    {
+      "name": "the mailbox of now is another one",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"other_mailbox\",\"mailbox_id\":\"mENVOY_MAILBOXES.0c2d\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "other_mailbox",
+          "mailbox_id": "mENVOY_MAILBOXES.0c2d"
+        }
+      }
+    },
+    {
+      "name": "the service cannot read it now",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 2000
+        }
+      }
+    },
+    {
+      "name": "no status",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}",
+      "refused": true,
+      "reason": "session read answer result: status is not one lowercase word of at most 64 bytes",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message without the message",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\"}}",
+      "refused": true,
+      "reason": "session read answer result message: not a JSON object",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message without its number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":0,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "refused": true,
+      "reason": "session read answer result message: log_seq is not a whole number from 1 to 9007199254740991",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message of another kind",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"project_removed\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "refused": true,
+      "reason": "",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "the marker of a message that is too large",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"too_large\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e1\\\"}\"}}}",
+      "refused": true,
+      "reason": "",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a message without its body",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"message\",\"message\":{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e\",\"first_at\":1798387190000,\"publication_digest\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"publisher\":\"github\",\"mention_dedupe_keys\":{\"ada\":\"k1\"},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\"}}}",
+      "refused": true,
+      "reason": "session read answer result message: body is not a string",
+      "request_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "an answer that names no request",
+      "body": "{\"result\":{\"status\":\"ended\"}}",
+      "refused": true,
+      "reason": "session read answer: request_id is not 32 lowercase hexadecimal characters"
+    }
+  ]
+}

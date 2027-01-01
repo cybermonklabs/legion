@@ -1100,7 +1100,7 @@ test("a reader with the preference off keeps today's shell on the issue page", a
         .split("\n")
         .map((word) => word.trim())
         .filter((word) => word !== ""),
-      "today's skeleton does not name its nine tabs"
+      "today's skeleton does not name the page's tabs"
     ).toEqual([...ISSUE_TAB_LABELS]);
     held.resolve();
     await arrival;
