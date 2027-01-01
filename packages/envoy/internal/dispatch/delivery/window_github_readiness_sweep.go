@@ -348,17 +348,22 @@ func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
 		return nil
 	}
-	numbers := slices.Sorted(maps.Keys(uncovered))
-	errs := []error{fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[numbers[0]])}
-	for _, number := range numbers {
+	var gaps, failures []error
+	for _, number := range slices.Sorted(maps.Keys(uncovered)) {
 		if failure, failed := uncovered[number].(readinessReadFailure); failed {
-			errs = append(errs, failure.error)
+			failures = append(failures, failure.error)
+		} else {
+			gaps = append(gaps, uncovered[number])
 		}
 	}
-	if len(errs) == 1 {
-		return errs[0]
+	incomplete := errReadinessIncomplete
+	if len(gaps) != 0 {
+		incomplete = fmt.Errorf("%w: %v", errReadinessIncomplete, gaps[0])
 	}
-	return errors.Join(errs...)
+	if len(failures) == 0 {
+		return incomplete
+	}
+	return errors.Join(append([]error{incomplete}, failures...)...)
 }
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
@@ -423,10 +428,11 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
+		var reviewsFailed error
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
+				reviewsFailed = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
 				if !p.ReviewsUnread {
 					classicOff := false
 					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
@@ -448,6 +454,9 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
 			} else if p.ReviewsUnread {
 				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
+				if reviewsFailed != nil {
+					incomplete[p.Number] = readinessReadFailure{incomplete[p.Number]}
+				}
 			} else {
 				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
 					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)

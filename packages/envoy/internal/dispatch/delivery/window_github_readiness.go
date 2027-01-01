@@ -152,7 +152,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 			} `json:"contexts"`
 		}
 		if err := json.Unmarshal(raw, &rollup); err != nil {
-			return nil, fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)
+			return nil, readinessReadFailure{fmt.Errorf("decode check rollup page %d: %w", pageIndex+1, err)}
 		}
 		if rollup.Commit.OID != sha {
 			return nil, fmt.Errorf("check rollup page %d answered commit %q, want %q", pageIndex+1, rollup.Commit.OID, sha)
@@ -280,19 +280,21 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)
 		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules clock", err, "github_readiness_rules")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules clock", readinessReadFailure{err}, "github_readiness_rules")
 			return out
 		}
 		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
 		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness policy", err, "github_readiness_policy")
+			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness policy", readinessReadFailure{err}, "github_readiness_policy")
 			return out
 		}
 		begin := r.clock.Now()
 		cost.readinessRuleReads++
 		rules, err := r.readRules(ctx, repo.windowRepo, ref)
 		rules.branch = ref
-		if err == nil {
+		if err != nil {
+			err = readinessReadFailure{err}
+		} else {
 			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, policies)
 		}
 		cost.readinessRuleTime += r.clock.Now().Sub(begin)

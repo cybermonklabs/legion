@@ -193,18 +193,30 @@ func readinessReadFailed(cost *windowPassCost) error {
 	for _, pull := range pulls {
 		for _, fact := range slices.Sorted(maps.Keys(cost.unread[pull])) {
 			cause := cost.unread[pull][fact]
-			if cause.err == nil || readinessChecksFact(fact) && !errors.As(cause.err, new(readinessReadFailure)) {
+			if !errors.As(cause.err, new(readinessReadFailure)) {
 				continue
 			}
-			return fmt.Errorf("%s#%d %s: %s: %w", pull.Repo, pull.Number, fact, cause.message, cause.err)
+			return readinessUnreadFailure{pull: pull, fact: fact, cause: cause}
 		}
 	}
 	return nil
 }
 
-func readinessChecksFact(fact string) bool {
-	return fact == "github_readiness_head_checks" || fact == "github_readiness_merge_checks"
+type readinessUnreadFailure struct {
+	pull  PullRequestKey
+	fact  string
+	cause windowUnreadCause
 }
+
+func (f readinessUnreadFailure) Error() string {
+	text := fmt.Sprintf("%s#%d %s: %s", f.pull.Repo, f.pull.Number, f.fact, f.cause.message)
+	if status, ok := errors.AsType[*githubapp.StatusError](f.cause.err); ok {
+		text += fmt.Sprintf(" (GitHub answered %d)", status.Status)
+	}
+	return text
+}
+
+func (f readinessUnreadFailure) Unwrap() error { return f.cause.err }
 
 func readinessIncompleteOnly(err error) bool {
 	switch e := err.(type) {
