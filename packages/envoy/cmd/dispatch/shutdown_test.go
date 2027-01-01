@@ -151,6 +151,9 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
+// TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit runs alone in
+// dispatch_waiting_write_stop_test: it holds a write for 27 s after SIGTERM, and after another slow
+// test the shared deadline can leave it too little time for that.
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
 	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second

@@ -1752,8 +1752,10 @@ const serverTag = "testhooks"
 
 // TestMain makes only the Filled templates whose tests the whole -test.run and -test.skip patterns
 // select (selectedTemplates), so a target that selects its tests by name pays for no corpus that
-// another target's tests open. A shard of dispatch_test names only the tests that it skips, so each
-// shard makes the template of every other test, whichever shard runs it.
+// another target's tests open. The choice goes by the test's name alone: a run by hand without
+// testhooks makes the template of a test that only a build with that tag holds. A shard of
+// dispatch_test names only the tests that it skips, so each shard makes the template of every other
+// test, whichever shard runs it.
 //
 // The four built-server tests over the issue list's corpus (issueListTemplate, templates_test.go) run
 // in dispatch_issue_list_test, side by side and with no serial test before them: its TestMain writes
