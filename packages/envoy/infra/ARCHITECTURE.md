@@ -39,7 +39,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The Job also looks for a reader whose deliveries a store takes, or will take after the deploy.
   Only the release that makes the stores knows which subjects they will take, and it can be another one than the comparison's.
   So an init container of the Job asks that release's own `envoy-infra`, in the image of the Job that makes the stores.
-  It always succeeds, because the deploy reads the log of the comparison alone: a container that failed before it would end the Job with no reason that the deploy can show.
+  It always succeeds, because the deploy reads the log of the comparison alone: of a container that failed before it, the deploy can show the exit code and Kubernetes' reason, and not what it printed.
 
 - On a clustered hub with accounts, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
@@ -150,6 +150,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its state also holds the mark of the run that passed, which stands beside the proof: a deploy that was killed before Pulumi saved that state leaves a proof that the state does not know, and the next deploy compares.
   The component refuses the hub's own session listener beside accounts, because the listener starts with the servers and makes the stream of all messages, or waits for it, before the gate can compare.
   A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
+
+- The StatefulSet of a hub with accounts shows, outside its pod template, a hash of all that the component gives the NATS chart, and the account gate fails where that is not the hash of its own deploy.
+  The text of `nats.conf` exists only once the Kubernetes provider has rendered the chart, so the component cannot give the gate that text to compare.
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
