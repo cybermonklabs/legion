@@ -84,12 +84,9 @@ func motoUser(t *testing.T, endpoint string, root motoKeys, name, policy string)
 func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 	endpoint := os.Getenv("AGENT_SECRETS_MOTO_URL")
 	if endpoint == "" {
-		t.Fatal("AGENT_SECRETS_MOTO_URL is unset: run packages/envoy/scripts/aws-moto-check.sh, which starts moto and names it")
+		t.Fatal("AGENT_SECRETS_MOTO_URL is unset: run bazel test //packages/envoy/cmd/cipher:cipher_moto_test, whose moto service names it")
 	}
-	binary := os.Getenv("AGENT_SECRETS_BINARY")
-	if binary == "" {
-		binary = buildAgentSecrets(t)
-	}
+	binary := buildAgentSecrets(t)
 
 	root := motoKeys{"AKIAROOTEXAMPLE", "root"}
 	writer := motoUser(t, endpoint, root, "writer", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["secretsmanager:*","sts:GetCallerIdentity"],"Resource":"*"}]}`)

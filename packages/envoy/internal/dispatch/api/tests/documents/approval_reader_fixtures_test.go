@@ -25,6 +25,8 @@ import (
 var approvalReaderFixtures = filepath.Join("../../..", "..", "..", "..", "contracts", "fixtures", "approval-readers")
 
 var (
+	readerUUIDPattern     = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	readerTimePattern     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
 	readerCounterPattern  = regexp.MustCompile(`"(id|opened_event_id|seq)":(\d+)`)
 	readerEventIDsPattern = regexp.MustCompile(`"event_ids":\[([0-9,]+)\]`)
 )
@@ -54,12 +56,12 @@ func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 		counted[numbering][value] = true
 	}
 	for _, answer := range answers {
-		for _, id := range apitest.ReaderUUIDPattern.FindAll(answer, -1) {
+		for _, id := range readerUUIDPattern.FindAll(answer, -1) {
 			if _, seen := normalizer.ids[string(id)]; !seen {
 				normalizer.ids[string(id)] = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(normalizer.ids)+1)
 			}
 		}
-		for _, text := range apitest.ReaderTimePattern.FindAll(answer, -1) {
+		for _, text := range readerTimePattern.FindAll(answer, -1) {
 			at, err := time.Parse(time.RFC3339Nano, string(text))
 			if err != nil {
 				t.Fatalf("read the time %q of an answer: %v", text, err)
@@ -105,8 +107,8 @@ func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 }
 
 func (n readerNormalizer) apply(answer []byte) []byte {
-	answer = apitest.ReaderUUIDPattern.ReplaceAllFunc(answer, func(id []byte) []byte { return []byte(n.ids[string(id)]) })
-	answer = apitest.ReaderTimePattern.ReplaceAllFunc(answer, func(text []byte) []byte { return []byte(n.times[string(text)]) })
+	answer = readerUUIDPattern.ReplaceAllFunc(answer, func(id []byte) []byte { return []byte(n.ids[string(id)]) })
+	answer = readerTimePattern.ReplaceAllFunc(answer, func(text []byte) []byte { return []byte(n.times[string(text)]) })
 	answer = readerCounterPattern.ReplaceAllFunc(answer, func(match []byte) []byte {
 		parts := readerCounterPattern.FindSubmatch(match)
 		return []byte(`"` + string(parts[1]) + `":` + n.counters[readerNumbering(parts[1])][string(parts[2])])
@@ -251,7 +253,7 @@ func onlyEvent(t *testing.T, events []readerEvent, eventType, artifactID string,
 
 func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	artifact := apitest.DecodeBody[model.Artifact](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+artifactID, false))
+	artifact := apitest.DecodeBody[model.Artifact](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+artifactID, false))
 	if artifact.Approval == nil {
 		t.Fatalf("GET /api/v1/artifacts/%s answers no approval", artifactID)
 	}

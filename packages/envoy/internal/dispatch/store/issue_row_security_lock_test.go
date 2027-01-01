@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -128,7 +129,7 @@ func TestTheIssueRowSecurityMigrationHoldsNoReadBackForLong(t *testing.T) {
 	if _, err := request.Exec(ctx, `insert into public.issues (key, project_key) values ('new-visible', 'visible')`); err != nil {
 		t.Fatalf("the migrated policy must admit a visible-project write: %v", err)
 	}
-	if _, err := request.Exec(ctx, `insert into public.issues (key, project_key) values ('new-hidden', 'private')`); !ReadSQLState(err).Is("42501") {
+	if _, err := request.Exec(ctx, `insert into public.issues (key, project_key) values ('new-hidden', 'private')`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Fatalf("the migrated policy must refuse a hidden-project write with SQLSTATE 42501: %v", err)
 	}
 	if got := schemaVersion(t, db); got != 20261225194950 {

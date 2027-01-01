@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "current_words_revision": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "node",
+    "current_words_revision"
+  ],
+  "type": "object"
+}

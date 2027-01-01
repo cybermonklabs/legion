@@ -202,10 +202,12 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(wait))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	rig := &listRig{
 		ctx:          ctx,
 		server:       server,
@@ -233,10 +235,6 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		}
 		replaceWatcher(t, owner, "watcher", watcherName, wrap, watcherOptions...)
 	}
-	t.Cleanup(func() {
-		registry.StopWatch()
-		sessions.StopWatch()
-	})
 	rig.caches = listenerCaches(registry, sessions, nil, nil)
 	hookCaches := rig.caches
 	if options.hookCaches != nil {
@@ -663,4 +661,42 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")
 		rig.assertLists(t, ids)
 	})
+}
+
+func TestAListWhileTheRecordsRefillTellsNothingOfAHiddenSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
+	rig.makePrivate(t, "PRIV")
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	replaceWatcher(t, rig.deps.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return heldScanKV{KeyValue: kv, release: held}
+	})
+	token := rig.namedToken(privIntruder, "INFRA")
+	const list = "/v1/sessions?include=unresponsive"
+	questions := map[string]string{
+		"the list with an unknown session":           list + "&ids=ses_no_such_session",
+		"the list with a hidden session, registered": list + "&ids=" + privOwner,
+		"the whole list":                             list,
+	}
+	for what, path := range questions {
+		answer := rig.call(t, http.MethodGet, token, path, "")
+		t.Logf("%s answers %d %s", what, answer.Code, answer.Body.String())
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), `"code":"`+listenerwire.CodeRefilling+`"`) {
+			t.Errorf("%s answers %d %s while the records refill, want 503 refilling as for every other", what, answer.Code, answer.Body.String())
+		}
+	}
+	shown := listed(t, rig.callDispatch(t, http.MethodGet, list+"&ids="+privOwner, ""))
+	if _, found := shown[privOwner]; !found {
+		t.Errorf("Dispatch's list answers %v while the records refill, want the registered session, which needs none of them", shown)
+	}
+	release()
+	testwait.Eventually(t, "the copy of the records to answer again", rig.deps.known.Opened)
+	for what, path := range questions {
+		if answer := listed(t, rig.call(t, http.MethodGet, token, path, "")); len(answer) != 0 {
+			t.Errorf("%s answers %v once the copy is refilled, want no session", what, answer)
+		}
+	}
 }

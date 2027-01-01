@@ -32,8 +32,8 @@ var (
 
 var (
 	// ActingSessionMismatch is a request naming, in its body's actor, its session parameter or
-	// its path, a session other than the one its credential proved, or one that a broker-issued
-	// token proved last for a person other than the one its credential names.
+	// its path, a session other than the one its credential proved, or, where the credential does
+	// not prove the session, one that now acts for a person other than the one it names.
 	ActingSessionMismatch = Condition{"acting session other than the one the credential proved, or another person's"}
 )
 
@@ -110,6 +110,12 @@ var (
 )
 
 var (
+	// ScopesWithoutApproval is a write of a credential request's state that names scopes and does
+	// not approve the request.
+	ScopesWithoutApproval = Condition{"scopes named by a state other than approved"}
+)
+
+var (
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
 	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
@@ -136,7 +142,12 @@ var (
 	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
+	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacySourceRegistered     = Condition{"the legacy source session still has an Envoy registration"}
+	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
+	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 )
 
 var (
@@ -149,6 +160,7 @@ var (
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
 	// the minting credential does not see, or on a read-only token.
 	TokenProjectsInvalid = Condition{"token projects invalid"}
-	// TokenProjectsMissing is a restricted member's personal token that lists no project.
-	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// TokenProjectsMissing is a personal token that lists no project and has to: a restricted
+	// member's, or a writing one that a personal token that lists projects makes or widens.
+	TokenProjectsMissing = Condition{"token has to list a project and lists none"}
 )

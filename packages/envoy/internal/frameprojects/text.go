@@ -5,16 +5,26 @@
 package frameprojects
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ErrDispatchProjectUnread identifies a Dispatch message whose text places it in no project.
 var ErrDispatchProjectUnread = errors.New("the project of the Dispatch message cannot be read")
+
+// ErrProtectedProjectsUnread identifies a Dispatch message whose list of protecting projects
+// (contracts.ProtectedProjectsField) is not one that native.ParseProtectedProjects reads. Nobody gets such a
+// message, also while no project is private: a later build can hold it to other readers in a form that this
+// one does not know.
+var ErrProtectedProjectsUnread = errors.New("the projects that protect the Dispatch message cannot be read")
 
 // The two events that say which projects they are of in a member for the listener alone
 // (contracts.ListenerFields).
@@ -29,7 +39,11 @@ const (
 //
 // Event and Delivery are nil for a message that is not Dispatch's. Owner is the project of the event, and
 // Second the other project of an event that is of two. Undelivered are the projects of the event that a
-// role.undelivered tells of, and it is empty where the event does not say them.
+// role.undelivered tells of, and it is empty where the event does not say them. Protected are the projects
+// that the event lists as protecting its item (contracts.ProtectedProjectsField), each of which a reader has
+// to see, and Login is what the same list asks of the reader's login. No method counts Login's projects as
+// projects of the message. Both are set also where EventErr is ErrDispatchProjectUnread, since an event of no
+// project can list them.
 type Text struct {
 	Data []byte
 
@@ -46,15 +60,24 @@ type Text struct {
 	Delivery      json.RawMessage
 	Owner, Second string
 	Undelivered   []string
+	Protected     []string
+	Login         native.LoginEntry
 	EventErr      error
 }
 
 // Read reads the text of a message once.
 func Read(data []byte) Text {
+	frame, err := roleframe.Read(data)
+	return ReadFrame(data, frame, err)
+}
+
+// ReadFrame reads the text of a message whose frame a caller has read: frame and err are the answer of
+// roleframe.Read for data.
+func ReadFrame(data []byte, frame roleframe.Frame, err error) Text {
 	text := Text{Data: data}
 	text.Topic, _, text.TopicErr = roleframe.Field(data, "topic")
 	text.RoleMark, _, text.RoleErr = roleframe.Field(data, "role")
-	text.Role, text.roleUnread = readRole(data)
+	text.Role, text.roleUnread = roleOf(frame, err)
 	text.Source, _, text.SourceErr = roleframe.Field(data, "source")
 	if text.SourceErr == nil && text.Source == "dispatch" {
 		text.readEvent()
@@ -62,8 +85,7 @@ func Read(data []byte) Text {
 	return text
 }
 
-func readRole(data []byte) (string, error) {
-	frame, err := roleframe.Read(data)
+func roleOf(frame roleframe.Frame, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}
@@ -81,6 +103,12 @@ func (t *Text) readEvent() {
 		return
 	}
 	if t.Event != nil {
+		protected, err := protectedProjects(t.Event)
+		if err != nil {
+			t.EventErr = err
+			return
+		}
+		t.Protected, t.Login = protected.Projects, protected.Login
 		t.Owner, t.Second, t.Undelivered, t.EventErr = dispatchEventProjects(t.Event)
 	}
 	if t.EventErr == nil && t.Owner == "" {
@@ -111,6 +139,39 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 		return nil, nil, nil
 	}
 	return event, delivery, nil
+}
+
+func protectedProjects(event map[string]json.RawMessage) (native.ProtectedProjects, error) {
+	raw, named := event[contracts.ProtectedProjectsField]
+	if !named {
+		return native.ProtectedProjects{}, nil
+	}
+	var entries []string
+	if json.Unmarshal(raw, &entries) != nil || entries == nil {
+		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
+	}
+	protected, err := native.ParseProtectedProjects(entries)
+	if err != nil {
+		return native.ProtectedProjects{}, ErrProtectedProjectsUnread
+	}
+	return protected, nil
+}
+
+// ProtectedProjects returns what the Dispatch event of a stored message lists as protecting its item
+// (contracts.ProtectedProjectsField), and nothing for a message that lists none. An error means that the
+// message can list some that cannot be read. An event of no readable project is no such error.
+func ProtectedProjects(data []byte) (native.ProtectedProjects, error) {
+	if !bytes.Contains(data, []byte(contracts.ProtectedProjectsField)) {
+		return native.ProtectedProjects{}, nil
+	}
+	text := Read(data)
+	switch {
+	case text.SourceErr != nil:
+		return native.ProtectedProjects{}, text.SourceErr
+	case text.EventErr != nil && !errors.Is(text.EventErr, ErrDispatchProjectUnread):
+		return native.ProtectedProjects{}, text.EventErr
+	}
+	return native.ProtectedProjects{Projects: text.Protected, Login: text.Login}, nil
 }
 
 func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, undelivered []string, err error) {
@@ -147,8 +208,34 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, second stri
 	return owner, second, nil, nil
 }
 
-// EventProjects returns the projects of the message's Dispatch event, and none for a message of
-// another source. An error means that the message can be of any project.
+// UndeliveredProjects returns the projects, beside the event's own, that the delivery of which the event tells is of. A session that
+// may not see each of them does not get the message. For a notice that an event reached no session (UndeliveredEventType) they are
+// those of that event, with "" for one that the notice does not tell. For an event that tells what became of a delivery to a role
+// (contracts.IsDispatchReceiptEvent) they are those that the role's name gives, with "" where its payload cannot be read, and none for
+// the reader whom the delivery reached. It returns nil for every other message.
+func (t Text) UndeliveredProjects(reader Reader) []string {
+	switch kind := roleframe.JSONText(t.Event["type"]); {
+	case contracts.IsDispatchReceiptEvent(kind):
+		payload, err := roleframe.JSONObject(t.Event["payload"])
+		if err != nil {
+			return []string{""}
+		}
+		role, routed := strings.CutPrefix(roleframe.JSONText(payload["target"]), "role:")
+		if session := roleframe.JSONText(payload["session_id"]); !routed || session != "" && reader.Is(session) {
+			return nil
+		}
+		return slices.DeleteFunc(legionclaim.RoleProjects(role), func(project string) bool { return project == t.Owner })
+	case kind != UndeliveredEventType:
+		return nil
+	case len(t.Undelivered) == 0:
+		return []string{""}
+	}
+	return t.Undelivered
+}
+
+// EventProjects returns the projects of the message's Dispatch event, those that it lists as protecting
+// its item among them, and none for a message of another source. A project that is named twice stands in
+// it twice. An error means that the message can be of any project.
 func (t Text) EventProjects() ([]string, error) {
 	if t.SourceErr != nil {
 		return nil, t.SourceErr
@@ -163,7 +250,7 @@ func (t Text) EventProjects() ([]string, error) {
 	if t.Second != "" {
 		named = append(named, t.Second)
 	}
-	return named, nil
+	return append(named, t.Protected...), nil
 }
 
 // Projects returns every project that a role message names: by its topic, by the role of its topic

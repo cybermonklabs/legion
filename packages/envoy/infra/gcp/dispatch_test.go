@@ -642,9 +642,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an Azure keep-warm deployment without the endpoint", input: "azureEmbedKeepWarmDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
-		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "the Azure sign-in is shared"}},
-		{name: "an Azure client without either endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureClientId is set"}},
-		{name: "an Azure audience without either endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureFederationAudience is set"}},
+		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureRerankEndpoint is required when azureTenantId is set", "the Azure sign-in is shared"}},
+		{name: "an Azure client without either endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureRerankEndpoint is required when azureClientId is set"}},
+		{name: "an Azure audience without either endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureRerankEndpoint is required when azureFederationAudience is set"}},
 		{name: "both Azure credential forms", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
@@ -858,6 +858,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
+		{"a seed as the role delivery", "roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -896,6 +897,12 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
+		}},
+		{"a seed in the rerank timeout", "rerankTimeout", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureRerankEndpoint = pulumi.String("https://rerank.example.com")
+			a.AzureRerankDeployment = pulumi.String("example-rerank")
+			a.RerankTimeout = pulumi.StringRef(lower)
 		}},
 		{"a lowercase seed as the web search kind", "webSearchKind", func(a *gcp.DispatchArgs) { a.WebSearchKind = pulumi.StringRef(lower) }},
 		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {

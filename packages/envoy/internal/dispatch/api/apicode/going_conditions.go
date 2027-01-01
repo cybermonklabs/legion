@@ -13,8 +13,9 @@ var (
 var (
 	// GoingProjectOutOfReach is the project a going request asks its question of (POST
 	// /api/v2/going-requests) when the request's credential names one project and the named project
-	// does not exist, or is a private one the credential does not name: 404 PROJECT_NOT_FOUND, and
-	// the run is recorded nowhere.
+	// does not exist, or is a private one the credential does not name, and once a project is private
+	// each project that does not exist or that the caller does not see: 404 PROJECT_NOT_FOUND, and the
+	// run is recorded nowhere.
 	GoingProjectOutOfReach = Condition{"project of a going request that the credential does not reach"}
 )
 

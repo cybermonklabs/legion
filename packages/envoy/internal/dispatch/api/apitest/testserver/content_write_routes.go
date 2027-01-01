@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -59,62 +58,18 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-// mountedTable tells one table a server mounts from another, so each is read once a run: package
-// api's by its registries and its test hooks, and a composition also by the names of its routes.
-type mountedTable struct {
-	testHooks  bool
-	registries core.RouteRegistries
-	composed   string
-}
-
-func mountedTableOf(served *api.ServerForTest) mountedTable {
-	deps := api.ServerDepsForTest(served)
-	var composed strings.Builder
-	for _, route := range deps.Routes {
-		composed.WriteString(route.Method() + " " + route.Pattern() + "\n")
-	}
-	return mountedTable{testHooks: deps.TestHooks.Enabled, registries: served.Registries(), composed: composed.String()}
-}
-
-type mountedWrite struct{ writesContent, testHook bool }
-
-// mountedWrites is each mutating route the run's servers mounted, by name. It keeps no route: a
-// route's handler holds the server it is bound to, and that server its database.
-var mountedWrites = struct {
-	sync.Mutex
-	tables map[mountedTable]bool
-	routes map[string]mountedWrite
-}{tables: map[mountedTable]bool{}, routes: map[string]mountedWrite{}}
-
-func noteMountedWrites(served *api.ServerForTest) {
-	table := mountedTableOf(served)
-	mountedWrites.Lock()
-	defer mountedWrites.Unlock()
-	if mountedWrites.tables[table] {
-		return
-	}
-	mountedWrites.tables[table] = true
-	for _, route := range ServedRoutes(served) {
-		if route.Method != http.MethodGet {
-			mountedWrites.routes[route.Method+" "+route.Pattern] = mountedWrite{writesContent: route.WritesContent, testHook: route.TestHook.Marked()}
-		}
-	}
-}
-
-func mountedContentWrites() map[string]bool {
-	mountedWrites.Lock()
-	defer mountedWrites.Unlock()
+func DeclaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
-	for name, route := range mountedWrites.routes {
-		if route.writesContent {
-			declared[name] = true
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+		if route.WritesContent {
+			declared[route.Method+" "+route.Pattern] = true
 		}
 	}
 	return declared
 }
 
 func undeclaredContentWrites() []string {
-	declared := mountedContentWrites()
+	declared := DeclaredContentWriteRoutes()
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
 	entries := map[string]map[string]bool{}
@@ -135,7 +90,7 @@ func undeclaredContentWrites() []string {
 }
 
 func takeContentWriteCensus() apitest.ContentWriteCensus {
-	routes := mountedContentWrites()
+	routes := DeclaredContentWriteRoutes()
 	census := apitest.ContentWriteCensus{Declared: len(routes)}
 	for route := range routes {
 		census.Requested += apitest.RequestsTo(route)
@@ -183,14 +138,12 @@ func DocumentServiceOf(documents docs.API) (*docs.Service, bool) {
 func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	apitest.ReachedRoutes.Lock()
 	defer apitest.ReachedRoutes.Unlock()
-	mountedWrites.Lock()
-	defer mountedWrites.Unlock()
-	for name, route := range mountedWrites.routes {
-		if route.writesContent || route.testHook {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
 		undeclared++
-		if apitest.ReachedRoutes.Requests[name] == 0 {
+		if name := route.Method + " " + route.Pattern; apitest.ReachedRoutes.Requests[name] == 0 {
 			unreached = append(unreached, name)
 		}
 	}

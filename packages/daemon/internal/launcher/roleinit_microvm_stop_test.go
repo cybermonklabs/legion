@@ -33,6 +33,7 @@ type microVMRow struct {
 	Stop       string
 	DrainBound time.Duration
 	Launcher   bool
+	WaitForEnd bool
 	Grace      time.Duration
 	HoldFails  bool
 	LookFails  bool
@@ -156,10 +157,11 @@ func TestAMicroVMRoleInitKilledByARoleProcessLeavesNothingOfTheRole(t *testing.T
 	t.Parallel()
 	requireRoleNamespaces(t)
 	requireNamespaceParents(t)
-	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true}})
+	report, output := microVMStageReport(t, microVMPlan{Case: "state", Row: microVMRow{Shim: "kill-init", IgnoreTerm: true, Launcher: true, WaitForEnd: true}})
 	requireRoleEnded(t, report, output)
 	requireReadings(t, report, output, []reading{
 		{"stage exit-signal", "killed", "the generation's exit is role-init's kill"},
+		{"stage generation-retired", "true", "the launcher cleared the killed generation after ending its processes"},
 		{"stage next-start", "admitted", "the role's next generation starts"},
 	})
 }
@@ -773,9 +775,15 @@ func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 		}
 	}
 	if !row.HoldFails || row.LookFails {
-		exit := conns["a"].awaitExit(1)
+		conn := conns["a"]
+		exit := conn.awaitExit(1)
+		for row.WaitForEnd && conn.latest.Child != nil {
+			conn.next()
+			exit = conn.awaitExit(1)
+		}
 		fmt.Printf("stage exit-code=%d\n", exit.Code)
 		fmt.Printf("stage exit-signal=%s\n", exit.Signal)
+		fmt.Printf("stage generation-retired=%t\n", conn.latest.Child == nil)
 	}
 	s.reportRoleA(watch, user)
 	s.reportUntouched(bWatch, sentinel)
@@ -870,7 +878,10 @@ func (s *microVMStage) startShimInPod(role string, generation uint64, argv, env 
 
 const leftoverScript = `name=$1 stays=$2
 trap 'echo TERM >>"/tmp/$name.terms"; [ "$stays" = yes ] || exit 0' TERM
+/bin/sleep 600 &
+until [ /proc/$!/exe -ef /bin/sleep ]; do :; done
 echo $$ >"/tmp/$name.pid.new" && mv "/tmp/$name.pid.new" "/tmp/$name.pid"
+wait $!
 while :; do /bin/sleep 600 & wait $!; done`
 
 func leaveRoleProcesses(plan microVMAgentPlan) (map[string]int, error) {
@@ -1054,7 +1065,11 @@ func roleThatLeavesAProcess(t *testing.T, roleInit string) *leftRole {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	_ = started.Close()
+	if err := ready.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ready.Read(make([]byte, 1)); err != nil {
 		t.Fatalf("read that role-init's stand-in is up: %v", err)
 	}
@@ -1112,7 +1127,7 @@ func TestAStopWhoseLookForWhatTheRoleLeftFailsIsNotAnsweredOK(t *testing.T) {
 func TestAStopIsAnsweredOKWhereRoleInitEndedItsRoleAndTheLauncherCannotLook(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	role := roleThatLeavesAProcess(t, "trap 'kill $!; exit 0' TERM; /bin/sleep 600 & echo up; wait")
+	role := roleThatLeavesAProcess(t, "trap 'kill -KILL $!; exit 0' TERM; /bin/sleep 600 & echo up; wait")
 	if answer := role.stop(waitBound(t)); !answer.OK {
 		t.Fatalf("the stop answered %+v, want OK: role-init exited 0, which it does only once nothing of its role is left", answer)
 	}

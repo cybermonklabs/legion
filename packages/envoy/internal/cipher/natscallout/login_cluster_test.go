@@ -136,6 +136,7 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 			require.ErrorIs(t, err, natsserver.ErrConfigReloadNotSupported)
 			require.ErrorContains(t, err, "AuthCallout")
 		}
+		require.NoError(t, h.signIn(index), "after the reload of server %d", index)
 	}
 	h.requireLevels(t, runs...)
 }
@@ -194,13 +195,13 @@ func (h *levelHubs) requireSignIns(t *testing.T, when string) {
 
 func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	t.Helper()
+	h.cluster.AwaitInterest(t, authSubject)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var (
-		workers  sync.WaitGroup
-		mu       sync.Mutex
-		faults   []error
-		admitted atomic.Int64
+		workers sync.WaitGroup
+		mu      sync.Mutex
+		faults  []error
 	)
 	for worker := range 4 {
 		workers.Go(func() {
@@ -214,8 +215,6 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 					mu.Lock()
 					faults = append(faults, err)
 					mu.Unlock()
-				} else {
-					admitted.Add(1)
 				}
 				select {
 				case <-ctx.Done():
@@ -230,8 +229,15 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 		cancel()
 		workers.Wait()
 		require.NoError(t, errors.Join(faults...))
-		require.Positive(t, admitted.Load(), "no client signed in")
 	}
+}
+
+func (h *levelHubs) underSignIns(t *testing.T, when string, move func()) {
+	t.Helper()
+	stop := h.signIns(t)
+	move()
+	stop()
+	h.requireQuiet(t, when)
 }
 
 func (h *levelHubs) signIn(server int) error {
@@ -258,9 +264,20 @@ func (h *levelHubs) signIn(server int) error {
 	return nil
 }
 
+func signerAt(t *testing.T, server *testnats.Server) string {
+	t.Helper()
+	client, err := nats.Connect(server.URL(), levelClient("client")...)
+	require.NoError(t, err)
+	defer client.Close()
+	id, err := client.GetClientID()
+	require.NoError(t, err)
+	return authorizedUser(t, server, id)
+}
+
 type levelDecisions struct {
-	mu    sync.Mutex
-	users map[string]int
+	signer string
+	mu     sync.Mutex
+	users  map[string]int
 }
 
 func (d *levelDecisions) decide(_ context.Context, _ Deps, _ []config.NATSService, req Request) (Decision, error) {
@@ -271,7 +288,7 @@ func (d *levelDecisions) decide(_ context.Context, _ Deps, _ []config.NATSServic
 	}
 	d.users[req.User]++
 	return Decision{
-		Name:    sessionNamePrefix + req.User,
+		Name:    sessionNamePrefix + d.signer + req.User,
 		Grant:   natsgrant.Permissions{Publish: []string{"client.>"}, Subscribe: []string{"_INBOX.>"}},
 		Expires: time.Now().Add(time.Hour),
 	}, nil
@@ -295,9 +312,14 @@ func (d *levelDecisions) total() int {
 
 func startLevelService(t *testing.T, urls []string, keys testnats.CalloutKeys) (*Service, *levelDecisions) {
 	t.Helper()
+	return startLevelServiceAs(t, "", urls, keys)
+}
+
+func startLevelServiceAs(t *testing.T, signer string, urls []string, keys testnats.CalloutKeys) (*Service, *levelDecisions) {
+	t.Helper()
 	settings := serviceSettings(t, urls[0], keys)
 	settings.URLs = urls
-	decisions := &levelDecisions{}
+	decisions := &levelDecisions{signer: signer}
 	return startServiceWith(t, settings, Deps{Metrics: NewMetrics(metrics.New())}, decisions.decide), decisions
 }
 
@@ -309,6 +331,7 @@ func requireLoginLevel(t *testing.T, service *Service, want int) {
 
 type olderService struct {
 	conn         *nats.Conn
+	queue        string
 	issuer, xkey nkeys.KeyPair
 	signed       atomic.Int64
 	refused      atomic.Int64
@@ -320,12 +343,17 @@ const olderUser = "older/service"
 
 func startOlderService(t *testing.T, urls []string, keys testnats.CalloutKeys) *olderService {
 	t.Helper()
+	return startOlderServiceAt(t, urls, keys, 0)
+}
+
+func startOlderServiceAt(t *testing.T, urls []string, keys testnats.CalloutKeys, level int) *olderService {
+	t.Helper()
 	pair := func(seed string) nkeys.KeyPair {
 		key, err := nkeys.FromSeed([]byte(seed))
 		require.NoError(t, err)
 		return key
 	}
-	o := &olderService{issuer: pair(keys.IssuerSeed), xkey: pair(keys.XKeySeed)}
+	o := &olderService{issuer: pair(keys.IssuerSeed), xkey: pair(keys.XKeySeed), queue: natslevel.Queue(level)}
 	user := pair(keys.ServiceSeed)
 	conn, err := nats.Connect(strings.Join(urls, ","), nats.Nkey(keys.ServicePublic, user.Sign), nats.DontRandomize(), nats.IgnoreDiscoveredServers(),
 		nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Name("envoy-broker-callout older"),
@@ -346,7 +374,7 @@ func (o *olderService) ask() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	before := o.sub
-	o.sub, _ = o.conn.QueueSubscribe(authSubject, "envoy-auth", o.answer)
+	o.sub, _ = o.conn.QueueSubscribe(authSubject, o.queue, o.answer)
 	if before != nil {
 		_ = before.Drain()
 	}
@@ -393,8 +421,14 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		from, to int
 	}{
 		{"the first level", noLevel, 0},
-		{"a first raise", noLevel, 1},
+		{"a first raise", noLevel, natslevel.Newest()},
 		{"a raise", 0, 1},
+		{"level 1 to 2", 1, 2},
+		{"level 2 to 3", 2, 3},
+		{"level 3 to 4", 3, 4},
+		{"level 4 to 5", 4, 5},
+		{"level 5 to 6", 5, 6},
+		{"level 7 to 8", 7, 8},
 		{"a lowering", 1, 0},
 	} {
 		t.Run(move.name, func(t *testing.T) {
@@ -404,37 +438,39 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 			for index := range current {
 				current[index], _ = startLevelService(t, h.urls(index), h.keys)
 			}
-			older := []*olderService{startOlderService(t, h.urls(1), h.keys), startOlderService(t, h.urls(2), h.keys)}
-			levels := []int{move.from, move.from, move.from}
-
-			stop := h.signIns(t)
-			h.reload(t, move.to, false, levels...)
-			stop()
-			h.requireQuiet(t, "the new file reached every running server")
-			for index := range levels {
-				stop := h.signIns(t)
-				h.restart(t, index, move.to)
-				stop()
-				levels[index] = move.to
-				h.requireLevels(t, levels...)
-				h.requireQuiet(t, fmt.Sprintf("server %d restarted", index))
-				if index == 0 {
-					stop := h.signIns(t)
-					h.reload(t, move.to, true, levels...)
-					stop()
-					h.requireQuiet(t, "another change was reloaded in the middle")
-				}
+			olderLevel := 0
+			if move.from > 0 && move.to > move.from {
+				olderLevel = move.from
 			}
-			for _, service := range current {
-				requireLoginLevel(t, service, move.to)
-			}
-
+			older := []*olderService{startOlderServiceAt(t, h.urls(1), h.keys, olderLevel), startOlderServiceAt(t, h.urls(2), h.keys, olderLevel)}
 			signed := func() (total int64) {
 				for _, service := range older {
 					total += service.signed.Load()
 				}
 				return total
 			}
+			if olderLevel > 0 {
+				testwait.Until(t, "a previous-level service to sign a client in before the roll", func() (int64, bool) {
+					h.requireSignIns(t, "before the roll")
+					count := signed()
+					return count, count > 0
+				})
+			}
+			levels := []int{move.from, move.from, move.from}
+
+			h.underSignIns(t, "the new file reached every running server", func() { h.reload(t, move.to, false, levels...) })
+			for index := range levels {
+				h.underSignIns(t, fmt.Sprintf("server %d restarted", index), func() { h.restart(t, index, move.to) })
+				levels[index] = move.to
+				h.requireLevels(t, levels...)
+				if index == 0 {
+					h.underSignIns(t, "another change was reloaded in the middle", func() { h.reload(t, move.to, true, levels...) })
+				}
+			}
+			for _, service := range current {
+				requireLoginLevel(t, service, move.to)
+			}
+
 			before := signed()
 			h.requireSignIns(t, "after the last restart")
 			if move.to == 0 {
@@ -450,10 +486,54 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 				service.awaitRefused(t, fmt.Sprintf("the hub to refuse older service %d on its next connection", index))
 			}
 			h.requireSignIns(t, "after the older services connected again")
-			older = append(older, startOlderService(t, h.urls(0), h.keys))
+			older = append(older, startOlderServiceAt(t, h.urls(0), h.keys, olderLevel))
 			older[2].awaitRefused(t, "the hub to refuse an older service that starts late")
 			h.requireSignIns(t, "after an older service started late")
-			require.Equal(t, before, signed(), "older services signed clients in at level 1")
+			require.Equal(t, before, signed(), "older services signed clients in at level %d", move.to)
+		})
+	}
+}
+
+// TestLoginLevelHubTakesAFirstRaiseBack restarts one of three servers with the newest level, and then
+// takes the level out of the file again. Where all servers read one file, another one that restarts by
+// itself in between takes the level too, and keeps it until it restarts again. The login service on the
+// third server signs the first server's clients in too, so a second one connects to the first server
+// alone: only its own sign-ins show that a service works at the level.
+func TestLoginLevelHubTakesAFirstRaiseBack(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name      string
+		restarted []int
+	}{
+		{"one server restarted", []int{0}},
+		{"another server restarted by itself", []int{0, 1}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			h := startLevelHubs(t, noLevel)
+			const own = "first-"
+			first, _ := startLevelServiceAs(t, own, h.cluster.URLs()[:1], h.keys)
+			third, _ := startLevelServiceAs(t, "third-", h.cluster.URLs()[2:], h.keys)
+			levels := []int{noLevel, noLevel, noLevel}
+			move := func(name string, level, answersAt int) {
+				h.underSignIns(t, name+": the file reached every running server", func() { h.reload(t, level, false, levels...) })
+				for _, index := range run.restarted {
+					h.underSignIns(t, fmt.Sprintf("%s: server %d restarted", name, index), func() { h.restart(t, index, level) })
+					levels[index] = level
+					h.requireLevels(t, levels...)
+				}
+				requireLoginLevel(t, first, answersAt)
+				require.Equal(t, h.cluster.URLs()[0], hubConn(t, first).ConnectedUrl())
+				requireLoginLevel(t, third, 0)
+				h.requireSignIns(t, name)
+				testwait.Until(t, name+": the first server's own login service to sign a client in", func() (string, bool) {
+					signer := signerAt(t, h.cluster.Servers[0])
+					return signer, signer == sessionNamePrefix+own+"client"
+				})
+			}
+			move("the raise", natslevel.Newest(), natslevel.Newest())
+			move("the way back", noLevel, 0)
+			h.requireLevels(t, noLevel, noLevel, noLevel)
 		})
 	}
 }

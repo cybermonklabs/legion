@@ -33,6 +33,7 @@ import { markCorrectedPost } from "./corrected-post";
 import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { backgroundRead, readContext, readingAs } from "./read-purpose";
 import type {
   Artifact,
   CommentWithTrees,
@@ -207,7 +208,10 @@ const postEvent = (kind: "comment" | "message") => ({
           suggestion: { accepted: null, replace_with: OLD_WORDS },
         }
       : { ...messageOf(), body_truncated: false },
-  trees: { "payload.body": WORDS_TREE },
+  trees: {
+    "payload.body": WORDS_TREE,
+    ...(kind === "comment" ? { "payload.suggestion.replace_with": WORDS_TREE } : {}),
+  },
   type: `${kind}.created`,
 });
 
@@ -228,6 +232,7 @@ const ACCEPTED_DELETE = correction("comment", POST, false, {
 const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
   kinds: ["mentions"],
   name,
+  ...(name === OLD_WORDS ? { name_tree: WORDS_TREE } : {}),
   node,
   via: { id: issue, kind: "issue" },
 });
@@ -553,7 +558,13 @@ const ROWS: readonly WriteRow[] = [
   {
     answer: {
       targets: [
-        { gone: false, kind: "comment", name: OLD_WORDS, ref: `dispatch://CORE-1/comment/${POST}` },
+        {
+          gone: false,
+          kind: "comment",
+          name: OLD_WORDS,
+          name_tree: WORDS_TREE,
+          ref: `dispatch://CORE-1/comment/${POST}`,
+        },
         {
           gone: false,
           kind: "block",
@@ -824,6 +835,43 @@ test("references to: a delete that arrives while a refused prefix is read again 
     client.clear();
   }
 });
+
+test.each([
+  ["no answer", undefined],
+  ["an answer", { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) }],
+])(
+  "references to: the read that a delete starts in place of a person's Retry of a refusal beside %s stays the person's",
+  async (_name, held) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (held !== undefined) client.setQueryData(PREFIX_READ, held);
+    const purposes: string[] = [];
+    const observer = new QueryObserver(client, {
+      queryFn: () => {
+        purposes.push(readContext().purpose);
+        return purposes.length === 1
+          ? Promise.reject(prefixRefusal())
+          : new Promise<never>(() => undefined);
+      },
+      queryKey: PREFIX_READ,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await waitFor(() => expect(client.getQueryState(PREFIX_READ)?.status).toBe("error"));
+      void readingAs({ purpose: "interactive" }, () => observer.refetch());
+      await waitFor(() => expect(purposes).toHaveLength(2));
+
+      readingAs(backgroundRead(), () =>
+        markCorrectedPost(client, correction("comment", POST, false))
+      );
+
+      await waitFor(() => expect(purposes).toHaveLength(3));
+      expect(purposes.slice(1)).toEqual(["interactive", "interactive"]);
+    } finally {
+      unsubscribe();
+      client.clear();
+    }
+  }
+);
 
 test("references to: a delete writes its mark into an answer a refused prefix read holds beside its refusal, which stays the read's error", async () => {
   const answer = { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) };

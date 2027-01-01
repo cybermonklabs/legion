@@ -11,10 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const fanoutInfo = `{"config":{"metadata":{"envoy_stream_id":"fanout-a"}},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1"}}`
+const fanoutInfo = `{"config":{"name":"KV_envoy_fanout","metadata":{"envoy_stream_id":"fanout-a"}},"state":{"first_seq":1,"last_seq":9},"cluster":{"leader":"n1"}}`
 
 type fanoutExchange struct {
 	subject string
@@ -35,7 +36,7 @@ func (a *fanoutAnswers) RequestWithContext(_ context.Context, subject string, bo
 	if subject != next.subject || string(body) != next.body {
 		return nil, fmt.Errorf("fanout request was %s %s, want %s %s", subject, body, next.subject, next.body)
 	}
-	return &nats.Msg{Data: []byte(next.answer)}, nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(next.answer))}, nil
 }
 
 func fanoutValue(t *testing.T, key, body string) string {
@@ -153,7 +154,7 @@ func TestAnIndexedMissingFanoutRowIsNotAnEmptyRow(t *testing.T) {
 		t.Run(fmt.Sprint(listed), func(t *testing.T) {
 			index := fanoutInfo
 			if listed {
-				index = `{"state":{"subjects":{"$KV.envoy_fanout.newest.4.a":1}},"cluster":{"leader":"n1"}}`
+				index = `{"config":{"name":"KV_envoy_fanout"},"state":{"subjects":{"$KV.envoy_fanout.newest.4.a":1}},"cluster":{"leader":"n1"}}`
 			}
 			const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 			replies := []string{fanoutInfo, missing, index, fanoutInfo}

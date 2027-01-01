@@ -1128,14 +1128,14 @@ func migratedOver(t *testing.T, before, through int, what string, seed []seedSta
 			}
 			storetest.WithBuildDeadline(earlier)
 			defer earlier.Pool.Close()
-			return earlier.MigrateThrough(ctx, before)
+			return storetest.MigrateThrough(ctx, earlier, before)
 		})
 	for _, statement := range append(seed, seedStatement{sql: `delete from check_states_owed`}) {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
 		}
 	}
-	if err := database.MigrateThrough(ctx, through); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, through); err != nil {
 		t.Fatalf("migrate through %s: %v", what, err)
 	}
 	storetest.DropOwableIndexes(t, database)
