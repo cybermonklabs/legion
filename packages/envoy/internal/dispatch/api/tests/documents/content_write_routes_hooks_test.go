@@ -32,7 +32,7 @@ func undeclaredDocumentRoutes() map[string]bool {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
-		if slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
+		if slices.ContainsFunc([]string{"/artifacts/{id}", "/artifacts/{slug}", "/api/v2/documents/{id}", "/asks/{id}", "/comments/{id}"}, func(names string) bool {
 			return strings.Contains(route.Pattern, names)
 		}) {
 			routes[route.Method+" "+route.Pattern] = true
@@ -69,6 +69,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	projectNotes := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact
 	rebuiltV1, rebuiltV2 := tour.UnloadableDocument(t), tour.UnloadableDocument(t)
 	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
+	removedDocument := apitest.EmptyDocument(t, handler, issue.Key, "Removed at the document's address")
 	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
 	decisions := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
@@ -90,7 +91,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
 		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
-	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
+	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, removedDocument.ID, reviewed.ID, plan.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
 	rewritten := func(block string) string { return askOfBlock(t, handler, owner+"/asks", rewrites.ID, block) }
 	followedV1, followedV2, snoozed := question("followed_v1"), question("followed_v2"), question("snoozed")
@@ -186,10 +187,14 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPatch, "/api/v1/artifacts/"+notes.ID, map[string]string{"name": "Field notes"})},
 		{"PATCH /api/v2/artifacts/{id}", notes.ID, http.StatusOK,
 			request(http.MethodPatch, "/api/v2/artifacts/"+notes.ID, map[string]string{"name": "Notes again"})},
+		{"PATCH /api/v2/documents/{id}", notes.ID, http.StatusOK,
+			request(http.MethodPatch, "/api/v2/documents/"+notes.ID, map[string]string{"name": "Notes at last"})},
 		{"DELETE /api/v1/artifacts/{id}", removedV1.ID, http.StatusNoContent,
 			request(http.MethodDelete, "/api/v1/artifacts/"+removedV1.ID, nil)},
 		{"DELETE /api/v2/artifacts/{id}", removedV2.ID, http.StatusNoContent,
 			request(http.MethodDelete, "/api/v2/artifacts/"+removedV2.ID, nil)},
+		{"DELETE /api/v2/documents/{id}", removedDocument.ID, http.StatusNoContent,
+			request(http.MethodDelete, "/api/v2/documents/"+removedDocument.ID, nil)},
 		{"POST /api/v1/artifacts/{id}/versions", spec, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/versions", map[string]string{"summary": "Named at v1"})},
 		{"POST /api/v2/artifacts/{id}/versions", spec, http.StatusCreated,

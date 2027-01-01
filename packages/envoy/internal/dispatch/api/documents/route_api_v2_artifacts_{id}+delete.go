@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(removeDocumentRow)
+
+func removeDocumentRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
@@ -39,4 +41,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

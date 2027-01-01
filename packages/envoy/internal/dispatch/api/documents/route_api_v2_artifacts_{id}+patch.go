@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(renameDocumentRow)
+
+func renameDocumentRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
@@ -37,4 +39,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

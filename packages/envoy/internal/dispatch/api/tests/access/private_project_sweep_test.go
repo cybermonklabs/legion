@@ -26,6 +26,9 @@ var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments",
 func sweepKind(pattern string) string {
 	_, versioned, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/"), "/")
 	kind, object, _ := strings.Cut(versioned, "/")
+	if kind == "documents" {
+		kind = "artifacts"
+	}
 	if !slices.Contains(sweepKinds, kind) || !strings.HasPrefix(object, "{") {
 		return ""
 	}
@@ -160,6 +163,7 @@ var sweepLeftOut = []struct {
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}",
 			"DELETE /api/v2/artifacts/{id}",
+			"DELETE /api/v2/documents/{id}",
 			"DELETE /api/v2/projects/{key}/access/persons/{email}",
 			"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 			"POST /api/v1/artifacts/{id}/rebuild",

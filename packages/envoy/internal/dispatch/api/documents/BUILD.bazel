@@ -146,6 +146,8 @@ go_library(
         "route_api_v2_artifacts_{id}_versions+post.go",
         "route_api_v2_artifacts_{id}_versions_{number}+get.go",
         "route_api_v2_block-schema+get.go",
+        "route_api_v2_documents_{id}+delete.go",
+        "route_api_v2_documents_{id}+patch.go",
         "route_api_v2_issues_{key}_artifacts+get.go",
         "route_api_v2_issues_{key}_artifacts+post.go",
         "route_api_v2_me_definitions+get.go",

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `PATCH /api/v2/documents/{id}` renames a document, and `DELETE /api/v2/documents/{id}` removes one that nobody has written in. Each has the rules and the answer of the same method at `/api/v2/artifacts/{id}`, which stays. An `Idempotency-Key` holds for one of the two addresses: a repeat that is sent to the other one is refused with `422 KEY_REUSED`.
+time: 2027-01-01T01:30:00Z
+custom:
+  Issue: INFRA-10464

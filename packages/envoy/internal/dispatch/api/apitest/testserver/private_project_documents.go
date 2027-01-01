@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -114,6 +115,26 @@ func TargetWildcard(route core.ApiRouteForTest) string {
 	return "id"
 }
 
+// RestrictedCallers is a restricted member whom the scoped token's project names and no other project does.
+func (rig *PrivateDocumentRig) RestrictedCallers(t *testing.T) []apitest.DocumentCaller {
+	t.Helper()
+	SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", apitest.BrokerTestProject)
+	token := apitest.MintPersonalToken(t, rig.Handler, apitest.AccessRestricted, "the restricted member's token", nil).Token
+	return []apitest.DocumentCaller{
+		{Name: "by a restricted member at a browser", Present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", apitest.AccessRestricted) }},
+		{Name: "by a restricted member's personal token", Present: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }},
+	}
+}
+
+// AddressCallers is each kind of caller that a comparison of two addresses sends: those of DeniedCallers,
+// CredentialCallers and RestrictedCallers, and the owner.
+func (rig *PrivateDocumentRig) AddressCallers(t *testing.T) []apitest.DocumentCaller {
+	t.Helper()
+	return append(slices.Concat(rig.DeniedCallers(t), rig.CredentialCallers(t), rig.RestrictedCallers(t)),
+		apitest.DocumentCaller{Name: "by the owner's session token that names the private project", Present: rig.Presenting(t, apitest.NamingToken)},
+		apitest.DocumentCaller{Name: "by the owner at a browser", Present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", apitest.BrokerTestPerson) }})
+}
+
 func (rig *PrivateDocumentRig) DeniedCallers(t *testing.T) []apitest.DocumentCaller {
 	t.Helper()
 	token := apitest.MintPersonalToken(t, rig.Handler, apitest.UnlistedPerson, "the unlisted person's token", nil).Token
@@ -140,7 +161,7 @@ func (rig *PrivateDocumentRig) CredentialCallers(t *testing.T) []apitest.Documen
 		}
 		return refuses
 	}
-	removals := []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"}
+	removals := []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}", "DELETE /api/v2/documents/{id}"}
 	restores := []string{"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores"}
 	namingNoWriter := refusing(apicode.ActorKind, restores...)
 	maps.Copy(namingNoWriter, refusing(apicode.OAuthScopeRequired, removals...))

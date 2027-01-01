@@ -321,6 +321,10 @@ func projectTarget(version, suffix string) func(*deletedFixture, deletedSubject)
 	}
 }
 
+func documentTarget(suffix string) func(*deletedFixture, deletedSubject) string {
+	return func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/documents/" + s.artifact.ID + suffix }
+}
+
 func fixedTarget(target string) func(*deletedFixture, deletedSubject) string {
 	return func(*deletedFixture, deletedSubject) string { return target }
 }
@@ -353,6 +357,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":  byID("v1", "/versions/2/reviews", fixed(walkReview)),
 	"GET /api/v2/artifacts/{id}":                             byID("v2", "", nil),
 	"PATCH /api/v2/artifacts/{id}":                           byID("v2", "", rename),
+	"PATCH /api/v2/documents/{id}":                           sentAt(bothDocuments, documentTarget(""), rename),
 	"GET /api/v2/artifacts/{id}/asks":                        byID("v2", "/asks", nil),
 	"GET /api/v2/artifacts/{id}/comments":                    byID("v2", "/comments", nil),
 	"GET /api/v2/artifacts/{id}/events":                      byID("v2", "/events", nil),

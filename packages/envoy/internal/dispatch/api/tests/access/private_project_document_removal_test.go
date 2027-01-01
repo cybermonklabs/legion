@@ -66,7 +66,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	documents := []string{written.ID, untouched.ID, closed.ID, marked.ID, rig.Private.Document}
 
 	var cases []hiddenDocumentCase
-	for _, route := range []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}"} {
+	for _, route := range []string{"DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}", "DELETE /api/v2/documents/{id}"} {
 		for _, short := range []bool{false, true} {
 			removed := apitest.EmptyDocument(t, rig.Handler, open, "Untouched notes "+strconv.Itoa(len(cases)))
 			documents = append(documents, removed.ID)
@@ -178,7 +178,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	for _, name := range []string{
 		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
-		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
+		"DELETE /api/v2/documents/{id}", "POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
 	} {
 		route := testserver.TableRoute(t, name)
 		for index, caller := range callers {
