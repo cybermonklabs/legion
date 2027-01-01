@@ -434,16 +434,16 @@ func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) 
 			return err
 		}
 	}
-	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.hides)
+	event.Encoded, err = withoutHiddenOrigins(event.Encoded, names.viewer, names.hides)
 	return err
 }
 
-func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
+func withoutHiddenOrigins(encoded []byte, viewer model.Viewer, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
 	agents, err := contracts.FindDispatchAgents(encoded)
 	if err != nil {
 		return nil, err
 	}
-	return agents.HideOrigins(hides), nil
+	return agents.HideOrigins(hides, core.NamesDaemonTo(viewer)), nil
 }
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
