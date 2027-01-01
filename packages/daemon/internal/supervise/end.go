@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -239,7 +238,7 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {
-		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow, m.claim.StoppedStartRow))
+		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
 		m.stopRow = 0
 	}
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
@@ -296,40 +295,6 @@ func (c Claim) StopHolds() bool {
 	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)
 }
 
-const heldForAPerson = math.MaxInt64
-
-func (c Claim) HeldForAPerson() bool { return c.StoppedStartRow == heldForAPerson }
-
-func (m *Machine) LiftHold(ctx context.Context, by Asker) error {
-	m.mu.Lock()
-	defer m.unlock()
-	m.section = "LiftHold"
-	if err := m.rereadWait(); err != nil {
-		return err
-	}
-	if !m.claim.HeldForAPerson() {
-		return nil
-	}
-	if by != AskedByOperator {
-		return &RefusedError{State: m.claim.State, Request: "start", Reason: fmt.Sprintf(
-			"its pod stopped answering twice within 6 hours, so only a person starts it, with `legion claims retry --claim %s`", m.claim.Token)}
-	}
-	row := m.claim.LastStartRow
-	if m.deps.StopRow != nil {
-		last, err := m.deps.StopRow(ctx)
-		if err != nil {
-			return fmt.Errorf("start %s: read the outbox's last row, past which its start is written: %w", m.claim.Token, err)
-		}
-		row = max(row, last)
-	}
-	m.log.Info("supervise: a person starts this claim, which the daemon held for a person", "by", string(by), "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", row)
-	if err := m.liftStop(ctx); err != nil {
-		return err
-	}
-	m.claim.StoppedStartRow = stopMarkOf(row)
-	return m.persist(ctx)
-}
-
 func stopMarkOf(row int64) int64 {
 	if row > 0 {
 		return row
@@ -339,13 +304,13 @@ func stopMarkOf(row int64) int64 {
 
 // ErrStopHolds refuses a start of a claim a person or the controller stopped while its stop mark holds
 // (Claim.StopHolds). It is a kind of ErrStartStopped, so the outbox finishes the row without acting.
-var ErrStopHolds = fmt.Errorf("%w: the claim is stopped, and no start written after the stop has reached it", ErrStartStopped)
+var ErrStopHolds = fmt.Errorf("%w: a person or the controller stopped the claim, and no start written after the stop has reached it", ErrStartStopped)
 
 func (m *Machine) stopHeldStart(request string) error {
 	if !m.claim.StopHolds() {
 		return nil
 	}
-	m.log.Info("supervise: this claim is stopped, and this start was written before the stop; it starts nothing",
+	m.log.Info("supervise: a person or the controller stopped this claim, and this start was written before the stop; it starts nothing",
 		"request", request, "lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
 	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
 }
@@ -423,17 +388,12 @@ func (m *Machine) liftStop(ctx context.Context) error {
 }
 
 // askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
-// stopped, except the daemon's own controller, which its keeper starts again. A stop of the daemon marks it
-// only when it names why the claim is held.
-func (m *Machine) askedStopKind(ctx context.Context, by Asker, hold string) (endKind, error) {
-	if by == AskedByDaemon && hold == "" || m.claim.Role == claim.RoleController {
+// stopped, except the daemon's own controller, which its keeper starts again.
+func (m *Machine) askedStopKind(ctx context.Context, by Asker) (endKind, error) {
+	if by == AskedByDaemon || m.claim.Role == claim.RoleController {
 		return stopEnd, nil
 	}
 	m.stopRow = 0
-	if hold != "" {
-		m.stopRow = heldForAPerson
-		return askedStopEnd, nil
-	}
 	if m.deps.StopRow == nil {
 		return askedStopEnd, nil
 	}

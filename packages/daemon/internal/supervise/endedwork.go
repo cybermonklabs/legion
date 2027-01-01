@@ -76,7 +76,6 @@ const (
 	endRetired     = "the daemon retired it after its prompts came to nothing"
 	endStalePlugin = "it ran an older plugin and was started again on the current one"
 	endDisplaced   = "its pod was replaced"
-	endFrozen      = "its pod no longer answered and was replaced"
 	endFromOutside = "its pod was ended from outside it"
 	endRepointed   = "its address changed"
 	endStopped     = "its claim was stopped"

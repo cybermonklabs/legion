@@ -67,7 +67,6 @@ type taskIssueQueue struct {
 	roster            chan struct{}
 	retryRoster       bool
 	retryReads        map[string]int64
-	frozenHolds       bool
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
 	bootPass        int64
@@ -2427,7 +2426,7 @@ func (q *taskIssueQueue) owesRetry() bool {
 func (q *taskIssueQueue) retry(ctx context.Context) {
 	q.mu.Lock()
 	roster, reads, replays, admissions := q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions
-	q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions, q.frozenHolds = false, nil, nil, nil, false
+	q.retryRoster, q.retryReads, q.retryReplays, q.retryAdmissions = false, nil, nil, nil
 	q.mu.Unlock()
 	if roster {
 		q.requestRoster()
@@ -2453,19 +2452,6 @@ func (q *taskIssueQueue) retryAfter(ctx context.Context, hint intake.IssueHint) 
 			q.deferRead(hint)
 		}
 	}
-}
-
-func (q *taskIssueQueue) deferFrozen(hint intake.IssueHint) {
-	q.mu.Lock()
-	q.frozenHolds = true
-	q.mu.Unlock()
-	q.deferRead(hint)
-}
-
-func (q *taskIssueQueue) waitsForFrozenPod() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.frozenHolds
 }
 
 func (q *taskIssueQueue) deferRead(hint intake.IssueHint) {

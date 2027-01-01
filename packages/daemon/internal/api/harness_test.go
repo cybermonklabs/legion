@@ -327,7 +327,6 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 			PluginContract:     DaemonAPIVersion(),
 			PluginRelaunchable: relaunchable,
 			RefreshGate:        supervise.NewRefreshGate(0),
-			LiftStop:           st.LiftClaimStop,
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

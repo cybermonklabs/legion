@@ -605,13 +605,6 @@ func (r *retrying) stand(standing bool, now time.Time, retry bootprobe.Retry) {
 	}
 }
 
-func (r *retrying) within(wait time.Duration, now time.Time) {
-	r.wait = wait
-	if at := now.Add(wait); r.due.After(at) {
-		r.due = at
-	}
-}
-
 func (r *retrying) ran(retry bootprobe.Retry) {
 	r.wait, r.due = min(2*r.wait, retry.Max), time.Time{}
 }

@@ -506,7 +506,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
-			s.plan.frozenPods.seen(observation)
 			s.supervisor.post(observation.Locator.Claim, supervise.RuntimeObservation{Observation: observation})
 		}
 	}()

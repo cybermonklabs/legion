@@ -1,12 +1,11 @@
 kind: Added
 body: |-
-  The daemon now replaces an issue pod that stops answering, without a person. The launcher's container in
-  each issue pod has a readiness probe. When the launcher has taken no order for 5 minutes, the daemon ends
-  the pod, and the agents go on in a new pod with their tasks and conversations. It does the same when a
-  pod's launcher has had no connection to the daemon for 5 minutes while others had one. No agent
-  starts before the end of the old pod is proved. When that takes longer than 10 minutes, the architect of
-  the issue is told once what to do. When a pod of the issue stops answering again within 6 hours, only a
-  person starts its agents again. A pod that already runs has no probe until it is replaced.
+  The daemon now ends an issue pod that stops answering, without a person. The launcher's container in each
+  issue pod has a readiness probe. When the launcher has taken no order for 5 minutes, the daemon ends the
+  pod, and the agents go on in a new pod with their tasks and conversations. Each agent that had work is
+  charged one death. When the pod of an issue fails to start, or stops answering, `launch_failure_limit`
+  times, the project's controller is told once, with the pod, its node and the last error. A pod that
+  already runs has no probe until it is replaced.
 time: 2026-12-31T23:48:06Z
 custom:
   Issue: INFRA-8609

@@ -32,7 +32,6 @@ func TestAMessageDoesNotStartARootArchitectThatWasStopped(t *testing.T) {
 		{name: "the operator's stop, then a role message", end: nativeStopBy(supervise.AskedByOperator), report: intake.ListenerWakeRole},
 		{name: "the operator's stop, then a message to its session", end: nativeStopBy(supervise.AskedByOperator), report: intake.ListenerWakeAgent},
 		{name: "the controller's stop, then a role message", end: nativeStopBy(supervise.AskedByController), report: intake.ListenerWakeRole},
-		{name: "the daemon's stop after a second frozen pod, then a role message", end: frozenAgainStop, report: intake.ListenerWakeRole},
 		{name: "control: the daemon ended its session, then a role message", end: nativeStopDaemonEnd, report: intake.ListenerWakeRole, starts: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,7 +55,6 @@ func TestAPersonsAnswerDoesNotStartARootArchitectThatWasStopped(t *testing.T) {
 	}{
 		{name: "the operator's stop", end: nativeStopBy(supervise.AskedByOperator)},
 		{name: "the controller's stop", end: nativeStopBy(supervise.AskedByController)},
-		{name: "the daemon's stop after a second frozen pod", end: frozenAgainStop},
 		{name: "control: the daemon ended its session", end: nativeStopDaemonEnd, starts: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,13 +127,6 @@ func nativeStopBy(by supervise.Asker) nativeStopEnd {
 		if err := m.Handle(t.Context(), supervise.RequestStop{Claim: token, By: by, Asked: true}); err != nil {
 			t.Fatalf("the native stop of %s: %v", token, err)
 		}
-	}
-}
-
-func frozenAgainStop(t *testing.T, m *supervise.Machine, token claim.Token) {
-	t.Helper()
-	if err := m.Handle(t.Context(), supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon, Hold: frozenAgainHold}); err != nil {
-		t.Fatalf("the daemon's stop of %s: %v", token, err)
 	}
 }
 

@@ -1,0 +1,148 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+type failedPodRig struct {
+	t    *testing.T
+	w    *workflowRuntime
+	pool *store.Pool
+	now  time.Time
+}
+
+func newFailedPodRig(t *testing.T) *failedPodRig {
+	t.Helper()
+	r := &failedPodRig{t: t, pool: isolatedOutboxPool(t), now: time.Now().UTC().Truncate(time.Microsecond)}
+	r.w = &workflowRuntime{log: quietLogger(), pool: r.pool, records: record.NewStore(), limits: supervise.Limits{LaunchFailures: 3}}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+		if _, err := r.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_ready)
+			values ($1, 'legion', 'LEGION-1', 'LEGION-1', $2, 1, '', '', 'queued', 1, 0, 0, 0, 0, $3)`,
+			string(mustClaimToken(t, "LEGION-1", role)), string(role), r.now); err != nil {
+			t.Fatalf("seed the %s of LEGION-1: %v", role, err)
+		}
+	}
+	return r
+}
+
+func (r *failedPodRig) ready(role claim.Role) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	if _, err := r.pool.Exec(r.t.Context(), `update claims set last_ready = $1 where token = $2`, r.now, string(mustClaimToken(r.t, "LEGION-1", role))); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *failedPodRig) fails(f runtime.PodFailure) runtime.PodFailure {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	f.Issue, f.Pod, f.At, f.Cause = "LEGION-1", "agents/legion-1", r.now, "timed out waiting for the pod"
+	r.record(f)
+	return f
+}
+
+func (r *failedPodRig) record(f runtime.PodFailure) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.w.recordPodFailure(ctx, tx, f) }); err != nil {
+		r.t.Fatalf("record %+v: %v", f, err)
+	}
+}
+
+func (r *failedPodRig) startFails(role claim.Role) runtime.PodFailure {
+	r.t.Helper()
+	return r.fails(runtime.PodFailure{Claim: mustClaimToken(r.t, "LEGION-1", role), PodUID: "uid-stuck", Node: "node-7"})
+}
+
+func (r *failedPodRig) told(want int, when string) {
+	r.t.Helper()
+	if got := controllerNoticesOf(r.t, r.pool, "LEGION-1"); got != want {
+		r.t.Fatalf("%s the controller was told %d times, want %d", when, got, want)
+	}
+}
+
+func TestTheControllerIsToldOnceOfAPodThatCannotStart(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	for range 2 {
+		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+			r.startFails(role)
+		}
+	}
+	r.told(0, "after two failed starts of each of three agents")
+
+	last := r.startFails(claim.RoleArchitect)
+	r.told(1, "after the third failed start of one agent")
+	r.record(last)
+	r.startFails(claim.RoleImplementer)
+	r.startFails(claim.RoleTester)
+	for range 4 {
+		r.startFails(claim.RoleArchitect)
+	}
+	r.told(1, "after a replay, the third failed start of the two others and four more")
+
+	var reason, kind string
+	if err := r.pool.QueryRow(t.Context(), `select payload->>'reason', payload->>'kind' from outbox where kind = $1`,
+		string(record.OutboxKindControllerNotice)).Scan(&reason, &kind); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"LEGION-1", "3 starts", "agents/legion-1", "uid-stuck", "node-7", "timed out waiting for the pod", "You may delete that pod"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("the notice %q does not say %q", reason, want)
+		}
+	}
+
+	r.ready(claim.RoleTester)
+	for range 2 {
+		r.startFails(claim.RoleArchitect)
+	}
+	r.told(1, "after an agent was ready and two more starts failed")
+	r.startFails(claim.RoleArchitect)
+	r.told(2, "after an agent was ready and a third start failed")
+}
+
+func TestThreePodsThatFreezeWithinADayAreToldToTheController(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	freeze := func(n int) {
+		r.fails(runtime.PodFailure{PodUID: fmt.Sprintf("uid-%d", n), Node: "node-7", Frozen: true})
+	}
+	freeze(1)
+	freeze(1)
+	freeze(1)
+	r.told(0, "after one frozen pod that was told three times")
+	r.ready(claim.RoleImplementer)
+	freeze(2)
+	r.now = r.now.Add(podFreezesCountFor)
+	freeze(3)
+	r.told(0, "after a third frozen pod more than a day after the two others")
+	r.ready(claim.RoleImplementer)
+	freeze(4)
+	freeze(5)
+	r.told(1, "after three frozen pods within a day, with an agent ready between them")
+}
+
+func TestAPodFailureOfNoIssueOrBeforeTheWorkflowIsToldToNobody(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	for range 3 {
+		r.now = r.now.Add(time.Minute)
+		r.record(runtime.PodFailure{At: r.now, Pod: "agents/controller"})
+	}
+	(&podFailures{}).failed(runtime.PodFailure{Issue: "LEGION-1", At: r.now})
+	if rows := outboxRows(t, r.pool); rows != 0 {
+		t.Errorf("%d rows queued, want none", rows)
+	}
+}

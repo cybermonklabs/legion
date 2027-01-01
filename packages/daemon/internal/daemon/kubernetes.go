@@ -132,6 +132,7 @@ func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string)
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
 	p.launchMarks = &launchMarks{}
+	p.podFailures = &podFailures{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
 		if o.launchMarkRefused != nil {
@@ -146,14 +147,13 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	p.memoryGuardKills = &memoryGuardKills{}
 	p.volumeReports = &volumeTrimReports{}
 	p.launchRounds = &launchRounds{}
-	p.frozenPods = &frozenPods{}
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
-	opts.FrozenPodHolds = p.frozenPods.holds
+	opts.PodFailed = p.podFailures.failed
 	opts.Paused = p.pauseFlag.paused
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		opts.AgentRuns = nil

@@ -34,7 +34,6 @@ type Launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*Session
 	opened   uint64
-	missed   map[string]missedPod
 
 	Reported  func(token claim.Token)
 	podReport func(session *Session, report shimwire.Frame)
@@ -71,7 +70,7 @@ type Session struct {
 }
 
 func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.Frame), log *slog.Logger) *Launchers {
-	return &Launchers{sessions: map[claim.Token]*Session{}, missed: map[string]missedPod{}, AgentRuns: agentRuns, podReport: podReport, log: log}
+	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, podReport: podReport, log: log}
 }
 
 func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
@@ -86,7 +85,6 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s.sequence = d.opened
 	old := d.sessions[token]
 	d.sessions[token] = s
-	delete(d.missed, hello.PodUID)
 	d.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -208,30 +206,6 @@ func (d *Launchers) remove(token claim.Token, session *Session) {
 	if d.sessions[token] == session {
 		delete(d.sessions, token)
 	}
-}
-
-type missedPod struct {
-	since  time.Time
-	others map[uint64]bool
-}
-
-func (d *Launchers) Missed(podUID string, ready bool, now time.Time) (missed bool, row time.Duration) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	others := map[uint64]bool{}
-	for _, session := range d.sessions {
-		if session.PodUID == podUID {
-			return false, 0
-		}
-		others[session.sequence] = true
-	}
-	before := d.missed[podUID]
-	maps.DeleteFunc(before.others, func(session uint64, _ bool) bool { return !others[session] })
-	if len(before.others) == 0 || !ready {
-		before = missedPod{since: now, others: others}
-	}
-	d.missed[podUID] = before
-	return len(others) > 0, now.Sub(before.since)
 }
 
 func (d *Launchers) forPod(token claim.Token, podUID string) *Session {

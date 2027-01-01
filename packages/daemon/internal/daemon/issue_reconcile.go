@@ -73,9 +73,6 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 	var work retrying
 	for ctx.Err() == nil {
 		at := now()
-		if w.taskIssues != nil && w.taskIssues.waitsForFrozenPod() {
-			work.within(retry.Initial, at)
-		}
 		work.stand(w.owesIssueReconcile() || w.taskIssues != nil && w.taskIssues.owesRetry(), at, retry)
 		var timer <-chan time.Time
 		var armed legionclock.Timer

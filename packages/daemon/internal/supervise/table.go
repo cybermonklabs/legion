@@ -301,7 +301,6 @@ type RequestStop struct {
 	Claim claim.Token
 	By    Asker
 	Asked bool
-	Hold  string
 }
 
 type RequestTreeClose struct {
@@ -2250,18 +2249,14 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	request := ev.(RequestStop)
-	by := request.By
+	by := ev.(RequestStop).By
 	m.askEnd(askedEnd(ev))
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
-	kind, err := m.askedStopKind(ctx, by, request.Hold)
+	kind, err := m.askedStopKind(ctx, by)
 	if err != nil {
 		return err
-	}
-	if request.Hold != "" {
-		m.claim.LastDeathCause, m.claim.LastDeathAt = request.Hold, m.deps.Clock.Now()
 	}
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",

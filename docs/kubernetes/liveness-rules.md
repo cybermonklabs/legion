@@ -12,7 +12,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 - pod carrying a `deletionTimestamp`, or in phase `Succeeded` or `Failed` → **dead (gone)**;
   for a `Failed` pod the last 20 log lines of the failing container (the init container when it exited non-zero, else the main one) are quoted in the daemon log;
 
-- pod whose launcher no longer answers its readiness probe → the daemon replaces the pod and charges nothing ([A pod that stops answering](a-pod-that-stops-answering.md));
+- pod whose launcher no longer answers its readiness probe → **unknown** until the daemon has suspended its Sandbox, then **dead (gone)**, also while the pod is still there ([A pod that stops answering](a-pod-that-stops-answering.md));
 
 - `Pending` with `workspace-init` **running** → **alive**, whatever the pod's age:
   the pod is provisioning its working copy.
@@ -135,7 +135,6 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
 - the API read failed → **alive** if the pod's stream is registered (live proof), else **unknown**.
 
 `unknown` never marks anything dead by itself.
-A running pod whose launchers stay away for 5 minutes, while the launcher of another pod is connected, is replaced ([A pod that stops answering](a-pod-that-stops-answering.md)).
 A graceful stop of a role sends that role's launcher a stop frame for the recorded generation, with the runtime's stop grace (`Suspend`, `internal/runtime/sandbox/sandbox.go`).
 The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
 Where the launcher runs the agent's program itself (a role in `acp_roles`), it kills every process of that agent at once, without the stop grace.

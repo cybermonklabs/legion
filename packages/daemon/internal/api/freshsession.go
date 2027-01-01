@@ -87,11 +87,6 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	if s.refusedWhilePaused(w, r, "fresh session", c) {
 		return 0, "", freshStarted, false
 	}
-	if err := m.LiftHold(r.Context(), by); err != nil {
-		s.operationFailure(w, r, by, "fresh-session", token, err)
-		return 0, "", freshStarted, false
-	}
-	c = m.Claim()
 	if c.State == supervise.StateQueued {
 		_, _, taskHeld, err := s.taskHeldRetry(r, c)
 		if err != nil {

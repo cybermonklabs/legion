@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -397,6 +396,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		workflow.pauses = pauses
+		if plan.podFailures != nil {
+			plan.podFailures.workflow.Store(workflow)
+		}
 		if plan.memoryGuardKills != nil {
 			plan.memoryGuardKills.bind(workflow.pool, workflow.handlers)
 		}
@@ -473,9 +475,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
-	}
-	if replacer, ok := s.runtime.(runtime.FrozenPodReplacer); ok && plan.frozenPods != nil {
-		plan.frozenPods.bind(s, replacer, workflow)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)

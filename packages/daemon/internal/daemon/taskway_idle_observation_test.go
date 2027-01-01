@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -330,60 +329,5 @@ func TestAnIdleAgentObservationBindsItsReservedTask(t *testing.T) {
 	if !r.w.taskClaimObservation(r.machine.Claim(), supervise.StateIdle) {
 		t.Fatal("idle observation ignored its task claim")
 	}
-	r.wantBoundAfterTurn()
-}
-
-type unreachedLauncherRuntime struct {
-	*fake.Runtime
-	away  atomic.Bool
-	tries atomic.Int64
-}
-
-func (r *unreachedLauncherRuntime) LauncherMissed(context.Context, runtime.Locator) bool {
-	r.tries.Add(1)
-	return r.away.Load()
-}
-
-func (*unreachedLauncherRuntime) ReplaceFrozenPod(context.Context, string, string) (*runtime.FrozenPodHolds, error) {
-	return nil, nil
-}
-
-func (*unreachedLauncherRuntime) FrozenAgainSettled(context.Context, string, string) error {
-	return nil
-}
-
-func TestATaskForAnIdleAgentWaitsWhileItsLauncherIsNotReached(t *testing.T) {
-	t.Parallel()
-	r := newIdleTaskRig(t, false)
-	pods := &unreachedLauncherRuntime{Runtime: r.r.rt}
-	pods.away.Store(true)
-	r.r.sup.deps.Runtime = pods
-	unbound := func(when string) {
-		t.Helper()
-		row, err := r.st.ReadTaskLaunch(t.Context(), r.launch.TaskLaunch, r.launch.TeamRun)
-		if err != nil || row.Session != "" || row.ProcessGeneration != 0 {
-			t.Fatalf("%s the task is bound to an agent that cannot be reached: %+v, %v", when, row, err)
-		}
-		if !r.w.taskIssues.owesRetry() {
-			t.Fatalf("%s the issue is not in the queue for another try", when)
-		}
-	}
-	if !r.w.taskClaimObservation(r.machine.Claim(), supervise.StateIdle) {
-		t.Fatal("idle observation ignored its task claim")
-	}
-	if err := testwait.Receive(t, "the first try to give the task", r.passes); err != nil {
-		t.Fatal(err)
-	}
-	unbound("after the first try")
-	r.w.taskIssues.retry(t.Context())
-	if err := testwait.Receive(t, "the second try to give the task", r.passes); err != nil {
-		t.Fatal(err)
-	}
-	unbound("after the second try")
-	if tries := pods.tries.Load(); tries != 2 {
-		t.Fatalf("the runtime counted %d tries, want 2", tries)
-	}
-	pods.away.Store(false)
-	r.w.taskIssues.retry(t.Context())
 	r.wantBoundAfterTurn()
 }

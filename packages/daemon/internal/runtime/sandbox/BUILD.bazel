@@ -36,6 +36,7 @@ go_library(
         "origin_held.go",
         "plugins.go",
         "podcontract.go",
+        "podfailure.go",
         "podimage.go",
         "podkind.go",
         "probe.go",

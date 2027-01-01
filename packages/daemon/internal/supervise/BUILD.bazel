@@ -123,7 +123,6 @@ go_test(
         "false_death_phase_completion_test.go",
         "fenced_request_generation_test.go",
         "freshrun_test.go",
-        "frozen_pod_test.go",
         "gate_test.go",
         "givenentry_test.go",
         "handoff_admission_test.go",

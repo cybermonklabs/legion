@@ -168,12 +168,12 @@ type plan struct {
 	waitsOnChildren          func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories        func() []ghrepo.Repository
 	memoryGuardKills         *memoryGuardKills
+	podFailures              *podFailures
 	agentRuns                *taskwayRuns
 	agentRegistry            *taskway.Registry
 	setAgentRuns             func(*taskwayRuns)
 	volumeReports            *volumeTrimReports
 	launchRounds             *launchRounds
-	frozenPods               *frozenPods
 	launchMarks              *launchMarks
 	pauseFlag                *pauseFlag
 	taskConfirmed            func(context.Context, supervise.Claim)

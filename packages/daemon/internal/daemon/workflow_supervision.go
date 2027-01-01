@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -107,9 +106,6 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 		return
 	}
 	w.readied.add(c.Token)
-	if r := w.outboxWake.Load(); r != nil && r.sendAlerts != nil {
-		r.sendAlerts.Close(fleetalert.ClaimRelaunchRefused, string(c.Token))
-	}
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {

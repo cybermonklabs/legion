@@ -1270,7 +1270,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
 	// is, and charges no launch, or an issue with several new task agents runs out of launches.
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrFrozenPodHolds) {
+		errors.Is(err, runtime.ErrAwaitingPodRound) {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
@@ -2729,8 +2729,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.recordStartFailure(starting, err)
 			return m.credentialRetry(ctx, starting, l, err, nil)
 		}
-		if errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrFrozenPodHolds) {
-			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the end of what held its Sandbox before", err,
+		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)

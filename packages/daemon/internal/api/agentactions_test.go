@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -264,41 +263,6 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 			}
 			if got := len(h.runtime.Calls()); got != calls {
 				t.Fatalf("the refused request reached the runtime: %v", h.runtime.Methods()[calls:])
-			}
-		})
-	}
-}
-
-func TestOnlyAPersonStartsAnAgentThatTheDaemonHoldsForAPerson(t *testing.T) {
-	t.Parallel()
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
-		t.Run(string(role), func(t *testing.T) {
-			t.Parallel()
-			h := freshSessionHarness(t, &phaseRestarter{})
-			token, _ := h.launchIn("LEGION-208", "LEGION-209", role)
-			h.ready(token, "ses_held", 1)
-			m, _ := h.supervisor.Machine(token)
-			if err := m.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon, Hold: "its pod froze twice"}); err != nil {
-				t.Fatal(err)
-			}
-
-			for _, route := range []string{"/legion/v1/agents/retry", "/legion/v1/claims/fresh-session"} {
-				answer := askAgentAction(t, h, route, "LEGION-209", role)
-				if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "only a person starts it, with `legion claims retry --claim "+string(token)+"`") {
-					t.Fatalf("the controller's %s = %d %s, want it refused with the command a person runs", route, answer.Code, answer.Body)
-				}
-				if got := h.stored(token); got.State != supervise.StateQueued || !got.HeldForAPerson() || got.Session != "ses_held" {
-					t.Fatalf("after the controller's %s the claim is %s on session %q with the stop at row %d, want it held as before",
-						route, got.State, got.Session, got.StoppedStartRow)
-				}
-			}
-
-			answer := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
-			if answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
-				t.Fatalf("a person's retry = %d %s, want it done", answer.Code, answer.Body)
-			}
-			if got := h.stored(token); got.HeldForAPerson() {
-				t.Fatal("the agent is still held after a person's retry")
 			}
 		})
 	}

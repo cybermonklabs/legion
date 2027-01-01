@@ -172,6 +172,19 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
+// PodFailure is one failed start of an issue's pod, or one pod that the daemon ended because its launcher
+// did not answer (Frozen). A failure of one agent in a pod that runs is none.
+type PodFailure struct {
+	Issue string
+	// Claim is the agent whose start waited for the pod, and empty for a frozen pod and an update round.
+	Claim claim.Token
+	// Pod is the namespace and name. PodUID and Node are empty when there is no pod.
+	Pod, PodUID, Node string
+	Frozen            bool
+	At                time.Time
+	Cause             string
+}
+
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
@@ -310,34 +323,6 @@ func (u UnsentReports) Keeps(podUID string) string {
 		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
 	}
 	return ""
-}
-
-const FrozenPodEnd = "its launcher no longer answered, so the daemon replaced the pod"
-
-var ErrFrozenPodHolds = errors.New("the issue's pod does not answer and holds this start back")
-
-type FrozenPodHolds struct {
-	Namespace, Sandbox, PodUID, Node, Mark string
-	Gone, Again                            bool
-}
-
-func (e *FrozenPodHolds) Error() string {
-	why := "the pod is still there"
-	switch {
-	case e.Again:
-		why = "a pod of the issue froze twice, and its agents are not stopped yet"
-	case e.Gone:
-		why = "the pod is gone, and nothing proves that it ended"
-	}
-	return fmt.Sprintf("%v: %s/%s, pod %s: %s", ErrFrozenPodHolds, e.Namespace, e.Sandbox, e.PodUID, why)
-}
-
-func (e *FrozenPodHolds) Is(target error) bool { return target == ErrFrozenPodHolds }
-
-type FrozenPodReplacer interface {
-	ReplaceFrozenPod(ctx context.Context, issue, podUID string) (again *FrozenPodHolds, err error)
-	FrozenAgainSettled(ctx context.Context, issue, podUID string) error
-	LauncherMissed(ctx context.Context, loc Locator) bool
 }
 
 type LaunchSessionNamer interface {
@@ -896,7 +881,6 @@ type Observation struct {
 	At          time.Time
 	Detail      string
 	Displaced   bool
-	Frozen      bool
 	AfterTurn   bool
 	OutOfMemory bool
 	EndReading  PodEndReading

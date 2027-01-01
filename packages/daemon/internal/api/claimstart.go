@@ -29,10 +29,6 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("could not read the stop of %s before its retry: %v", token, err))
 		return 0, "", false, false
 	}
-	if err := m.LiftHold(r.Context(), by); err != nil {
-		s.operationFailure(w, r, by, "retry", token, err)
-		return 0, "", false, false
-	}
 	c := m.Claim()
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {

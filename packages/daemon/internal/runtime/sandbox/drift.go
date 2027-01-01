@@ -470,6 +470,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
+		r.podFailed(s, r.storedPod(s.Name), "", false, err)
 		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
 	}
 	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)

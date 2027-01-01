@@ -121,13 +121,8 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if stranded || displaced(v, loc, obs) {
 		obs.Displaced = true
-		why := "to launch another role there"
-		if frozenPodMarked(v.sandbox, loc) || endedPod(v.sandbox, loc) == runtime.FrozenPodEnd {
-			obs.PodEnd, why = runtime.FrozenPodEnd, "because its launcher no longer answered"
-		}
-		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s %s", loc.Sandbox.PodUID, why)
+		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
 	}
-	obs.Frozen = v.pod != nil && string(v.pod.UID) == loc.Sandbox.PodUID && frozen(v.pod) && !frozenPodMarked(v.sandbox, loc)
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
 			if end.reading != "" {
@@ -197,7 +192,7 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 	if !ends(obs) || !names(v.sandbox, loc) {
 		return false
 	}
-	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil || frozenPodMarked(v.sandbox, loc)
+	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil
 }
 
 func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) observation {
@@ -225,8 +220,12 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
 	}
-	if frozenPodMarked(v.sandbox, loc) {
-		return observe(runtime.Gone, "pod %s (uid %s) no longer answers, and the daemon asked for its end", name, pod.UID)
+	if endAskedFor(v.sandbox, loc) {
+		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
+	}
+	if frozen(pod) {
+		r.endIfFrozen(ctx, loc)
+		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)
@@ -287,7 +286,6 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return gone
 	}
 	if !connected {
-		r.LauncherMissed(ctx, loc)
 		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
 	}
 	switch {

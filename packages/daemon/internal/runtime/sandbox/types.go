@@ -213,7 +213,7 @@ type Options struct {
 	LaunchTakes                              runtime.LaunchTakes
 	LaunchTook                               runtime.LaunchTook
 	LaunchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
-	FrozenPodHolds                           func(issue string, holds runtime.FrozenPodHolds)
+	PodFailed                                func(runtime.PodFailure)
 	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	LeakCheck                                LeakCheckReader
 	ProjectReleaseHolds                      func() bool
