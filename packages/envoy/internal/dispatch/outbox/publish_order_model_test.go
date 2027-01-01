@@ -159,6 +159,12 @@ func (s *orderModelSend) cover(count int) {
 	}
 }
 
+func (s *orderModelSend) heard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !slices.ContainsFunc(s.answers, func(answer chan error) bool { return len(answer) != 0 })
+}
+
 func (s *orderModelSend) end(sent int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -657,6 +663,7 @@ func (r *orderModelReplay) answer(p *orderModelOutbox, was, now orderModelProces
 		}
 		if len(rest) < len(flight.Events) {
 			send.cover(1)
+			waitFor(r.t, "the pass to read the stream's answer", send.heard)
 		}
 		if len(rest) > 0 && now.Out[to].Batch == flight.Batch && sameEvents(now.Out[to].Events, rest) {
 			continue
