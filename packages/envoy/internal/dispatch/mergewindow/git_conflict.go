@@ -171,14 +171,25 @@ func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int,
 	return questions, at, got
 }
 
-// staleStackAnswer is whether r, a readiness of pull request i, waits for the git worker's answer
-// only because i's stack is not up to date at its head: the worker's stale landing of its head on
-// the layer below (staleLandings) is then a fact of its run, which judgeRun adds as the stack not
-// up to date, and not a fact of the pull request itself. So it moves no other member's admission
-// at the head: judgeRun does not add it to i's own unread facts, and completion replay does not
-// offer it as a fact that a read could make ready.
+// staleStackFact is whether r waits for the git worker's answer only because the stack is not up to
+// date at the pull request's head. GitHubAdmission gives that cause only from the worker's answer at
+// the pull request's head on the current head of the layer below (gitConflictAt), and no read at
+// that head and that stack gives another answer: the pull request cannot land until one of them
+// moves. So, unlike a fact a read may yet give, it makes the pull request no possible holder of
+// another (unread), no source of questions or facts that a completion tries (unstable,
+// indexCompletions), and no question for the merge bot in a completion (addPR).
+func staleStackFact(r Readiness) bool {
+	return r.Fact == UnreadMergeability && r.Cause == gitCauseStaleStack
+}
+
+// staleStackAnswer is whether r, a readiness of pull request i, is a stale-stack fact
+// (staleStackFact) whose landing the worker's answers of this pass name (staleLandings): that
+// landing is then a fact of i's run, which judgeRun adds as the stack not up to date, and not a fact
+// of the pull request itself. So it moves no other member's admission at the head: judgeRun does
+// not add it to i's own unread facts, and completion replay does not offer it as a fact that a read
+// could make ready.
 func (w *window) staleStackAnswer(i int, r Readiness) bool {
-	if r.Fact != UnreadMergeability || r.Cause != gitCauseStaleStack {
+	if !staleStackFact(r) {
 		return false
 	}
 	below := ""

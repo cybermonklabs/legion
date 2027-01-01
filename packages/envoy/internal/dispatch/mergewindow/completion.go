@@ -55,7 +55,7 @@ func (w *window) settledDraft(i int) bool {
 }
 
 func (w *window) unstable(i int) bool {
-	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
+	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i]) || QueuePlaceUnread(w.prs[i]) ||
 		w.botUnread(i) != "" || w.stackFact(i)
 }
 
@@ -164,7 +164,7 @@ func (w *window) indexCompletions() completionIndex {
 					w.inFlight(i) && !w.queueEntry(q) && !w.inFlight(q) {
 					continue
 				}
-				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
+				if !w.peer[q] && (w.unreadLayer[q].Unread == "" || staleStackFact(w.unreadLayer[q])) && !w.stackFact(q) {
 					continue
 				}
 				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
@@ -267,7 +267,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 		}
 		offer := w.botUnread(i)
-		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
+		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i]) && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
 			if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 				offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 			}
