@@ -127,7 +127,7 @@ func TestMergeBotDayReadsDistinguishExpiredHistoryFromAnEmptyDay(t *testing.T) {
 				t.Fatalf("retained empty day = %d %s, want 200 and empty groups", empty.Code, empty.Body.String())
 			}
 			expired := apitest.DispatchRequest(t, handler, http.MethodGet, url+"2026-11-27", nil, "alice")
-			apitest.AssertRankRouteRefusal(t, expired, http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
+			apitest.RequireRefused(t, expired, http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
 		})
 	}
 }
@@ -182,7 +182,7 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 	}
 	const path = "/api/internal/merges?kind=first_readiness&repo=acme/widgets&numbers=7,8,9"
 	expiredStart := url.QueryEscape(floor.PassAt.Format(time.RFC3339Nano))
-	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, path+"&at="+expiredStart, nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path+"&at="+expiredStart, nil, "alice"),
 		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
 	at := url.QueryEscape(now.Add(-60 * time.Hour).Format(time.RFC3339Nano))
 	for _, login := range []string{"alice", "bob"} {
