@@ -8,6 +8,10 @@ export const CONTROL_TARGET =
 export const JOINED_TARGET =
   "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2";
 
+export const APP_HEIGHT_FLOOR_OFF = "min-h-0!";
+
+export const APP_FLOOR_OFF = `${APP_HEIGHT_FLOOR_OFF} min-w-0!`;
+
 export type BarSize = "comfortable" | "compact" | "toolbar";
 
 export const BAR_FACE: Readonly<Record<BarSize, string>> = {

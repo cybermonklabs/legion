@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
+func TestAPauseKeepsAClaimOfAnotherProjectsIssueAndHoldsItsNewWork(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
 	X := r.issue(1)
@@ -37,13 +38,19 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 		return state == supervise.StateReady || state == supervise.StateIdle
 	})
 
-	r.pauseProject()
-	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateQueued, "the pause stops the project's own idle architect")
-	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
-		return r.claim(foreign).State == supervise.StateQueued
-	}) {
-		c := r.claim(foreign)
-		t.Fatalf("the spawn of %s is %s ten seconds into the pause, want it stopped: the daemon runs it, so the pause stops it (R2)", foreignIssue, c.State)
+	local := r.token(X, claim.RoleArchitect)
+	original := map[claim.Token]supervise.Claim{local: r.claim(local), foreign: r.claim(foreign)}
+	paused := r.pauseProject()
+	for token, before := range original {
+		r.settled(token)
+		after := r.claim(token)
+		if before.Locator == nil || !reflect.DeepEqual(after.Locator, before.Locator) ||
+			after.Session != before.Session || after.Generation != before.Generation || r.rt.suspendedOf(token) != 0 {
+			t.Fatalf("pause of %s changed %s's process: before %+v, after %+v", r.project, token, before, after)
+		}
+	}
+	if stops := r.count(`select count(*) from project_pause_stops where pause_id = $1`, paused.ID); stops != 0 {
+		t.Fatalf("fresh Pause wrote %d stops, want none", stops)
 	}
 
 	launches := len(r.rt.launches())
@@ -76,6 +83,6 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	refusal.Code = ""
 	_ = json.Unmarshal(body, &refusal)
 	if status != http.StatusConflict || refusal.Code != "PROJECT_PAUSED" {
-		t.Fatalf("a delivery to the stopped claim of another project's issue while paused = %d %s, want 409 PROJECT_PAUSED", status, strings.TrimSpace(string(body)))
+		t.Fatalf("a delivery to the live claim of another project's issue while paused = %d %s, want 409 PROJECT_PAUSED", status, strings.TrimSpace(string(body)))
 	}
 }
