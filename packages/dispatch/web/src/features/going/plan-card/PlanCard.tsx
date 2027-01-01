@@ -111,6 +111,7 @@ import {
   madeChange,
   madeCounts,
   notMadeSentence,
+  PRESSED_EARLY,
   READING_AGAIN,
   type Reversal,
   resultWords,
@@ -168,6 +169,7 @@ export interface RunModel {
   readonly note: string | undefined;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reading: boolean;
   readonly answer: string | undefined;
@@ -1303,30 +1305,35 @@ function PlanFoot({
 }): ReactNode {
   const foot = useRef<HTMLDivElement>(null);
   useFootRoom(foot, now);
+  const earlyId = useId();
   const busy = model.busy !== undefined;
   const notMade = notMadeSentence(rows, plan);
   const words = approveWords(rows, model.ticks);
   const sent = rows.some((row) => row.class === "send" && row.state === "done");
   let body: ReactNode;
   switch (model.phase) {
-    case "review":
+    case "review": {
+      const early = model.pressedEarly;
+      const refused =
+        busy && model.busy !== "approve"
+          ? "Dispatch is answering."
+          : (approveHeld(rows, model.ticks, model.edits, model.values) ??
+            (model.readable
+              ? undefined
+              : model.reading
+                ? READING_AGAIN
+                : early
+                  ? { id: earlyId, words: PRESSED_EARLY }
+                  : "Read the plan first."));
       body = (
         <>
           <Button
             data-plan-approve=""
             enterKey={model.enterApproves}
             onClick={model.approve}
+            onClickCapture={refused === undefined ? undefined : model.approve}
             pending={busy && model.busy === "approve"}
-            refused={
-              busy && model.busy !== "approve"
-                ? "Dispatch is answering."
-                : (approveHeld(rows, model.ticks, model.edits, model.values) ??
-                  (model.readable
-                    ? undefined
-                    : model.reading
-                      ? READING_AGAIN
-                      : "Read the plan first."))
-            }
+            refused={refused}
             variant="primary"
           >
             {words}
@@ -1340,9 +1347,18 @@ function PlanFoot({
           >
             Discard
           </Button>
+          <span
+            aria-live="polite"
+            className={`min-w-0 text-xs ${inlineWarningText}`}
+            data-plan-early=""
+            id={earlyId}
+          >
+            {early ? PRESSED_EARLY : null}
+          </span>
         </>
       );
       break;
+    }
     case "landing":
       body = model.waitsForChanges ? (
         <span className={textSecondaryOnSurface}>{APPROVAL_KEPT}</span>

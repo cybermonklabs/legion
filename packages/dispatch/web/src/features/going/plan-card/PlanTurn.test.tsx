@@ -46,6 +46,7 @@ function turnModel(shape: Partial<RunModel>): RunModel {
     noteAction: undefined,
     phase: "result",
     plan: undefined,
+    pressedEarly: false,
     readable: true,
     reading: false,
     reject: nothing,

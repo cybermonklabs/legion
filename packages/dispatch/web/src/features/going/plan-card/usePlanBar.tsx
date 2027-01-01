@@ -422,7 +422,7 @@ const SEND_HINT: BarHint = { enter: true, words: "to send" };
 
 const QUIET: BarHint = { enter: false, words: "" };
 
-type PlanAct = "approve" | "none" | "read" | "see";
+type PlanAct = "approve" | "none" | "read" | "see" | "wait";
 
 interface PlanState {
   readonly busy: boolean;
@@ -457,7 +457,7 @@ function planEnter(state: PlanState): PlanEnter {
   if (state.held !== undefined) return { act: "none", hint: { enter: false, words: state.held } };
   return state.readable
     ? { act: "approve", hint: { enter: true, words: "to approve" } }
-    : { act: "none", hint: QUIET };
+    : { act: "wait", hint: QUIET };
 }
 
 type Focus = "approve" | "box" | "other" | "reject" | "tick" | "title";
@@ -700,6 +700,7 @@ export function restingModel(
     note: local.note,
     phase: live.phase,
     plan,
+    pressedEarly: live.pressedEarly,
     readable: live.readable,
     reading: live.reading,
     reject: live.reject,
@@ -1027,7 +1028,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const { act } = planEnter(stateOf(now.read, now.drawn));
     if (act === "read") live.reread();
     else if (act === "see" && readOn(view, marksNow())) live.holdRead();
-    else if (act === "approve") approve();
+    else if (act === "approve" || act === "wait") approve();
   };
   const approveDrawn = () => {
     const view = viewRef.current;
@@ -1647,6 +1648,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     note: local.note,
     phase: shownPhase,
     plan,
+    pressedEarly: live.pressedEarly,
     readable: live.readable && planReady({ ...stateOf("all", drawn), busy: false }),
     reading: live.reading,
     reject,
