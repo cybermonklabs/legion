@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -835,18 +836,21 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
 func TestACompactionNotesAWaitingPartThatItCannotReadOnce(t *testing.T) {
 	t.Parallel()
 	database, p, room, _ := storeGuardedHistory(t, false, true)
+	logs, logger := testLogger(slog.LevelWarn)
+	p.logger = logger
 	if _, err := database.Pool.Exec(t.Context(), `
 		update doc_updates set update = '\xff' where artifact_id = $1
 		  and version = (select min(version) from doc_guarded_ranges where artifact_id = $1)
 	`, room); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if result := compactAged(t, p, database, room); result.outcome != compactUnfoldable {
+	ageUpdatesThrough(t, database, room, everyVersion, time.Hour)
+	for attempt := range 2 {
+		if result := compactUnderTail(t, p, room); result.outcome != compactUnfoldable {
 			t.Fatalf("the compaction of a row that does not decode answered %+v, want the rows left as they are", result)
 		}
-		if _, noted := p.unfoldable[room]; !noted {
-			t.Error("the compaction did not note the document, so the next one reads it again")
+		if noted := strings.Count(logs.String(), "compaction leaves them as stored"); noted != 1 {
+			t.Errorf("after %d compactions the log names the document %d times, want once", attempt+1, noted)
 		}
 	}
 }

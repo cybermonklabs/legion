@@ -182,6 +182,9 @@ func (c *guardedCuts) keep(ctx context.Context, state []byte, holds crdt.StateVe
 		if state, err = mergeUpdates([][]byte{state, rest}); err != nil {
 			return nil, nil, fmt.Errorf("%w: keep the document's guarded parts: %w", ErrDocumentUnloadable, err)
 		}
+		if _, _, err := cutRanges(state, c.rangesPast(holds)); err != nil {
+			return nil, nil, fmt.Errorf("%w: read the document back with its guarded parts: %w", ErrDocumentUnloadable, err)
+		}
 	}
 	ends := make(map[crdt.ClientID]uint64)
 	for _, ranges := range c.rows {
@@ -192,6 +195,21 @@ func (c *guardedCuts) keep(ctx context.Context, state []byte, holds crdt.StateVe
 		}
 	}
 	return state, rangesUpTo(ends), nil
+}
+
+func (c *guardedCuts) rangesPast(holds crdt.StateVector) map[crdt.ClientID][]crdt.ClockRange {
+	past := make(map[crdt.ClientID][]crdt.ClockRange)
+	for _, ranges := range c.rows {
+		for client, spans := range ranges {
+			for _, span := range spans {
+				if end := span.Clock + span.Len; end > holds[client] {
+					start := max(span.Clock, holds[client])
+					past[client] = append(past[client], crdt.ClockRange{Clock: start, Len: end - start})
+				}
+			}
+		}
+	}
+	return past
 }
 
 func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
