@@ -61,6 +61,7 @@ type searchProfile struct {
 	Joint       []searchProfileRow         `json:"mix_joint_with_words"`
 	Other       []searchProfileRow         `json:"other_word_classes,omitempty"`
 	Projects    []searchProjectWeight      `json:"one_project_searches_by_project_size"`
+	Quotes      *searchQuotes              `json:"quotes,omitempty"`
 }
 
 type searchProfileInput struct {
@@ -103,16 +104,14 @@ func (p searchProfile) check() error {
 			}
 		}
 	}
-	if p.Version != 2 && p.Version != 3 {
-		return fmt.Errorf("version %d is not 2 or 3", p.Version)
+	if p.Version < 2 || p.Version > 4 {
+		return fmt.Errorf("version %d is not 2, 3 or 4", p.Version)
 	}
-	if len(p.Limits) != 4 {
-		return fmt.Errorf("four class limits are required")
+	if p.Version < 4 && p.Quotes != nil {
+		return fmt.Errorf("version %d gives no quotes", p.Version)
 	}
-	for i, v := range p.Limits {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1 || (i > 0 && v <= p.Limits[i-1]) {
-			return fmt.Errorf("invalid class limit %g", v)
-		}
+	if err := checkSearchClassLimits(p.Limits); err != nil {
+		return err
 	}
 	if p.Sample <= 0 || len(p.Mix) == 0 || len(p.Words) == 0 || len(p.Joint) == 0 || len(p.Projects) == 0 {
 		return fmt.Errorf("sample, mix, words_by_form, mix_joint_with_words and project sizes are required")
@@ -129,8 +128,17 @@ func (p searchProfile) check() error {
 		}
 		sum += row.Searches
 	}
+	if p.Version == 4 {
+		if p.Quotes == nil {
+			return fmt.Errorf("version 4 needs quotes")
+		}
+		if err := p.Quotes.check(); err != nil {
+			return fmt.Errorf("quotes: %w", err)
+		}
+		sum += p.Quotes.searches("every") + p.Quotes.searches("one")
+	}
 	if sum != p.Sample {
-		return fmt.Errorf("mix holds %d searches, sample is %d", sum, p.Sample)
+		return fmt.Errorf("mix and quotes hold %d searches, sample is %d", sum, p.Sample)
 	}
 	for _, row := range p.Joint {
 		if row.Class == 0 || row.Words == 0 || row.Scope == "" {
