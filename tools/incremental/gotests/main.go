@@ -99,8 +99,7 @@ type plugin struct {
 	mu sync.Mutex
 	// units are those of the newest list, by name.
 	units map[string]work
-	// programs and binaries are of each package, for as long as this program lives or until its unit runs again.
-	programs map[string]func() (*program, error)
+	// binaries are of each package, for as long as this program lives or until its unit runs again.
 	binaries map[string]func() (*binary, error)
 	// gaps are what changed behind the processes of each program that was analysed, and ended the units that ran (behind.go).
 	gaps    map[string]map[string]gap
@@ -173,8 +172,8 @@ func run() error {
 	processors := runtime.GOMAXPROCS(0)
 	p := &plugin{
 		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), targets: map[string]target{},
-		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){},
-		gaps: map[string]map[string]gap{}, ended: map[string]bool{},
+		binaries: map[string]func() (*binary, error){},
+		gaps:     map[string]map[string]gap{}, ended: map[string]bool{},
 	}
 	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
@@ -481,7 +480,6 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 		return errors.New(w.of.broken + "\n" + setupFailed)
 	}
 	p.mu.Lock()
-	delete(p.programs, w.of.Name)
 	delete(p.binaries, w.of.Name)
 	p.mu.Unlock()
 	b, err := p.binary(ctx, w.of)
@@ -549,33 +547,14 @@ func waitPast(file string) error {
 	}
 }
 
-func (p *plugin) program(ctx context.Context, of listed) (*program, error) {
-	p.mu.Lock()
-	get := p.programs[of.Name]
-	if get == nil {
-		get = sync.OnceValues(func() (*program, error) {
-			p.builds <- struct{}{}
-			defer func() { <-p.builds }()
-			return p.analyse(ctx, of)
-		})
-		p.programs[of.Name] = get
-	}
-	p.mu.Unlock()
-	return get()
-}
-
 func (p *plugin) binary(ctx context.Context, of listed) (*binary, error) {
 	p.mu.Lock()
 	get := p.binaries[of.Name]
 	if get == nil {
 		get = sync.OnceValues(func() (*binary, error) {
-			a, err := p.program(ctx, of)
-			if err != nil {
-				return nil, err
-			}
 			p.builds <- struct{}{}
 			defer func() { <-p.builds }()
-			return p.build(ctx, of, a)
+			return p.build(ctx, of)
 		})
 		p.binaries[of.Name] = get
 	}

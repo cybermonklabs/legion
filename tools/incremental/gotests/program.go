@@ -37,10 +37,11 @@ type program struct {
 // tick is more than the step in which a file's time moves on.
 const tick = 20 * time.Millisecond
 
-// analyse says what the test program of a package is made of, in the tree as it is now.
-func (p *plugin) analyse(ctx context.Context, of listed) (*program, error) {
+// analyse says what the test program of a package is made of, in the tree as it is now. hears gets its packages before that.
+func (p *plugin) analyse(ctx context.Context, of listed, hears func(*analysis.Binary)) (*program, error) {
 	began := time.Now()
 	o := p.options.analysis(filepath.Join(p.keep, "analysis"))
+	o.Listed = hears
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
 	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
 	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.

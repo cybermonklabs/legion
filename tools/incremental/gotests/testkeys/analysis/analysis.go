@@ -35,6 +35,9 @@ type Options struct {
 	Store string
 	// Settings are what else decides how the binary is built, such as a file of a build system.
 	Settings []string
+	// Listed hears of the packages as soon as the go command has listed them, which is long before they are analysed. The Binary that it
+	// gets has its Path and its Packages alone.
+	Listed func(*Binary)
 }
 
 // Name names the test binary of a package as it is built: the package's import path, and after it, where
@@ -83,6 +86,9 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env})
 	if err != nil {
 		return nil, err
+	}
+	if o.Listed != nil {
+		o.Listed(&Binary{Path: listed.Target, Packages: listed.Packages})
 	}
 	kept, err := store.Open(o.Store)
 	if err != nil {

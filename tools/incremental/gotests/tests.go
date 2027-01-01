@@ -14,11 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
 	"github.com/sjawhar/legion/tools/incremental/gotests/steps"
+	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
 
 // binary is a built test program, whose functions say that they ran. Doubt says why it may be another one than the analysis read.
@@ -36,19 +38,59 @@ type binary struct {
 // errUnbuilt is how the unit of a program ends that was not built. What the compiler said is shown before.
 var errUnbuilt = errors.New("its program was not built")
 
-// build builds the program. Its directory is the same each time, so the go command finds what it built there before.
-func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, error) {
+// unbuilt is what the go command said of a program that it could not build.
+type unbuilt struct{ error }
+
+// build builds the program and says what it is made of. The two go side by side, because the go command needs nothing of what the analysis
+// finds, and each of them keeps a processor or more busy for a good part of a run.
+func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var b *binary
+	var failed error
+	var compiling sync.WaitGroup
+	a, err := p.analyse(ctx, of, func(source *analysis.Binary) {
+		compiling.Go(func() { b, failed = p.compile(ctx, of, source) })
+	})
+	if err != nil {
+		stop()
+	}
+	compiling.Wait()
+	if err = cmp.Or(err, failed); err != nil {
+		if said := (unbuilt{}); errors.As(err, &said) {
+			p.show("program "+of.Name, said.Error())
+			err = errUnbuilt
+		}
+		return nil, err
+	}
+	b.program = a
+	started, err := groups.Started(b.file)
+	if err != nil {
+		return nil, err
+	}
+	if a.code, err = groups.Of(a.source, started); err != nil {
+		return nil, err
+	}
+	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
+	// after this program began.
+	b.doubt = changedSince(a.source, p.began)
+	b.starters = startersOf(a, b.tables.Starters)
+	return b, nil
+}
+
+// compile builds the program. Its directory is the same each time, so the go command finds what it built there before.
+func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary) (*binary, error) {
 	began := time.Now()
 	at := filepath.Join(p.keep, "programs", digest(p.root, of.Name)[:16])
 	out := filepath.Join(at, "flags")
 	if err := errors.Join(os.RemoveAll(out), os.MkdirAll(out, 0o755)); err != nil {
 		return nil, err
 	}
-	overlay, tables, err := flags.Write(out, a.source)
+	overlay, tables, err := flags.Write(out, source)
 	if err != nil {
 		return nil, err
 	}
-	b := &binary{program: a, file: filepath.Join(at, path.Base(of.Path)+".test"), tables: tables}
+	b := &binary{file: filepath.Join(at, path.Base(of.Path)+".test"), tables: tables}
 	test := func(more ...string) error {
 		args := slices.Concat([]string{"test", "-c", "-vet=off", "-buildvcs=false", "-o", b.file}, more, p.options.args(), []string{of.Path})
 		_, err := command(ctx, p.root, "go", args...)
@@ -61,23 +103,11 @@ func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, err
 		} else {
 			err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
 		}
-		p.show("program "+of.Name, err.Error())
-		return nil, errUnbuilt
+		return nil, unbuilt{err}
 	}
 	if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 		return nil, err
 	}
-	started, err := groups.Started(b.file)
-	if err != nil {
-		return nil, err
-	}
-	if a.code, err = groups.Of(a.source, started); err != nil {
-		return nil, err
-	}
-	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
-	// after this program began.
-	b.doubt = changedSince(a.source, p.began)
-	b.starters = startersOf(a, tables.Starters)
 	fmt.Fprintf(os.Stderr, "gotests: built %s in %.1f s\n", of.Name, time.Since(began).Seconds())
 	return b, nil
 }
