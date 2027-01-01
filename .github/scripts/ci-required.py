@@ -679,11 +679,15 @@ def public_test(label):
     return re.sub(r'_shard_[1-9][0-9]*$', '', label)
 
 
+def other_name(label):
+    """The name that the test label has once it is split, <name>_shard_1, or joined again, <name>."""
+    return label.removesuffix('_shard_1') if label.endswith('_shard_1') else f'{label}_shard_1'
+
+
 def absent(wanted, labels):
-    """The labels of wanted that are not in labels. A test and its first shard stand for each other: a test that is
-    split, or joined again, keeps one of the two names."""
-    return {label for label in wanted - labels
-            if (label.removesuffix('_shard_1') if label.endswith('_shard_1') else label + '_shard_1') not in labels}
+    """The labels of wanted that are not in labels, neither by their own nor by their other name. Where both names are
+    wanted, they are two tests."""
+    return {label for label in wanted - labels if other_name(label) not in labels - wanted}
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -1258,7 +1262,7 @@ def check_demotions(missing, packages, protected):
     present = query_labels(affected & packages, 'rules')
     refused = False
     for label in sorted(missing):
-        if label not in present and label not in NAMED_LABELS:
+        if label not in present and NAMED_LABELS.isdisjoint((label, other_name(label))):
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'

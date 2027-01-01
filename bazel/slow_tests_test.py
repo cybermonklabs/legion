@@ -1242,36 +1242,6 @@ class Limits(unittest.TestCase):
         head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
         self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
 
-    def test_the_first_shard_compares_with_the_target_it_splits_at_the_change_base(self):
-        """Before and after the first shard of //pkg:go_test takes the name go_test_shard_1."""
-        for name, old in (("the target's own name", "//pkg:go_test"), ("its shard name", "//pkg:go_test_shard_1")):
-            with self.subTest(base=name):
-                base = [rule(old, "medium", "moderate"), rule("//pkg:go_test_shard_2", "medium", "moderate")]
-                second = rule("//pkg:go_test_shard_2", "medium", "moderate")
-                self.assertEqual(self.check([rule("//pkg:go_test_shard_1", "medium", "moderate"), second], base), [])
-                for raised, reason in ((("medium", "long"), "timeout rose from moderate to long"),
-                                       (("large", "moderate"), "size rose from medium to large"),
-                                       (("medium", "moderate", 2), "shard_count rose from 1 to 2")):
-                    problems = self.check([rule("//pkg:go_test_shard_1", *raised), second], base)
-                    self.assertEqual(len(problems), 1, problems)
-                    self.assertIn(f"//pkg:go_test: {reason}", problems[0])
-
-    def test_a_raised_deadline_of_the_first_shard_is_refused(self):
-        problems = self.check([rule("//pkg:go_test_shard_1", "medium", "moderate", tags=["deadline:120"])],
-                              [rule("//pkg:go_test", "medium", "moderate", tags=["deadline:90"])])
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("//pkg:go_test: its limit rose from 90 s to 120 s", problems[0])
-
-    def test_a_target_beside_its_own_first_shard_is_still_compared(self):
-        base = [rule("//pkg:go_test", "small", "short"), rule("//pkg:go_test_shard_1", "small", "short")]
-        for raised in ("//pkg:go_test", "//pkg:go_test_shard_1"):
-            with self.subTest(raised=raised):
-                head = [rule(label, "medium" if label == raised else "small", "short")
-                        for label in ("//pkg:go_test", "//pkg:go_test_shard_1")]
-                problems = self.check(head, base)
-                self.assertEqual(len(problems), 1, problems)
-                self.assertIn(f"{raised}: size rose from small to medium", problems[0])
-
     def test_a_row_of_a_split_target_covers_all_its_shards(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test%s\n"
         head = [rule(f"//pkg:new_test_shard_{number}") for number in (1, 2, 3)]

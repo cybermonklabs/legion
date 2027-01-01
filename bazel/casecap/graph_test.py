@@ -285,6 +285,7 @@ class CaseGraphTests(unittest.TestCase):
                 for line in input.splitlines()
             )
 
+        suite = json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})
         gone = f'{A} go ["TestGone"]: stale row: remove it'
         for name, owners, changed, want in (
             ("union", {first: A, shard: A}, {shard}, [gone]),
@@ -301,7 +302,7 @@ class CaseGraphTests(unittest.TestCase):
             ):
                 errors, warnings = [], []
                 stale.check_go(
-                    RuleGraph([test_rule(first), test_rule(shard)]),
+                    RuleGraph([suite, test_rule(first), test_rule(shard)]),
                     Path("."),
                     rows(row(), row(case='["TestGone"]')),
                     {},

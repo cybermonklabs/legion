@@ -326,6 +326,22 @@ tool_harness_test(
 )
 
 # keep
+harness_test(
+    name = "ci_selector_names_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_names_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_names_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
 tool_harness_test(
     name = "ci_package_parts_test",
     size = "small",

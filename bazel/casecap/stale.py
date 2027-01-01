@@ -105,11 +105,12 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
         shards[owner].append(label)
     requests = []
     files = {}
-    for owner in sorted(selected & (graph.rules.keys() | shards.keys())):
+    tests = set(graph.tests())
+    for owner in sorted(selected & (tests | shards.keys())):
         try:
             found = [
                 go_census_request(graph, root, label)
-                for label in sorted({owner} & graph.rules.keys() | {*shards[owner]})
+                for label in sorted({owner} & tests | {*shards[owner]})
             ]
         except ValueError as error:
             problems.append(str(error))
