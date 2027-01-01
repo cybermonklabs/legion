@@ -612,10 +612,10 @@ const BESIDE: readonly Step[] = [
   {
     act: press("o"),
     differs: {
-      threads: { focus: "row question", picked: "", search: SEARCHED },
+      threads: { focus: "row question", picked: "", search: SEARCHED, shows: "nothing" },
       why: "o on a question in no document moves nothing in the tab, where it lives, and the Inbox opens the question on its issue",
     },
-    inbox: at("none", "elsewhere: main", { picked: "Ship" }),
+    inbox: at("none", "elsewhere: main", { picked: "Ship", shows: "question" }),
     name: "o on the question's row in the single list",
   },
 ];

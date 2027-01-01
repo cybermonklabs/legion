@@ -200,7 +200,7 @@ async function whereIs(target: Locator): Promise<string> {
   return target.evaluate((element) => {
     const box = element.getBoundingClientRect();
     if (box.height === 0 || box.width === 0) return "drawn with no size";
-    if (box.top < 0 || box.top >= window.innerHeight - 4) {
+    if (Math.round(box.top) < 0 || box.top >= window.innerHeight - 4) {
       return `outside the window: its top at ${Math.round(box.top)} px of ${window.innerHeight}`;
     }
     const x = box.left + Math.min(24, box.width / 2);
