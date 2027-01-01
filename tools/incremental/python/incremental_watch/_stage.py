@@ -39,6 +39,7 @@ from incremental_watch._places import (
     is_dir,
     is_link,
     kind_of,
+    link_of,
     may,
     names_of_modules,
     normal,
@@ -230,6 +231,17 @@ _LARGE_DIRECTORY = 1 << 20
 
 
 _COLLECTIONS = dict, set, list
+_MOST_LINKS = 40  # by way of which a path can lead, as for the kernel
+
+
+def _link_as_it_is(path: str) -> tuple[int, int] | None:
+    found = there(path, follow=False)
+    return None if found is None else (found.st_ino, found.st_ctime_ns)
+
+
+def _is_a_link(path: str) -> bool:
+    found = there(path, follow=False)
+    return found is not None and stat.S_ISLNK(found.st_mode)
 
 
 class Seen:
@@ -311,6 +323,15 @@ class Seen:
         # Each file as its first read found it (`_stamp`), so that the first change can tell whether
         # somebody else changed it in between.
         self.read_at: dict[str, tuple[int, int, int, int]] = {}
+        # What it announced to write through a link, with that link as it was then: another thread
+        # can turn it before the open. None for a file that it writes by its own name too. And where
+        # such opens went, as the library heard.
+        self.through: dict[str, tuple[str, tuple[int, int] | None] | None] = {}
+        self.landed: set[str] = set()
+        # Those of `links` of which it asked only as of a symbolic link, as `lstat` does.
+        self.as_links: set[str] = set()
+        # Names, each with what an open of it gave, where that is not what is at the name itself.
+        self.led: dict[tuple[str, str], None] = {}
 
     def as_of_now(self) -> Seen:
         """A copy, for who goes through it. A thread that goes on can still be putting into this one
@@ -401,6 +422,8 @@ class Seen:
             _find_askers(path)
         if path in self.wrote:
             self.again.add(path)
+            if (behind := self.behind(path)) is not None:
+                self.read(behind)
         elif path not in self.reads:
             self.reads[path] = None
             if _hooks.listener is not None:
@@ -449,7 +472,74 @@ class Seen:
         if not self.is_between:
             self.read(path)
 
-    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
+    def behind(self, path: str) -> str | None:
+        """Where this link leads, by way of those that the stage gave a name itself: none of these
+        says anything of what it leads to. None where it is no link, or leads in a circle."""
+        for _ in range(_MOST_LINKS):
+            try:
+                to = link_of(path)
+            except (OSError, ValueError):
+                return None
+            path = normal(os.path.join(os.path.dirname(path), to))
+            if path not in self.wrote or not _is_a_link(path):
+                return path
+        return None
+
+    def _turns(self, path: str) -> None:
+        """Before the stage's first change of this name: what it used by way of it stays used."""
+        if (behind := self.behind(path)) is None:
+            return
+        if path in self.reads:
+            self.read(behind)
+        link = there(path, follow=False)
+        is_asked = path in self.links and path not in self.as_links
+        if is_asked and (link is None or self.got.get(path) != link.st_ino):
+            self._looks_at(behind)  # a change that failed for the link asked for that alone, too
+        if path in self.lists:
+            self.list(behind)
+
+    def _looks_at(self, path: str) -> None:
+        self.ask(path)
+        at = there(path)
+        self.found(path, _hooks.NOTHING if at is None else at.st_ino)
+
+    def _goes_through(self, path: str, link: str | None) -> None:
+        if path in self.through:
+            if link is None:
+                self.through[path] = None
+        elif link is not None:
+            self.through[path] = None if path in self.wrote else (link, _link_as_it_is(link))
+
+    def find_behind_links(self, *, is_heard: bool) -> None:
+        """Once the notes are read: where the opens by way of a link went."""
+        for path, by in self.through.items():
+            if by is not None:
+                link, then = by
+                if path not in self.landed if is_heard else _link_as_it_is(link) != then:
+                    self._did_not_write(path)
+        own = self.changed()
+        for name, path in [*self.led]:
+            if name in own and not _places.is_installed(path + "/"):
+                behind = self.behind(name)
+                if behind is None or os.path.realpath(behind) != path:
+                    behind = path  # it was turned since, and this is all that anybody knows
+                if name in self.reads or name in self.again:
+                    self.read(behind)
+                if name in self.lists:
+                    self.list(behind)
+
+    def _did_not_write(self, path: str) -> None:
+        for what in (self.wrote, self.made, self.from_nothing, self.absent):
+            what.discard(path)
+        self.found_first.pop(path, None)
+        if path in self.again:
+            self.again.discard(path)
+            self.reads[path] = None
+
+    def write(
+        self, path: str, *, anew: bool, source: str | None = None, through: str | None = None
+    ) -> None:
+        self._goes_through(path, through)
         if anew:
             self.hollow.discard(path)
         else:
@@ -471,7 +561,8 @@ class Seen:
             self.reads[path] = None
             _find_askers(path)
 
-    def append(self, path: str, *, is_log: bool) -> None:
+    def append(self, path: str, *, is_log: bool, through: str | None = None) -> None:
+        self._goes_through(path, through)
         if not is_log:
             self.missed[_hooks.AT_ITS_END.format(_places.short(path))] = None
         if path in self.wrote:
@@ -493,6 +584,8 @@ class Seen:
         asks about, and to read all of each takes long."""
         if path in self.wrote:
             return
+        if path in self.reads or path in self.links or path in self.lists:
+            self._turns(path)
         if path in self.removed:  # its first change was the removal
             if source is not None and source not in self.from_nothing:
                 self.from_nothing.discard(path)
@@ -537,13 +630,18 @@ class Seen:
         found = there(path)
         # What C code or a program wrote for it is known only when its notes are read.
         if found is not None and found.st_mtime_ns < self.began - _TICK_NS:
-            self.read(path)
+            if path in self.wrote:  # a link of its own, and nobody asks what that leads to
+                self.again.add(path)
+            else:
+                self.read(path)
 
     def host_lists(self, path: str) -> None:
         self.by_host.add(path)
         self.calm.pop(path, None)
 
     def list(self, path: str) -> None:
+        if path in self.wrote and (behind := self.behind(path)) is not None:
+            self.list(behind)
         self.lists[path] = None
         self.calm.pop(path, None)
         if self.wrote or self.folders or self.removed:
@@ -567,11 +665,17 @@ class Seen:
             if is_other or any(f"{path}/{name}" not in changed for name in others):
                 lists.append(names)
 
-    def ask(self, path: str) -> None:
+    def ask(self, path: str, *, is_link: bool = False) -> None:
         self._looks_at_own(path)
         self.unfound.discard(path)  # until somebody says what this look found
+        if not is_link:
+            self.as_links.discard(path)
+        elif path not in self.links:
+            self.as_links.add(path)
         self.links[path] = None
         _find_askers(path)
+        if not is_link and path in self.wrote and (behind := self.behind(path)) is not None:
+            self._looks_at(behind)
 
     def opens_directory(self, path: str) -> None:
         self.ask(path)
@@ -844,11 +948,15 @@ class _Forked:
 
     def linked(self, source: str, made: str) -> None: ...  # the library hears it
 
-    def write(self, path: str, *, anew: bool, source: str | None = None) -> None:
-        self._tell(b"w" if anew else b"b", path)
+    def write(
+        self, path: str, *, anew: bool, source: str | None = None, through: str | None = None
+    ) -> None:
+        if through is None:  # else the library says where the open went
+            self._tell(b"w" if anew else b"b", path)
 
-    def append(self, path: str, *, is_log: bool) -> None:
-        self._tell(b"w" if is_log else b"a", path)
+    def append(self, path: str, *, is_log: bool, through: str | None = None) -> None:
+        if through is None:
+            self._tell(b"w" if is_log else b"a", path)
 
     def host_lists(self, path: str) -> None: ...
 
@@ -857,7 +965,7 @@ class _Forked:
 
     def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
 
-    def ask(self, path: str) -> None:
+    def ask(self, path: str, *, is_link: bool = False) -> None:
         self._tell(b"q", path)
 
     def opens_directory(self, path: str) -> None:
@@ -1404,6 +1512,7 @@ def _settle() -> Seen | None:
         seen.find_seen_before()
         _find_writers()
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
+        seen.find_behind_links(is_heard=_notes is not None)
         _find_searches(seen)
         _find_modules(seen)
         _find_unreachable(seen)
@@ -1586,6 +1695,14 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
             seen.had(normal(folder), {one[1:]: _KINDS[one[0]] for one in entries})
         elif kind == "H":
             seen.linked(*map(normal, text.split("\0")))
+        elif kind == "R":
+            name, path = map(normal, text.split("\0"))
+            seen.led[name, path] = None
+        elif kind == "W":
+            path = normal(text.rpartition("\0")[2])
+            seen.landed.add(path)
+            if path not in seen.through:  # Python announced another one, or a forked process none
+                _hear_path(seen, text[0], path)
         elif kind == "o":
             seen.may_as_told(normal(text[2:]), int(text[0]), is_given=text[1] == "1")
         else:
@@ -1624,6 +1741,8 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
 def _hear_change(seen: Seen, kind: str, path: str) -> None:
     if kind in "wabmg":
         _hear_right(seen, kind, path)
+        if path in seen.through:
+            seen.through[path] = None
     if kind == "r":
         seen.read(path)
     elif kind == "u":
@@ -1658,6 +1777,8 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
     elif kind in ("d", "D"):  # who changed its names is known only once all notes are heard
         # D: a started Python's own code listed it, which counts as the stage's own listing does,
         # also above the project
+        if path in seen.wrote and (behind := seen.behind(path)) is not None:
+            _hear_change(seen, kind, behind)
         seen.lists.setdefault(path)
         seen.calm.pop(path, None)
         if seen.wrote or seen.folders or seen.removed:

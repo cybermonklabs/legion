@@ -65,6 +65,9 @@ Nothing names these:
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
   others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
   `os.mkdir("out")`;
+- whether something was where a link led, when only a look by a started program or C code asked that,
+  and the stage turned or removed the link later: `test -e latest`, then `ln -sfn new latest`. What
+  was read by way of a link, or is there now, counts;
 - what a look found first, where the same place in the code looks until others change it:
   `while os.path.exists("lock"): time.sleep(1)` is over by the last one;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
@@ -102,6 +105,9 @@ Nothing names these:
   `asked_by_libraries` has it only where the project, or a library that the project called, did.
   Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
+- another place in front of the one where a program, a library or a started Python's module was found:
+  `PATH`, `LD_LIBRARY_PATH` or `PYTHONPATH` with one more directory. What was found there is
+  compared, and each of these where the stage's own Python code asks for it;
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;
 - the line of a class: `Table.__firstlineno__`;

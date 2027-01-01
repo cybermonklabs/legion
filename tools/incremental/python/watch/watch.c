@@ -29,6 +29,10 @@
 //                          the call
 //   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
 //   H <old>\0<new>         two names of one file, after a link that worked, also where Python announced it
+//   R <link>\0<file>       what was opened to read or listed by a name that is not that thing itself, as a symbolic link is
+//                          not, and the path of the thing that was opened, after the call; also where Python announced it
+//   W <w, a or b><link>\0<file>
+//                          the same of an open for writing through a symbolic link that Python announced, with its kind
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
 //                          call failed to take away or to put in place of, since it was not empty
 //   D                      a directory listed, as d, where the code of a started Python itself asked for it (os.listdir,
@@ -1227,22 +1231,54 @@ static void names_before(int dir, const char *path, int replaces, const void *fr
     give_room(room);
 }
 
+// A note of this kind of a name and of the path of what `fd` has, where that is another one and has a path. A name that the
+// stage gave something itself says nothing of what that leads to, and where a link leads can change before the notes are read.
+static void say_led(char kind, char how, int fd, int dir, const char *path) {
+    char link[32], *real = take_room(), *name = real ? take_room() : NULL;
+    proc_fd(link, fd);
+    long end = name ? led_to(link, real) : -1, size = end < 0 ? -1 : is_whole(path) ? (long)strnlen(path, PATH_MAX - 1) : whole_path(dir, path, name);
+    if (size > 0) {
+        if (is_whole(path)) memcpy(name, path, (size_t)size);
+        name[size++] = 0;
+        uint64_t hash = hash_of(1469598103934665603u ^ (unsigned char)kind ^ (uint64_t)(unsigned char)how << 8, name, (size_t)size);
+        int is_itself = size == end + 1 && !memcmp(name, real, (size_t)end);
+        if (!is_itself && !seen_before(hash_of(hash, real, (size_t)end)))
+            put(kind, (struct part[]){{&how, how != 0}, {name, (size_t)size}, {real, (size_t)end}}, 3);
+    }
+    give_room(name), give_room(real);
+}
+
+// After an open to read, or a list, that worked: an R where what `fd` has is not what is at the path itself. One look of
+// the kernel, and one more of the descriptor where nobody has looked at that yet.
+static void led_by(int fd, const struct stat *known, int dir, const char *path) {
+    struct stat own, named;
+    if (!known && (!listening() || K2(SYS_fstat, fd, &own))) return;
+    const struct stat *s = known ? known : &own;
+    if (!K4(SYS_newfstatat, dir, path, &named, AT_SYMLINK_NOFOLLOW) && named.st_ino == s->st_ino && named.st_dev == s->st_dev) return;
+    say_led('R', 0, fd, dir, path);
+}
+
 // After an open for writing that worked, where its path is a symbolic link: an l for the link, and what it opened for, for
-// the file that `fd` tells it opened. 0 where its path is no link. One look of the kernel.
+// the file that `fd` tells it opened; a W where Python announced it. 0 where its path is no link. Where the path is no more
+// what was opened, it can have been one: what it opened for counts for the file of `fd` too, and the answer is 0. Two looks.
 static int through_link(long fd, int flags, int dir, const char *path, const void *from) {
-    struct stat s;
+    struct stat s, own;
     if (fd < 0 || KIND(flags) == 'r' || (flags & (O_NOFOLLOW | O_PATH)) || (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
         return 0;
-    if (!listening() || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(s.st_mode)) return 0;
-    if (left_out(OPENS | WRITES, dir, path, from)) return 1;
+    if (!listening()) return 0;
+    int is_there = !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW), is_link = is_there && S_ISLNK(s.st_mode);
+    if (is_there && !is_link && (K2(SYS_fstat, fd, &own) || (own.st_ino == s.st_ino && own.st_dev == s.st_dev))) return 0;
+    if (!is_link && is_left_out(OPENS | WRITES, dir, path, from)) return say_led('W', KIND(flags), (int)fd, dir, path), 0;
+    if (is_link && left_out(OPENS | WRITES, dir, path, from)) return say_led('W', KIND(flags), (int)fd, dir, path), 1;
     char link[32], *room = take_room();
     proc_fd(link, (int)fd);
     long size = room ? led_to(link, room) : -1;
     if (size > 0) room[size] = 0;
-    note_at('l', 0, dir, path, from);
-    note_at(KIND(flags), 0, size > 0 ? AT_FDCWD : dir, size > 0 ? room : path, from);
+    if (is_link) note_at('l', 0, dir, path, from);
+    if (size > 0) note_at(KIND(flags), 0, AT_FDCWD, room, from);
+    else if (is_link) note_at(KIND(flags), 0, dir, path, from);
     give_room(room);
-    return 1;
+    return is_link;
 }
 
 // After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
@@ -1254,13 +1290,14 @@ static long opened_as(long answer, long fd, int flags, int dir, const char *path
     const unsigned what = OPENS | ((flags & O_ACCMODE) == O_RDONLY ? 0 : WRITES);
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = error == EISDIR || ((flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT));
+    int is_read = fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s);
     if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, what, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', what, dir, path, from);
     else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))
         failed_at(error, 0, what, dir, path, from);
-    else if (fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))
-        took(answer, 'l', what, dir, path, from);
+    else if (is_read && S_ISDIR(s.st_mode)) took(answer, 'l', what, dir, path, from);
     else if (!through_link(fd, flags, dir, path, from)) {
+        if (is_read) led_by((int)fd, &s, dir, path);
         int is_nothing = answer < 0 && KIND(flags) == 'r' && (error == ENOENT || error == ENOTDIR);
         took(answer, is_nothing ? 'u' : KIND(flags), what, dir, path, from);
     }
@@ -2500,6 +2537,7 @@ OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
 OUT DIR *opendir(const char *p) {
     REAL(opendir, NULL);
     DIR *answer = real_(p);
+    if (answer) led_by(dirfd(answer), NULL, AT_FDCWD, p);
     took(answer ? 0 : -1, 'd', LISTS | SCANS, AT_FDCWD, p, FROM);
     return answer;
 }
