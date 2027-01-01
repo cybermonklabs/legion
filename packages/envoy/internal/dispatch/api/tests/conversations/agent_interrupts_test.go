@@ -1467,7 +1467,7 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 				apitest.ExpectConflict(t)
 				stream, registry := agentstream.NewMemory(), metrics.New()
 				handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-					TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t), Metrics: registry,
+					TestHooks: true, AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Metrics: registry,
 				})
 				apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 				plantWithdrawalConflicts(t, database, record.conflicts)
@@ -1527,7 +1527,7 @@ func TestAConflictBeforeAStopIsSentRunsItsRequestAgain(t *testing.T) {
 	apitest.ExpectConflict(t)
 	stream := agentstream.NewMemory()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, AgentStream: stream, EnvoyURL: withdrawalListenerURL(t),
+		TestHooks: true, AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t),
 	})
 	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
 	apitest.SeedExec(t, database, "end the first store of a point outside the database in a conflict", `
