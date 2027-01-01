@@ -813,7 +813,9 @@ shown, a record whose scope the caller may not see is answered as no record, so 
 entry shows nothing of an older private registration's record. The list's `dir` and `title`
 filters judge a session, by its entry or by its record, only once the private-project rule shows
 it to the caller, so whether a hidden session's directory or title matches changes no answer,
-the `503` of a rule that cannot judge it included. A `404` for a session with no entry,
+the `503` of a rule that cannot judge it included.
+For a caller from whom a project can be hidden, the list judges each session that it lists from its record once more just before it adds the row, by the entry and the record that the listener's copies hold then (`privateHold.hidesSession`): a session that registered under a hidden project while the list was made gets no row, and where the rule cannot judge a session then, the whole list answers `503`.
+A `404` for a session with no entry,
 in either view of `GET /v1/registry/<id>` and on the send route, names the session's last-seen
 time only where the private-project rule shows the caller the registration that time is of, which
 the registry reads with it (`session.SessionRegistry.LastSeenEntry`).

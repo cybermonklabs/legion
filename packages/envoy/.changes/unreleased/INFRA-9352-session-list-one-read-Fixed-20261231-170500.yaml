@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   `GET /v1/sessions?include=unresponsive` no longer leaves out a session that registers again while the list is made. With a selector such as `machine=`, it no longer probes sessions that the selector drops, so a failed probe of one of them does not answer the whole list with `503`.
   The same list now names a session that it had no time to probe `unresponsive`. It left the session out as stopped, although nobody had asked it. That happens where more than 128 sessions with no registration keep silent, for example while an operator's tail listens on every subject.
+  It no longer shows a session that registers for a private project while the list is made to a caller who may not see that project.
   A session's 30-day record keeps its topics when a role claim ends late and the listener records expired mail in between. The record named no topic until the session's next full registration.
 time: 2026-12-31T17:05:00Z
 custom:

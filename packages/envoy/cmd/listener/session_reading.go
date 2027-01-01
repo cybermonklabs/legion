@@ -239,6 +239,13 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if heard[i] != relayUnprobed && !verdict.runs() {
 			continue
 		}
+		hidden, err := hold.hidesSession(d.sessions, d.known, id)
+		if err != nil {
+			return nil, err
+		}
+		if hidden {
+			continue
+		}
 		each := candidates[id]
 		if each.unjudged != nil {
 			return nil, each.unjudged
