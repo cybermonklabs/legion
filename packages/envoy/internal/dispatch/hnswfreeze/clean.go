@@ -28,14 +28,17 @@ const (
 // meaningPartitionsToClean is the partitions of meaning_vectors whose graphs need a vacuum now, the
 // smallest first, so that a deploy that cuts a long vacuum off costs no other partition its own. The
 // size is the catalog's: pg_relation_size would wait behind an exclusive lock on any partition.
+//
+// A partition with no vacuum on record is one of them whatever its count of dead rows: a crash of the
+// database takes the count and the times of the vacuums away together.
 const meaningPartitionsToClean = `select c.oid, n.nspname, c.relname, pg_catalog.format('%I.%I', n.nspname, c.relname), s.n_dead_tup, c.oid = any($1::oid[])
 	from pg_catalog.pg_inherits i
 	join pg_catalog.pg_class c on c.oid = i.inhrelid
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	join pg_catalog.pg_stat_all_tables s on s.relid = c.oid
 	where i.inhparent = pg_catalog.to_regclass('public.meaning_vectors')
-	  and (c.oid = any($1::oid[]) or s.n_dead_tup >= $2
-	    and coalesce(greatest(s.last_vacuum, s.last_autovacuum) < pg_catalog.now() - pg_catalog.make_interval(secs => $3), true))
+	  and (c.oid = any($1::oid[]) or greatest(s.last_vacuum, s.last_autovacuum) is null
+	    or s.n_dead_tup >= $2 and greatest(s.last_vacuum, s.last_autovacuum) < pg_catalog.now() - pg_catalog.make_interval(secs => $3))
 	order by c.relpages, c.relname`
 
 // vacuumAtAutovacuumsPace gives the session's VACUUMs the pauses of an autovacuum. By default a

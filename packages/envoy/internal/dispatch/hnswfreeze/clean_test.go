@@ -1,6 +1,7 @@
 package hnswfreeze
 
 import (
+	"context"
 	"log/slog"
 	"math"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchlog"
@@ -76,31 +78,27 @@ func cleanings(output string) (lines []string) {
 	return lines
 }
 
-// TestThePassVacuumsTheWornMeaningPartitions: a pass vacuums a partition with 150 dead rows and its
-// graph, leaves one with 149, one vacuumed a moment ago and one that another session holds locked,
-// and takes the last two once their time has come, the smaller one first.
+// TestThePassVacuumsTheWornMeaningPartitions: a pass leaves the partitions that had a vacuum a moment
+// ago. Once their rest is over it vacuums those with 150 dead rows and their graphs, the smaller one
+// first, and leaves the one with 149 and, until its lock is free, one that another session holds. A
+// partition with no vacuum on record gets one at once.
 func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
-	const worn, few, rested, locked = "meaning_vectors_p_worn", "meaning_vectors_p_few", "meaning_vectors_p_a_rested", "meaning_vectors_p_z_locked"
+	const worn, few, locked, unknown = "meaning_vectors_p_a_worn", "meaning_vectors_p_few", "meaning_vectors_p_z_locked", "meaning_vectors_p_unknown"
 	partitions := newWornPartitions(t, db)
-	for partition, rows := range map[string]int{worn: 200, few: 200, rested: 900, locked: 200} {
+	for partition, rows := range map[string]int{worn: 900, few: 200, locked: 200, unknown: 200} {
 		partitions.make(partition, rows)
 	}
-	partitions.exec(`vacuum public.` + rested)
-	partitions.remove(worn, cleanDeadRows)
-	partitions.remove(few, cleanDeadRows-1)
-	partitions.remove(rested, cleanDeadRows)
-	partitions.remove(locked, cleanDeadRows)
-	holder, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, partition := range []string{"meaning_vectors_default", worn, few, locked, unknown} {
+		partitions.exec(`vacuum public.` + partition)
 	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table public.`+locked+` in access exclusive mode`); err != nil {
-		t.Fatal(err)
-	}
+	partitions.remove(worn, 150)
+	partitions.remove(few, 149)
+	partitions.remove(locked, 150)
+	partitions.remove(unknown, 150)
+	partitions.exec(`select pg_stat_reset_single_table_counters('public.` + unknown + `'::regclass)`)
 
 	pass := func(when string, rest time.Duration, want ...string) {
 		t.Helper()
@@ -111,11 +109,20 @@ func TestThePassVacuumsTheWornMeaningPartitions(t *testing.T) {
 			t.Fatalf("%s the pass vacuumed %q, want %q:\n%s", when, got, want, output.String())
 		}
 	}
-	pass("with one partition locked", 0, "public."+worn+" done 1", "public."+locked+" lock_not_taken")
+	pass("a moment after their vacuums", 0, "public."+unknown+" done 1")
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table public.`+locked+` in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	pass("with one partition locked", time.Nanosecond, "public."+locked+" lock_not_taken", "public."+worn+" done 1")
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pass("with the lock free and the rest over", time.Nanosecond, "public."+locked+" done 1", "public."+rested+" done 1")
+	pass("with the lock free", time.Nanosecond, "public."+locked+" done 1")
 	pass("with no worn partition left", time.Nanosecond)
 }
 
@@ -143,7 +150,7 @@ func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 		var output logtest.Buffer
 		w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
 		w.Pass(ctx)
-		if got := cleanings(output.String()); !slices.Equal(got, []string{"public." + due + want}) {
+		if got := cleanings(output.String()); !slices.Contains(got, "public."+due+want) {
 			t.Fatalf("%s the pass vacuumed %q, want %s%s:\n%s", when, got, due, want, output.String())
 		}
 		for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
@@ -173,29 +180,35 @@ func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 	}
 }
 
-// TestTheMeaningGraphVacuumPausesAsAnAutovacuumDoes reads back what the step sets on its session.
+// TestTheMeaningGraphVacuumPausesAsAnAutovacuumDoes reads the cost settings of the session at the
+// moment of its first VACUUM.
 func TestTheMeaningGraphVacuumPausesAsAnAutovacuumDoes(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
-	conn, err := db.Pool.Acquire(ctx)
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
-	var manual, automatic, own string
-	if err := conn.QueryRow(ctx, `select current_setting('vacuum_cost_delay'), current_setting('autovacuum_vacuum_cost_delay'),
-		current_setting('vacuum_cost_limit')`).Scan(&manual, &automatic, &own); err != nil {
-		t.Fatal(err)
+	defer conn.Close(context.Background())
+	read := func() (delay, limit, automatic string) {
+		t.Helper()
+		if err := conn.QueryRow(ctx, `select current_setting('vacuum_cost_delay'), current_setting('vacuum_cost_limit'),
+			current_setting('autovacuum_vacuum_cost_delay')`).Scan(&delay, &limit, &automatic); err != nil {
+			t.Fatal(err)
+		}
+		return delay, limit, automatic
 	}
+	manual, own, automatic := read()
 	if manual == automatic {
 		t.Fatalf("control: this server gives a manual VACUUM and an autovacuum the same pause, %s", manual)
 	}
 	var delay, limit string
-	if err := conn.QueryRow(ctx, vacuumAtAutovacuumsPace).Scan(&delay, &limit); err != nil {
-		t.Fatal(err)
-	}
+	(&Worker{}).cleanMeaningGraphs(ctx, conn, nil, func(string, table) (string, bool, error) {
+		delay, limit, _ = read()
+		return "", true, nil
+	})
 	if delay != automatic || limit != own {
-		t.Errorf("the step's VACUUMs pause %s at a cost of %s, want an autovacuum's %s and %s", delay, limit, automatic, own)
+		t.Errorf("the step's VACUUMs pause %q at a cost of %q, want an autovacuum's %s and %s", delay, limit, automatic, own)
 	}
 }
