@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"fmt"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -78,7 +79,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"views.",
 		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockCap, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
 		defaultIssueStreamBlockCap, priorityStreamFirstBlocks*defaultIssueStreamBlockCap,
-		core.WholeDurationUnits(DefaultIssueStreamBound, time.Second),
+		core.WholeDurationUnits(apiissues.DefaultIssueStreamBound, time.Second),
 		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.WholeDurationUnits(core.RouteRosterTimeout, time.Second),
 		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),

@@ -1,9 +1,10 @@
-package issues
+package lists
 
 import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:         V2IssueList,
 		Authorities:  []routing.AuthorityRule{IssuePinnedAuthority, IssueUnreadAuthority},
 		AbsentFields: IssueListAbsentFields(),
-		Refusals:     IssueListRefusals(issueRefInvalidRefusal, core.FormNotServedAtACutRefusal),
+		Refusals:     IssueListRefusals(apiissues.IssueRefInvalidRefusal, core.FormNotServedAtACutRefusal),
 		RefusalForm:  routing.RefusalProblem,
 	}
 })

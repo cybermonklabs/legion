@@ -1,4 +1,4 @@
-package issues
+package lists
 
 import (
 	"encoding/json"
