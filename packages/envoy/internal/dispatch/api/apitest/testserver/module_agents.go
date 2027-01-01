@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -31,4 +32,11 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 
 var _ = getWriteDriveCopies.Add("getWriteDriveCopies", map[string]driveCopy{
 	"GET /api/v2/agents/pods": {From: "GET /api/v1/agents/pods"},
+})
+
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/agents/{session_id}/answers", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/agents/" + apitest.AsOfListenerSession + "/answers?" + url.Values{"from": {w.since}}.Encode()
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "&limit=1&offset=1"}}
+	}},
 })

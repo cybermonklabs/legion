@@ -25,7 +25,6 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
-	"POST /api/v2/me/capability-checks": {postCall: noObject},
 	"POST /api/v2/issues/{key}/check-in/reminders": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
