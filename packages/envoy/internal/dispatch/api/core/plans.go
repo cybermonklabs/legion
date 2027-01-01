@@ -161,22 +161,28 @@ func (input PlanRecordInput) Document() workflowstore.PlanDocument {
 }
 
 // RedactVisiblePlanReferences takes out of tasks, each a reader's copy, every reference to an issue that the request's
-// viewer cannot see and each dependency input whose evidence such an issue recorded, as the task workflow's read leaves
-// them out, and says whether it took anything out.
-func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*workflowstore.PlanTask) (bool, error) {
-	return workflowstore.FilterHiddenReferences(ctx, q, tasks, func(issues []string) (func(string) bool, error) {
+// viewer cannot see, and each dependency input whose evidence such an issue recorded, as owners
+// (workflowstore.DependencyEvidenceIssues) names it, and says whether it took anything out.
+func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*workflowstore.PlanTask, owners map[string]string) (bool, error) {
+	return workflowstore.FilterHiddenReferences(tasks, owners, func(issues []string) (func(string) bool, error) {
 		seen, err := SeenIssues(ctx, q, issues)
 		return func(issue string) bool { return seen[issue] }, err
 	})
 }
 
-// ProjectKeptPlan is a kept answer that is a plan, as RedactVisiblePlanReferences leaves it for the request's viewer.
+// ProjectKeptPlan is a kept answer that is a plan, less what RedactVisiblePlanReferences takes out for the request's
+// viewer, the dependency inputs whose evidence a hidden issue recorded too, as the task workflow's read leaves them out.
 func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
 	plan, err := decodeStoredPlan(body)
 	if err != nil {
 		return nil, fmt.Errorf("decode a kept plan: %w", err)
 	}
-	if changed, err := RedactVisiblePlanReferences(ctx, q, plan.references()); err != nil || !changed {
+	tasks := plan.references()
+	owners, err := workflowstore.DependencyEvidenceIssues(ctx, q, tasks)
+	if err != nil {
+		return nil, err
+	}
+	if changed, err := RedactVisiblePlanReferences(ctx, q, tasks, owners); err != nil || !changed {
 		return body, err
 	}
 	return plan.projected()

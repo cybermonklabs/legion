@@ -107,8 +107,12 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 	for i := range w.Attempts {
 		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
 	}
+	owners, err := DependencyEvidenceIssues(ctx, q, tasks)
+	if err != nil {
+		return err
+	}
 	r := dependencyResultsReader{q: q}
-	_, err := FilterHiddenReferences(ctx, q, tasks, func(issues []string) (func(string) bool, error) {
+	_, err = FilterHiddenReferences(tasks, owners, func(issues []string) (func(string) bool, error) {
 		seen := map[string]bool{w.Issue: true}
 		for _, issue := range issues {
 			if _, read := seen[issue]; read {
@@ -126,16 +130,13 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 }
 
 // FilterHiddenReferences takes out of tasks, each a reader's copy, every reference to an issue that the reader does not
-// see and each dependency input whose evidence such an issue recorded, where sees tells which of the issues that the
-// tasks name the reader sees. It says whether it took anything out.
-func FilterHiddenReferences(ctx context.Context, q store.Queryer, tasks []*PlanTask, sees func(issues []string) (func(string) bool, error)) (bool, error) {
+// see and each dependency input whose evidence such an issue recorded, as owners (DependencyEvidenceIssues) names it,
+// where sees tells which of the issues that the tasks and owners name the reader sees. It says whether it took anything
+// out.
+func FilterHiddenReferences(tasks []*PlanTask, owners map[string]string, sees func(issues []string) (func(string) bool, error)) (bool, error) {
 	var issues []string
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
-	}
-	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
-	if err != nil {
-		return false, err
 	}
 	for _, issue := range owners {
 		issues = append(issues, issue)
@@ -161,7 +162,9 @@ func FilterHiddenReferences(ctx context.Context, q store.Queryer, tasks []*PlanT
 	return changed, nil
 }
 
-func dependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
+// DependencyEvidenceIssues is the issue that recorded each delivery outcome that a dependency input of tasks names as
+// its evidence, by the outcome's id.
+func DependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
 	var ids []int64
 	for _, task := range tasks {
 		for _, input := range task.DependencyInputs {

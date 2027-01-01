@@ -128,7 +128,7 @@ func (s *Server) projectRecordedPlans(ctx context.Context, plans []recordedPlan,
 	for _, plan := range plans {
 		tasks = append(tasks, plan.references()...)
 	}
-	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.Deps.Store.Pool, tasks)
+	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.Deps.Store.Pool, tasks, nil)
 	if err != nil || !changed {
 		return false, err
 	}

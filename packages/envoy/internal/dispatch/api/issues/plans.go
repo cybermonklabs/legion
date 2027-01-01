@@ -326,7 +326,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			for i := range previous.Tasks {
 				tasks[i] = &previous.Tasks[i]
 			}
-			if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks); err != nil {
+			if _, err := core.RedactVisiblePlanReferences(ctx, tx, tasks, nil); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -1007,7 +1007,7 @@ func refusePlanDefectsAndCancellations(
 }
 
 // RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
-// request's viewer cannot see, and each dependency input whose evidence such an issue recorded.
+// request's viewer cannot see.
 func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
 	var tasks []*workflowstore.PlanTask
 	for i := range versions {
@@ -1015,6 +1015,6 @@ func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []
 			tasks = append(tasks, &versions[i].Plan.Tasks[j])
 		}
 	}
-	_, err := core.RedactVisiblePlanReferences(ctx, q, tasks)
+	_, err := core.RedactVisiblePlanReferences(ctx, q, tasks, nil)
 	return err
 }
