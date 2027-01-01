@@ -96,8 +96,7 @@ type Gap struct {
 // ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
 // its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
-// SuiteEvents, by suite id, the event of the workflow run of each suite its runs name, also of a
-// suite it holds no state of; Statuses, the newest status of each context the record holds a status of, in any state, with no
+// Statuses, the newest status of each context the record holds a status of, in any state, with no
 // creator, by context;
 // Known, whether the record holds any row of the head; StatusOnly, whether its only rows are
 // commit statuses; Missing, its gaps; and Generation, the stream sequence of the newest stream
@@ -106,7 +105,6 @@ type Head struct {
 	Runs        []cievidence.CheckRun
 	Suites      []Suite
 	Placed      map[int64]int
-	SuiteEvents map[int64]string
 	Statuses    []cievidence.Status
 	Known       bool
 	StatusOnly  bool
@@ -209,6 +207,24 @@ func ReadCheckRunIdentity(ctx context.Context, q store.Queryer, repo string, id 
 		return "", "", fmt.Errorf("cievents: read check run %d of %s: %w", id, repo, err)
 	}
 	return name, headSHA, err
+}
+
+// SuiteEvents is the event that started each suite of the head's check runs that a workflow run is
+// stored for, by suite id. It names a suite that still runs too, which Suites leaves out.
+func (h Head) SuiteEvents(ctx context.Context, q store.Queryer) (map[int64]string, error) {
+	var ids []int64
+	for _, run := range h.Runs {
+		ids = append(ids, run.CheckSuiteID)
+	}
+	attempts, err := collect(ctx, q, suiteAttempts, (*attemptRow).scanTargets, ids)
+	if err != nil {
+		return nil, fmt.Errorf("cievents: read the events of %d suites: %w", len(ids), err)
+	}
+	events := map[int64]string{}
+	for _, attempt := range attempts {
+		events[attempt.CheckSuiteID] = attempt.Event
+	}
+	return events, nil
 }
 
 // HeadRef names a head by its repository, as owner/name, and its commit.
@@ -571,13 +587,8 @@ func (r *headRecord) addSuites(suites []heldSuite, bySuite map[int64][]attemptRo
 			r.newest.see(attempts[i].StreamEpoch, attempts[i].StreamSeq)
 		}
 	}
-	r.SuiteEvents = map[int64]string{}
 	for _, id := range r.named {
-		attempts := bySuite[id]
-		see(attempts)
-		if n := len(attempts); n > 0 {
-			r.SuiteEvents[id] = attempts[n-1].Event
-		}
+		see(bySuite[id])
 	}
 	runSuites := map[int64]*time.Time{}
 	for i := range r.held {

@@ -215,10 +215,6 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 			"a second page that repeats the first one's last result", built, &fakeHead{runs: twoPages, movedPage: true}, atRest,
 			`head not read: acme/widgets #2 ` + built + `: GitHub's list is not whole: one of its 101 results is listed twice`,
 		},
-		{
-			"a second page that leads back to the first", built, &fakeHead{runs: twoPages, turnsBack: 1}, atRest,
-			`head not read: acme/widgets #2 ` + built + `: GitHub answered the same page twice`,
-		},
 		{"a suite that waits at GitHub with no check run", waiting, &fakeHead{suites: suite("waiting")}, atRest, ""},
 		{
 			"a suite that ended at GitHub with no check run", waiting, &fakeHead{suites: suite("completed")}, atRest,
@@ -343,10 +339,14 @@ func TestTheComparisonLeavesOutTheRunsStartedByHand(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			sha, build, suite := backfillSHA(n+1), test.first+10, test.first+20
 			rig.storeRun(sha, test.first+1, build, "build", false)
-			rig.storeRun(sha, test.first+2, suite, "release", false)
-			rig.storeRun(sha, test.first+3, suite, "publish", false)
-			if test.suiteNotStored {
-				rig.exec(`delete from ci_check_suites where check_suite_id = $1`, suite)
+			for i, name := range []string{"release", "publish"} {
+				statements := wholeRun(sha, test.first+2+int64(i), suite, name)
+				if test.suiteNotStored {
+					statements = statements[:1]
+				}
+				for _, statement := range statements {
+					rig.exec(statement)
+				}
 			}
 			if test.publish != "" {
 				rig.exec(`update ci_check_runs set `+test.publish+` where check_run_id = $1`, test.first+3)

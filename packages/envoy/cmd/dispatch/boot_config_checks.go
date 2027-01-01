@@ -1,10 +1,7 @@
 package main
 
-import "time"
-
 type checksBootConfig struct {
 	VerdictAppID              string
-	CIRepairPassLimit         time.Duration
 	ForwardMergeManualResults bool
 }
 

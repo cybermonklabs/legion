@@ -202,7 +202,7 @@ const PlainPunctuationForTest = PlainPunctuation
 
 var PlainWordForTest = plainWord
 
-const ResultsReadConcurrencyForTest = resultsReadConcurrency
+const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
 var SubjectStateForTest = SubjectState
 

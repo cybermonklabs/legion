@@ -131,44 +131,58 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return c.commitOnBranch(ctx, token, owner, repo, branch, sha, false)
 }
 
+// BranchComparison is GitHub's status of the three-dot compare branch...sha in owner/repo, read as
+// CommitOnBranch reads it: "behind" or "identical" where branch contains sha, "ahead" where sha
+// descends from branch, and "diverged" where neither holds. The answers CommitOnBranch takes for false
+// with no error, `not_available` and unrelated histories, are "diverged" too. It fails as
+// CommitOnBranch fails.
+func (c *Client) BranchComparison(ctx context.Context, token, owner, repo, branch, sha string) (string, error) {
+	return c.branchComparison(ctx, token, owner, repo, branch, sha, false)
+}
+
 func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (bool, error) {
+	status, err := c.branchComparison(ctx, token, owner, repo, branch, sha, requireMergeBase)
+	return status == "behind" || status == "identical", err
+}
+
+func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (string, error) {
 	if c == nil {
-		return false, ErrNoAppKey
+		return "", ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
 	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
 		if status == http.StatusNotFound && strings.HasPrefix(responseMessage(body), "No common ancestor between ") {
-			return false, nil
+			return "diverged", nil
 		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
 			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
-			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
+			return "", fmt.Errorf("%w: %w", ErrCompareNotFound, err)
 		}
 		if status == http.StatusUnprocessableEntity && compareNotAvailable(body) {
-			return false, nil
+			return "diverged", nil
 		}
-		return false, err
+		return "", err
 	}
 	var comparison struct {
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(body, &comparison); err != nil {
-		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	switch comparison.Status {
 	case "behind", "identical", "ahead", "diverged":
 	default:
-		return false, fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
+		return "", fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
 	if requireMergeBase {
 		if _, err := comparisonMergeBase(body, owner, repo, branch, sha, true); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	if c.repositoryTokens != nil {
@@ -177,7 +191,7 @@ func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch,
 				"log_id", id, "repository", owner+"/"+repo, "base", branch, "head", sha, "holds", holds)
 		}
 	}
-	return holds, nil
+	return comparison.Status, nil
 }
 
 // MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
@@ -387,7 +401,7 @@ func compareNotAvailable(body []byte) bool {
 //
 // The status alone does not make the proof. GitHub documents 422 on this path as "Validation
 // failed, or the endpoint has been spammed", so a throttled read carries the same status as a
-// commit that is not there; the message is what tells them apart (StatusError.NoCommit).
+// commit that is not there; the message is what tells them apart (noCommitForSHA).
 //
 // Every other answer is the error, which says that Dispatch cannot tell rather than that the
 // commit is missing: any other 422, the 403 and the 404 CheckRepositoryResponse makes
@@ -412,13 +426,17 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 	if err != nil {
 		return false, err
 	}
-	err = checkRepositoryStatus(status, body, owner+"/"+repo, target)
-	if refusal, refused := errors.AsType[*StatusError](err); refused {
-		if _, noCommit := refusal.NoCommit(); noCommit {
-			return false, nil
-		}
+	if status == http.StatusUnprocessableEntity && noCommitForSHA(body) {
+		return false, nil
 	}
-	return err == nil, err
+	if err := checkRepositoryStatus(status, body, owner+"/"+repo, target); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func noCommitForSHA(body []byte) bool {
+	return strings.HasPrefix(responseMessage(body), "No commit found for SHA")
 }
 
 func responseMessage(body []byte) string {

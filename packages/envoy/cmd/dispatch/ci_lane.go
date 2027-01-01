@@ -30,14 +30,14 @@ const ciLaneUsage = `usage: envoy-dispatch ci-lane status
        envoy-dispatch ci-lane serve --generation N
        envoy-dispatch ci-lane legacy
 Records the CI lane's activations and suspensions (docs/site/src/content/docs/dispatch/server/ci-lane.md).
-status prints every recorded control, newest first, and the lane's state.
+status prints every recorded control, newest first, which evidence serves, and the lane's state.
 suspend and activate check the control against the record, publish it for the CI intake, which
 alone applies it, and read back what the intake did with it. N is the latest generation plus one.
 activate's FILE (- for standard input) is the operator's evidence record, JSON: the operator's own
 attestation, from their infrastructure and Kubernetes reads, of every GitHub webhook receiver path
 and its replicas. The command checks only its shape; it cannot check that it is true or complete.
 serve switches the readers to the stored CI evidence, once the full backfill of generation N has
-read the head of every open pull request.
+read the head of every open pull request and the newest merged commit of each open issue.
 Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
 loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
 repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
@@ -101,12 +101,16 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 		}
 		return 1
 	}
-	if event {
-		fmt.Fprintf(out, "ci-lane: serving stored CI evidence from activation %d\n", generation)
-	} else {
-		fmt.Fprintln(out, "ci-lane: serving legacy CI evidence")
-	}
+	writeServing(out, event, generation)
 	return 0
+}
+
+func writeServing(out io.Writer, stored bool, generation int64) {
+	if stored {
+		fmt.Fprintf(out, "ci-lane: serving stored CI evidence from activation %d\n", generation)
+		return
+	}
+	fmt.Fprintln(out, "ci-lane: serving legacy CI evidence")
 }
 
 type laneControlRow struct {
@@ -156,7 +160,7 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		return 1
 	}
 	defer rows.Close()
-	state := "not active"
+	state, newest := "not active", int64(0)
 	for first := true; rows.Next(); first = false {
 		var row laneControlRow
 		var recordedAt time.Time
@@ -170,6 +174,7 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		if !first {
 			continue
 		}
+		newest = row.generation
 		if row.op == contracts.LaneActivate {
 			state = fmt.Sprintf("active since generation %d", row.generation)
 		} else {
@@ -180,6 +185,12 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		fmt.Fprintf(errOut, "ci-lane status: read ci_lane_controls: %v\n", err)
 		return 1
 	}
+	stored, err := cievents.Serving(ctx, database.Pool)
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-lane status: read which evidence serves: %v\n", err)
+		return 1
+	}
+	writeServing(out, stored, newest)
 	fmt.Fprintf(out, "ci-lane: %s\n", state)
 	return 0
 }

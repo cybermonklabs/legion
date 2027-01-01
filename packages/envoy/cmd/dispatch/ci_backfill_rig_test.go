@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,10 +56,13 @@ type fakeInstallation struct {
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
+	earlierAttempts            []map[string]any
+	newestRuns                 map[int64][]map[string]any
+	attemptStatus, suiteStatus int
 	statuses                   []map[string]any
 	failPage                   int
-	refusal, refusedList       string
-	shortReads, turnsBack      int
+	refusal                    string
+	shortReads                 int
 	nullPage, movedPage        bool
 }
 
@@ -95,8 +97,6 @@ func (g *backfillGitHub) head(sha string, head *fakeHead) {
 	defer g.mu.Unlock()
 	g.heads[sha] = head
 }
-
-func (g *backfillGitHub) headAt(sha string) *fakeHead { return cmp.Or(g.heads[sha], &fakeHead{}) }
 
 func (g *backfillGitHub) seen() []backfillRequest {
 	g.mu.Lock()
@@ -156,8 +156,11 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 		g.writeRollups(w, request.query)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":
-		head := g.headAt(parts[4])
-		if head.refusal != "" && cmp.Or(head.refusedList, parts[5]) == parts[5] {
+		head := g.heads[parts[4]]
+		if head == nil {
+			head = &fakeHead{}
+		}
+		if head.refusal != "" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_ = json.NewEncoder(w).Encode(map[string]any{"message": head.refusal, "documentation_url": "https://docs.github.com/rest", "status": "422"})
 			return
@@ -173,7 +176,38 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			githubtest.Unexpected(g.t, w, r)
 		}
 	case r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "repos" && parts[3] == "actions" && parts[4] == "runs":
-		writeBackfillList(w, "workflow_runs", g.headAt(r.URL.Query().Get("head_sha")).workflowRuns)
+		head := g.heads[r.URL.Query().Get("head_sha")]
+		if head == nil {
+			head = &fakeHead{}
+		}
+		writeBackfillList(w, "workflow_runs", head.workflowRuns)
+	case r.Method == http.MethodGet && len(parts) == 8 && parts[0] == "repos" && parts[3] == "actions" && parts[4] == "runs" && parts[6] == "attempts":
+		for _, head := range g.heads {
+			for _, run := range head.earlierAttempts {
+				if fmt.Sprint(run["id"]) == parts[5] && fmt.Sprint(run["run_attempt"]) == parts[7] {
+					if head.attemptStatus != 0 {
+						w.WriteHeader(head.attemptStatus)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(run)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "check-suites" && parts[5] == "check-runs":
+		suite, _ := strconv.ParseInt(parts[4], 10, 64)
+		for _, head := range g.heads {
+			if runs, held := head.newestRuns[suite]; held {
+				if head.suiteStatus != 0 {
+					w.WriteHeader(head.suiteStatus)
+					return
+				}
+				writeBackfillList(w, "check_runs", runs)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
@@ -246,7 +280,11 @@ func (g *backfillGitHub) writeRollups(w http.ResponseWriter, body string) {
 			break
 		}
 		after, _ := asked.Variables["a"+index].(string)
-		data["h"+index] = map[string]any{"object": g.headAt(sha).commit(sha, int(first), after)}
+		head := g.heads[sha]
+		if head == nil {
+			head = &fakeHead{}
+		}
+		data["h"+index] = map[string]any{"object": head.commit(sha, int(first), after)}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
@@ -297,13 +335,8 @@ func (h *fakeHead) rollup(first int, after string) any {
 	if after != "" && h.movedPage {
 		page = nodes[begin-1 : end-1]
 	}
-	more, next := end < len(nodes), strconv.Itoa(end)
-	if !more && h.turnsBack > 0 {
-		h.turnsBack--
-		more, next = true, "0"
-	}
 	return map[string]any{"contexts": map[string]any{
-		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": more, "endCursor": next}, "nodes": page,
+		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": page,
 	}}
 }
 
@@ -365,7 +398,7 @@ type backfillRig struct {
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), natsLog: envoybustest.Logger(t)}
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), network: http.DefaultTransport.(*http.Transport).Clone(), natsLog: envoybustest.Logger(t)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)
@@ -491,12 +524,12 @@ func (r *backfillRig) run(args ...string) (int, string) {
 	return code, out.String()
 }
 
-var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) heads GitHub answers not found for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
+var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
 
 type backfillLastLine struct {
-	started, lastCall                                                                                                string
-	listed, read, wholeBefore, covered, held, published, calls, notWhole, running, noCI, notFound, unreached, capped int
-	window, installations                                                                                            string
+	started, lastCall                                                                                      string
+	listed, read, wholeBefore, covered, held, published, calls, notWhole, running, noCI, unreached, capped int
+	window, installations                                                                                  string
 }
 
 func lastLine(t *testing.T, out string) backfillLastLine {
@@ -511,8 +544,8 @@ func lastLine(t *testing.T, out string) backfillLastLine {
 	}
 	return backfillLastLine{
 		started: match[1], lastCall: match[2], listed: n(3), read: n(4), wholeBefore: n(5), covered: n(6), held: n(7), published: n(8),
-		calls: n(9), notWhole: n(10), running: n(11), noCI: n(12), notFound: n(13), unreached: n(14), capped: n(15),
-		window: strings.TrimSpace(match[16]), installations: match[17],
+		calls: n(9), notWhole: n(10), running: n(11), noCI: n(12), unreached: n(13), capped: n(14), window: strings.TrimSpace(match[15]),
+		installations: match[16],
 	}
 }
 

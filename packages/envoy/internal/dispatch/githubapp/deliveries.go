@@ -534,17 +534,6 @@ func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
-// NoCommit is the SHA that GitHub names where it answers that the repository holds no such commit.
-// ok is false for every other refusal. GitHub documents 422 for a throttled read too, so the message
-// decides and not the status alone (HasCommit).
-func (e *StatusError) NoCommit() (sha string, ok bool) {
-	if e.Status != http.StatusUnprocessableEntity {
-		return "", false
-	}
-	named, ok := strings.CutPrefix(e.Message(), "No commit found for SHA")
-	return strings.TrimPrefix(named, ": "), ok
-}
-
 // RefusalLogFields is the status GitHub answered, the one field a refusal's log line holds of
 // this error, and never GitHub's body.
 func (e *StatusError) RefusalLogFields() []any {

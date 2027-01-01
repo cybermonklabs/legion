@@ -745,13 +745,23 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 
 // Deregister stops the heartbeat, deletes the process's row and, with it, its registration
 // rows (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once. Only the testhooks build has a registration that also notifies on the
-// delete (deregistration_testhooks.go).
+// ended, and at most once. It waits for the pool's close no longer than ctx: pgx gives the
+// connection of a statement that ctx cut off up to 15 seconds to close. Only the testhooks build has
+// a registration that also notifies on the delete (deregistration_testhooks.go).
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
-	defer r.pool.Close()
-	if err := r.deleteRow(ctx); err != nil {
+	err := deregister(ctx, r.hooks.deletesOn(r), r.ID)
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		r.pool.Close()
+	}()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+	}
+	if err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil

@@ -587,7 +587,13 @@ func (s *SessionConsumers) prepareAt(ctx context.Context, sessionID string, subj
 	return start, nil, err
 }
 
-func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) ([]SessionConsumerStep, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	err := s.updateFilter(ctx, sessionID, subjects)
+	return taken.steps, err
+}
+
+func (s *SessionConsumers) updateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	if s.fresh != nil {
 		return s.freshUpdateFilter(ctx, sessionID, subjects)
 	}
@@ -599,6 +605,7 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if err != nil {
 		return err
 	}
+	stepFound(ctx, info)
 	_, err = s.update(ctx, sessionID, name, info, filters)
 	return err
 }
@@ -803,16 +810,11 @@ func keepFailed(startSeq uint64, err error) (SessionConsumerStart, recreateCause
 
 func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (updateAnswer, error) {
 	short, hooks := config, s.requeueHooksNow()
-	if !hooks.faulted() {
-		short.AckWait = requeueAckWait
-	}
+	short.AckWait = hooks.afterShortAckWait(requeueAckWait, config.AckWait)
 	shortened, err := s.sendUpdate(ctx, name, short)
-	waits := err == nil && shortened.info.NumWaiting == 0
-	if waits || errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
-		held, holdErr := hooks.held(ctx)
-		if err = cmp.Or(holdErr, err); waits && !held {
-			err = clock.Real().Sleep(ctx, requeueWait)
-		}
+	err = hooks.afterShortUpdate(ctx, err)
+	if err == nil && shortened.info.NumWaiting == 0 {
+		err = hooks.aroundWait(ctx, func() error { return clock.Real().Sleep(ctx, requeueWait) })()
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
@@ -1903,16 +1905,10 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	if s.narrowed == nil {
 		return nil
 	}
-	keptFilters := make([][]string, len(filters))
-	for i, filter := range filters {
-		keptFilters[i] = strings.Split(filter, ".")
-	}
-	kept := func(subject string) bool {
-		return subjectCoveredByFilters(strings.Split(subject, "."), keptFilters)
-	}
+	kept := filterCoverage(filters)
 	var dropped []string
-	for _, subject := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		if subject == "" || kept(subject) {
+	for _, subject := range filterSubjectsOf(config) {
+		if kept(subject) {
 			continue
 		}
 		namedOnly := contracts.GithubNamedOnlyFromWildcard(subject)
@@ -1930,6 +1926,21 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	}
 	slices.Sort(dropped)
 	return slices.Compact(dropped)
+}
+
+func filterSubjectsOf(config jetstream.ConsumerConfig) []string {
+	if config.FilterSubject == "" {
+		return slices.Clone(config.FilterSubjects)
+	}
+	return append(slices.Clone(config.FilterSubjects), config.FilterSubject)
+}
+
+func filterCoverage(filters []string) func(subject string) bool {
+	tokens := make([][]string, len(filters))
+	for i, filter := range filters {
+		tokens[i] = strings.Split(filter, ".")
+	}
+	return func(subject string) bool { return subjectCoveredByFilters(strings.Split(subject, "."), tokens) }
 }
 
 // A terminal > covers one or more tokens. Separate filters can cover the shortest
@@ -2450,12 +2461,14 @@ func (s *SessionConsumers) readInfo(ctx context.Context, name string) (*jetstrea
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
 }
 
+type consumerConfigRequest struct {
+	Stream string                    `json:"stream_name"`
+	Config *jetstream.ConsumerConfig `json:"config"`
+	Action string                    `json:"action"`
+}
+
 func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
+	request := consumerConfigRequest{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
 	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err
