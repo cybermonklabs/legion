@@ -139,7 +139,7 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 	}
-	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Waiting: c.hooks.Waiting, Pass: c.pass})
+	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Hooks: c.hooks.Woken, Pass: c.pass})
 }
 
 type checkStatesBacklog struct {

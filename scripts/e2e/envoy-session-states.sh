@@ -1478,7 +1478,7 @@ unchanged_heartbeats_window() {
       now=$(observed "$end" "$host" "${record}_revision")
       mapfile -t at < <(record_puts "$tally" "$host" "$record")
       if counted "$was" && counted "$now" && [ "$now" != "$was" ] && [ "${#at[@]}" -eq 0 ]; then
-        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw")
+        failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw: a watcher of the session's key in the buckets envoy_sessions, envoy_interests and envoy_known_sessions, started before the window's first read, sees each write that a bucket stored, and none that it refused")
       fi
     done
     mapfile -t at < <(record_puts "$tally" "$host" known)
@@ -1488,7 +1488,7 @@ unchanged_heartbeats_window() {
       failed+=("the $host session $session's $(record_name interest) was written $puts times before the end read and its $(record_name known) ${#at[@]} times, where a full registration that writes the first writes the second too")
     fi
     if [ "${#at[@]}" -eq 0 ]; then
-      failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most")
+      failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most: a listener trusts a kept registration for 10 to 15 minutes from the session's last full registration, so that trust ends inside the window for both sessions, and each session must take a full registration in the window, and can take a second one, since its trust can already be some minutes old when the window starts")
       continue
     fi
     went_full=$((went_full + ${#at[@]}))
@@ -1505,7 +1505,7 @@ unchanged_heartbeats_window() {
   done
   if counted "$full_start" && counted "$full_end" &&
     { [ "$full_delta" -lt 0 ] || [ "$full_delta" -gt "$went_full" ]; }; then
-    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and the two sessions' known records were written $went_full times, where a session takes the full path only when the listener's trust in its kept registration ends, and has that record written then")
+    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and the two sessions' known records were written $went_full times, where a session takes the full path only when the listener's trust in its kept registration ends, and has that record written then: listener A's counter envoy_listener_registrations_total has no session label, so the check tells a session's full registration by the write of its known record, and the known record's writes count until the watcher stops, a moment after the end read, since the counter rises before a full registration writes that record")
   fi
   for record in interest known; do
     puts=$(jq -r --arg field "${record}_puts_at_ms" \
@@ -1526,7 +1526,7 @@ unchanged_heartbeats_window() {
       session=$(observed "$tally" "$host" session_id)
       puts=$(observed "$tally" "$host" entry_puts)
       if counted "$puts" && [ "$((puts - excess))" -lt "$unchanged_per_session" ]; then
-        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session")
+        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session: an unchanged registration is one compare-and-swap of the session's entry, and the writes that may be something else are the two sessions' total less the rise of {path=\"unchanged\"}, plus two, and never fewer than 0: the two are the other session's heartbeats that the rise can hold and the watcher not see inside the window, one at each read")
       fi
     done
     if counted "$total" && counted "$delta" && counted "$full_delta" &&

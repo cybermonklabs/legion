@@ -20,8 +20,8 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
-  hostRecord,
   type HostWrite,
+  hostRecord,
   projectRecords,
   type RecordProjection,
   type RecordView,
@@ -425,7 +425,6 @@ export function createEntryRecords(
     let held: PromiseWithResolvers<void> | undefined;
     try {
       if (!sameBinding(address, binding) || !isOpen()) return unavailable(CLOSED);
-      if (manager.isHistoryLoaded?.() === false) await manager.loadHistory?.();
       while (walking !== undefined) {
         await walking;
         if (!isOpen()) return unavailable(CLOSED);
