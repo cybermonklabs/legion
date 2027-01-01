@@ -918,7 +918,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
 
 - Under the lock, an edit takes only what changed since its load or its copy.
-  It reads the whole tree again only after such a change, after an install of another block schema, and where it takes a new copy.
+  Of its tree it then reads again only the top-level blocks that the change touched (`pmdoc.ReadUnsharedAfter`).
+  It reads the whole tree again only after an install of another block schema, and where it takes a new copy.
   A guarded `delete_row` or `delete_column` is checked in the tree of the copy that the edit then changes.
   By the end of that check, the edit takes a new copy if the open document that it copied has changed or closed.
   A copy that came from the store also gives way to an open document that now holds all that the store holds, because a page can have typed there since.
@@ -928,11 +929,19 @@ The four share one module, which pins their dependency versions, and one image; 
   It does so only if the store took every update that the copy holds, which the room's own record (`roomInstance.storedThrough`) answers under the lock: a text that the store refused must not come back through a copy.
   Any other copy that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one from another room than the open one, or one with items or deletions that wait for a missing one.
   A copy before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
-  Under the lock the edit first reads the room's position and then encodes the later changes, because no read of a view encodes from a state vector; it looks again whether the document still stands there, and after three such looks it copies the document under the lock.
+  An edit follows the open document from before its copy until it takes the copy or its request ends: the room hands it each commit with its position, in order (`roomRendering.follow`).
+  Under the lock the edit takes the room's position once and applies the commits after its copy's position up to that one.
+  What a page types after that position is concurrent with the edit, so a page that keeps typing never makes an edit start again.
+  An edit follows at most 1 MiB of commits; after more, or after a commit that waits for a missing one, it copies the document under the lock.
   The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
+
+- Before its version is stored, an edit asks the open document whether each block and text around what it wrote still stands there under the same block id (`lossCheck.standsIn`).
+  A page cannot know that text yet, so it removes it only with one of those.
+  It asks the same of the changes that the document's owner, another process, has not stored yet (`lossCheck.standsAfter`): it applies them to its own copy, looks, and takes them back, so the copy is afterwards what it was before.
+  Where one is gone, or where a change waits for a missing one, the edit merges the documents and compares the text, and a write that lost text is refused.
 
 - What an answered, resolved or retracted ask asks does not change: the settlement writes the decided words back into a block that asks something else (`reconcileAskBlocksWith`).
   A paragraph or an option that still has its decided words stays as it stands, and the others come back from the newest of the ten latest versions in which the ask read as decided (`wholeDecidedAsk`).
