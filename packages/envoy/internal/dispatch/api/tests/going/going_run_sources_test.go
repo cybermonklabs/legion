@@ -116,7 +116,7 @@ func (w goingWorld) waysToTellOfTheHiddenProject() []toldWay {
 				"anchor":     map[string]string{"artifact": document.ID, "quote": "The chart is lost."},
 				"suggestion": map[string]string{"replace_with": "The chart is found."},
 			})); err != nil {
-				t.Fatalf("propose a suggestion whose quote the document does not hold: %s, %v", proposed, err)
+				return proposed, err
 			}
 			read := w.member.send(t, w.rig.Handler, http.MethodGet, runPath(run.ID)+"/plan", nil)
 			apitest.RequireTaken(t, "the member reads the plan of the suggestion", read, http.StatusOK)
