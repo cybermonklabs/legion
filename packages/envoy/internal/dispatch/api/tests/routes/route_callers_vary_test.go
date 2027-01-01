@@ -100,7 +100,7 @@ var callerValueChecks = []callerValueCheck{
 			return v.Send(t, v.built.send, v.built.target)
 		}},
 	{code: apicode.ActorSessionMismatch, check: "core.Server.BearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
-		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
+		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session, and a person's token as no Legion daemon; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
 		layer: func(mount callerMount, credential callerCredential) bool {
 			switch kind := mount.rule().Kind; {
@@ -377,6 +377,10 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", false
 	}
 	if call.admission(v.w, v.mount) != callerRefusesLate {
+		_, next, listed := v.mount.handlerCheck(moved)
+		if listed && next.admit(t, v).succeeded() {
+			return "a 2xx past " + next.check, true
+		}
 		return "a 2xx", false
 	}
 	name := v.mount.CodeName(code)
