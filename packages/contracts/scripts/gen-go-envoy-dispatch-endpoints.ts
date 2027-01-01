@@ -8,6 +8,7 @@ const HELD = new Set([
   "LiveMoveRegistration",
   "SessionSuccessors",
   "StoppedMoveOwner",
+  "StoppedMoveRegistration",
 ]);
 
 const { StoredEnvelopeSchema, ...exported } = endpoints;
