@@ -79,9 +79,7 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 			const limit = 9 * time.Second
 			c := clocktest.New(time.Unix(1798525300, 0))
 			g, held := newLogReads(signInGroups, newReadGroups()), heldReads{make(chan struct{}), make(chan uint64, 20)}
-			for range signInGroups {
-				g.groups <- struct{}{}
-			}
+			allTaken(g.turns)
 			ctx, stop := c.WithTimeout(t.Context(), limit)
 			defer stop()
 			answer := make(chan error, 1)
@@ -96,7 +94,7 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 			require.True(t, again.Crowded)
 			require.True(t, again.Group)
 			close(held.release)
-			<-g.groups
+			g.turns.release()
 			require.Equal(t, uint64(1), <-held.began)
 			require.Equal(t, uint64(groupSize), <-held.began)
 			require.NoError(t, g.awaitGroup(t.Context(), c, 1, held.read))
@@ -135,4 +133,15 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 		c, g := clocktest.New(time.Unix(1798525300, 0)), newLogReads(signInGroups, newReadGroups())
 		require.NoError(t, g.awaitGroup(t.Context(), c, 0, nil))
 	})
+}
+
+func allTaken(turns *groupTurns) (release func()) {
+	for range signInGroups {
+		turns.take(0)
+	}
+	return func() {
+		for range signInGroups {
+			turns.release()
+		}
+	}
 }
