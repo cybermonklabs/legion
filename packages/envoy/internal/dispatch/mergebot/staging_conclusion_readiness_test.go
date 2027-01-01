@@ -167,17 +167,19 @@ func TestGitHubRunConclusionKeepsAPassingStagingWhenMainMoves(t *testing.T) {
 				t.Fatalf("expected the original GitHub test to be running: %+v", staged)
 			}
 
+			// The window reads the moved main: GitHub's facts and the git worker's clean answers are
+			// at it, and its repository row holds it (readMain).
+			r.readMain(t, "moved-main")
 			s := &r.readiness.Snapshot
-			s.BaseSHA = "moved-main"
-			for _, p := range s.PullRequests {
-				p.GitHubReadiness.Base = s.BaseSHA
-			}
 			p := s.PullRequests[1]
 			o := p.GitHubReadiness
 			o.Conflict, o.Review = mergewindow.MergeableConflicting, review
-			e := &r.readiness.Evaluation
-			e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == p.Number })
-			e.Heads = []mergewindow.HeadVerdict{{Head: p.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: p.Number, Kind: mergewindow.Free}}}}
+			if review != "APPROVED" {
+				// GitHub's CONFLICTING decides nothing; a required review the window does judge.
+				e := &r.readiness.Evaluation
+				e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == p.Number })
+				e.Heads = []mergewindow.HeadVerdict{{Head: p.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: p.Number, Kind: mergewindow.Free}}}}
+			}
 			r.g.jobs[100] = greenStagingJobs()
 			r.step(t)
 

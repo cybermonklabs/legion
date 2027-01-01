@@ -320,7 +320,6 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			incomplete := readinessTestPull("CONFLICTING", "base")
 			delete(incomplete, "baseRef")
-			incomplete["reviewDecision"] = "REVIEW_REQUIRED"
 			fake.pulls = []map[string]any{incomplete}
 			other := func(number int) map[string]any {
 				p := windowTestPull(number, "main")

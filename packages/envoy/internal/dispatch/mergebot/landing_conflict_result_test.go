@@ -34,6 +34,11 @@ func (w *waitingLanding) conflictAtGitHub(number int, conflict string, verdict m
 	o := *w.pull(number).GitHubReadiness
 	o.Conflict = conflict
 	w.pull(number).GitHubReadiness = &o
+	if verdict.Kind == mergewindow.Free {
+		// GitHub's own conflict result decides nothing (the git worker's answer does), so a
+		// verdict that frees the member leaves the window's admission of it as it stands.
+		return
+	}
 	e.Admissions = slices.DeleteFunc(slices.Clone(e.Admissions), func(a mergewindow.Admission) bool { return a.Number == number })
 	e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: w.pull(number).Head, PullRequests: []mergewindow.PullRequestVerdict{verdict}})
 }

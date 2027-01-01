@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -23,7 +24,16 @@ func (w *waitingLanding) botGroup(t *testing.T) mergebot.Group {
 	for i := range w.readiness.Snapshot.PullRequests {
 		if o := w.readiness.Snapshot.PullRequests[i].GitHubReadiness; o != nil {
 			o.Base = w.g.main
+			// The window's pass at the new main asks the git worker again: each answer is at it.
+			mergewindowtest.SetGitClean(&w.readiness.Snapshot.PullRequests[i], w.g.main)
 		}
+	}
+	// The window's repository row follows the push of main, as the window applies it (delivery's
+	// recordWindowPush): the bot reads a member's stored facts only at the main that row holds, as
+	// in landSteps and readMain.
+	if _, err := w.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
+		where repo = $1 and default_branch = $2 and base_sha <> $3`, stagingRepo, w.readiness.Snapshot.DefaultBranch, w.g.main); err != nil {
+		t.Fatalf("move the window's row of %s to %s: %v", stagingRepo, w.g.main, err)
 	}
 	w.recordWindowDecision(t, stagingRepo, e.InputFingerprint, now, e.Judgement)
 	w.evaluate(t, w.b)
