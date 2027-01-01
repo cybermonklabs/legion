@@ -165,25 +165,6 @@ func TestParseGrantsNamesNoValueOfTheSetting(t *testing.T) {
 	}
 }
 
-func TestEnrolledIsEveryRepositoryAGrantReads(t *testing.T) {
-	t.Parallel()
-	first := exampleGrant()
-	first["read"] = []any{"example-org/example-repo", "example-org/example-sessions"}
-	second := maps.Clone(exampleGrant())
-	second["name"] = "census-only"
-	delete(second, "read")
-	second["census"] = []any{map[string]any{"repository": "example-org/example-runbook", "workflow": ".github/workflows/runbook.yaml"}}
-	grants, err := ParseGrants(grantsJSON(t, first, second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := slices.Sorted(maps.Keys(Enrolled(grants)))
-	want := []string{"example-org/example-repo", "example-org/example-sessions"}
-	if !slices.Equal(got, want) {
-		t.Errorf("Enrolled = %v, want %v", got, want)
-	}
-}
-
 func TestAudienceRefusalRefusesAGoogleWorkloadIdentityAudience(t *testing.T) {
 	t.Parallel()
 	for _, audience := range []string{

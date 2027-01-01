@@ -895,12 +895,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the delivery intake's, the Legion state intake's, the CI intake's and the hosted CI
-// intake's) and the keyword fill's hold are taken on, and the keyword fill's batches run on, in a
-// process running all roles at the default size. The requirement is one connection per caller that
-// can be using one at the same moment, and it is a caller and not a lease or a hold that needs one.
-// Every caller below is of the worker role, so a process without it reserves none and opens no
-// lease connection (LeaseCallersFor).
+// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the
+// keyword fill's hold are taken on, and the keyword fill's batches run on, in a process running all
+// roles at the default size. The requirement is one connection per caller that can be using one at
+// the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
+// of the worker role, so a process without it reserves none and opens no lease connection
+// (LeaseCallersFor).
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
@@ -1012,15 +1012,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // more, the BM25 counts fill and the search word counts' walk one more, the anchor artifact spelling
 // fill one more, the meaning vector fill one more, the key fill one more, the check states settler
 // one more, the HNSW freeze one more, the delivery resume one more, the three sequential boot repairs
-// one more, the three CI intake holds and renewals six more, the hosted CI intake's hold and its
-// renewal two more (hostedci.IntakeLeaseCallers), the push sender's hold and renewal two more, and
-// the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the embedding
-// queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker
-// role.
+// one more, the three CI intake holds and renewals six more, the push sender's hold and renewal two
+// more, and the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the
+// embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
+// worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 143 connections
+// A process running all roles at the default sizes opens at most 141 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1036,7 +1035,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 52
+const LeasePoolSize = 50
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

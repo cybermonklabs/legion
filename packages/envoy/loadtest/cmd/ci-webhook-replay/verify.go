@@ -216,8 +216,9 @@ func readRecord(ctx context.Context, conn *pgx.Conn, ids []string, runIDs []int6
 		}); err != nil {
 			return nil, nil, read, err
 		}
+		// A body_omitted row records an applied marker, not a parked message.
 		rows, err = tx.Query(ctx, `select delivery, kind, reason, stream_seq, stream_epoch from ci_event_parked
-			where delivery = any($1)`, part)
+			where delivery = any($1) and reason <> 'body_omitted'`, part)
 		if err != nil {
 			return nil, nil, read, err
 		}

@@ -76,7 +76,10 @@ func listingJSON(rows []topology.Store) ([]byte, error) {
 		if row.Object != nil {
 			kind = "object"
 		}
-		consumers := topology.ProvisionedDurables(row)
+		consumers := make([]string, 0, len(row.Consumers))
+		for _, consumer := range row.Consumers {
+			consumers = append(consumers, consumer.Config.Durable)
+		}
 		out.Stores = append(out.Stores, listedStore{
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),

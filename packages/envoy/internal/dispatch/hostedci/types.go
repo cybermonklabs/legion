@@ -4,17 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // DB is what the hosted CI reads and writes need of a pool: a *store.Pool, or a test's wrapper of one.
@@ -54,9 +47,6 @@ const MaxWaitSeconds = 10
 // request of its scope may have been registered to be bound to it.
 const CensusWindow = 2 * time.Minute
 
-// IntakeDuty is the duty hold that names the one process whose worker copies hosted CI events.
-const IntakeDuty = "hosted-ci-intake"
-
 var (
 	// ErrRepositoryRefused is a facts request for a repository the caller's grant does not read.
 	ErrRepositoryRefused = errors.New("hostedci: the caller's grant does not read the repository")
@@ -72,21 +62,9 @@ var (
 	ErrReceiptConflict = errors.New("hostedci: the census already published another receipt")
 	// ErrCensusExpired is a receipt sent after the census's deadline.
 	ErrCensusExpired = errors.New("hostedci: the census's deadline has passed")
-	// ErrStreamMissing is a hub that lacks the CI copy stream: the worker waits for its maker.
-	ErrStreamMissing = errors.New("hostedci: the hub lacks the CI copy stream")
-	// ErrDurableMissing is a hub that lacks the durable dispatch-hosted-ci: the worker waits for the
-	// topology provisioner to make it.
-	ErrDurableMissing = errors.New("hostedci: the hub lacks the durable dispatch-hosted-ci")
-	// ErrDurableForeign is a durable dispatch-hosted-ci that is not a pull consumer with explicit
-	// acknowledgements: the worker does not serve it.
-	ErrDurableForeign = errors.New("hostedci: the durable dispatch-hosted-ci is not a pull consumer with explicit acknowledgements")
-	// ErrNoRepository is a worker whose grants read no repository.
-	ErrNoRepository = errors.New("hostedci: no grant reads a repository")
 	// ErrNotServed is a facts read of a repository whose copy Dispatch cannot vouch for on this
-	// deployment: no grant reads it, the durable's filter does not name it, the worker has not read
-	// the durable yet, or nothing shows that GitHub names the repository in the lower case the filter
-	// matches (the worker has copied no delivery of it under that exact name, or the caller's token
-	// names it in another case). The job reads GitHub instead.
+	// deployment: no grant reads it, or no run that the CI copy lane stored names the repository in
+	// exactly the lower case that the grant and the caller's token use. The job reads GitHub instead.
 	ErrNotServed = errors.New("hostedci: Dispatch does not serve this repository's facts on this deployment")
 )
 
@@ -145,7 +123,6 @@ type JobFact struct {
 	ID         int64      `json:"id"`
 	RunID      int64      `json:"run_id"`
 	RunAttempt int64      `json:"run_attempt"`
-	Name       string     `json:"name"`
 	HeadSHA    string     `json:"head_sha"`
 	Status     string     `json:"status"`
 	Conclusion string     `json:"conclusion"`
@@ -154,8 +131,9 @@ type JobFact struct {
 	ReceivedAt time.Time  `json:"received_at"`
 }
 
-// Coverage is what the worker's copy covers: since when it copies every delivery, the publish time
-// of the newest message it applied, and whether the asked run lies wholly inside the copy.
+// Coverage is what the CI copy lane's copy covers: since when it applies every delivery (the
+// coverage start of ci_event_positions' row of the lane), the publish time of the newest message it
+// applied, and whether the asked run attempt lies wholly inside the copy.
 type Coverage struct {
 	Since    *time.Time `json:"since"`
 	Through  *time.Time `json:"through"`
@@ -189,89 +167,4 @@ type Answer struct {
 type Census struct {
 	ID    string
 	Scope Scope
-}
-
-// Delivery is one message of the CI copy stream as the worker reads it.
-type Delivery struct {
-	Event      string
-	DeliveryID string
-	Repository string
-	Omitted    bool
-	Run        RunEvent
-	Job        JobEvent
-}
-
-// RunEvent is the run a workflow_run delivery carries.
-type RunEvent struct {
-	ID, Attempt                                                  int64
-	WorkflowPath, HeadBranch, HeadSHA, Event, Status, Conclusion string
-	StartedAt, UpdatedAt                                         *time.Time
-}
-
-// JobEvent is the job a workflow_job delivery carries.
-type JobEvent struct {
-	ID, RunID, RunAttempt             int64
-	Name, HeadSHA, Status, Conclusion string
-	StartedAt, CompletedAt            *time.Time
-}
-
-type received struct {
-	seq       uint64
-	published time.Time
-	at        time.Time
-}
-
-// Message is one message the worker fetched, with its subject and acknowledgements.
-type Message struct {
-	Subject   string
-	Data      []byte
-	StreamSeq uint64
-	Published time.Time
-	Ack       func() error
-	Nak       func() error
-}
-
-// Source is the durable dispatch-hosted-ci on the CI copy stream: BusSource, or a test's fake.
-type Source interface {
-	Fetch(ctx context.Context, max int, wait time.Duration) ([]Message, error)
-	Consumer(ctx context.Context) (bus.CIConsumerState, error)
-	Stream(ctx context.Context) (bus.NotificationStreamState, error)
-}
-
-// IntakeOptions configure an Intake.
-type IntakeOptions struct {
-	Source  Source
-	DB      DB
-	Holds   duty.Holds
-	Grants  []Grant
-	Logger  *slog.Logger
-	Clock   clock.Clock
-	Metrics *metrics.Registry
-}
-
-// Intake is the worker job hosted-ci-intake: while it holds IntakeDuty it copies the runs and jobs of
-// the enrolled repositories from the durable into PostgreSQL, committing each batch, with the
-// repositories it names, before it acks any message of it, and keeps the copy's coverage. Each of
-// its transactions checks the hold before it commits, so a process that lost it writes nothing.
-type Intake struct {
-	source    Source
-	db        DB
-	holds     duty.Holds
-	enrolled  map[string]bool
-	served    map[string]bool
-	bound     bus.CIConsumerState
-	log       *slog.Logger
-	clock     clock.Clock
-	holder    uuid.UUID
-	bindEvery time.Duration
-	fetchWait time.Duration
-	batch     int
-	meters    intakeMeters
-	published map[uint64]time.Time
-}
-
-type intakeMeters struct {
-	messages   *metrics.Counter
-	bound      *metrics.Gauge
-	unfiltered *metrics.Gauge
 }

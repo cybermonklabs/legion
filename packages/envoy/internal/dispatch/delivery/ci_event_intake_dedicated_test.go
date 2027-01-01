@@ -379,3 +379,68 @@ func makeDedicatedTestConsumer(t *testing.T, js natsgo.JetStreamContext, stream,
 		t.Fatal(err)
 	}
 }
+
+// The CI copy lane's hosted CI coverage begins at the position its first watch stores, moves on
+// with each applied batch, and begins again, at the new position, when the stream is created again.
+// Another lane's position holds no coverage.
+func TestTheCopyLanesCoverageBeginsAtItsFirstWatchAndAgainOnANewStream(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	long := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 10, ackFloor: 10, now: now}
+	watch := func(key string) {
+		t.Helper()
+		if _, _, err := watchCIPosition(ctx, pool, key, func(context.Context, ciPosition) (ciStreamReading, error) {
+			return reading, nil
+		}, reading.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	coverage := func(key string) (*time.Time, *int64) {
+		t.Helper()
+		var since *time.Time
+		var seq *int64
+		if err := pool.QueryRow(ctx, `select coverage_since, coverage_seq from ci_event_positions where durable = $1 and worker = 0`, key).
+			Scan(&since, &seq); err != nil {
+			t.Fatal(err)
+		}
+		return since, seq
+	}
+	age := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update ci_event_positions set coverage_since = $2 where durable = $1`,
+			envoybustest.DispatchCICopiesPosition, long); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch(envoybustest.DispatchCICopiesPosition)
+	watch(envoybustest.DispatchCIDurable)
+	if since, seq := coverage(envoybustest.DispatchCICopiesPosition); since == nil || seq == nil || *seq != 10 {
+		t.Fatalf("after the first watch the copy lane's coverage is since %v through %v, want since now through 10", since, seq)
+	}
+	if since, seq := coverage(envoybustest.DispatchCIDurable); since != nil || seq != nil {
+		t.Errorf("another lane's position has the coverage since %v through %v, want none", since, seq)
+	}
+	age()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cievents.RecordApplied(ctx, tx, envoybustest.DispatchCICopiesPosition, 101, 12, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	watch(envoybustest.DispatchCICopiesPosition)
+	if since, seq := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.Equal(long) || seq == nil || *seq != 12 {
+		t.Fatalf("after a batch and a watch of the same stream the coverage is since %v through %v, want since %s through 12", since, seq, long)
+	}
+	reading.epoch, reading.consumerCreated, reading.firstSeq, reading.lastSeq, reading.ackFloor = 102, 102, 1, 3, 3
+	reading.now = now.Add(time.Minute)
+	watch(envoybustest.DispatchCICopiesPosition)
+	if since, seq := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.After(long) || seq == nil || *seq != 3 {
+		t.Fatalf("after the stream was created again the coverage is since %v through %v, want since now through 3", since, seq)
+	}
+}

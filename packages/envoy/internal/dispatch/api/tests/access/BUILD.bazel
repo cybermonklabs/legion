@@ -129,7 +129,6 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
-        "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",

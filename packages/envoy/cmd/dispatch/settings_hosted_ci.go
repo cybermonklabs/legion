@@ -18,10 +18,10 @@ const (
 
 var hostedCISettingNames = []string{hostedCIIssuerSetting, hostedCIAudienceSetting, hostedCIGrantsSetting}
 
-const hostedCIUnset = "none: the hosted CI routes answer `403 HOSTED_CI_CALLER_REFUSED` (rule `configured`) and the worker job `hosted-ci-intake` is idle"
+const hostedCIUnset = "none: the hosted CI routes answer `403 HOSTED_CI_CALLER_REFUSED` (rule `configured`)"
 
 const hostedCITogether = " Optional: set all three `DISPATCH_HOSTED_CI_*` settings or none; a start with one or two of them refuses, naming the missing ones." +
-	" With none set, each hosted CI route (`/api/v2/hosted-ci/...`) answers `403 HOSTED_CI_CALLER_REFUSED` naming the rule `configured`, and the worker job `hosted-ci-intake` is idle."
+	" With none set, each hosted CI route (`/api/v2/hosted-ci/...`) answers `403 HOSTED_CI_CALLER_REFUSED` naming the rule `configured`."
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 87,
@@ -38,7 +38,7 @@ var _ = declareSettingGroup(settingGroup{
 				"`{\"name\", \"principal\", \"repository_owner_id\", \"repository_id\", \"ref\", \"job_workflow_ref\", \"environment\", \"events\", \"read\", \"census\"}`." +
 				" A token is admitted only when it matches exactly one grant on its repository owner and repository ids, `ref`, a protected ref, a GitHub-hosted runner, a `workflow_ref` of that ref, `job_workflow_ref`, `environment` (absent is empty) and an event in `events`; anything else is `403 HOSTED_CI_CALLER_REFUSED`, naming the rule it failed and no claim's value." +
 				" `read` lists the lower-case `owner/name` repositories whose run and job facts the grant reads (`POST /api/v2/hosted-ci/facts`); `census` lists the `{\"repository\", \"workflow\"}` scopes it may register a census of; `principal` is a label Dispatch records, naming the Workload Identity principal set the grant mirrors, and Dispatch never calls Google." +
-				" The worker job `hosted-ci-intake` copies the workflow runs and jobs of every repository a grant names from the CI copy stream `ENVOY_CI_COPIES` into Postgres." +
+				" The facts are those the CI intake keeps of every repository from the CI copy stream `ENVOY_CI_COPIES`: a grant adds no copying." +
 				" Startup refuses malformed JSON, an empty array, a member no grant has, an empty name, id, ref, job workflow ref or event list, an id that is not digits, a `job_workflow_ref` whose `@` suffix is not `ref`, an event other than `push`, `schedule` and `workflow_dispatch`, a grant with neither `read` nor `census`, a repository that is not lower-case `owner/name`, a census workflow outside `.github/workflows/` and a name used twice, naming the setting and the grant's index and no value." + hostedCITogether},
 	},
 })

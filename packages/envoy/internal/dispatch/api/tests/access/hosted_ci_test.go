@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -103,16 +102,16 @@ func (rig hostedCIRig) mint(t *testing.T, event, runID string, change func(claim
 
 func (rig hostedCIRig) seedServedRun(t *testing.T) {
 	t.Helper()
-	apitest.SeedExec(t, rig.database, "the hosted CI worker's coverage", `
-		insert into hosted_ci_coverage (durable, consumer_created, covered_since, applied_through, applied_seq, served, named, updated_at)
-		values ($1, clock_timestamp() - interval '1 hour', clock_timestamp() - interval '1 hour', clock_timestamp(), 2, $2, $2, clock_timestamp())`,
-		topology.HostedCIDurable, []string{hostedCIRepository})
-	apitest.SeedExec(t, rig.database, "a completed run the worker copied", `
-		insert into hosted_ci_runs (repo, run_id, run_attempt, workflow_path, head_branch, head_sha, event, status, conclusion,
-			run_started_at, github_updated_at, delivery_id, stream_seq, published_at, first_received_at, last_received_at)
-		values ($1, $2, 1, $3, 'main', '0123456789abcdef0123456789abcdef01234567', 'push', 'completed', 'success',
-			clock_timestamp() - interval '30 minutes', clock_timestamp() - interval '10 minutes', 'delivery-1', 2,
-			clock_timestamp() - interval '10 minutes', clock_timestamp() - interval '30 minutes', clock_timestamp() - interval '10 minutes')`,
+	apitest.SeedExec(t, rig.database, "the CI copy lane's position and coverage", `
+		insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq,
+			stream_epoch, coverage_since, coverage_seq)
+		values ('dispatch-ci-copies', 0, 2, clock_timestamp(), clock_timestamp(), 2, 1, clock_timestamp() - interval '1 hour', 2)`)
+	apitest.SeedExec(t, rig.database, "a completed run the CI copy lane stored", `
+		insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, head_branch, status, conclusion,
+			run_started_at, updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values ($2, 1, 50000001, $1, '0123456789abcdef0123456789abcdef01234567', $3, 'push', 'main', 'completed', 'success',
+			clock_timestamp() - interval '30 minutes', clock_timestamp() - interval '10 minutes', clock_timestamp() - interval '30 minutes',
+			clock_timestamp() - interval '10 minutes', 2, 1, 'delivery-1')`,
 		hostedCIRepository, hostedCIRunID, hostedCIWorkflow)
 }
 
@@ -130,7 +129,7 @@ func requireHostedCIRefusal(t *testing.T, what string, response *httptest.Respon
 
 // A main job's Actions token reads a copied run's facts while Dispatch's own service-token issuer
 // is another; the refusals name the failed rule and no claim value; a repository the grant reads
-// but the worker does not copy, and the job's own repository where its token names it in another
+// but no run the CI copy lane stored names, and the job's own repository where its token names it in another
 // case, are 409 HOSTED_CI_NOT_SERVED; and the service-token and broker-token deciders never judge
 // these tokens: a service-account token the generic verifier admits is refused here, and the
 // hosted token is refused on whoami.
@@ -150,7 +149,7 @@ func TestAHostedJobReadsACopiedRunsFactsUnderItsGrantAlone(t *testing.T) {
 	other := hostedCIFacts("example-org/other-repo")
 	requireHostedCIRefusal(t, "a repository outside the grant's read list",
 		apitest.AgentRequest(t, rig.handler, http.MethodPost, hostedCIFactsPath, other, token), http.StatusForbidden, "HOSTED_CI_CALLER_REFUSED", "rule read")
-	requireHostedCIRefusal(t, "a granted repository the worker does not copy",
+	requireHostedCIRefusal(t, "a granted repository no stored run names",
 		apitest.AgentRequest(t, rig.handler, http.MethodPost, hostedCIFactsPath, hostedCIFacts(hostedCISessions), token), http.StatusConflict, "HOSTED_CI_NOT_SERVED", "")
 	otherCase := rig.mint(t, "push", "30000001", func(claims map[string]any) { claims["repository"] = "Example-Org/example-repo" })
 	requireHostedCIRefusal(t, "a token naming its own repository in another case",

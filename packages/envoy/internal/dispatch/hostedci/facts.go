@@ -9,8 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const factsPoll = 200 * time.Millisecond
@@ -34,13 +35,14 @@ func (r FactsRequest) Check() error {
 	return nil
 }
 
-// ReadFacts answers the facts of request's run attempt, or of its job, from what the worker stored,
-// for a caller whose grant reads the repository (else ErrRepositoryRefused), of a repository the
-// worker serves and has copied a delivery of under exactly the asked name, which the caller's token
-// does not name in another case (else ErrNotServed). It reads again every
-// 200 ms until the answer is terminal or request.WaitSeconds have passed, and answers what it then
-// holds. Only a completed delivery for the exact key, with no conflict, no mismatch and no newer
-// attempt, is terminal; an answer that the copy's coverage cannot vouch for is unknown.
+// ReadFacts answers the facts of request's run attempt, or of its job, from what the CI copy lane
+// (the durable dispatch-ci on the CI copy stream, cievents' handlers) stored in ci_workflow_runs and
+// ci_workflow_jobs, for a caller whose grant reads the repository (else ErrRepositoryRefused), of a
+// repository that a stored run names in exactly the asked lower case, which the caller's token does
+// not name in another case (else ErrNotServed). It reads again every 200 ms until the answer is
+// terminal or request.WaitSeconds have passed, and answers what it then holds. Only a completed
+// state for the exact key, inside the copy's coverage, with no conflict, no mismatch and no newer
+// attempt, is terminal; an answer that the coverage cannot vouch for is unknown.
 func ReadFacts(ctx context.Context, db DB, caller Caller, request FactsRequest, clk clock.Clock) (Facts, error) {
 	if err := request.Check(); err != nil {
 		return Facts{}, err
@@ -69,12 +71,13 @@ func ReadFacts(ctx context.Context, db DB, caller Caller, request FactsRequest, 
 
 type storedRun struct {
 	RunFact
-	startedAt *time.Time
-	conflict  bool
+	began    *time.Time
+	conflict bool
 }
 
 type storedJob struct {
 	JobFact
+	repo     string
 	conflict bool
 }
 
@@ -88,14 +91,16 @@ func readFactsOnce(ctx context.Context, db DB, request FactsRequest) (facts Fact
 		return Facts{}, fmt.Errorf("hostedci: begin the facts read: %w", err)
 	}
 	var coveredSince, appliedThrough *time.Time
-	var served bool
-	err = tx.QueryRow(ctx, `select greatest(c.covered_since, (select max(h.at) from hosted_ci_holes h where h.repo = $2 and h.reason = 'enrolled')),
-		c.applied_through, $2 = any(c.served) and $2 = any(c.named) from hosted_ci_coverage c where c.durable = $1`, topology.HostedCIDurable, request.Repository).
-		Scan(&coveredSince, &appliedThrough, &served)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var named bool
+	err = tx.QueryRow(ctx, `select
+			(select p.coverage_since from ci_event_positions p where p.durable = $1 and p.worker = 0),
+			(select p.last_applied_published_at from ci_event_positions p where p.durable = $1 and p.worker = 0),
+			exists (select from ci_workflow_runs r where lower(r.repo) = $2 and r.repo = $2 and not r.stub)`,
+		bus.DispatchCICopiesPosition, request.Repository).Scan(&coveredSince, &appliedThrough, &named)
+	if err != nil {
 		return Facts{}, fmt.Errorf("hostedci: read the coverage: %w", err)
 	}
-	if !served {
+	if !named {
 		return Facts{}, ErrNotServed
 	}
 	facts.Coverage = Coverage{Since: coveredSince, Through: appliedThrough}
@@ -107,7 +112,7 @@ func readFactsOnce(ctx context.Context, db DB, request FactsRequest) (facts Fact
 		return unknown(facts, ReasonNotSeen), nil
 	}
 	facts.Run = &run.RunFact
-	outside, err := outsideCoverage(ctx, tx, request.Repository, coveredSince, run)
+	outside, err := outsideCoverage(ctx, tx, request.Repository, coveredSince, run.began)
 	if err != nil {
 		return Facts{}, err
 	}
@@ -119,36 +124,27 @@ func readFactsOnce(ctx context.Context, db DB, request FactsRequest) (facts Fact
 		return unknown(facts, ReasonConflict), nil
 	case run.NewestAttempt > run.Attempt:
 		return unknown(facts, ReasonAttemptChanged), nil
+	case outside:
+		return unknown(facts, ReasonOutsideCoverage), nil
 	}
 	if request.JobID == nil {
-		switch {
-		case run.Status == "completed":
+		if run.Status == "completed" {
 			facts.State = StateTerminal
-		case outside:
-			return unknown(facts, ReasonOutsideCoverage), nil
-		default:
+		} else {
 			facts.State = StatePending
 		}
 		return facts, nil
 	}
-	job, found, err := readStoredJob(ctx, tx, request)
+	job, found, err := readStoredJob(ctx, tx, *request.JobID)
 	if err != nil {
 		return Facts{}, err
 	}
-	if !found {
-		var elsewhere bool
-		if err := tx.QueryRow(ctx, `select exists (select from hosted_ci_jobs where repo = $1 and job_id = $2)`,
-			request.Repository, *request.JobID).Scan(&elsewhere); err != nil {
-			return Facts{}, fmt.Errorf("hostedci: read the job's run: %w", err)
-		}
-		switch {
-		case elsewhere:
-			return unknown(facts, ReasonJobNotInRun), nil
-		case outside:
-			return unknown(facts, ReasonOutsideCoverage), nil
-		case run.Status == "completed":
-			return unknown(facts, ReasonNotSeen), nil
-		}
+	switch {
+	case found && (job.repo != request.Repository || job.RunID != request.RunID || job.RunAttempt != request.RunAttempt):
+		return unknown(facts, ReasonJobNotInRun), nil
+	case !found && run.Status == "completed":
+		return unknown(facts, ReasonNotSeen), nil
+	case !found:
 		facts.State = StatePending
 		return facts, nil
 	}
@@ -158,8 +154,6 @@ func readFactsOnce(ctx context.Context, db DB, request FactsRequest) (facts Fact
 		return unknown(facts, ReasonConflict), nil
 	case job.Status == "completed":
 		facts.State = StateTerminal
-	case outside:
-		return unknown(facts, ReasonOutsideCoverage), nil
 	default:
 		facts.State = StatePending
 	}
@@ -171,15 +165,21 @@ func unknown(facts Facts, reason string) Facts {
 	return facts
 }
 
+// readStoredRun reads the stored attempt of request's key. A stub (a read whose answer is not
+// stored), a row of another repository and a row GitHub answered gone count as not stored. The
+// attempt's start is its own start where the copy lane knows it (attempt_started_at), else
+// run_started_at, which is the start of this attempt or of an earlier one.
 func readStoredRun(ctx context.Context, tx pgx.Tx, request FactsRequest) (storedRun, bool, error) {
 	var run storedRun
-	err := tx.QueryRow(ctx, `select r.run_id, r.run_attempt, r.workflow_path, r.head_branch, r.head_sha, r.event, r.status, r.conclusion,
-		r.delivery_id, r.github_updated_at, r.first_received_at, r.run_started_at, r.conflict,
-		(select max(n.run_attempt) from hosted_ci_runs n where n.repo = r.repo and n.run_id = r.run_id)
-		from hosted_ci_runs r where r.repo = $1 and r.run_id = $2 and r.run_attempt = $3`,
+	err := tx.QueryRow(ctx, `select r.run_id, r.run_attempt, coalesce(r.path, ''), r.head_branch, r.head_sha,
+			coalesce(r.event, ''), coalesce(r.status, ''), r.conclusion, r.delivery, r.updated_at, r.first_stored_at,
+			coalesce(r.attempt_started_at, r.run_started_at), r.conflict,
+			(select max(n.run_attempt) from ci_workflow_runs n where n.run_id = r.run_id and not n.stub)
+		from ci_workflow_runs r
+		where r.run_id = $2 and r.run_attempt = $3 and lower(r.repo) = $1 and not r.stub and not r.gone`,
 		request.Repository, request.RunID, request.RunAttempt).
 		Scan(&run.ID, &run.Attempt, &run.WorkflowPath, &run.HeadBranch, &run.HeadSHA, &run.Event, &run.Status, &run.Conclusion,
-			&run.DeliveryID, &run.EventAt, &run.ReceivedAt, &run.startedAt, &run.conflict, &run.NewestAttempt)
+			&run.DeliveryID, &run.EventAt, &run.ReceivedAt, &run.began, &run.conflict, &run.NewestAttempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedRun{}, false, nil
 	}
@@ -189,13 +189,15 @@ func readStoredRun(ctx context.Context, tx pgx.Tx, request FactsRequest) (stored
 	return run, true, nil
 }
 
-func readStoredJob(ctx context.Context, tx pgx.Tx, request FactsRequest) (storedJob, bool, error) {
+// readStoredJob reads the stored job of id, whatever run it belongs to: ci_workflow_jobs keeps one
+// row a job.
+func readStoredJob(ctx context.Context, tx pgx.Tx, id int64) (storedJob, bool, error) {
 	var job storedJob
 	var startedAt, completedAt *time.Time
-	err := tx.QueryRow(ctx, `select job_id, run_id, run_attempt, name, head_sha, status, conclusion, delivery_id, started_at, completed_at,
-		first_received_at, conflict from hosted_ci_jobs where repo = $1 and run_id = $2 and run_attempt = $3 and job_id = $4`,
-		request.Repository, request.RunID, request.RunAttempt, *request.JobID).
-		Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Name, &job.HeadSHA, &job.Status, &job.Conclusion, &job.DeliveryID,
+	err := tx.QueryRow(ctx, `select job_id, lower(repo), run_id, run_attempt, head_sha, status, conclusion, delivery,
+			started_at, completed_at, first_stored_at, conflict
+		from ci_workflow_jobs where job_id = $1`, id).
+		Scan(&job.ID, &job.repo, &job.RunID, &job.RunAttempt, &job.HeadSHA, &job.Status, &job.Conclusion, &job.DeliveryID,
 			&startedAt, &completedAt, &job.ReceivedAt, &job.conflict)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedJob{}, false, nil
@@ -210,17 +212,23 @@ func readStoredJob(ctx context.Context, tx pgx.Tx, request FactsRequest) (stored
 	return job, true, nil
 }
 
-func outsideCoverage(ctx context.Context, tx pgx.Tx, repository string, coveredSince *time.Time, run storedRun) (bool, error) {
-	began := run.ReceivedAt
-	if run.startedAt != nil {
-		began = *run.startedAt
-	}
-	if coveredSince == nil || coveredSince.After(began) {
+// outsideCoverage says whether the copy may lack a delivery of an attempt that began at began: the
+// start is not known, the coverage is not started or started after it, or since it the stream lost
+// a stretch (ci_event_gaps, closed or not: a closed gap is not a recovered one) or the lane parked
+// a copy of a run or job. A parked copy counts for every repository, except a body the listener
+// left out (reason body_omitted), which counts for the repository its marker names.
+func outsideCoverage(ctx context.Context, tx pgx.Tx, repository string, coveredSince, began *time.Time) (bool, error) {
+	if began == nil || coveredSince == nil || coveredSince.After(*began) {
 		return true, nil
 	}
 	var holed bool
-	if err := tx.QueryRow(ctx, `select exists (select from hosted_ci_holes where repo = any(array[$1, '*']) and at >= $2)`,
-		repository, began).Scan(&holed); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select from ci_event_gaps g where g.gap_to >= $1)
+		or exists (select from ci_event_parked p
+			where p.kind in ('workflow_run', 'workflow_job') and p.published_at >= $1 and starts_with(p.subject, $2)
+				and case when p.reason = 'body_omitted'
+					then lower((p.payload::jsonb ->> 'payload')::jsonb ->> 'repository') = $3
+					else true end)`,
+		*began, cievidence.CopiesSubjectPrefix, repository).Scan(&holed); err != nil {
 		return false, fmt.Errorf("hostedci: read the holes: %w", err)
 	}
 	return holed, nil

@@ -12,14 +12,11 @@
 package topology
 
 import (
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
@@ -52,14 +49,6 @@ const (
 	CICopiesSubjects    = cievidence.CopiesSubjects
 	CIReceiptsStream    = cievidence.ReceiptsStream
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
-	// HostedCIDurable is Dispatch's durable pull consumer of CICopiesStream, which the topology
-	// provisioner makes where a deployment names repositories (DeclaredFor), and Dispatch binds and
-	// never creates, changes or deletes.
-	HostedCIDurable = "dispatch-hosted-ci"
-	// HostedCIRepositoriesEnv is the topology provisioner's input of the repositories, as
-	// comma-separated lower-case owner/name, whose workflow run and job copies HostedCIDurable
-	// delivers (DeclaredFor).
-	HostedCIRepositoriesEnv = "ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES"
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
 	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
 	MergeStateBucket = "envoy_merge_state"
@@ -356,84 +345,6 @@ func Declared() []Store {
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
 	}
-}
-
-// HostedCIFilterSubjects are CICopiesStream's subjects of each owner/name repository's workflow run
-// and job copies, sorted, each once: the stream's prefix, the repository's owner and name each one
-// segment as GitHub's lane spells them (contracts.GithubRepositoryPrefix), the event, and a wildcard
-// for the delivery's one action token (contracts.GithubCICopySubject,
-// contracts.GitHubCICopyReferenceStreamSubject). The owner and name are sanitized, so neither is a
-// wildcard. A value that is not owner/name gives none.
-func HostedCIFilterSubjects(repositories []string) []string {
-	var subjects []string
-	for _, repository := range repositories {
-		owner, repo, ok := strings.Cut(repository, "/")
-		if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
-			continue
-		}
-		named := cievidence.CopiesSubjectPrefix + strings.TrimPrefix(contracts.GithubRepositoryPrefix(owner, repo), contracts.GithubTopicPrefix)
-		subjects = append(subjects, named+"."+contracts.GithubWorkflowRun+".*", named+"."+contracts.GithubWorkflowJob+".*")
-	}
-	slices.Sort(subjects)
-	return slices.Compact(subjects)
-}
-
-// HostedCIConsumer is HostedCIDurable over repositories' workflow runs and jobs
-// (HostedCIFilterSubjects): a pull consumer with explicit acknowledgements, replayed at once, from
-// the stream's next message at its creation, with no delivery limit, at most 1,000 messages
-// unacknowledged and a minute for each acknowledgement. It is false where repositories give no
-// subject.
-func HostedCIConsumer(repositories []string) (Consumer, bool) {
-	filters := HostedCIFilterSubjects(repositories)
-	if len(filters) == 0 {
-		return Consumer{}, false
-	}
-	return Consumer{
-		Config: nats.ConsumerConfig{
-			Durable:        HostedCIDurable,
-			AckPolicy:      nats.AckExplicitPolicy,
-			DeliverPolicy:  nats.DeliverNewPolicy,
-			ReplayPolicy:   nats.ReplayInstantPolicy,
-			MaxDeliver:     -1,
-			MaxAckPending:  1000,
-			AckWait:        60 * time.Second,
-			FilterSubjects: filters,
-		},
-		Owner:  "dispatch://INFRA-3663",
-		Source: "dispatch://INFRA-3663/artifact/store-route-decision-v2-20261230-md, Route and limits item 1; the exact filter of each deployment, POLL's decision B-exact",
-	}, true
-}
-
-// DeclaredFor is the table the topology provisioner applies and checks for a deployment that names
-// repositories (HostedCIRepositoriesEnv): Declared, with HostedCIConsumer on the CICopiesStream row
-// where repositories give a subject.
-func DeclaredFor(repositories []string) []Store {
-	table := Declared()
-	consumer, ok := HostedCIConsumer(repositories)
-	if !ok {
-		return table
-	}
-	for i := range table {
-		if table[i].Name() == CICopiesStream {
-			table[i].Consumers = append(slices.Clone(table[i].Consumers), consumer)
-		}
-	}
-	return table
-}
-
-// ProvisionedDurables are the names of the durables the topology provisioner may make on store,
-// whatever repositories a deployment names: each the store declares, then on CICopiesStream
-// HostedCIDurable, which DeclaredFor adds. The provisioner's grant reaches these names and its
-// listing prints them.
-func ProvisionedDurables(store Store) []string {
-	names := make([]string, 0, len(store.Consumers)+1)
-	for _, consumer := range store.Consumers {
-		names = append(names, consumer.Config.Durable)
-	}
-	if store.Name() == CICopiesStream && !slices.Contains(names, HostedCIDurable) {
-		names = append(names, HostedCIDurable)
-	}
-	return names
 }
 
 func presenceStream() *nats.StreamConfig {

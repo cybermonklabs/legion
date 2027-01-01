@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/topology"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func readerCaller(t *testing.T) Caller {
@@ -31,102 +31,162 @@ func jobRequest(jobID int64) FactsRequest {
 	return request
 }
 
-type holeSeed struct {
-	repo   string
-	at     time.Time
-	reason string
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// copyOf builds one copy on the CI copy stream for a test table's row.
+type copyOf func(*testing.T) []byte
+
+func run(id, attempt int64, status, conclusion string) copyOf {
+	return runStarted(id, attempt, status, conclusion, "2026-12-30T10:00:00Z")
 }
 
+// runStarted is run with the run_started_at GitHub names, nil for none.
+func runStarted(id, attempt int64, status, conclusion string, started any) copyOf {
+	return func(t *testing.T) []byte {
+		body := exampleRun(id, attempt, status, conclusion)
+		body["run_started_at"] = started
+		return runMessage(t, "r-"+status+conclusion+itoa(id)+"-"+itoa(attempt)+"-"+startedName(started), exampleRepo, body)
+	}
+}
+
+func startedName(started any) string {
+	if s, ok := started.(string); ok {
+		return s
+	}
+	return "none"
+}
+
+func job(id, runID, attempt int64, status, conclusion string) copyOf {
+	return func(t *testing.T) []byte {
+		return jobMessage(t, "j-"+status+conclusion+itoa(id)+"-"+itoa(runID)+"-"+itoa(attempt), exampleRepo, exampleJob(id, runID, attempt, status, conclusion))
+	}
+}
+
+// leftOut is the marker the listener stores of a job delivery of repository whose body it left out.
+func leftOut(repository string) copyOf {
+	return func(t *testing.T) []byte {
+		return omittedMessage(t, contracts.GithubWorkflowJob, "omitted-"+repository, repository, exampleJob(40000099, 30000001, 1, "completed", "success"))
+	}
+}
+
+// Each row's run is 30000001, attempt 1, of example-org/example-repo, whose run_started_at is 10:00
+// (morning), and each row also stores a run 30000009 of that repository, so the repository is
+// served. The coverage starts an hour before the run unless the row says otherwise; each copy is
+// published a second after the one before, from morning on.
 func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 	t.Parallel()
 	covered := morning.Add(-time.Hour)
 	late := morning.Add(30 * time.Minute)
-	run := func(id, attempt int64, status, conclusion string) func(*testing.T) []byte {
-		return func(t *testing.T) []byte {
-			return runMessage(t, "r-"+status+conclusion+itoa(id)+"-"+itoa(attempt), exampleRepo, exampleRun(id, attempt, status, conclusion))
-		}
+	after := morning.Add(10 * time.Minute)
+	before := morning.Add(-30 * time.Minute)
+	type gap struct {
+		to     time.Time
+		closed bool
 	}
-	job := func(id, runID, attempt int64, status, conclusion string) func(*testing.T) []byte {
-		return func(t *testing.T) []byte {
-			return jobMessage(t, "j-"+status+conclusion+itoa(id)+"-"+itoa(runID)+"-"+itoa(attempt), exampleRepo, exampleJob(id, runID, attempt, status, conclusion))
-		}
-	}
+	secondAttempt := func() FactsRequest { r := runRequest(); r.RunAttempt = 2; return r }
 	for _, row := range []struct {
 		name       string
-		messages   []func(*testing.T) []byte
+		copies     []copyOf
 		coverage   *time.Time
-		holes      []holeSeed
+		gaps       []gap
+		parked     []parked
 		request    FactsRequest
 		state      string
 		reason     string
 		conclusion string
 		complete   bool
 	}{
-		{name: "a completed run", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success")}, coverage: &covered,
+		{name: "a completed run", copies: []copyOf{run(30000001, 1, "completed", "success")},
 			request: runRequest(), state: StateTerminal, conclusion: "success", complete: true},
-		{name: "a completed run after a stream loss", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "failure")}, coverage: &covered,
-			holes: []holeSeed{{"*", morning.Add(time.Minute), "stream_loss"}}, request: runRequest(), state: StateTerminal, conclusion: "failure"},
-		{name: "no delivery of the run", coverage: &covered, request: runRequest(), state: StateUnknown, reason: ReasonNotSeen},
-		{name: "a run of another workflow", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success")}, coverage: &covered,
-			request: func() FactsRequest { r := runRequest(); r.Workflow = ".github/workflows/runbook.yaml"; return r }(), state: StateUnknown, reason: ReasonMismatch, complete: true},
-		{name: "a run on another branch", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success")}, coverage: &covered,
-			request: func() FactsRequest { r := runRequest(); r.Ref = "refs/heads/release"; return r }(), state: StateUnknown, reason: ReasonMismatch, complete: true},
-		{name: "two completed deliveries that disagree", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success"), run(30000001, 1, "completed", "failure")},
-			coverage: &covered, request: runRequest(), state: StateUnknown, reason: ReasonConflict, complete: true},
-		{name: "a newer attempt is stored", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success"), run(30000001, 2, "queued", "")},
-			coverage: &covered, request: runRequest(), state: StateUnknown, reason: ReasonAttemptChanged, complete: true},
-		{name: "a covered run in progress", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &covered,
-			request: runRequest(), state: StatePending, complete: true},
-		{name: "a run in progress that began before its repository was first served", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")},
-			coverage: &covered, holes: []holeSeed{{exampleRepo, late, "enrolled"}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
-		{name: "a run in progress that began after its repository was first served", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")},
-			coverage: &covered, holes: []holeSeed{{exampleRepo, morning.Add(-30 * time.Minute), "enrolled"}}, request: runRequest(), state: StatePending, complete: true},
-		{name: "a run in progress that began before the coverage", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &late,
+		{name: "a completed run after a stream loss", copies: []copyOf{run(30000001, 1, "completed", "failure")},
+			gaps: []gap{{to: after}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a completed run that began before the coverage", copies: []copyOf{run(30000001, 1, "completed", "success")}, coverage: &late,
 			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
-		{name: "a run in progress after a stream loss", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &covered,
-			holes: []holeSeed{{"*", morning.Add(10 * time.Minute), "stream_loss"}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
-		{name: "a run in progress after an omitted body of its repository", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &covered,
-			holes: []holeSeed{{exampleRepo, morning.Add(10 * time.Minute), "body_omitted"}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
-		{name: "a run in progress after an omitted body of another repository", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &covered,
-			holes: []holeSeed{{"example-org/other-repo", morning.Add(10 * time.Minute), "body_omitted"}}, request: runRequest(), state: StatePending, complete: true},
-		{name: "a run in progress after a loss before it began", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &covered,
-			holes: []holeSeed{{"*", morning.Add(-30 * time.Minute), "stream_loss"}}, request: runRequest(), state: StatePending, complete: true},
-		{name: "a completed job of the run", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "completed", "success")},
-			coverage: &covered, request: jobRequest(40000001), state: StateTerminal, conclusion: "success", complete: true},
-		{name: "a job in progress", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "in_progress", "")},
-			coverage: &covered, request: jobRequest(40000001), state: StatePending, complete: true},
-		{name: "a job of another run", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success"), job(40000001, 30000002, 1, "completed", "success")},
-			coverage: &covered, request: jobRequest(40000001), state: StateUnknown, reason: ReasonJobNotInRun, complete: true},
-		{name: "a job of another attempt", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success"), job(40000001, 30000001, 2, "completed", "success")},
-			coverage: &covered, request: jobRequest(40000001), state: StateUnknown, reason: ReasonJobNotInRun, complete: true},
-		{name: "no delivery of a job of a completed run", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "success")},
-			coverage: &covered, request: jobRequest(40000001), state: StateUnknown, reason: ReasonNotSeen, complete: true},
-		{name: "no delivery yet of a job of a running run", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")},
-			coverage: &covered, request: jobRequest(40000001), state: StatePending, complete: true},
-		{name: "no delivery of a job after a stream loss", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", "")}, coverage: &covered,
-			holes: []holeSeed{{"*", morning.Add(10 * time.Minute), "stream_loss"}}, request: jobRequest(40000001), state: StateUnknown, reason: ReasonOutsideCoverage},
-		{name: "a job whose completed deliveries disagree", messages: []func(*testing.T) []byte{run(30000001, 1, "in_progress", ""),
+		{name: "no copy of the run", request: runRequest(), state: StateUnknown, reason: ReasonNotSeen},
+		{name: "a run of another workflow", copies: []copyOf{run(30000001, 1, "completed", "success")},
+			request: func() FactsRequest { r := runRequest(); r.Workflow = ".github/workflows/runbook.yaml"; return r }(), state: StateUnknown, reason: ReasonMismatch, complete: true},
+		{name: "a run on another branch", copies: []copyOf{run(30000001, 1, "completed", "success")},
+			request: func() FactsRequest { r := runRequest(); r.Ref = "refs/heads/release"; return r }(), state: StateUnknown, reason: ReasonMismatch, complete: true},
+		{name: "two completed copies that disagree", copies: []copyOf{run(30000001, 1, "completed", "success"), run(30000001, 1, "completed", "failure")},
+			request: runRequest(), state: StateUnknown, reason: ReasonConflict, complete: true},
+		{name: "a newer attempt is stored", copies: []copyOf{run(30000001, 1, "completed", "success"), run(30000001, 2, "queued", "")},
+			request: runRequest(), state: StateUnknown, reason: ReasonAttemptChanged, complete: true},
+		{name: "a covered run in progress", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			request: runRequest(), state: StatePending, complete: true},
+		{name: "a run whose start GitHub does not name", copies: []copyOf{runStarted(30000001, 1, "completed", "success", nil)},
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a stream loss", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			gaps: []gap{{to: after}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a closed stream loss", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			gaps: []gap{{to: after, closed: true}}, request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a loss before it began", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			gaps: []gap{{to: before}}, request: runRequest(), state: StatePending, complete: true},
+		{name: "a run in progress after a left-out body of its repository", copies: []copyOf{run(30000001, 1, "in_progress", ""), leftOut(exampleRepo)},
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a left-out body of another repository", copies: []copyOf{run(30000001, 1, "in_progress", ""), leftOut(otherRepo)},
+			request: runRequest(), state: StatePending, complete: true},
+		{name: "a run in progress after an undecodable copy of another repository", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			parked:  []parked{{reason: "undecodable", kind: contracts.GithubWorkflowJob, subject: copySubject(otherRepo, contracts.GithubWorkflowJob), payload: "{not json", at: after}},
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a poisoned run copy", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			parked:  []parked{{reason: "poison", kind: contracts.GithubWorkflowRun, subject: copySubject(otherRepo, contracts.GithubWorkflowRun), payload: "{}", at: after}},
+			request: runRequest(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a run in progress after a copy parked before it began", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			parked:  []parked{{reason: "poison", kind: contracts.GithubWorkflowRun, subject: copySubject(otherRepo, contracts.GithubWorkflowRun), payload: "{}", at: before}},
+			request: runRequest(), state: StatePending, complete: true},
+		{name: "a run in progress after a parked copy of a check run", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			parked:  []parked{{reason: "poison", kind: contracts.GithubCheckRun, subject: copySubject(exampleRepo, contracts.GithubCheckRun), payload: "{}", at: after}},
+			request: runRequest(), state: StatePending, complete: true},
+		{name: "a run in progress after a parked message of another stream", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			parked:  []parked{{reason: "poison", kind: contracts.GithubWorkflowRun, subject: "notifications.github.example-org.example-repo.ci.workflow_run.completed", payload: "{}", at: after}},
+			request: runRequest(), state: StatePending, complete: true},
+		{name: "a rerun whose copies name the attempt before's start", coverage: &after,
+			copies:  []copyOf{run(30000001, 1, "completed", "failure"), runStarted(30000001, 2, "completed", "success", "2026-12-30T10:00:00Z")},
+			request: secondAttempt(), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a rerun whose copies name its own start", coverage: &after,
+			copies:  []copyOf{run(30000001, 1, "completed", "failure"), runStarted(30000001, 2, "completed", "success", "2026-12-30T10:20:00Z")},
+			request: secondAttempt(), state: StateTerminal, conclusion: "success", complete: true},
+		{name: "a completed job of the run", copies: []copyOf{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "completed", "success")},
+			request: jobRequest(40000001), state: StateTerminal, conclusion: "success", complete: true},
+		{name: "a job in progress", copies: []copyOf{run(30000001, 1, "in_progress", ""), job(40000001, 30000001, 1, "in_progress", "")},
+			request: jobRequest(40000001), state: StatePending, complete: true},
+		{name: "a job of another run", copies: []copyOf{run(30000001, 1, "completed", "success"), job(40000001, 30000002, 1, "completed", "success")},
+			request: jobRequest(40000001), state: StateUnknown, reason: ReasonJobNotInRun, complete: true},
+		{name: "a job of another attempt", copies: []copyOf{run(30000001, 1, "completed", "success"), job(40000001, 30000001, 2, "completed", "success")},
+			request: jobRequest(40000001), state: StateUnknown, reason: ReasonJobNotInRun, complete: true},
+		{name: "no copy of a job of a completed run", copies: []copyOf{run(30000001, 1, "completed", "success")},
+			request: jobRequest(40000001), state: StateUnknown, reason: ReasonNotSeen, complete: true},
+		{name: "no copy yet of a job of a running run", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			request: jobRequest(40000001), state: StatePending, complete: true},
+		{name: "no copy of a job after a stream loss", copies: []copyOf{run(30000001, 1, "in_progress", "")},
+			gaps: []gap{{to: after}}, request: jobRequest(40000001), state: StateUnknown, reason: ReasonOutsideCoverage},
+		{name: "a job whose completed copies disagree", copies: []copyOf{run(30000001, 1, "in_progress", ""),
 			job(40000001, 30000001, 1, "completed", "success"), job(40000001, 30000001, 1, "completed", "failure")},
-			coverage: &covered, request: jobRequest(40000001), state: StateUnknown, reason: ReasonConflict, complete: true},
-		{name: "a completed job of a run that no delivery names", messages: []func(*testing.T) []byte{job(40000001, 30000001, 1, "completed", "success")},
-			coverage: &covered, request: jobRequest(40000001), state: StateUnknown, reason: ReasonNotSeen},
-		{name: "a completed job of an attempt that a newer one replaced", messages: []func(*testing.T) []byte{run(30000001, 1, "completed", "failure"),
+			request: jobRequest(40000001), state: StateUnknown, reason: ReasonConflict, complete: true},
+		{name: "a completed job of a run that no copy names", copies: []copyOf{job(40000001, 30000001, 1, "completed", "success")},
+			request: jobRequest(40000001), state: StateUnknown, reason: ReasonNotSeen},
+		{name: "a completed job of an attempt that a newer one replaced", copies: []copyOf{run(30000001, 1, "completed", "failure"),
 			job(40000001, 30000001, 1, "completed", "failure"), run(30000001, 2, "queued", "")},
-			coverage: &covered, request: jobRequest(40000001), state: StateUnknown, reason: ReasonAttemptChanged, complete: true},
+			request: jobRequest(40000001), state: StateUnknown, reason: ReasonAttemptChanged, complete: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			db := openPool(t)
-			var messages []seeded
-			for i, message := range row.messages {
+			messages := []seeded{at(run(30000009, 1, "in_progress", "")(t), morning)}
+			for i, message := range row.copies {
 				messages = append(messages, at(message(t), morning.Add(time.Duration(i+1)*time.Second)))
 			}
 			seed(t, db, messages...)
+			since := covered
 			if row.coverage != nil {
-				coverSince(t, db, *row.coverage)
+				since = *row.coverage
 			}
-			for i, hole := range row.holes {
-				addHole(t, db, hole.repo, hole.at, hole.reason, uint64(9000+i))
+			cover(t, db, since)
+			for _, lost := range row.gaps {
+				addGap(t, db, lost.to.Add(-time.Minute), lost.to, lost.closed)
+			}
+			for i, row := range row.parked {
+				park(t, db, row, uint64(9000+i))
 			}
 			facts, err := ReadFacts(t.Context(), db, readerCaller(t), row.request, clock.Real())
 			if err != nil {
@@ -155,18 +215,17 @@ func TestReadFactsAnswersEachStateAndReason(t *testing.T) {
 	}
 }
 
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
-func TestReadFactsDescribesTheRunAndTheCoverage(t *testing.T) {
+func TestReadFactsDescribesTheRunTheJobAndTheCoverage(t *testing.T) {
 	t.Parallel()
 	db := openPool(t)
 	covered := morning.Add(-time.Hour)
-	coverSince(t, db, covered)
+	cover(t, db, covered)
 	seed(t, db,
 		at(runMessage(t, "d-first", exampleRepo, exampleRun(30000001, 1, "in_progress", "")), morning.Add(time.Second)),
 		at(runMessage(t, "d-done", exampleRepo, exampleRun(30000001, 1, "completed", "success")), morning.Add(2*time.Second)),
+		at(jobMessage(t, "d-job", exampleRepo, exampleJob(40000001, 30000001, 1, "completed", "success")), morning.Add(3*time.Second)),
 	)
-	facts, err := ReadFacts(t.Context(), db, readerCaller(t), runRequest(), clock.Real())
+	facts, err := ReadFacts(t.Context(), db, readerCaller(t), jobRequest(40000001), clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,21 +236,28 @@ func TestReadFactsDescribesTheRunAndTheCoverage(t *testing.T) {
 		!run.ReceivedAt.Equal(morning.Add(time.Second)) || run.NewestAttempt != 1 {
 		t.Errorf("the run is %+v", run)
 	}
-	if facts.Coverage.Since == nil || !facts.Coverage.Since.Equal(covered) || facts.Coverage.Through == nil || !facts.Coverage.Complete {
-		t.Errorf("the coverage is %+v, want since %s", facts.Coverage, covered)
+	job := facts.Job
+	if job == nil || job.ID != 40000001 || job.RunID != 30000001 || job.RunAttempt != 1 || job.HeadSHA != exampleSHA ||
+		job.Status != "completed" || job.Conclusion != "success" || job.DeliveryID != "d-job" || job.EventAt == nil ||
+		!job.EventAt.Equal(morning.Add(4*time.Minute)) || !job.ReceivedAt.Equal(morning.Add(3*time.Second)) {
+		t.Errorf("the job is %+v", job)
+	}
+	if facts.Coverage.Since == nil || !facts.Coverage.Since.Equal(covered) || facts.Coverage.Through == nil ||
+		!facts.Coverage.Through.Equal(morning.Add(time.Hour)) || !facts.Coverage.Complete {
+		t.Errorf("the coverage is %+v, want since %s through %s", facts.Coverage, covered, morning.Add(time.Hour))
 	}
 }
 
 func TestReadFactsWaitsForTheRunToComplete(t *testing.T) {
 	t.Parallel()
 	db := openPool(t)
-	coverSince(t, db, morning.Add(-time.Hour))
+	cover(t, db, morning.Add(-time.Hour))
 	seed(t, db, at(runMessage(t, "d-running", exampleRepo, exampleRun(30000001, 1, "in_progress", "")), morning))
 	completed := at(runMessage(t, "d-done", exampleRepo, exampleRun(30000001, 1, "completed", "success")), morning.Add(time.Minute))
 	done := make(chan error, 1)
 	go func() {
 		time.Sleep(700 * time.Millisecond)
-		done <- applyMessage(t.Context(), db, completed)
+		done <- applyCopies(t.Context(), db, completed)
 	}()
 	request := runRequest()
 	request.WaitSeconds = 8
@@ -214,7 +280,7 @@ func TestReadFactsWaitsForTheRunToComplete(t *testing.T) {
 func TestReadFactsAnswersPendingWhenTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	db := openPool(t)
-	coverSince(t, db, morning.Add(-time.Hour))
+	cover(t, db, morning.Add(-time.Hour))
 	seed(t, db, at(runMessage(t, "d-running", exampleRepo, exampleRun(30000001, 1, "in_progress", "")), morning))
 	request := runRequest()
 	request.WaitSeconds = 1
@@ -234,9 +300,10 @@ func TestReadFactsAnswersPendingWhenTheWaitEnds(t *testing.T) {
 func TestReadFactsRefusesARepositoryOutsideTheGrantsReadList(t *testing.T) {
 	t.Parallel()
 	db := openPool(t)
-	coverSince(t, db, morning.Add(-time.Hour))
+	cover(t, db, morning.Add(-time.Hour))
+	seed(t, db, at(runMessage(t, "d-done", exampleRepo, exampleRun(30000001, 1, "completed", "success")), morning))
 	request := runRequest()
-	request.Repository = "example-org/other-repo"
+	request.Repository = otherRepo
 	if _, err := ReadFacts(t.Context(), db, readerCaller(t), request, clock.Real()); !errors.Is(err, ErrRepositoryRefused) {
 		t.Fatalf("ReadFacts = %v, want ErrRepositoryRefused", err)
 	}
@@ -245,7 +312,10 @@ func TestReadFactsRefusesARepositoryOutsideTheGrantsReadList(t *testing.T) {
 	}
 }
 
-func TestReadFactsRefusesAGrantedRepositoryTheDurablesFilterDoesNotName(t *testing.T) {
+// A granted repository is served once the CI copy lane has stored a run of it: before the lane
+// stores any run (as before copies are turned on), and for a granted repository no stored run
+// names, the facts are refused, and the job reads GitHub.
+func TestReadFactsRefusesAGrantedRepositoryNoStoredRunNames(t *testing.T) {
 	t.Parallel()
 	grant := exampleGrant()
 	grant["read"] = []any{exampleRepo, sessionsRepo}
@@ -256,56 +326,44 @@ func TestReadFactsRefusesAGrantedRepositoryTheDurablesFilterDoesNotName(t *testi
 	caller := Caller{Grant: grants[0], Repository: exampleRepo, RepositoryID: "2000001", RunID: "39999999", RunAttempt: "1"}
 	unread := openPool(t)
 	if _, err := ReadFacts(t.Context(), unread, caller, runRequest(), clock.Real()); !errors.Is(err, ErrNotServed) {
-		t.Errorf("ReadFacts before the worker read the durable = %v, want ErrNotServed", err)
+		t.Errorf("ReadFacts before the lane stored any run = %v, want ErrNotServed", err)
 	}
 	db := openPool(t)
-	coverSince(t, db, morning.Add(-time.Hour))
-	firstServed := morning.Add(-time.Minute)
-	addHole(t, db, exampleRepo, firstServed, "enrolled", 7)
+	cover(t, db, morning.Add(-time.Hour))
+	seed(t, db, at(runMessage(t, "d-other", exampleRepo, exampleRun(30000009, 1, "in_progress", "")), morning))
 	request := runRequest()
 	request.Repository = sessionsRepo
 	if _, err := ReadFacts(t.Context(), db, caller, request, clock.Real()); !errors.Is(err, ErrNotServed) {
-		t.Errorf("ReadFacts of a granted repository the filter does not name = %v, want ErrNotServed", err)
+		t.Errorf("ReadFacts of a granted repository no stored run names = %v, want ErrNotServed", err)
 	}
 	facts, err := ReadFacts(t.Context(), db, caller, runRequest(), clock.Real())
-	if err != nil {
-		t.Fatalf("control: ReadFacts of the served repository = %v", err)
-	}
-	if facts.Coverage.Since == nil || !facts.Coverage.Since.Equal(firstServed) {
-		t.Errorf("the served repository's coverage begins %v, want when the worker first served it, %s", facts.Coverage.Since, firstServed)
+	if err != nil || facts.State != StateUnknown || facts.Reason != ReasonNotSeen {
+		t.Fatalf("control: ReadFacts of a served repository's unseen run = %+v, %v; want unknown/not_seen", facts, err)
 	}
 }
 
-// A repository that grants read and the filter names is served only once the worker has copied a
-// delivery of it under exactly its lower-case name: until then nothing shows that GitHub names it
-// as the filter matches, and a repository GitHub names in another case is published on subjects the
-// filter never matches, so its runs would read as unseen under coverage.
-func TestReadFactsRefusesAServedRepositoryNoCopiedDeliveryNamesExactly(t *testing.T) {
+// A repository GitHub names in another case than the lower case the grant uses is not served: a
+// stored run under that other name says nothing of the asked name's runs.
+func TestReadFactsRefusesARepositoryOnlyStoredUnderAnotherCase(t *testing.T) {
 	t.Parallel()
 	db := openPool(t)
-	if _, err := db.Exec(t.Context(), `insert into hosted_ci_coverage (durable, consumer_created, covered_since, applied_through, applied_seq, served, named, updated_at)
-		values ($1, $2, $2, $2, 0, $3, '{}', $2)`, topology.HostedCIDurable, morning.Add(-time.Hour), []string{exampleRepo}); err != nil {
-		t.Fatal(err)
-	}
+	cover(t, db, morning.Add(-time.Hour))
+	seed(t, db, at(runMessage(t, "d-upper", "Example-Org/example-repo", exampleRun(30000001, 1, "completed", "success")), morning))
 	if _, err := ReadFacts(t.Context(), db, readerCaller(t), runRequest(), clock.Real()); !errors.Is(err, ErrNotServed) {
-		t.Fatalf("ReadFacts of a served repository no copied delivery names = %v, want ErrNotServed", err)
+		t.Fatalf("ReadFacts of a repository stored only as Example-Org/example-repo = %v, want ErrNotServed", err)
 	}
-	if _, err := db.Exec(t.Context(), `update hosted_ci_coverage set named = $2 where durable = $1`, topology.HostedCIDurable, []string{exampleRepo}); err != nil {
-		t.Fatal(err)
-	}
-	facts, err := ReadFacts(t.Context(), db, readerCaller(t), runRequest(), clock.Real())
-	if err != nil || facts.State != StateUnknown || facts.Reason != ReasonNotSeen {
-		t.Fatalf("control: ReadFacts once a copied delivery names it = %+v, %v; want unknown/not_seen", facts, err)
+	seed(t, db, at(runMessage(t, "d-lower", exampleRepo, exampleRun(30000009, 1, "in_progress", "")), morning.Add(time.Second)))
+	if _, err := ReadFacts(t.Context(), db, readerCaller(t), runRequest(), clock.Real()); err != nil {
+		t.Fatalf("control: ReadFacts once a run names it in lower case = %v", err)
 	}
 }
 
-// A caller whose token names its own repository in another case than the lower case the filter
-// matches is refused that repository's facts, however the worker serves it: its runs are published
-// on subjects the filter never matches.
+// A caller whose token names its own repository in another case than the lower case it asks for is
+// refused that repository's facts, however many runs of it the lane stored.
 func TestReadFactsRefusesTheCallersRepositoryItsTokenNamesInAnotherCase(t *testing.T) {
 	t.Parallel()
 	db := openPool(t)
-	coverSince(t, db, morning.Add(-time.Hour))
+	cover(t, db, morning.Add(-time.Hour))
 	seed(t, db, at(runMessage(t, "d-done", exampleRepo, exampleRun(30000001, 1, "completed", "success")), morning))
 	caller := readerCaller(t)
 	caller.NamedRepository = "Example-Org/example-repo"
@@ -315,6 +373,33 @@ func TestReadFactsRefusesTheCallersRepositoryItsTokenNamesInAnotherCase(t *testi
 	caller.NamedRepository = exampleRepo
 	if facts, err := ReadFacts(t.Context(), db, caller, runRequest(), clock.Real()); err != nil || facts.State != StateTerminal {
 		t.Fatalf("control: ReadFacts for a caller whose token names %s = %+v, %v; want the terminal run", exampleRepo, facts, err)
+	}
+}
+
+// A run GitHub answered gone, and a stub the lane keeps for a read with no stored answer, are not
+// the run's facts.
+func TestReadFactsTakesNoGoneRunOrStub(t *testing.T) {
+	t.Parallel()
+	db := openPool(t)
+	cover(t, db, morning.Add(-time.Hour))
+	seed(t, db, at(runMessage(t, "d-done", exampleRepo, exampleRun(30000001, 1, "completed", "success")), morning))
+	if facts, err := ReadFacts(t.Context(), db, readerCaller(t), runRequest(), clock.Real()); err != nil || facts.State != StateTerminal {
+		t.Fatalf("control: ReadFacts of the stored run = %+v, %v; want terminal", facts, err)
+	}
+	if _, err := db.Exec(t.Context(), `update ci_workflow_runs set gone = true where run_id = 30000001`); err != nil {
+		t.Fatal(err)
+	}
+	if facts, err := ReadFacts(t.Context(), db, readerCaller(t), runRequest(), clock.Real()); err != nil || facts.Reason != ReasonNotSeen {
+		t.Fatalf("ReadFacts of a gone run = %+v, %v; want unknown/not_seen", facts, err)
+	}
+	if _, err := db.Exec(t.Context(), `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at,
+			stream_seq, stream_epoch, delivery, stub) values (30000002, 1, $1, $2, $3, $3, 0, 0, '', true)`, exampleRepo, exampleSHA, morning); err != nil {
+		t.Fatal(err)
+	}
+	request := runRequest()
+	request.RunID = 30000002
+	if facts, err := ReadFacts(t.Context(), db, readerCaller(t), request, clock.Real()); err != nil || facts.Reason != ReasonNotSeen {
+		t.Fatalf("ReadFacts of a stub = %+v, %v; want unknown/not_seen", facts, err)
 	}
 }
 

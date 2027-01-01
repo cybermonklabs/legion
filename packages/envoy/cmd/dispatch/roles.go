@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/push"
@@ -112,7 +111,6 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobChangePlanner
-	jobHostedCIIntake
 	jobTesterWaitNotices
 )
 
@@ -214,7 +212,6 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
-	jobHostedCIIntake:                 {"hosted CI intake", workerRole, hostedci.IntakeLeaseCallers(), []string{hostedci.IntakeDuty}},
 	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
 }
 
@@ -237,7 +234,6 @@ type bootLeases struct {
 	deliveryIntakes delivery.IntakeLeases
 	legionIntake    delivery.DurableLeases
 	ciIntake        delivery.DurableLeases
-	hostedCIIntake  *store.RawLeasePool
 }
 
 func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, error) {
@@ -262,8 +258,6 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 			leases.legionIntake, err = legion.ReserveLeases(callers)
 		case jobCIIntake:
 			leases.ciIntake, err = delivery.ReserveCIIntakeLeases(callers)
-		case jobHostedCIIntake:
-			leases.hostedCIIntake, err = hostedci.ReserveIntakeLeases(callers)
 		default:
 			for _, name := range job.callers {
 				if leases.jobs[id], err = callers.For(name); err != nil {

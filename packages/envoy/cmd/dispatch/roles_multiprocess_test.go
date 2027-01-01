@@ -63,7 +63,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,7 +82,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const roleBootLog = "dispatch: roles"
@@ -227,7 +225,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobNATSAccess,
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
-			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobHostedCIIntake, jobPrivateProjects, jobSearchIndexBuild,
+			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
 			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
 			continue
 		}
@@ -1319,7 +1317,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
-	{name: hostedci.IntakeDuty, otherTest: "TestOneIntakeAtATimeHoldsTheDuty"},
 	{name: "fill-task-run-starts", otherTest: bootRepairTakeoverTest},
 }
 
@@ -2366,11 +2363,6 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
-	{job: jobHostedCIIntake, seed: (*workerAloneRig).seedHostedCI, after: (*workerAloneRig).publishHostedCIRun,
-		check: (*workerAloneRig).checkHostedCIIntake, unitTests: []string{
-			"TestTheIntakeCommitsEachBatchBeforeItAcksAnyMessage",
-			"TestOneIntakeAtATimeHoldsTheDuty",
-		}},
 	{job: jobTesterWaitNotices, seed: (*workerAloneRig).seedTesterWait, check: (*workerAloneRig).checkTesterWait, unitTests: []string{
 		"TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce",
 		"TestATesterReportWithNoCheckSetToldTheArchitectNoneNamesItsChecks",
@@ -2439,7 +2431,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, devEmbedderOptions.Env)
 	maps.Copy(env, listener.quickSweepEnv())
 	maps.Copy(env, pushSenderEnv(t, r.push))
-	maps.Copy(env, hostedCISettings)
 	maps.Copy(env, r.serveAccessLosses())
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
@@ -2721,55 +2712,6 @@ func (r *workerAloneRig) publishCICopy() {
 func (r *workerAloneRig) checkCIIntake() {
 	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, envoybustest.DispatchCICopiesPosition)
 	r.waitWebhookTime("ci", "check_states_owed")
-}
-
-const workerAloneHostedRun = 880
-
-func (r *workerAloneRig) seedHostedCI() {
-	r.t.Helper()
-	consumer, ok := topology.HostedCIConsumer([]string{"example-org/example-repo"})
-	if !ok {
-		r.t.Fatal("topology.HostedCIConsumer gives example-org/example-repo no subject")
-	}
-	if _, err := r.js.AddConsumer(topology.CICopiesStream, &consumer.Config); err != nil {
-		r.t.Fatalf("make %s as the topology provisioner does: %v", topology.HostedCIDurable, err)
-	}
-}
-
-func (r *workerAloneRig) publishHostedCIRun() {
-	r.t.Helper()
-	body := map[string]any{
-		"action": "completed",
-		"workflow_run": map[string]any{
-			"id": workerAloneHostedRun, "run_attempt": 1, "path": ".github/workflows/envoy.yaml", "head_branch": "main",
-			"head_sha": strings.Repeat("8", 40), "event": "push", "status": "completed", "conclusion": "success",
-			"run_started_at": "2026-12-30T10:00:00Z", "updated_at": "2026-12-30T10:05:00Z",
-		},
-		"repository": map[string]any{"full_name": "example-org/example-repo", "id": 2000001},
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	copied, ok := contracts.GithubCICopy(contracts.GithubEnvelopeInput{
-		Event: contracts.GithubWorkflowRun, Delivery: "hosted-alone", Body: body, EventID: "event-hosted-alone", TraceID: "trace-hosted-alone",
-	}, raw)
-	if !ok {
-		r.t.Fatal("contracts.GithubCICopy carries no copy of a completed workflow run")
-	}
-	copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
-	data, err := json.Marshal(copied)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: copied.Topic, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"hosted-alone"}}}); err != nil {
-		r.t.Fatalf("publish a hosted CI run: %v", err)
-	}
-}
-
-func (r *workerAloneRig) checkHostedCIIntake() {
-	r.waitSQL(`select exists (select from hosted_ci_runs where repo = 'example-org/example-repo' and run_id = $1 and run_attempt = 1
-		and status = 'completed' and conclusion = 'success')`, workerAloneHostedRun)
 }
 
 func (r *workerAloneRig) waitWebhookTime(event, projection string) {

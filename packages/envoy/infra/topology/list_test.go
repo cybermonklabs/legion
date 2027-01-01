@@ -35,7 +35,7 @@ type listing struct {
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
 // with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable, and the CI copy row with dispatch-ci and Dispatch's hosted CI durable.
+// durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -97,7 +97,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "12h0m0s", copies.MaxAge)
 	require.Equal(t, 3, copies.Replicas)
 	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
-	require.Equal(t, []string{"dispatch-ci", "dispatch-hosted-ci"}, copies.Consumers)
+	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
 	receipts := listed.Stores[len(listed.Stores)-1]
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)

@@ -131,8 +131,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
-					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-hosted-ci",
-					"$JS.ACK.ENVOY_CI_COPIES.dispatch-hosted-ci.>",
 				}
 			case config.NATSDispatchListener:
 				entry.MachineID = "example-machine"
@@ -146,7 +144,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				kept = []string{
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
-					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-hosted-ci",
 				}
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
@@ -194,8 +191,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			if phase == natsgrant.OperatorPhaseHeld {
 				denied = append(denied, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
-					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci", "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
-					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-hosted-ci")
+					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci", "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts")
 				kept = append(kept, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci")
 				current, err := strconv.Atoi(strings.TrimPrefix(bus.RetentionDurable, "keep-to-max-age-g"))
 				require.NoError(t, err)

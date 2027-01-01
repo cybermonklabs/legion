@@ -104,8 +104,8 @@ func hostedCIRefusal(err error) error {
 		return hostedCIRuleRefusal(hostedCIRuleProducer, "the caller is not the census's producer")
 	case errors.Is(err, hostedci.ErrNotServed):
 		return core.Errorf(apicode.HostedCINotServed, "Dispatch cannot vouch for its copy of this repository's runs on this deployment: "+
-			"no grant reads it, the durable's filter does not name it, the worker has not read the durable yet, or nothing shows "+
-			"GitHub names it in the lower case the filter matches. The job reads GitHub instead.")
+			"no grant reads it, or no run that the CI copy lane stored names it in exactly the lower case the grant uses, "+
+			"as before the lane stores any run. The job reads GitHub instead.")
 	case errors.Is(err, hostedci.ErrRequestNotFound):
 		return core.Errorf(apicode.HostedCICensusNotFound, "no census request of this job has this id")
 	case errors.Is(err, hostedci.ErrCensusNotFound):

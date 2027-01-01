@@ -424,10 +424,6 @@ Every `dispatchMachineId` user also reserves Dispatch's fixed durables
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
-It also binds `dispatch-hosted-ci` on `ENVOY_CI_COPIES`, which `envoy-infra topology apply` makes,
-and whose filter it sets, from the repositories `ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES` names: its
-grant holds that durable's info, pulls and acknowledgements beside the stream's info, and no create,
-update or delete of it, so the durable is not among the names a user reserves.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty; `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);
@@ -2841,9 +2837,9 @@ queue of each level that it offers, and keeps the one that the hub accepts.
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back below level 4, or from any level to 0.**
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, or from any level to 0.**
   That stream already captures subject families whose deny the lower level does not promise.
-  From level 5 to 4, from level 3 to 2, and from level 3 or 2 to 1, the check below decides.
+  From level 3 to 2, and from either to 1, the check below decides.
 
 **To raise the level:**
 
@@ -2861,10 +2857,9 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step down from level 4 or 5 to a
-level below 4, and for a step from any level to 0. Never take one there. Level 5 adds to level 4 only
-the denies of the consumer `ENVOY_CI_COPIES.dispatch-hosted-ci`. From level 3 to 2 the check passes, since both deny
-the same subjects. From level 3 or 2 to 1 it fails once the hub holds
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step down from level 4 and for a
+step from any level to 0. Never take one there. From level 3 to 2 it passes, since both deny the same
+subjects. From level 3 or 2 to 1 it fails once the hub holds
 `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four
 stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
@@ -2895,8 +2890,7 @@ refuses. Take the first of these ways that applies:
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
    service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
-   way can apply from level 5 to 4, from level 3 to 2, and from level 3 or 2 to 1: from the other levels
-   only ways 1 and 3 remain.
+   way can apply from level 3 to 2, and from either to 1: from the other levels only ways 1 and 3 remain.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
