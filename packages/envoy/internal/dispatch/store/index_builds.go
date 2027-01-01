@@ -55,7 +55,8 @@ const IndexBuildApplication = "dispatch-index-build"
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
 // SmallIndexBuildBudget; every other open, and a Store literal, builds each such build in the step
-// with no budget. A budget that is not positive is refused.
+// with no budget, so under CI's load a test never finds a small index owed after such an open, and
+// an open that a test adds needs no option. A budget that is not positive is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
