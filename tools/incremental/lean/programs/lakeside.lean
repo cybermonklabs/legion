@@ -1,5 +1,6 @@
 import Lake
 import Lake.Load.Workspace
+import LeanPlug.Install
 
 /-!
 # `lakeside CACHE`: what Lake knows of the project in the current directory, for the plug-in in Rust
@@ -21,7 +22,7 @@ input ends. Three requests:
 A reply that failed is `{"error": text}`. Nothing here compiles or decides: the plug-in does that, with Lake's rules.
 -/
 
-open Lean Lean.ModuleUsage Lake Lake.Usage System
+open Lean Lean.ModuleUsage Lake Lake.Usage System LeanPlug
 
 namespace LakeSide
 
@@ -417,42 +418,11 @@ def toolchainFacts (cache root : FilePath) : IO ToolchainFacts := do
   let digest := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
   return {compilerDigest, coreContribDigest, digest := digest.hex, files, graph, graphSha}
 
-/-- The toolchain that Lake finds by the `lean` on the `PATH`, where it is the one whose libraries this program runs with:
-what its `lean` would print as its prefix. None where Lake looks elsewhere first (`findLeanInstall?`), and none where it is
-not known: another toolchain, an `elan`, a system without `/proc`. -/
-def ownToolchain? : IO (Option FilePath) := do
-  if (← findLakeLeanJointHome?).isSome then return none
-  for name in #["LEAN_SYSROOT", "LEAN"] do
-    if (← IO.getEnv name).isSome then return none
-  for dir in System.SearchPath.parse ((← IO.getEnv "PATH").getD "") do
-    -- An empty name is the current directory.
-    let lean := (if dir.toString.isEmpty then FilePath.mk "." else dir) / "lean"
-    unless ← lean.pathExists do continue
-    let lean ← IO.FS.realPath lean
-    let some root := lean.parent.bind (·.parent) | return none
-    if lean != leanExe root then return none
-    -- A toolchain has two copies of the library, and its own programs run with the first.
-    let copies := #[root / "lib", leanSharedLibDir root].map fun dir => s!" {dir / leanSharedLib}"
-    let .ok maps ← (IO.FS.readFile "/proc/self/maps").toBaseIO | return none
-    return if (maps.splitOn "\n").any fun line => copies.any (line.endsWith ·) then some root else none
-  return none
-
-/-- Lake's `findInstall?`. It starts `lean` twice, for its prefix and its githash. Nothing is started where this program has
-that toolchain's libraries itself (`ownToolchain?`): Lake takes the githash from them too where it lies beside its `lean`.
-Whether each file of the toolchain is the one of its manifest, `lean` included, is asked after that (`toolchainOf`). -/
-def installOf : IO (Option ElanInstall × Option LeanInstall × Option LakeInstall) := do
-  let some root ← ownToolchain? | findInstall?
-  return (← findElanInstall?, some (← LeanInstall.get root (collocated := true)), ← findLakeInstall?)
-
 /-- The reply to `load`. -/
 def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
   let dir ← IO.currentDir
-  let (elan?, lean?, lake?) ← installOf
-  let some lean := lean? | throw <| IO.userError "no Lean toolchain is found"
-  let lake := lake?.getD (LakeInstall.ofLean lean)
-  let lakeEnv ← match ← (Env.compute lake lean elan?).toBaseIO with
-    | .ok e => pure e
-    | .error e => throw <| IO.userError s!"Lake's environment: {e}"
+  let lakeEnv ← envOf
+  let lean := lakeEnv.lean
   -- The toolchain's thousands of files are looked at while Lake loads the project.
   let toolchain ← IO.asTask (prio := .dedicated) (toolchainFacts cache lean.sysroot)
   let (ws?, log) ← (loadWorkspace {lakeEnv, wsDir := dir}).captureLog
@@ -489,7 +459,8 @@ def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
         libs := libs.push <| Json.mkObj [
           ("package", toJson m.pkg.baseName.toString), ("name", toJson lib.name.toString),
           ("project", toJson (m.pkg.baseName == ws.root.baseName)), ("package_dir", toJson m.pkg.dir.toString),
-          ("package_id", toJson m.pkg.id?), ("lib_dir", toJson m.pkg.leanLibDir.toString),
+          ("package_id", toJson m.pkg.id?), ("package_there", toJson (m.pkg.origName.toString (escape := false))),
+          ("lib_dir", toJson m.pkg.leanLibDir.toString),
           ("ir_dir", toJson m.pkg.irDir.toString), ("stages", toJson (stages m.pkg).toString),
           ("lean_args", toJson (m.weakLeanArgs ++ m.leanArgs)), ("options", toJson m.leanOptions),
           ("in_server", toJson (importsAtServerLevel true m.leanOptions (m.weakLeanArgs ++ m.leanArgs))),

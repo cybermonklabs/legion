@@ -32,7 +32,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it. It is
@@ -52,6 +52,11 @@ pub trait Compiler: Send + Sync {
     /// Whether its compiles load the native code of the project, which then has to be made.
     fn loads(&self) -> bool {
         true
+    }
+
+    /// Ends what runs beside this program for the compiles, once there are no more. Says what there is to say of them.
+    fn end(&self) -> Option<String> {
+        None
     }
 }
 
@@ -90,6 +95,8 @@ struct Shared {
     steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
+    /// How many more steps may begin.
+    places: (Mutex<usize>, Condvar),
     /// The digests that recorders read in this run, as the engine shares them ([`Plugin::read_in_run`]). The recorder of a
     /// native step takes them, and reads such a file again only where its stamp moved: else each step reads the C compiler's
     /// programs, headers and libraries once more.
@@ -214,6 +221,21 @@ impl Shared {
     /// ([`incremental::plugin::watched`]), and its end. Where the output holds a path of the project as the step gave it to
     /// its tool, the step runs once more with whole paths, as Lake gives them ([`native::Paths`]).
     fn make(&self, step: usize) -> Vec<Event> {
+        /// Gives the place back, also where the step panics.
+        struct Place<'a>(&'a (Mutex<usize>, Condvar));
+        impl Drop for Place<'_> {
+            fn drop(&mut self) {
+                *locked(&self.0.0) += 1;
+                self.0.1.notify_one();
+            }
+        }
+        let (places, is_free) = &self.places;
+        *is_free.wait_while(locked(places), |places| *places == 0).unwrap_or_else(PoisonError::into_inner) -= 1;
+        let _place = Place(&self.places);
+        self.make_now(step)
+    }
+
+    fn make_now(&self, step: usize) -> Vec<Event> {
         let step_of = &self.steps[step];
         let native = self.native(step);
         let mut paths = native::paths_of(&self.project, step_of);
@@ -568,6 +590,9 @@ impl Lake {
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
 
+        // Modules that compile elsewhere are many more at once than this machine has processors, and each step runs here.
+        let here =
+            if project.is_elsewhere { std::thread::available_parallelism().map_or(1, usize::from) } else { jobs };
         let shared = Arc::new(Shared {
             project,
             graph,
@@ -578,6 +603,7 @@ impl Lake {
             steady: OnceLock::new(),
             heads,
             compiler,
+            places: (Mutex::new(here.max(1)), Condvar::new()),
             read_in_run: Mutex::default(),
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
@@ -668,6 +694,11 @@ impl Lake {
     /// See [`Project::wait_for_lakeside`].
     pub fn wait_for_lakeside(&self) {
         self.shared.project.wait_for_lakeside();
+    }
+
+    /// Ends what compiled the modules ([`Compiler::end`]).
+    pub fn end_compiler(&self) -> Option<String> {
+        self.shared.compiler.end()
     }
 
     /// The modules that the project's own targets name.

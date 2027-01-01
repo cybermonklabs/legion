@@ -22,5 +22,6 @@ pub mod plug;
 pub mod project;
 pub mod reach;
 pub mod rule;
+pub mod service;
 pub mod taken;
 pub mod toolchain;

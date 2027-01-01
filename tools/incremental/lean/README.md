@@ -129,6 +129,30 @@ Any other program, a script or a wrapper such as `ccache` for example, can use t
 A compiled program that somebody names like one of these tools, and that writes where it runs into its output in another form, is not noticed.
 What the plug-in does to start a step's tool, before that program runs, is not the step's.
 
+## On a build service
+
+Where `LAKE_REMOTE_EXEC` names a build service, the modules compile there, as with `lake build`.
+All other settings are Lake's too, such as `LAKE_REMOTE_EXEC_TOOLCHAIN` for the image and `LAKE_REMOTE_EXEC_SYSROOT` for the toolchain in it.
+It needs one more program, which sends the requests through Lake's own client:
+
+```sh
+./build.sh "$TOOLCHAIN" programs/lakeside.lean programs/farside.lean
+```
+
+Give its path as `FARSIDE="$PWD/.lake/build/bin/farside"`, beside `LAKESIDE`.
+
+The request for a module is the one that Lake sends, so `leanplug` takes from the service what `lake build` compiled there, and the other way round.
+A line at the end says how many modules the service compiled and how many results it had.
+Without `--jobs`, as many modules compile at once as Lake has requests out (`LAKE_REMOTE_EXEC_MAX_REQUESTS`, 256).
+
+- C code and shared libraries are still made on your machine, at most as many at once as it has processors.
+- Every file of a module comes to your machine, also with `LAKE_REMOTE_EXEC_LAZY`, with which Lake leaves them on the service.
+- A module that looks at a file that nobody handed over, one that its library does not name in `needs`, does not find it there. It compiles in every build, and a line names the file. So it is with Lake.
+- A library whose `needs` names a directory, or a file outside of its package, fails with the reason.
+- The first build after you go from your machine to the service compiles everything, and so does the first one back: the Lean there runs with other system libraries, and that counts as another compiler. Both results are kept, so later changes between the two compile nothing.
+- If the image is not named by its digest (`sha256:…`), every module compiles in every build, since another image can have that name tomorrow.
+- `--check` works on your machine alone.
+
 ## What it does not do
 
 It builds what `lake build` builds when you name no target, as far as that is modules: a program counts as the module at its root, with what that imports.
@@ -144,7 +168,6 @@ A module fails here, with the reason, where this plug-in would not build it as `
 
 Modules that import each other stop the whole build, and `lake build` builds the others.
 
-It compiles on the machine where it runs, and does not use Lake's remote build service (`LAKE_REMOTE_EXEC`).
 It has no reuse of single commands in a module that has to compile.
 
 **What is never kept:** a module that asks for something that no question of the engine stands for.
@@ -183,6 +206,8 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/editor.py` opens files as an editor does, with `editor/lake` in the place of `lake`.
 - `test/named.py` builds modules by their names, among them one that no default target needs, and compares all files with those of `lake build`.
   Its control, with Lake itself, has to say that the imports are out of date.
+- `test/service.py` builds a project on the build service that `LAKE_REMOTE_EXEC` names, with `leanplug` and with `lake build`, and with `leanplug` on your machine, and compares all files.
+  It also shows that the service has each result that `lake build` left there, and it fails if an option that no build had before finds one.
 - `test/listing.py` compares what the plug-in knows of each module by the short reply of `lakeside` with Lake's own values, in a project with odd names.
 - `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.

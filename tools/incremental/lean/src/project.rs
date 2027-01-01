@@ -58,6 +58,9 @@ pub struct Lib {
     pub project: bool,
     pub package_dir: PathBuf,
     pub package_id: Option<String>,
+    /// The name of its package among the files of a compile elsewhere ([`crate::service`]).
+    #[serde(default)]
+    pub package_there: String,
     pub lib_dir: PathBuf,
     pub ir_dir: PathBuf,
     /// Where a compile writes before its files go to their places.
@@ -237,6 +240,8 @@ pub struct Project {
     pub core_contrib_digest: String,
     pub runtime_digest: Option<String>,
     pub runtime_stamps: Option<PathBuf>,
+    /// Whether its modules compile elsewhere ([`Project::compiles_elsewhere`]).
+    pub is_elsewhere: bool,
     /// The digest of all that the toolchain has ([`Files::name`]).
     pub toolchain_digest: String,
     /// Its files.
@@ -435,6 +440,7 @@ impl Project {
             core_contrib_digest: of.core_contrib_digest,
             runtime_digest: of.runtime_digest,
             runtime_stamps: of.runtime_stamps,
+            is_elsewhere: false,
             places: of.places,
             targets: of.targets,
             others: of.others,
@@ -485,6 +491,18 @@ impl Project {
             unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, none, 0) };
         }
         let _ = thread.join();
+    }
+
+    /// Each module compiles elsewhere from now on, with the same toolchain: under this runtime, and started by the program with this
+    /// SHA-256. Both are in what identifies a compile, as with Lake (`CompileSpec.runtimeDigest`, `CompileSpec.launcher?`).
+    pub fn compiles_elsewhere(&mut self, runtime: &str, launcher: &str) {
+        for lib in &mut self.libs {
+            lib.identity["runtimeDigest"] = json!(runtime);
+            lib.identity["launcher"] = json!(launcher);
+        }
+        self.runtime_digest = Some(runtime.to_owned());
+        self.runtime_stamps = None;
+        self.is_elsewhere = true;
     }
 
     /// The place of the module with this name in [`Project::modules`].

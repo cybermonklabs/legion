@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// What one compile gives.
@@ -67,124 +67,254 @@ const READ_RECORD: u64 = 10;
 /// The width of the lines of a setup file (`Lean.Json.pretty`).
 const WIDTH: usize = 80;
 
+/// A compile that can begin: all that `lean` gets, wherever it runs, and the directory to which its files go first.
+pub(crate) struct Ready<'a> {
+    pub(crate) project: &'a Project,
+    pub(crate) graph: &'a Graph,
+    pub(crate) node: usize,
+    pub(crate) module: &'a Module,
+    pub(crate) lib: &'a Lib,
+    /// The text that it compiles.
+    pub(crate) source: Vec<u8>,
+    setup: Setup,
+    /// What its key record has to name.
+    pub(crate) identity: String,
+    files: Files,
+    stage: Stage,
+    setup_file: PathBuf,
+    start: Instant,
+}
+
+impl<'a> Ready<'a> {
+    /// The compile of the module at `node` of `graph`, whose imports are compiled, or why there can be none.
+    pub(crate) fn of(
+        project: &'a Project,
+        graph: &'a Graph,
+        node: usize,
+    ) -> Result<std::result::Result<Self, Compiled>> {
+        let start = Instant::now();
+        let me = graph.nodes.get(node).ok_or_else(|| Error::new(format!("there is no module {node}")))?;
+        let Some(at) = me.module else {
+            return Err(Error::new(format!("{} is a module of the toolchain", me.name)));
+        };
+        let module = &project.modules[at];
+        let lib = project.lib(module);
+        if let Some(why) = lib.unsupported.as_ref().or(module.clash.as_ref()).or(me.problem.as_ref()) {
+            return Ok(Err(Compiled::failed(why.clone(), start)));
+        }
+        // The text that `lean` gets, which its identity holds; the imports are of the text that the header was read from.
+        let source = std::fs::read(&module.source).map_err(|error| on(&module.source, error))?;
+        if sha256(&source) != me.sha256 || source.len() as u64 != me.size {
+            return Ok(Err(Compiled::failed("its source changed since its header was read", start)));
+        }
+        let mut setup = match Setup::of(project, graph, node) {
+            Ok(setup) => setup,
+            Err(why) => return Ok(Err(Compiled::failed(why, start))),
+        };
+        let libs = match loaded(project, graph, node) {
+            Ok(libs) => libs,
+            Err(why) => return Ok(Err(Compiled::failed(why, start))),
+        };
+        setup.libs = libs.iter().map(|(load, _)| load.clone()).collect();
+        let identity = identity(project, graph, node, &me.sha256, &libs)?;
+        let files = Files::of(lib, module);
+        let stage = Stage::new(lib, &module.name)?;
+        let setup_file = stage.file(&files.setup);
+        std::fs::write(&setup_file, setup.text()).map_err(|error| on(&setup_file, error))?;
+        Ok(Ok(Self { project, graph, node, module, lib, source, setup, identity, files, stage, setup_file, start }))
+    }
+
+    /// Whether its code is left for later, as Lake does for some modules with the `module` header.
+    pub(crate) fn is_postponed(&self) -> bool {
+        self.graph.nodes[self.node].is_module && self.lib.postpone_compile
+    }
+
+    /// The moment before it begins. `written` is the file that was written last.
+    fn began(&self, written: &Path) -> Result<Began> {
+        Began::now(&self.project.root, written)
+    }
+
+    /// The same for one that runs elsewhere.
+    pub(crate) fn begins(&self) -> Result<Began> {
+        self.began(&self.setup_file)
+    }
+
+    /// Where the file of this part goes first.
+    pub(crate) fn staged(&self, part: &str) -> PathBuf {
+        self.stage.file(&match part {
+            "qkeys" => self.files.qkeys.clone(),
+            "qtimes" => self.files.qtimes.clone(),
+            "reads" => return self.stage.dir.join("reads.lean.json"),
+            part => self.files.part(part),
+        })
+    }
+
+    /// The setup of this compile elsewhere ([`There`]), in which each library that it loads has the name that `name` gives it.
+    pub(crate) fn setup_there(&self, name: impl Fn(&crate::native::Load) -> String) -> String {
+        self.setup.text_there(name)
+    }
+
+    /// The libraries that it loads.
+    pub(crate) fn loads(&self) -> &[crate::native::Load] {
+        &self.setup.libs
+    }
+
+    /// The directories there that hold the files of these modules, each once, in their order.
+    pub(crate) fn packages_there(&self) -> BTreeSet<&str> {
+        self.setup.entries.iter().map(|entry| entry.there.package.as_str()).collect()
+    }
+
+    /// A line for each file of a module below it: its name there, and what `digest` says of the file here. Most of these files are
+    /// of many compiles, so the lines of each module are kept.
+    pub(crate) fn inputs_there(&self, digest: impl Fn(&Path) -> Result<String>) -> Result<String> {
+        let mut text = String::new();
+        for there in self.setup.entries.iter().map(|entry| &entry.there) {
+            // Who holds it asks, and the others wait for that.
+            let mut lines = there.lines.lock().unwrap_or_else(PoisonError::into_inner);
+            if lines.is_none() {
+                let mut of = String::new();
+                for (name, file) in &there.files {
+                    let _ = writeln!(of, "{name}\t{}", digest(file)?);
+                }
+                *lines = Some(of.into());
+            }
+            text.push_str(lines.as_deref().unwrap_or_default());
+        }
+        Ok(text)
+    }
+
+    /// Each file of a module below it: its name there, and the file here.
+    pub(crate) fn files_there(&self) -> impl Iterator<Item = &(String, PathBuf)> {
+        self.setup.entries.iter().flat_map(|entry| &entry.there.files)
+    }
+
+    /// Where the file of this part goes at the end.
+    pub(crate) fn place(&self, part: &str) -> PathBuf {
+        self.files.part(part)
+    }
+
+    /// Why `lean` failed, where it did.
+    pub(crate) fn failed(&self, ran: &Ran) -> Option<Compiled> {
+        let errors = Log::of(ran, &self.module.source_name).failed()?;
+        Some(Compiled::failed(errors, self.start))
+    }
+
+    /// The same for a reason that `lean` did not give.
+    pub(crate) fn fails(&self, why: impl Into<String>) -> Compiled {
+        Compiled::failed(why, self.start)
+    }
+
+    /// What the compile read, as its record says it with the paths of here, besides what it was handed.
+    pub(crate) fn reads(&self, record: &Record, is_handed: impl Fn(&str) -> bool, began: &Began) -> Reads {
+        reads_of(self.project, record, is_handed, &self.stage.dir, &self.setup_file, began)
+    }
+
+    /// Takes what a compile that did not fail left in its directory: says what it used, and puts its files in their places.
+    /// `used` is what its read record says.
+    pub(crate) fn take(self, ran: &Ran, used: Reads, is_full: bool) -> Result<Compiled> {
+        let (project, lib, files, stage) = (self.project, self.lib, &self.files, &self.stage);
+        let staged = |file: &Path| stage.file(file);
+        let mut missing = Vec::new();
+        let is_another = std::fs::read(&self.module.source).map(|now| now != self.source).unwrap_or(true);
+        if is_another {
+            missing.push("its source changed while it compiled".to_owned());
+        }
+        let Reads { mut asked, touched, missing: unread, wrote_unsaid } = used;
+        missing.extend(unread);
+        if is_another {
+            // Its text came to the compile another way, so no list has this file. The engine names it to the user.
+            let name = project.name(&self.module.source).display().to_string();
+            asked.push(Asked::Alone(Question::File(name)));
+        }
+        let keys = std::fs::read(staged(&files.qkeys)).ok();
+        match &keys {
+            Some(keys) => missing.extend(check_keys(keys, &self.identity, project.runtime_digest.as_deref())),
+            None => missing.push("it wrote no key record".to_owned()),
+        }
+        // Each part that the compile wrote. Lean writes the `.olean` and the `.ilean` of each.
+        if let Some(part) = ["olean", "ilean"].iter().find(|part| !staged(&files.part(part)).exists()) {
+            return Ok(self.fails(format!("it wrote no .{part}")));
+        }
+        let all = ["olean", "ilean", "c", "olean.server", "olean.private", "ir.sig", "ir", "qcontrib"];
+        let mut parts: Vec<&str> = all.into_iter().filter(|part| staged(&files.part(part)).exists()).collect();
+        if !parts.contains(&"qcontrib") {
+            missing.push("it wrote no contribution record".to_owned());
+        }
+        let log = Log::of(ran, &self.module.source_name);
+        std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
+        parts.push("log");
+        if is_full {
+            parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
+        }
+        let mut outputs = BTreeMap::new();
+        for part in &parts {
+            outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
+        }
+        files.clear()?;
+        let mut placed = Vec::new();
+        for part in &parts {
+            let file = files.part(part);
+            publish(&staged(&file), &file)?;
+            placed.push(file);
+        }
+        // Lake keeps these beside the outputs, which no build reads
+        for file in [&files.setup, &files.qtimes] {
+            if staged(file).exists() {
+                publish(&staged(file), file)?;
+            }
+        }
+        incremental::clock::settle(&placed);
+        if let Some(entries) = self.graph.entries.get() {
+            entries.forget(self.node);
+        }
+        let took_ms = millis(self.start);
+        Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms })
+    }
+}
+
 /// Compiles the module at `node` of `graph`, whose imports are compiled. With `is_full`, `lean` also writes the full record of
 /// what it asked, with the answers, which is for a check alone ([`crate::check`]). When it returns, the files are in their
 /// places and the clock of their file system has moved past them.
 pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
-    let start = Instant::now();
-    let me = graph.nodes.get(node).ok_or_else(|| Error::new(format!("there is no module {node}")))?;
-    let Some(at) = me.module else {
-        return Err(Error::new(format!("{} is a module of the toolchain", me.name)));
+    let ready = match Ready::of(project, graph, node)? {
+        Ok(ready) => ready,
+        Err(why) => return Ok(why),
     };
-    let module = &project.modules[at];
-    let lib = project.lib(module);
-    if let Some(why) = lib.unsupported.as_ref().or(module.clash.as_ref()).or(me.problem.as_ref()) {
-        return Ok(Compiled::failed(why.clone(), start));
-    }
-    // The text that `lean` gets, which its identity holds; the imports are of the text that the header was read from.
-    let source = std::fs::read(&module.source).map_err(|error| on(&module.source, error))?;
-    if sha256(&source) != me.sha256 || source.len() as u64 != me.size {
-        return Ok(Compiled::failed("its source changed since its header was read", start));
-    }
-    let setup = match Setup::of(project, graph, node) {
-        Ok(setup) => setup,
-        Err(why) => return Ok(Compiled::failed(why, start)),
-    };
-    let mut setup = setup;
-    let libs = match loaded(project, graph, node) {
-        Ok(libs) => libs,
-        Err(why) => return Ok(Compiled::failed(why, start)),
-    };
-    setup.libs = libs.iter().map(|(load, _)| load.clone()).collect();
-    let identity = identity(project, graph, node, &me.sha256, &libs)?;
-    let files = Files::of(lib, module);
-    let stage = Stage::new(lib, &module.name)?;
-    let staged = |file: &Path| stage.dir.join(file.file_name().expect("each file has a name"));
-    let setup_file = staged(&files.setup);
-    std::fs::write(&setup_file, setup.text()).map_err(|error| on(&setup_file, error))?;
-    let stamps = stage.dir.join("reads.stamps");
-    std::fs::write(&stamps, setup.stamps()).map_err(|error| on(&stamps, error))?;
-    let reads = stage.dir.join("reads.lean.json");
+    let stamps = ready.stage.dir.join("reads.stamps");
+    std::fs::write(&stamps, ready.setup.stamps()).map_err(|error| on(&stamps, error))?;
+    let file = |part: &str| ready.staged(part).display().to_string();
     // The flags of `Lake.Module.buildLean` and `compileLeanModule`, in their order.
-    let mut args: Vec<String> = lib.lean_args.clone();
-    args.push(format!("--reads={}", reads.display()));
-    args.push(format!("--qcontrib={}", staged(&files.part("qcontrib")).display()));
+    let mut args: Vec<String> = ready.lib.lean_args.clone();
+    args.push(format!("--reads={}", file("reads")));
+    args.push(format!("--qcontrib={}", file("qcontrib")));
     if is_full {
-        args.push(format!("--qtrace={}", staged(&files.part("qtrace")).display()));
+        args.push(format!("--qtrace={}", file("qtrace")));
     }
-    args.push(format!("--qkeys={}", staged(&files.qkeys).display()));
-    args.push(format!("--qtimes={}", staged(&files.qtimes).display()));
-    args.push(format!("--qtrace-identity={identity}"));
+    args.push(format!("--qkeys={}", file("qkeys")));
+    args.push(format!("--qtimes={}", file("qtimes")));
+    args.push(format!("--qtrace-identity={}", ready.identity));
     args.push(format!("--reads-stamps={}", stamps.display()));
     if let Some(file) = &project.runtime_stamps {
         args.push(format!("--runtime-stamps={}", file.display()));
     }
-    args.extend(["--stdin".to_owned(), module.source_name.clone()]);
-    args.extend(["-o".to_owned(), staged(&files.part("olean")).display().to_string()]);
-    args.extend(["-i".to_owned(), staged(&files.part("ilean")).display().to_string()]);
-    let postponed = me.is_module && lib.postpone_compile;
-    if !postponed {
-        args.extend(["-c".to_owned(), staged(&files.part("c")).display().to_string()]);
+    args.extend(["--stdin".to_owned(), ready.module.source_name.clone()]);
+    args.extend(["-o".to_owned(), file("olean"), "-i".to_owned(), file("ilean")]);
+    if !ready.is_postponed() {
+        args.extend(["-c".to_owned(), file("c")]);
     }
-    args.extend(["--setup".to_owned(), setup_file.display().to_string(), "--json".to_owned()]);
-    let began = Began::now(&project.root, &stamps)?;
-    let ran = run(project, lib, &args, source.clone())?;
-    let log = Log::of(&ran, &module.source_name);
-    if let Some(errors) = log.failed() {
-        return Ok(Compiled::failed(errors, start));
+    args.extend(["--setup".to_owned(), ready.setup_file.display().to_string(), "--json".to_owned()]);
+    let began = ready.began(&stamps)?;
+    let ran = run(project, ready.lib, &args, ready.source.clone())?;
+    if let Some(failed) = ready.failed(&ran) {
+        return Ok(failed);
     }
-    let mut missing = Vec::new();
-    let is_another = std::fs::read(&module.source).map(|now| now != source).unwrap_or(true);
-    if is_another {
-        missing.push("its source changed while it compiled".to_owned());
-    }
-    let handed = LazyCell::new(|| setup.paths().collect::<HashSet<String>>());
+    let handed = LazyCell::new(|| ready.setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
-    let (mut asked, touched, unread, wrote_unsaid) =
-        reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
-    missing.extend(unread);
-    if is_another {
-        // Its text came to the compile another way, so no list has this file. The engine names it to the user.
-        asked.push(Asked::Alone(Question::File(project.name(&module.source).display().to_string())));
-    }
-    let keys = std::fs::read(staged(&files.qkeys)).ok();
-    match &keys {
-        Some(keys) => missing.extend(check_keys(keys, &identity, project.runtime_digest.as_deref())),
-        None => missing.push("it wrote no key record".to_owned()),
-    }
-    // Each part that the compile wrote. Lean writes the `.olean` and the `.ilean` of each.
-    if let Some(part) = ["olean", "ilean"].iter().find(|part| !staged(&files.part(part)).exists()) {
-        return Ok(Compiled::failed(format!("it wrote no .{part}"), start));
-    }
-    let all = ["olean", "ilean", "c", "olean.server", "olean.private", "ir.sig", "ir", "qcontrib"];
-    let mut parts: Vec<&str> = all.into_iter().filter(|part| staged(&files.part(part)).exists()).collect();
-    if !parts.contains(&"qcontrib") {
-        missing.push("it wrote no contribution record".to_owned());
-    }
-    std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
-    parts.push("log");
-    if is_full {
-        parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
-    }
-    let mut outputs = BTreeMap::new();
-    for part in &parts {
-        outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
-    }
-    files.clear()?;
-    let mut placed = Vec::new();
-    for part in &parts {
-        let file = files.part(part);
-        publish(&staged(&file), &file)?;
-        placed.push(file);
-    }
-    // Lake keeps these beside the outputs, which no build reads
-    for file in [&files.setup, &files.qtimes] {
-        if staged(file).exists() {
-            publish(&staged(file), file)?;
-        }
-    }
-    incremental::clock::settle(&placed);
-    Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms: millis(start) })
+    let used = match Record::read(&ready.staged("reads")) {
+        Ok(record) => ready.reads(&record, is_handed, &began),
+        Err(why) => Reads::unknown(why),
+    };
+    ready.take(&ran, used, is_full)
 }
 
 /// Where Lake keeps the setup file of the module at `node`: the one file that [`write_setup`] writes.
@@ -365,6 +495,11 @@ impl Stage {
         std::fs::create_dir(&dir).map_err(|error| on(&dir, error))?;
         Ok(Self { dir })
     }
+
+    /// Where a file of the module lies before it goes to its place.
+    fn file(&self, file: &Path) -> PathBuf {
+        self.dir.join(file.file_name().expect("each file has a name"))
+    }
 }
 
 impl Drop for Stage {
@@ -454,10 +589,10 @@ fn check_keys(bytes: &[u8], identity: &str, runtime: Option<&str>) -> Vec<String
 }
 
 /// What `lean` did.
-struct Ran {
-    stdout: String,
-    stderr: String,
-    code: i64,
+pub(crate) struct Ran {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) code: i64,
 }
 
 /// Runs `lean` as `compileLeanModule` runs it: in the package's directory, with no variable but `LEAN_PATH` and those of
@@ -827,7 +962,12 @@ impl Setup {
 
     /// The fields of the setup but `importArts`, by their keys (`ModuleSetup`'s `ToJson`).
     fn fields(&self) -> BTreeMap<String, Json> {
-        let path = |load: &crate::native::Load| Json::Str(load.file.display().to_string());
+        self.fields_with(|load| load.file.display().to_string())
+    }
+
+    /// The same, where each library that the compile loads has this name.
+    fn fields_with(&self, name: impl Fn(&crate::native::Load) -> String) -> BTreeMap<String, Json> {
+        let path = |load: &crate::native::Load| Json::Str(name(load));
         let plugin = |load: &crate::native::Load| Json::Obj(BTreeMap::from([("path".to_owned(), path(load))]));
         let mut fields = BTreeMap::from([
             ("name".to_owned(), Json::Str(self.name.clone())),
@@ -842,6 +982,33 @@ impl Setup {
             fields.insert("package".to_owned(), Json::Str(package.clone()));
         }
         fields
+    }
+
+    /// The setup of the same compile in a directory in which each file has the name that [`There`] gives it, on one line.
+    fn text_there(&self, name: impl Fn(&crate::native::Load) -> String) -> String {
+        let mut fields = self.fields_with(name);
+        // its place among the keys
+        fields.insert("importArts".to_owned(), Json::Null);
+        let mut text = String::new();
+        for (at, (key, value)) in fields.iter().enumerate() {
+            text.push(if at == 0 { '{' } else { ',' });
+            quoted(key, &mut text);
+            text.push(':');
+            if key == "importArts" {
+                text.push('{');
+                for (at, entry) in self.entries.iter().rev().enumerate() {
+                    if at > 0 {
+                        text.push(',');
+                    }
+                    text.push_str(&entry.there.text);
+                }
+                text.push('}');
+            } else {
+                compress(value, &mut text);
+            }
+        }
+        text.push('}');
+        text
     }
 
     /// The whole setup as Lean holds it.
@@ -918,6 +1085,20 @@ struct Entry {
     last: String,
     /// See [`Entry::stamps`].
     stamps: OnceLock<String>,
+    there: There,
+}
+
+/// A module that a compile elsewhere is given: its files lie in one directory there with those of all others.
+#[derive(Default)]
+struct There {
+    /// What stands for it in the setup: its name and its value, on one line.
+    text: String,
+    /// The first part of the names of its files, which says of which package it is.
+    package: String,
+    /// The name of each of its files there, and the file here.
+    files: Vec<(String, PathBuf)>,
+    /// What [`Ready::inputs_there`] says of these files, until the module compiles again.
+    lines: Mutex<Option<Arc<str>>>,
 }
 
 /// What the setups of a graph share.
@@ -937,6 +1118,13 @@ impl Entries {
         Self { of: nodes.iter().map(|_| std::array::from_fn(|_| OnceLock::new())).collect(), rank }
     }
 
+    /// Forgets which files the module at `node` has, since it compiled.
+    fn forget(&self, node: usize) {
+        for entry in self.of[node].iter().filter_map(OnceLock::get) {
+            *entry.there.lines.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    }
+
     fn entry(&self, project: &Project, graph: &Graph, node: usize, rows: Rows) -> Arc<Entry> {
         self.of[node][rows as usize].get_or_init(|| Arc::new(Entry::of(project, &graph.nodes[node], rows))).clone()
     }
@@ -946,6 +1134,7 @@ impl Entry {
     fn of(project: &Project, node: &Node, rows: Rows) -> Self {
         let module = &project.modules[node.module.expect("a module of the project")];
         let base = project.lib(module).lib_dir.join(&module.path).display().to_string();
+        let kind = rows;
         let rows: Vec<Vec<String>> =
             rows.parts().iter().map(|row| row.iter().map(|part| format!("{base}.{part}")).collect()).collect();
         let arts = Json::Arr(rows.iter().map(|row| Json::Arr(row.iter().cloned().map(Json::Str).collect())).collect());
@@ -955,6 +1144,7 @@ impl Entry {
             ("origin".to_owned(), Json::Str("workspace".to_owned())),
         ]));
         let doc = key_value(&node.name, &json);
+        let there = There::of(project, node, kind);
         Self {
             name: node.name.clone(),
             rows,
@@ -963,6 +1153,7 @@ impl Entry {
             last: pretty_in(&doc, 2, "},"),
             json,
             stamps: OnceLock::new(),
+            there,
         }
     }
 
@@ -987,6 +1178,29 @@ impl Entry {
             }
         }
         if has_all { Cow::Borrowed(self.stamps.get_or_init(|| text)) } else { Cow::Owned(text) }
+    }
+}
+
+impl There {
+    /// Lake does not say there where the contribution record is, which the compile does not read.
+    fn of(project: &Project, node: &Node, rows: Rows) -> Self {
+        let module = &project.modules[node.module.expect("a module of the project")];
+        let lib = project.lib(module);
+        if !project.is_elsewhere {
+            return Self::default();
+        }
+        let package = format!("lib/{}", lib.package_there);
+        let (base, here) = (format!("{package}/{}", module.path), lib.lib_dir.join(&module.path));
+        let name = |part: &&str| format!("{base}.{part}");
+        let arts = rows.parts().iter().map(|row| Json::Arr(row.iter().map(|part| Json::Str(name(part))).collect()));
+        let mut text = String::new();
+        quoted(&node.name, &mut text);
+        text.push(':');
+        let value = [("arts", Json::Arr(arts.collect())), ("origin", Json::Str("workspace".to_owned()))];
+        compress(&Json::Obj(value.map(|(key, value)| (key.to_owned(), value)).into()), &mut text);
+        let file = |part: &&str| (name(part), PathBuf::from(format!("{}.{part}", here.display())));
+        let files = rows.parts().iter().flat_map(|row| row.iter().map(file)).collect();
+        Self { text, package, files, lines: Mutex::default() }
     }
 }
 
@@ -1352,30 +1566,121 @@ fn of_kernel(path: &str) -> bool {
     false
 }
 
-/// What the read record at `file` says that the compile used, besides the files `handed`, its directory `stage` and its
-/// setup file, what it made or changed, what no question can stand for, and whether it may have written elsewhere too.
+/// What a compile used beside its imports and its source.
+pub(crate) struct Reads {
+    asked: Vec<Asked>,
+    /// See [`Compiled::touched`].
+    touched: Vec<String>,
+    /// What no question can stand for, each a sentence.
+    pub(crate) missing: Vec<String>,
+    /// See [`Compiled::wrote_unsaid`].
+    wrote_unsaid: bool,
+}
+
+impl Reads {
+    /// Of a compile that left no record that can be read.
+    pub(crate) fn unknown(why: &str) -> Self {
+        Self { asked: Vec::new(), touched: Vec::new(), missing: vec![why.to_owned()], wrote_unsaid: true }
+    }
+}
+
+/// The record that `lean` writes of what it read: a row for each thing that it did with a path.
+pub(crate) struct Record {
+    rows: Vec<Vec<String>>,
+    /// The directory in which it ran.
+    cwd: String,
+    scratch: Scratch,
+}
+
+/// What a name in the directory of a compile elsewhere stands for.
+pub(crate) enum Stands {
+    /// For what the compile was given, or wrote for whoever asked for it.
+    ForItself,
+    /// For this file here.
+    For(PathBuf),
+    /// For nothing that is here.
+    ForNothing,
+}
+
+impl Record {
+    /// The record at `file`, or why it can not be read.
+    pub(crate) fn read(file: &Path) -> std::result::Result<Self, &'static str> {
+        let text = std::fs::read_to_string(file).ok();
+        let Some(record) = text.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+            return Err("it left no list of the files that it read");
+        };
+        if record.get("version").and_then(Value::as_u64) != Some(READ_RECORD) {
+            return Err("its list of read files has another version");
+        }
+        let rows = record.get("reads").and_then(|reads| serde_json::from_value::<Vec<Vec<String>>>(reads.clone()).ok());
+        let Some(rows) = rows else { return Err("its list of read files is damaged") };
+        let cwd = record.get("cwd").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let scratch = Scratch::of(&rows);
+        Ok(Self { rows, cwd, scratch })
+    }
+
+    /// The record of a compile that ran elsewhere, with the paths of here. `stands` says it for a name below the directory in
+    /// which it ran, `sysroot` is where its toolchain is, which is the one of here. What it read anywhere else nobody can ask
+    /// about here, and each such path is a sentence of the second part.
+    pub(crate) fn brought_here(
+        self,
+        project: &Project,
+        sysroot: &str,
+        stands: impl Fn(&str) -> Stands,
+    ) -> (Self, Vec<String>) {
+        let below = |dir: &str, path: &str| path.strip_prefix(dir)?.strip_prefix('/').map(str::to_owned);
+        let (cwd, sysroot) = (normalize(&self.cwd).unwrap_or_default(), normalize(sysroot).unwrap_or_default());
+        let (mut rows, mut missing) = (Vec::new(), Vec::new());
+        for mut row in self.rows {
+            let is_path = match row.as_slice() {
+                [path, op, _, state, dev, ino, ..] => op != "getenv" && !self.scratch.has(path, op, state, dev, ino),
+                // The reader of the rows says that it is damaged.
+                _ => false,
+            };
+            if !is_path {
+                if row.get(1).is_none_or(|op| op == "getenv") {
+                    rows.push(row);
+                }
+                continue;
+            }
+            let Some(path) = normalize(&row[0]) else {
+                missing.push(format!("on the build service it read {}", row[0]));
+                continue;
+            };
+            let name = if path.starts_with('/') { below(&cwd, &path) } else { Some(path.clone()) };
+            let here = match name.as_deref().map(&stands) {
+                Some(Stands::ForItself) => continue,
+                Some(Stands::For(file)) => Some(file),
+                Some(Stands::ForNothing) => None,
+                None => below(&sysroot, &path).map(|rest| project.sysroot.join(rest)),
+            };
+            match here {
+                Some(file) => {
+                    row[0] = file.display().to_string();
+                    rows.push(row);
+                }
+                None => {
+                    let path = name.unwrap_or(path);
+                    missing.push(format!(
+                        "it looked at {path} on the build service, and its library does not say that it needs it"
+                    ));
+                }
+            }
+        }
+        (Self { rows, cwd: self.cwd, scratch: Scratch::default() }, missing)
+    }
+}
+
+/// What a read record says that the compile used, besides the files `handed`, its directory `stage` and its setup file.
 fn reads_of(
     project: &Project,
-    file: &Path,
+    record: &Record,
     is_handed: impl Fn(&str) -> bool,
     stage: &Path,
     setup_file: &Path,
     began: &Began,
-) -> (Vec<Asked>, Vec<String>, Vec<String>, bool) {
-    let bad = |why: &str| (Vec::new(), Vec::new(), vec![why.to_owned()], true);
-    let Some(record) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())
-    else {
-        return bad("it left no list of the files that it read");
-    };
-    if record.get("version").and_then(Value::as_u64) != Some(READ_RECORD) {
-        return bad("its list of read files has another version");
-    }
-    let Some(rows) =
-        record.get("reads").and_then(|reads| serde_json::from_value::<Vec<Vec<String>>>(reads.clone()).ok())
-    else {
-        return bad("its list of read files is damaged");
-    };
-    let scratch = Scratch::of(&rows);
+) -> Reads {
+    let Record { rows, scratch, .. } = record;
     // What a program does is in no list. The toolchain's solver reads the file that it is given, and tactics give it one
     // that the compile made. Lake trusts every program of the toolchain.
     let solver = project.sysroot.join("bin").join("cadical").display().to_string();
@@ -1386,9 +1691,9 @@ fn reads_of(
     let mut missing = Vec::new();
     let mut touched: Vec<String> = Vec::new();
     let (mut knows_place, mut wrote_unsaid) = (false, false);
-    for row in &rows {
+    for row in rows {
         let [path, op, phases, state, dev, ino, created, read] = row.as_slice() else {
-            return bad("its list of read files is damaged");
+            return Reads::unknown("its list of read files is damaged");
         };
         if op == "getenv" {
             // the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these
@@ -1490,7 +1795,7 @@ fn reads_of(
     if knows_place {
         used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }
-    (used, touched, missing, wrote_unsaid)
+    Reads { asked: used, touched, missing, wrote_unsaid }
 }
 
 #[cfg(test)]
@@ -1571,6 +1876,7 @@ mod tests {
                     last: pretty_in(&doc, 2, "},"),
                     json,
                     stamps: OnceLock::new(),
+                    there: There::default(),
                 })
             })
             .collect();

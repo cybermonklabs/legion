@@ -15,6 +15,7 @@ use leanplug::check::{Before, Modules};
 use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
 use leanplug::project::{Project, changed_since_load};
+use leanplug::service::Service;
 use leanplug::taken::Taken;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,8 @@ each what became of it.
 
 --store      where the results are kept
 --cache      where it keeps what saves time in the next run: `cache` in the store where it is not given
---jobs       how many modules compile at once
+--jobs       how many modules compile at once: as many as there are processors where it is not given, and on a
+             build service as many as Lake has requests out at once (LAKE_REMOTE_EXEC_MAX_REQUESTS, 256)
 --check      a check: each compile also writes down every answer that it got, and at the end those of every module that has a
              result are compared with the answers of now, so that a change is found that the decision did not see
 --from-runs  compares each module with the records of its own last compile alone, whatever later runs found: a check
@@ -39,6 +41,10 @@ each what became of it.
 
 The program `lakeside` has to be in the directory of this one, or at the path that LAKESIDE names. With --check so has the
 program `answers`, or at the path that ANSWERS names.
+
+Where LAKE_REMOTE_EXEC names a build service, the modules compile there, with the settings that Lake takes from
+LAKE_REMOTE_EXEC_TOOLCHAIN and the other variables of that name. Then the program `farside` has to be there too, or at the path that
+FARSIDE names.
 
 Exit status 0: every module has a result. 1: one has none. 2: it could not do its work. With --check also 3: an answer is
 another one than a module's result rests on, whatever else is so. 4: every module has a result, and one was not checked, or not
@@ -48,7 +54,7 @@ struct Options {
     store: PathBuf,
     root: PathBuf,
     cache: PathBuf,
-    jobs: usize,
+    jobs: Option<usize>,
     is_check: bool,
     is_from_runs: bool,
     taken: Option<PathBuf>,
@@ -61,7 +67,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
         return Err(usage("it can only run".to_owned()));
     }
     let (mut store, mut root, mut cache, mut taken) = (None, PathBuf::from("."), None, None);
-    let mut jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut jobs = None;
     let (mut is_check, mut is_from_runs, mut modules) = (false, false, Vec::new());
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| usage(format!("{option} needs a value")));
@@ -69,7 +75,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
             "--store" => store = Some(PathBuf::from(value()?)),
             "--root" => root = value()?.into(),
             "--cache" => cache = Some(PathBuf::from(value()?)),
-            "--jobs" => jobs = value()?.parse().map_err(|_| usage("--jobs needs a number".to_owned()))?,
+            "--jobs" => jobs = Some(value()?.parse().map_err(|_| usage("--jobs needs a number".to_owned()))?),
             "--check" => is_check = true,
             "--from-runs" => is_from_runs = true,
             "--taken" => taken = Some(PathBuf::from(value()?)),
@@ -117,6 +123,14 @@ fn run(options: Options) -> Result<u8> {
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache, named) = (beside("lakeside", "LAKESIDE")?, options.cache.clone(), options.modules.clone());
+    let has_service = options.taken.is_none() && leanplug::service::is_named();
+    if has_service && options.is_check {
+        return Err(Error::new(
+            "--check compares what compiles on this machine recorded; unset LAKE_REMOTE_EXEC for it",
+        ));
+    }
+    // It asks the service for its runtime while Lake loads the project.
+    let service = has_service.then(|| Service::open(&beside("farside", "FARSIDE")?, &root)).transpose()?;
     let loads = move || load(&lakeside, &root, &cache, &named);
     let loading = std::thread::Builder::new().spawn(loads.clone());
     let mut store = Store::open_to_run(&options.store)?;
@@ -138,11 +152,19 @@ fn run(options: Options) -> Result<u8> {
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
-    let compiler: Box<dyn Compiler> = match options.taken {
-        Some(from) => Box::new(Taken { from }),
-        None => Box::new(Lean { is_full: options.is_check }),
+    let here = std::thread::available_parallelism().map_or(1, usize::from);
+    let (compiler, jobs): (Box<dyn Compiler>, usize) = match (options.taken, service) {
+        (Some(from), _) => (Box::new(Taken { from }), here),
+        (None, Some(service)) => {
+            let service = service.answered()?;
+            project.compiles_elsewhere(service.runtime(), service.launcher_sha256());
+            let jobs = service.jobs();
+            (Box::new(service), jobs)
+        }
+        (None, None) => (Box::new(Lean { is_full: options.is_check }), here),
     };
-    let mut plugin = Lake::new(project, graph, compiler, options.jobs)?;
+    let jobs = options.jobs.unwrap_or(jobs);
+    let mut plugin = Lake::new(project, graph, compiler, jobs)?;
     let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
     drop(start);
     let before = options.is_check.then(|| Before::of(&store));
@@ -154,7 +176,7 @@ fn run(options: Options) -> Result<u8> {
     }
     // Lean looks for a module in the build directories too, and would find one that the project does not have any more.
     engine.clear_gone(&gone)?;
-    let ends = drive(&mut engine, &options.modules, options.jobs)?;
+    let ends = drive(&mut engine, &options.modules, jobs)?;
     let counts = engine.counts();
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
@@ -189,9 +211,12 @@ fn run(options: Options) -> Result<u8> {
     }
     plugin.graph().keep_headers();
     plugin.wait_for_lakeside();
+    if let Some(what) = plugin.end_compiler() {
+        eprintln!("leanplug: {what}");
+    }
     let is_built = ends.values().all(End::is_good);
     let report = match (modules, answers) {
-        (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, options.jobs)?,
+        (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, jobs)?,
         _ => {
             std::mem::forget((plugin, ends));
             return Ok(u8::from(!is_built));
