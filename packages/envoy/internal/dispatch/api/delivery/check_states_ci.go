@@ -94,7 +94,7 @@ func checkStatesReadOf(head checkkit.CheckStateHead) checkStatesRead {
 func (r checkStatesRead) unread(detail string) map[string]checkkit.CheckStateCI {
 	answers := make(map[string]checkkit.CheckStateCI, len(r.proved))
 	for _, p := range r.proved {
-		ci, _ := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}, nil, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+		ci, _ := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}, nil, checkkit.CiCaseReadFailed)
 		answers[p.check.BlockID] = checkkit.CheckStateCI{Ci: ci}
 	}
 	return answers
@@ -119,17 +119,17 @@ func (r checkStatesRead) answers(ctx context.Context, head checkkit.CheckStateHe
 		if hasFallback || cichecks.IsWholeSuiteJob(p.name) {
 			var err error
 			if bucket != nil {
-				answer, err = checkkit.BridgeCIAnswer(ctx, head.ResultStore, *bucket, p.check, p.name, r.at, head.CiMap, head.KeepExpired, true, nil, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+				answer, err = checkkit.BridgeCIAnswer(ctx, head.ResultStore, *bucket, p.check, p.name, r.at, head.CiMap, head.KeepExpired, true, nil, checkkit.CiCaseReadFailed)
 			} else {
-				answer, err = checkkit.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, p.check, p.name, r.at, true, nil, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+				answer, err = checkkit.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, p.check, p.name, r.at, true, nil, checkkit.CiCaseReadFailed)
 			}
 			if err != nil {
 				failed = append(failed, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.Sha, err))
 				continue
 			}
-			answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at, checkkit.LineWords{})
+			answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at)
 		} else {
-			ci, result := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, selection, byID, checkkit.LineWords{}, checkkit.CiCaseReadFailed)
+			ci, result := checkkit.CiAnswerOfSelection(p.check, p.name, r.at, selection, byID, checkkit.CiCaseReadFailed)
 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 				ci.Case = ciCaseFailure
 			}
@@ -268,7 +268,7 @@ func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (listing
 	return counted, func() (int64, int64) { return count.Listings(), count.Gets() }
 }
 
-func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at delivery.NewestHead, words checkkit.LineWords) checkkit.CheckStateCI {
+func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at delivery.NewestHead) checkkit.CheckStateCI {
 	if answer.Ci != nil {
 		if answer.Ci.State == model.CIStateFail && !cicase.Ended(answer.Ci.Case) {
 			answer.Ci.Case = ciCaseFailure
@@ -278,7 +278,7 @@ func checkStatesBridgeAnswer(answer checkkit.CheckStateCI, hasFallback bool, che
 	if hasFallback {
 		answer.Fallback = true
 	} else {
-		answer.Ci = checkkit.CiUnconcluded(check, name, &at, model.CIStateNoResult, checkkit.CiCaseAbsent, checkkit.WholeCIJobAbsentText, words)
+		answer.Ci = checkkit.CiUnconcluded(check, name, &at, model.CIStateNoResult, checkkit.CiCaseAbsent, checkkit.WholeCIJobAbsentText)
 	}
 	return answer
 }

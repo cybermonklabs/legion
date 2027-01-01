@@ -22,8 +22,14 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedDeliveryState() {
-	r.exec(`update event_delivery_rollout set seeded = false`)
+func (r *workerAloneRig) seedPlainRefreshToken() {
+	r.exec(`insert into people (email, refresh_token, confirmed_at) values ('plain-token@example.com', 'plain', now())`)
+}
+
+// checkTokenRepair: a worker with no sign-in pool cannot revoke the token, so the repair ends with its one failure.
+func (r *workerAloneRig) checkTokenRepair() {
+	ended := logLine("dispatch: retired the refresh tokens stored in plain text", "retired", "0", "failed", "1")
+	r.waitFor("the token repair to end", func() bool { return r.p.loggedLine(ended) })
 }
 
 func (r *workerAloneRig) checkTableSizes() {
