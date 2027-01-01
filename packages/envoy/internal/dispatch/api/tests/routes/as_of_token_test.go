@@ -36,7 +36,7 @@ var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/
 // cutTokenRoutes. It holds every other route of kind answers to a read in the harness, whose test
 // reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewAsOfRig(t)
+	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -61,11 +61,13 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		rows[row.Route] = row
 	}
 	sent := 0
-	reads := testserver.DeclaredReads(declarationsOf(routes))
-	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != core.AsOfAnswersForTest {
+	visits := apptest.VisitsOf(t, true, testserver.RowAnswersAsOf)
+	for _, route := range routes {
+		if !testserver.RowAnswersAsOf(route) {
 			continue
 		}
+		name := apptest.RouteName(route)
+		visits.Add(route)
 		row, held := rows[name]
 		if !held {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
@@ -76,7 +78,11 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 		}
 		sent++
 		t.Run(name, func(t *testing.T) {
-			for _, read := range row.Reads(world) {
+			reads := row.Reads(world)
+			if len(reads) == 0 {
+				t.Fatal("the harness's row holds no read")
+			}
+			for _, read := range reads {
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
@@ -159,7 +165,7 @@ const (
 )
 
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
-	name, entry := route.Method+" "+route.Pattern, testserver.DeclaredClass(route)
+	name, entry := route.Method+" "+route.Pattern, route.Read
 	switch {
 	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 		return cutNoRead

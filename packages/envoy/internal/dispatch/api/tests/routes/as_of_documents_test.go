@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -95,7 +96,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	for index, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
-			comparison := testserver.AsOfComparison{Route: read.route, Cut: cut, World: &testserver.AsOfWorld{}}
+			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, read.route), Cut: cut, World: &testserver.AsOfWorld{}}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Errorf("%s: %s", read.target, problem)
 			}
@@ -639,7 +640,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	}
 	for index, list := range lists {
 		asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, list.target, cut))
-		comparison := testserver.AsOfComparison{Route: list.route, Cut: cut, World: &testserver.AsOfWorld{Removed: scratch.ID}}
+		comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, list.route), Cut: cut, World: &testserver.AsOfWorld{Removed: scratch.ID}}
 		for _, problem := range comparison.Problems(then[index], asOf) {
 			t.Errorf("GET %s as of the cut: %s", list.target, problem)
 		}
@@ -700,7 +701,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 				t.Fatalf("GET %s now: status=%d body=%s", read.target, now.Status, now.Body)
 			}
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
-			comparison := testserver.AsOfComparison{Route: route, Cut: cut, World: &testserver.AsOfWorld{}}
+			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, route), Cut: cut, World: &testserver.AsOfWorld{}}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Errorf("%s: %s", read.target, problem)
 			}

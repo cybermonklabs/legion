@@ -451,7 +451,8 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
+func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
+	t.Parallel()
 	first := map[string]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
 		if _, seen := first[step.Route()]; !seen {
@@ -459,7 +460,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 		}
 	}
 	inTourWalkGroups(t, func(t *testing.T, group int, _ []testserver.TourStep) {
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		contract := testserver.NewTourContract(t)
 		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
 			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,

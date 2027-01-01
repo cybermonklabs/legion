@@ -115,6 +115,7 @@ var stepsStillTaken = []string{
 	"DELETE /api/v2/projects/{key}/access/persons/{email}",
 	"PUT /api/v2/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
+	"PUT /api/v2/projects/{key}/access: a new owner",
 }
 
 // stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.

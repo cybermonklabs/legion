@@ -38,6 +38,14 @@ func accessTourSteps() []TourStep {
 			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/access", Name: "a new owner", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				const successor = "successor@example.com"
+				SeedMember(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), successor, "full", "")
+				return TourRequest{Path: map[string]string{"key": tour.Project(t)}, Body: map[string]any{"owner": successor}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/access/persons/{email}", Status: http.StatusOK,
 			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
 		},
@@ -58,6 +66,13 @@ func accessTourSteps() []TourStep {
 				return TourRequest{Path: map[string]string{"email": "member@example.com"}, Body: map[string]any{"member_kind": "full"}, As: alice}
 			},
 			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/members/{email}", Name: "a restricted member made full", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				SeedMember(t, tour.Database, (*api.ServerDepsForTest(tour.Served)), "limited@example.com", "restricted", "")
+				return TourRequest{Path: map[string]string{"email": "limited@example.com"}, Body: map[string]any{"member_kind": "full"}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/access/person", Status: http.StatusOK,

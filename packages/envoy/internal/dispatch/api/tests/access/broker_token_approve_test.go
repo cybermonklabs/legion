@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,7 +42,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	t.Parallel()
-	credentials, rig := testserver.NewCredentialRelayRig(t)
+	credentials, rig := testserver.NewCredentialRelayRig(t, apptest.RegisterModules)
 	caller := testserver.NewBrokerCaller(t)
 	tokens := approveTestTokens(caller.Jkt)
 	for _, token := range tokens {
@@ -68,6 +69,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		}
 	}
 	t.Logf("the route table names approve on %d rows: %v", len(rows), names)
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, testserver.NamesApprove)
 
 	for _, route := range rows {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -97,6 +99,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			if refused, why := testserver.AuthRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, apitest.BrokerTestPerson, why, browser.Body.String())
 			}
+			visits.Add(route)
 		})
 	}
 }
@@ -145,7 +148,7 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 
 func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := []struct {
 		name, token string
@@ -158,8 +161,12 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		rig.Broker.Says(token.token, token.answer)
 	}
 	probed := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if !slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson) {
+	needsAPerson := func(route core.ApiRouteForTest) bool {
+		return slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson)
+	}
+	visits := apptest.VisitsOf(t, true, needsAPerson)
+	for _, route := range testserver.ServedRoutes(rig.Served) {
+		if !needsAPerson(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -182,6 +189,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 						name, token.name, refusal.Error, challenge, model.ScopePerson)
 				}
 			}
+			visits.Add(route)
 		})
 	}
 	if probed == 0 {

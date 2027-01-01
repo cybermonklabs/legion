@@ -39,7 +39,7 @@ type TourStep struct {
 	Internal          bool
 	Name              string
 	Setup             func(t *testing.T, tour *RouteTour) TourRequest
-	SetupIsolated     func(t *testing.T) (*RouteTour, TourRequest)
+	SetupIsolated     func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest)
 	Status            int
 	Missing           []TourMissing
 	NoCredential      apicode.Code
@@ -182,16 +182,6 @@ func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTe
 // of a row, which TestASecondAddressAnswersEachCallerAsThePublicOne holds to the first.
 func Toured(route core.ApiRouteForTest) bool {
 	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress()
-}
-
-func v2BoundRoutes(table []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range table {
-		if Toured(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
 }
 
 func DeclaredQueryKeys(route core.ApiRouteForTest) []string {
