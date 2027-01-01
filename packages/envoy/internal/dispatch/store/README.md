@@ -42,6 +42,13 @@ A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_
 The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
 
+**A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
+A message that names no project takes the project of the agent only where its writer may see the agent.
+Where they may not, it stays without a project, and its `parties` hold, beside its writer, `conversation:session:<agent>` and `conversation:project:<project of the agent>`, or the agent's one user where the agent has no project (`row_security_unseen_readers.go`).
+`dispatch_viewer_parties()` gives each reader the same names, so the agent and the readers of its project read the message, and its replies.
+The names begin with `conversation:` because a node of the graph names those whom its reader has to be allowed to see as `session:<id>`.
+`recipient_decided` keeps that the writer could not see the agent, so no later write of the message gives it the agent's project.
+
 **A transaction that deletes a row after the rows below it takes that row for itself first.**
 A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
 The removal of a document (`api/documents/artifact_removal.go`) is the one place that deletes in this order.
