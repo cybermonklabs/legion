@@ -20,6 +20,13 @@ const UNAVAILABLE = `${JSON.stringify({ error: "status_unavailable" })}\n`;
 const LONGEST_LINE = 7;
 const CLIENT_TIMEOUT_MS = 5_000;
 
+export const admissionSocketPath = (): string => process.env.AGENT_ADMISSION_SOCKET ?? "";
+
+export const nativeLeftOut = (): string | undefined =>
+  admissionSocketPath() === ""
+    ? undefined
+    : "turn admission (AGENT_ADMISSION_SOCKET) does not work on Envoy's native path";
+
 export interface AdmissionWatcher {
   readonly closed: () => void;
   readonly opened: () => void;

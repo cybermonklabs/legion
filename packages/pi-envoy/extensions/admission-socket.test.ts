@@ -1,9 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
+import { pathGrant } from "@legion/envoy-client/test/native-modules";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -16,6 +18,7 @@ import {
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import { ledgerSeam, settle, useExtensionHarness } from "../test/extension-harness";
 import { inRow, response as jsonResponse, pushNatsStatus } from "../test/listener-stand-in";
+import { useNativePath } from "../test/native-rows";
 
 useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
@@ -685,3 +688,30 @@ test(
     expect((await request(socket, "status")).turn_running).toBe(false);
   })
 );
+
+describe("with a server for Envoy's native path", () => {
+  useNativePath();
+
+  test(
+    "a session names only the relay, takes its mail there and says that its mailbox is attached",
+    withAdmissionSocket(async (socket) => {
+      const asked: (string | null)[] = [];
+      const session = await bootConsumer("admission-native-server", {
+        pendingWork: idleWork,
+        dispatch: async (url, init) => {
+          if (url.host !== "broker.test") return undefined;
+          const form = new URLSearchParams(await new Response(init?.body ?? null).text());
+          const paths = form.get("envoy_paths");
+          asked.push(paths);
+          const path = paths?.includes("native") === true ? "native" : "legacy";
+          return Response.json(pathGrant(fixtureSecret("nats"), { envoy_path: path }));
+        },
+      });
+      const inbox = session.relay(9, peer("over-the-relay"));
+      await until("the host to write the card", () => session.replies(inbox).includes("done"));
+      expect(asked).toEqual(["legacy"]);
+      expect(session.cards("peer message over-the-relay")).toHaveLength(1);
+      expect((await request(socket, "status")).mailbox_attached).toBe(true);
+    })
+  );
+});
