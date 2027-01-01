@@ -215,7 +215,8 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 }
 
 func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
-	return task.Repository == "" && task.PullRequest == 0 && w.TaskOpeningPull(task) == nil
+	opening, _ := w.TaskOpeningPull(task)
+	return task.Repository == "" && task.PullRequest == 0 && opening == nil
 }
 
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {

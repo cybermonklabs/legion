@@ -173,7 +173,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if slot == nil || slot.ReadinessRevision != input.ReadinessRevision || !workflow.LaunchAllowed(attempt) {
 			return nil
 		}
-		if taskLaunchOpeningPull(workflow, attempt) != nil {
+		if opening, err := taskLaunchOpeningPull(workflow, attempt); opening != nil || err != nil {
 			return nil
 		}
 		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
@@ -221,11 +221,15 @@ func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (tas
 	return taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}, nil
 }
 
-func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
+func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) (*report.ResultPullRequest, error) {
 	if workflow.Plan == nil || attempt.PlanID != workflow.Plan.ID {
-		return nil
+		return nil, nil
 	}
-	return workflow.TaskOpeningPull(workflowstore.PlanTask(attempt.Definition))
+	opening, err := workflow.TaskOpeningPull(workflowstore.PlanTask(attempt.Definition))
+	if errors.Is(err, workflowstore.ErrTaskStale) {
+		return nil, core.ErrReportStale
+	}
+	return opening, err
 }
 
 func afterCheckoutMismatch(latest *workflowstore.AttemptLaunch, turn workflowstore.LaunchTurn) bool {
@@ -368,7 +372,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	opening := taskLaunchOpeningPull(workflow, a)
+	opening, err := taskLaunchOpeningPull(workflow, a)
+	if err != nil {
+		return nil, err
+	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
 		func(repository string, pull int) (workflowstore.TaskPullHead, error) {
 			return readLockedTaskPullHead(ctx, write.tx, repository, pull)

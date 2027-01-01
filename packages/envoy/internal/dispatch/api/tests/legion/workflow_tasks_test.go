@@ -1966,6 +1966,44 @@ func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
 	}
 }
 
+func TestDefaultReviewRefusesAnOpeningPullFromAnUnrelatedRepository(t *testing.T) {
+	t.Parallel()
+	const issueRepo, pullRepo, pull = "acme/gadgets", "acme/widgets", 73
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.ServeRepositoryRead(issueRepo)
+	rig.ServeTaskPullIdentity(pullRepo, pull)
+	created := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": "Work in the gadgets repository",
+		"repo": issueRepo, "external": "https://github.com/acme/widgets/pull/73", "force": true,
+	}, "alice", "open-from-an-unrelated-pull")
+	issue := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the issue with the external link", created, http.StatusCreated))
+	if issue.ResolvedRepo == nil || *issue.ResolvedRepo != issueRepo || len(issue.ExternalLinks) != 1 {
+		t.Fatalf("the issue must keep %s and its external link: %+v", issueRepo, issue)
+	}
+	rig.Issue.Key = issue.Key
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: pullRepo, Number: pull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "work/check", BaseRef: "main",
+		State: "open", AttributionComplete: true, AttributionSource: "none", VerifiedHeadRepository: pullRepo, EventAt: &now, CheckedAt: &now,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	rig.SetPlan(t, map[string]any{"id": "review", "role": "reviewer"})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "review", team)
+	workflow := apitest.DecodeBody[report.TaskWorkflow](t, apitest.WantStatus(t, "read the default review's evidence",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if slices.ContainsFunc(workflow.PullRequests, func(p report.TaskPull) bool {
+		return p.Repository == pullRepo && p.Number == pull
+	}) {
+		t.Errorf("the default plan took checkout evidence from %s#%d", pullRepo, pull)
+	}
+	binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Repository: pullRepo, PullRequest: pull,
+		Revision: apitest.TaskWorkflowHead, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, binding),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+}
+
 func TestTaskLaunchRetirementRecordsCheckoutMismatch(t *testing.T) {
 	const mismatch = "checkout_mismatch"
 	rig := testserver.NewTaskWorkflowRig(t)
