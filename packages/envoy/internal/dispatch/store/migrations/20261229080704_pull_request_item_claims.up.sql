@@ -394,10 +394,13 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
 -- repository is known or not, and for a pull request from a fork. A citation can only hide a pull request, so a condition
 -- that attribution needs to choose one issue would open it here.
 select coalesce(array_agg(distinct l.issue_key order by l.issue_key), '{}'::text[])
-from unnest(array(select regexp_replace(substring(lower(cited.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from unnest($2) cited(url))) named(item)
-    join public.issue_external_links l on substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[
-        case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
-        regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')])
+from public.issue_external_links l
+    where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array(
+        select spelled.item
+        from unnest(array(select regexp_replace(substring(lower(cited.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from unnest($2) cited(url))) named(item)
+        cross join lateral unnest(array[
+            case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
+            regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')]) spelled(item)))
 $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
@@ -614,10 +617,13 @@ begin
         perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issues') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_unstored) value order by key) named;
         perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct ((hashtext('issue_external_links') & -1024) | (hashtext(nullif(value, '')) & 1023)) as key from unnest(v_uncited) value order by key) named;
         if exists (select from public.issues i where i.key = any(v_unstored))
-                or exists (select from unnest(v_uncited) named(item)
-    join public.issue_external_links l on substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[
-        case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
-        regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')])) then
+                or (array(select l.issue_key from public.issue_external_links l
+    where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array(
+        select spelled.item
+        from unnest(v_uncited) named(item)
+        cross join lateral unnest(array[
+            case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
+            regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')]) spelled(item)))) <> '{}') then
             select * into c from public.pull_request_item_claims(p_repo, p_number);
         end if;
     end if;
@@ -1275,10 +1281,10 @@ with metadata as materialized (
 				or (c.unread and not (v.every_project))
 				or (m.observed and not (v.open) and (not c.own_claimed or c.words_unread))
 				or (m.observed and c.words_unread and not (v.every_project) and coalesce((select n.unseen from named n where n.repo = c.repo), true)) as hidden,
-			not m.observed and not (v.every_project) and (exists (select distinct l.issue_key
+			not m.observed and not (v.every_project) and ((array(select distinct l.issue_key
 		from public.issue_external_links l
 		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
-			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(c.repo)::text || '.git/pull/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/pull/' || (c.number)::text end, (c.repo)::text || '.git/issues/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/issues/' || (c.number)::text end])) or coalesce((select n.unseen from named n where n.repo = c.repo), true)) as unknown_kind,
+			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(c.repo)::text || '.git/pull/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/pull/' || (c.number)::text end, (c.repo)::text || '.git/issues/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/issues/' || (c.number)::text end])) <> '{}') or coalesce((select n.unseen from named n where n.repo = c.repo), true)) as unknown_kind,
 			m.projects
 		from metadata m
 	)

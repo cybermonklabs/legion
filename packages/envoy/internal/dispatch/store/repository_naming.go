@@ -30,6 +30,11 @@ func GitHubItemNamed(url string) string {
 	return "regexp_replace(" + GitHubItemOfLink(url) + `, '\.git(/(?:issues|pull)/[0-9]+)$', '\1')`
 }
 
+// FoundSQL returns the SQL condition that query, which selects one column, finds a row. It reads the whole answer. An EXISTS
+// stops at the first row, and the planner expects many rows of a text that it cannot know. So it would read a large table from
+// its start until a row comes, which is the whole table where none does.
+func FoundSQL(query string) string { return "(array(" + query + ") <> '{}')" }
+
 var (
 	repositoryOpenings = []repositoryLink{
 		{rows: "public.projects naming_project", project: "naming_project.key", repository: "naming_project.default_repo"},

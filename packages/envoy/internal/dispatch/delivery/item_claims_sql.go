@@ -134,7 +134,7 @@ begin
         ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
         ` + store.SharedValueLocksSQL("issue_external_links", "v_uncited") + `
         if exists (select from public.issues i where i.key = any(v_unstored))
-                or exists (select from ` + linksOfItems("v_uncited") + `) then
+                or ` + store.FoundSQL("select l.issue_key from "+linksOfItems("v_uncited")) + ` then
             select * into c from public.pull_request_item_claims(p_repo, p_number);
         end if;
     end if;
@@ -292,12 +292,15 @@ func itemClaimPickColumns() attributionColumns {
 	return columns
 }
 
-// linksOfItems renders the FROM items of each link to one of items, a text[] of names as store.GitHubItemNamed gives
-// them. An address spells a repository with a .git or as it is, unless its name itself ends in one.
+// linksOfItems renders the FROM item and the condition of the links to any of items, a text[] of names as store.GitHubItemNamed
+// gives them. An address spells a repository with a .git or as it is, unless its name itself ends in one.
 func linksOfItems(items string) string {
 	item := store.GitHubItemOfLink("l.url")
-	return "unnest(" + items + `) named(item)
-    join public.issue_external_links l on ` + item + ` is not null and ` + item + ` = any(array[
-        case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
-        regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')])`
+	return `public.issue_external_links l
+    where ` + item + ` is not null and ` + item + ` = any(array(
+        select spelled.item
+        from unnest(` + items + `) named(item)
+        cross join lateral unnest(array[
+            case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
+            regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')]) spelled(item)))`
 }

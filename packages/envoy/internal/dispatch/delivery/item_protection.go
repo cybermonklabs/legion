@@ -273,7 +273,7 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 			cross join lateral `+claimQuery+` c
 		), `+pullRequestItemNamedSQL(observed, projectParam)+`
 		select c.place, c.words_unread, d.hidden,
-			case when d.unobserved_kind and not c.present then exists (`+refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number")+`) else d.unobserved_kind end,
+			case when d.unobserved_kind and not c.present then `+store.FoundSQL(refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number"))+` else d.unobserved_kind end,
 			d.target_project_keys, `+observed+`
 		from claims c cross join lateral (`+decision+`) d`, args...)
 	if err != nil {
