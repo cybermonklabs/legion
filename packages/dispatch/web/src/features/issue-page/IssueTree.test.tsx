@@ -8911,6 +8911,40 @@ test("Back to the address a kept outline opened on opens it on its row again, an
   }
 });
 
+test("a redraw after the reader acted starts no watch of the reader's acts, and a new arrival starts one", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const added = spyOn(window, "addEventListener");
+  const watches = () =>
+    added.mock.calls.filter(
+      ([type, , options]) =>
+        type === "wheel" && typeof options === "object" && options.capture === true
+    ).length;
+  const address = `/issues/${KEY}/conversation`;
+  try {
+    const body = renderAddressedBody(address, TWO_THREADS);
+    const { container } = body.view;
+    container.tabIndex = -1;
+    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+    await user.keyboard("{Shift}");
+    act(() => container.focus());
+
+    added.mockClear();
+    body.redraw();
+    await framesPass();
+    expect(watches(), "a redraw started a watch of the reader's acts").toBe(0);
+
+    await body.follow(address);
+    await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
+    expect(watches(), "the new arrival started no watch of the reader's acts").toBeGreaterThan(0);
+    body.view.unmount();
+  } finally {
+    added.mockRestore();
+    names.mockRestore();
+  }
+});
+
 test("a folded question the page opens on is held and taken back under the page's reader watch", async () => {
   setViewport(1440);
   const sizes = sizesByHand();
@@ -9109,6 +9143,48 @@ test("a page hidden and drawn again where the shell lands the reader on main ope
     }
   } finally {
     names.mockRestore();
+  }
+});
+
+test("the row a second arrival opens on places itself as it grows once the reader acts, as the first arrival's does", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const sizes = sizesByHand();
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  try {
+    const page = renderBodyUnderFallback(`/issues/${KEY}/conversation`, TWO_THREADS);
+    const { main } = page;
+    const placedAsItGrows = async (when: string) => {
+      await waitFor(() => expect(focusedRow(main), `${when} opened on no row`).toBe("head-a"));
+      const row = rowsFor(main, "head-a")[0];
+      if (row === undefined) throw new Error(`${when} drew no row for head-a`);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(row);
+      expect(
+        scrolled,
+        `the row ${when} opened on moved the page before the reader acted`
+      ).not.toHaveBeenCalled();
+      await user.keyboard("{Shift}");
+      await sizes.resized(row);
+      expect(
+        scrolled,
+        `the row ${when} opened on stayed off the screen as it grew`
+      ).toHaveBeenCalled();
+    };
+
+    await placedAsItGrows("the page");
+    await page.hide();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.reveal({ arrival: true });
+    await placedAsItGrows("the second arrival");
+  } finally {
+    names.mockRestore();
+    scrolled.mockRestore();
+    sizes.restore();
   }
 });
 
