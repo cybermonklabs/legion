@@ -58,6 +58,9 @@ type KeyedRoute struct {
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
+	// DryRun marks an Unkeyed mode that stores nothing. It stays unkeyed under invocation headers,
+	// since to run it again does what a replay would, and it names no write recipients.
+	DryRun bool `json:"-" dispatch:"private"`
 }
 
 func (row RouteRow) Keyed() KeyedRoute {

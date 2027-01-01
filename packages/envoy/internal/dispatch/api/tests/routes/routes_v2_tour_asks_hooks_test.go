@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -105,6 +106,45 @@ func planned() []map[string]any {
 	return []map[string]any{{"name": "plan.png", "size": len(content), "mime": "image/png", "header": base64.StdEncoding.EncodeToString(content)}}
 }
 
+// dryRunHeaders are the headers that could turn a dry run into a keyed or negotiated write: those
+// of a step of an invocation, which turn an unkeyed mode back into a keyed one, and a Prefer for
+// recipients, which turns a bodiless answer into a value.
+func dryRunHeaders(invocation string) map[string]http.Header {
+	return map[string]http.Header{
+		"invocation headers": {
+			contracts.DispatchInvocationIDHeader:     {invocation},
+			contracts.DispatchInvocationDigestHeader: {strings.Repeat("b", 64)},
+		},
+		"a Prefer for recipients": {"Prefer": {core.RecipientPreference}},
+	}
+}
+
+// requireUnkeyedDryRuns sends each request as a dry run with each of dryRunHeaders under key, and
+// requires 204 with no body and no request-key or preference header, and no invocation or
+// invocation step stored.
+func requireUnkeyedDryRuns(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, sent []testserver.TourRequest, invocation, key string) {
+	t.Helper()
+	for what, header := range dryRunHeaders(invocation) {
+		for _, request := range sent {
+			request.Query, request.Header = dryRunQuery, header
+			response := tour.Send(t, route, request, key)
+			if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+				len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
+				len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 ||
+				len(response.Header().Values("Preference-Applied")) != 0 {
+				t.Errorf("dry run %v with %s under key %q: status=%d headers=%v body=%s, want 204 without a body, request-key or preference headers",
+					request.Body, what, key, response.Code, response.Header(), response.Body.String())
+			}
+		}
+	}
+	if count := apitest.CountRows(t, tour.Database, `select count(*) from request_invocations where invocation_id = $1`, invocation); count != 0 {
+		t.Errorf("the dry runs under invocation %s stored %d invocations, want none", invocation, count)
+	}
+	if count := apitest.CountRows(t, tour.Database, `select count(*) from request_invocation_steps where step_key = $1`, key); count != 0 {
+		t.Errorf("the dry runs under key %s stored %d invocation steps, want none", key, count)
+	}
+}
+
 func TestAnAskDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
@@ -162,6 +202,15 @@ func TestAnAskDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 			if count := countAsks(); count != 1 {
 				t.Errorf("the dry runs and the refused create left %d asks on the %s, want only the existing ask", count, owner.name)
 			}
+
+			// Under invocation headers or a Prefer for recipients the dry runs stay unkeyed and
+			// bodiless, so the write that follows them under the same invocation and key is its
+			// step's first claim.
+			invoked, invocation := uuid.NewString(), "dry-run-"+owner.name
+			requireUnkeyedDryRuns(t, tour, create, []testserver.TourRequest{dryRun, planning}, invocation, invoked)
+			write := request
+			write.Header = dryRunHeaders(invocation)["invocation headers"]
+			apitest.RequireTaken(t, "create the ask as the invocation's step under the dry runs' key", tour.Send(t, create, write, invoked), http.StatusCreated)
 		})
 	}
 }
@@ -216,4 +265,14 @@ func TestAnAskEditDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 	if count := keptQuestion(); count != 1 {
 		t.Errorf("the edit dry runs and the refused edit changed the ask: %d asks keep the reword's question, want one", count)
 	}
+
+	// Under invocation headers or a Prefer for recipients the edit dry runs stay unkeyed and
+	// bodiless, so the reword that follows them under the same invocation and key is its step's
+	// first claim.
+	invoked := uuid.NewString()
+	requireUnkeyedDryRuns(t, tour, edit, []testserver.TourRequest{dryRun, planning}, "dry-run-edit", invoked)
+	write := request
+	write.Body = map[string]string{"question": "Which way does the invoked tour go?"}
+	write.Header = dryRunHeaders("dry-run-edit")["invocation headers"]
+	apitest.RequireTaken(t, "reword the ask as the invocation's step under the dry runs' key", tour.Send(t, edit, write, invoked), http.StatusOK)
 }
