@@ -8,8 +8,8 @@ Dispatch refuses a write of that daemon that names an older epoch, or none once 
 
 ## Going back past a standing fence
 
-Every release from the rollback floor, `legion-envoy-v65.6.0`, on checks the fence, so a raise asks no server process whether it does.
-Once a row of `legion_fences` holds an epoch above 0, do not roll Dispatch back past that floor: a build from before the fence never reads it, and would commit a deposed daemon's writes.
+Every release from `legion-envoy-v65.6.0` on checks the fence, and the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is later, so a raise asks no server process whether it does.
+Once a row of `legion_fences` holds an epoch above 0, do not roll Dispatch back past `legion-envoy-v65.6.0`: a build from before the fence never reads it, and would commit a deposed daemon's writes.
 Before such a roll back, stop every Legion daemon, then delete every row of `legion_fences`.
 A daemon that still runs can raise its fence again.
 Without those rows, every daemon is unfenced until it raises its fence again.

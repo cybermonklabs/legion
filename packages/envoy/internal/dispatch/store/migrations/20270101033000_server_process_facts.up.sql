@@ -2,9 +2,9 @@
 --
 -- A build before this one registers what it can do in a table of its own for each fact, and asks
 -- those tables whether a build without the fact still runs. Each fact of the first five tables is
--- older than the rollback floor (v65.6.0, 14607803), so no build that can run lacks it, and this
--- release neither writes those tables nor asks. The sixth holds a cutoff that this release does not
--- have.
+-- older than v65.6.0 (14607803), and the rollback floor is later, so no build that can run lacks it,
+-- and this release neither writes those tables nor asks. The sixth holds a cutoff that this release
+-- does not have.
 --   - server_process_rank_lock_order, server_process_keyword_spec_vectors,
 --     server_process_version_forms, server_process_fence_protocols and
 --     server_process_excerpts_owed_by_document: server_process_facts_kept writes the row of each

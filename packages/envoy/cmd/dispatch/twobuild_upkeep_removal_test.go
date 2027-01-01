@@ -545,7 +545,8 @@ func waitForRemovalDocument(t *testing.T, database *store.Store, document string
 	t.Helper()
 	waitForBlockIndex(t, database, fmt.Sprintf("the windows of version %d of document %s", version, document), `select
 		exists (select from document_block_versions where artifact_id = $1::uuid and version >= $3 and windows_owed_at is null)
-		and exists (select from embedding_window_states where kind = 'document_block' and owner_key = $2)`,
+		and exists (select from (select kind, id from embeddings union all select kind, id from embedding_queue) window_row
+			where kind = 'document_block' and split_part(id, '#', 1) = $2)`,
 		document, document, version)
 	waitForNoUpkeepMarks(t, database)
 }
