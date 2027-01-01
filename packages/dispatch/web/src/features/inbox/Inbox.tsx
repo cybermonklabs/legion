@@ -37,6 +37,7 @@ import {
   ShortRowFrame,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
+import { useBackToTheRow } from "../../components/list-pane/back-to-the-row";
 import { holdRows } from "../../components/list-pane/hold-rows";
 import { changeEndAfterKeep } from "../../components/list-pane/keep-start";
 import { ListPaneFrame } from "../../components/list-pane/ListPaneFrame";
@@ -1095,6 +1096,7 @@ function InboxBody({
     );
   }, []);
   const listRef = useRef<HTMLElement>(null);
+  useBackToTheRow(() => listRef.current, true);
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */

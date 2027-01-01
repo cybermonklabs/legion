@@ -27,6 +27,7 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { useBackToTheRow } from "../../components/list-pane/back-to-the-row";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
@@ -882,6 +883,7 @@ export default function ThreadsTab({
     if (record === undefined || openAt >= 0) stoodAt.current = openAt;
   }, [openAt, record]);
   const tabShown = use(PanelShown);
+  useBackToTheRow(() => (box === null ? null : listOf(box)), tabShown);
   const automatic = named !== undefined && mark.inboxDefaultPick === true;
   const rowsRead =
     !list.pending &&
