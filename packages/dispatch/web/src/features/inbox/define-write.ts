@@ -9,7 +9,7 @@ import {
   RequestTimeoutError,
   type WriteBounds,
 } from "../../api/client";
-import { followStream, pauseUntilAbort, streamDraft } from "../../api/model-draft";
+import { streamDraft } from "../../api/model-draft";
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { defineWriteKind, signedInLogin, type Writes, writesOf } from "../writes/write-store";
@@ -85,6 +85,17 @@ export function useRunningDefineDraft(run: RunningDefine | undefined) {
   return useSyncExternalStore(drafts.subscribe, drafts.current, drafts.current);
 }
 
+async function pauseDefine(signal: AbortSignal, ms: number): Promise<void> {
+  if (signal.aborted) return;
+  const next = Promise.withResolvers<void>();
+  const wake = () => next.resolve();
+  const timer = setTimeout(wake, ms);
+  signal.addEventListener("abort", wake, { once: true });
+  await next.promise;
+  signal.removeEventListener("abort", wake);
+  clearTimeout(timer);
+}
+
 async function waitForDefinition(
   pending: Definition,
   drafts: WritableDefineDrafts,
@@ -106,35 +117,39 @@ async function waitForDefinition(
   const path = `/api/v2/definitions/${encodeURIComponent(pending.id)}`;
   const wake = () => quiet.resolve();
   signal.addEventListener("abort", wake, { once: true });
-  const readDrafts = (heard: () => void) => {
-    connection = new AbortController();
-    lastDraft = Date.now();
-    const readSignal = AbortSignal.any([signal, connection.signal]);
-    return streamDraft<Draft>(
-      path,
-      (draft) => {
-        if (readSignal.aborted) return;
-        lastDraft = Date.now();
-        heard();
-        drafts.show(draft);
-        if (waitingForQuiet) {
-          clearTimeout(quietTimer);
-          quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
-        }
-      },
-      readSignal
-    ).finally(() => {
+  const followDrafts = async () => {
+    let backoff = 1_000;
+    while (!signal.aborted) {
+      connection = new AbortController();
+      lastDraft = Date.now();
+      const readSignal = AbortSignal.any([signal, connection.signal]);
+      const outcome = await streamDraft<Draft>(
+        path,
+        (draft) => {
+          if (readSignal.aborted) return;
+          lastDraft = Date.now();
+          backoff = 1_000;
+          drafts.show(draft);
+          if (waitingForQuiet) {
+            clearTimeout(quietTimer);
+            quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
+          }
+        },
+        readSignal
+      ).catch(() => "gone" as const);
       connection = undefined;
       quiet.resolve();
-    });
+      if (outcome === "end") return;
+      // The next connection does not send an initial null for a fresh attempt.
+      if (!signal.aborted && drafts.current() !== undefined) drafts.show(null);
+      await pauseDefine(signal, backoff);
+      backoff = Math.min(backoff * 2, 5_000);
+    }
   };
   try {
     // The two readers are independent: a proxy can leave a dead worker's
     // stream open, and a failed completion read must not close a live stream.
-    void followStream(signal, readDrafts, () => {
-      // The next connection does not send an initial null for a fresh attempt.
-      if (drafts.current() !== undefined) drafts.show(null);
-    });
+    void followDrafts();
     await quiet.promise;
     waitingForQuiet = false;
     clearTimeout(quietTimer);
@@ -163,7 +178,7 @@ async function waitForDefinition(
         delay = backoff;
         backoff = Math.min(backoff * 2, 5_000);
       }
-      await pauseUntilAbort(signal, Math.min(delay, Math.max(0, deadline - Date.now())));
+      await pauseDefine(signal, Math.min(delay, Math.max(0, deadline - Date.now())));
     }
   } catch (error) {
     controller.signal.throwIfAborted();
