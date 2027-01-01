@@ -1290,7 +1290,9 @@ func (w *window) samePeerReads(i int, original judgement, unread facts, inputs [
 			q := f.members[0]
 			switch f.key.kind {
 			case replayOffer:
-				return w.botUnread(q) == "" && slices.Contains(original.unread.names, w.unreadLayer[q].Unread)
+				fact := w.unreadLayer[q].Unread
+				return w.botUnread(q) == "" && (slices.Contains(original.unread.names, fact) ||
+					w.mayHoldOnceUndrafted(q) && slices.Contains(unread.names, fact))
 			case replayReady:
 				return w.mayHoldOnceUndrafted(q)
 			}
