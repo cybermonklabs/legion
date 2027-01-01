@@ -328,14 +328,14 @@ function ShellSkeleton(): ReactNode {
       <header
         className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
       >
-        <span className="text-sm font-semibold">Dispatch</span>
+        <span className="flex min-h-9 items-center text-sm font-semibold">Dispatch</span>
       </header>
       <PaletteScope name="rail">
         <aside
           // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className={`hidden p-5 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
         >
-          <span className="flex h-7 items-center px-2 text-sm font-medium">Dispatch</span>
+          <span className="flex h-7 items-center pr-2 pl-8 text-sm font-medium">Dispatch</span>
           <div aria-label="Loading navigation" className="mt-6 space-y-2" role="status">
             <LoadingLines rows={[0, 1, 2, 3]} />
           </div>
