@@ -1,4 +1,4 @@
-import { Button, ChoiceChips, PaletteScope } from "@legion/design/ui";
+import { Button, Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -661,7 +661,7 @@ function Summary({
   );
 }
 
-const VERIFICATION_CHIP_ORDER = ["all", ...STATEMENT_STATES] as const;
+const VERIFICATION_CHIP_ORDER = [undefined, ...STATEMENT_STATES] as const;
 
 function Chips({
   counts,
@@ -676,27 +676,29 @@ function Chips({
 }): ReactNode {
   return (
     <PaletteScope name="page">
-      <div className="my-4 min-w-0">
-        <ChoiceChips
-          choices={VERIFICATION_CHIP_ORDER.map((value) => ({
-            count: {
-              marks: authorText,
-              value: String(value === "all" ? total : counts[value]),
-            },
-            label: value === "all" ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[value],
-            marks: {
-              ...pageChrome,
-              "data-control": CONTROL.chip,
-              "data-verification-chip": value,
-            },
-            value,
-          }))}
-          data-verification-chips=""
-          onChange={(pressed) =>
-            onPress(pressed === "all" || pressed === onlyState ? undefined : pressed)
-          }
-          value={onlyState ?? "all"}
-        />
+      <div className={`${CONTROL_WRAP} my-4 min-w-0`} data-verification-chips="">
+        {VERIFICATION_CHIP_ORDER.map((state) => {
+          const selected = state === onlyState;
+          const name = state ?? "all";
+          return (
+            <Chip
+              {...pageChrome}
+              data-control={CONTROL.chip}
+              data-verification-chip={name}
+              key={name}
+              label={
+                state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]
+              }
+              onClick={() => onPress(selected ? undefined : state)}
+              selected={selected}
+              size="page"
+              value={{
+                marks: authorText,
+                value: String(state === undefined ? total : counts[state]),
+              }}
+            />
+          );
+        })}
       </div>
     </PaletteScope>
   );

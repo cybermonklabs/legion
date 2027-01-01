@@ -4,7 +4,7 @@ export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
-export { type ChoiceChip, ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
+export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,

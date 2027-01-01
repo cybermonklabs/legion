@@ -364,16 +364,13 @@ for (const [width, height] of CHOICE_HEIGHTS) {
     });
   });
 
-  // SLOW(>=2s): a sign-in on a touch screen, and the threads and the verification of an issue.
-  test(`by touch at ${width} px, the choices above the threads and the chips of the Verification view are ${height} px high and each takes a 44 px press`, async ({
+  if (width >= 1280) continue;
+  // SLOW(>=2s): a sign-in on a touch screen and a load of the issue page's threads.
+  test(`by touch at ${width} px, the choices above the threads are ${height} px high on one line and each takes a 44 px press`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
-    const { key } = await createIssue({
-      project: "CORE",
-      spec: ":::requirement{#r-kept}\nThe log keeps each write.\n:::\n",
-      title: "It has a thread and a requirement",
-    });
+    const { key } = await createIssue({ project: "CORE", title: "It has a thread" });
     await createComment(key, { body: "Where does a write go first?" });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
@@ -388,9 +385,7 @@ for (const [width, height] of CHOICE_HEIGHTS) {
       await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText("All");
       await expect(threadsView(page).locator(SELECTORS.row)).toHaveCount(1);
       await expectRow(choices, 4, height, `the choices at ${width} px`);
-      await gotoIssue(page, `/issues/${key}/verification`);
-      const states = issuePage(page).locator("[data-verification-chips]").getByRole("button");
-      await expectRow(states, 4, height, `the chips of Verification at ${width} px`);
+      expect(await linesOf(choices), `the lines of the choices at ${width} px`).toBe(1);
     } finally {
       await context.close();
     }

@@ -1,9 +1,7 @@
 import { Chip } from "./Chip";
 import { CONTROL_WRAP } from "./control-size";
-import type { MarkedValue } from "./marked-value";
 
-export interface ChoiceChip<Value extends string = string> {
-  readonly count?: MarkedValue;
+interface ChoiceChip<Value extends string = string> {
   readonly label: string;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly value: Value;
@@ -37,7 +35,6 @@ export function ChoiceChips<Value extends string>({
           selected={choice.value === value}
           size="page"
           smallOnPhone={smallOnPhone}
-          value={choice.count}
         />
       ))}
     </Row>

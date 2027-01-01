@@ -166,13 +166,13 @@ for (const [width, small] of [
     await open(page, width);
     for (const [name, size] of [
       ["small choices", small],
-      ["choices", "14px"],
+      ["wrapped choices", "14px"],
     ] as const) {
       const drawn = await looks(row(page, "page", name));
       expect(drawn.map(([words, type]) => [words, type])).toEqual([
         ["All", `${size} 600`],
-        ["Failing 1", `${size} 600`],
-        ["Passing 2", `${size} 600`],
+        ["Failing", `${size} 600`],
+        ["Passing", `${size} 600`],
       ]);
     }
   });
