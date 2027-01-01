@@ -10,6 +10,8 @@ import {
   type PlantedLine,
   parseSession,
   type Reading,
+  reasonOf,
+  requestRead,
   transcriptReadOf,
 } from "./forward-count";
 
@@ -159,6 +161,57 @@ test("a return with no handoff to read takes the pull request's commits", async 
   expect(await headAtReturn({})).toBe(PULL_HEAD);
 });
 
+describe("the posts of an issue longer than one page", () => {
+  const person = { kind: "user", id: "alice" };
+  const posts = (kind: string) =>
+    Array.from({ length: 250 }, (_, index) => ({
+      id: `${kind}-${index}`,
+      author: { kind: "session", id: "worker" },
+      body: "Work goes on.",
+      created_at: AT,
+    }));
+  const asked = { author: person, body: "Please take ACME-1 back.", created_at: AT };
+  const comments = [...posts("c"), { id: "c0de", ...asked }];
+  const messages = [
+    ...posts("d").map((post) => ({ ...post, replies: [] })),
+    { ...posts("e")[0], replies: [{ id: "beef", ...asked }] },
+    {
+      ...posts("f")[0],
+      body: "Legion moved this issue from testing back to implementing at the tester's request: R2 fails",
+      replies: [],
+    },
+  ];
+  const dispatch = {
+    get<T>(route: string): Promise<T> {
+      const url = new URL(route, "http://dispatch.example");
+      const rows = {
+        "/api/v2/issues/ACME-1/comments": comments,
+        "/api/v2/issues/ACME-1/messages": messages,
+      }[url.pathname];
+      if (rows === undefined) return Promise.reject(new Error(`no route ${url.pathname}`));
+      return pageOf(rows, url).json() as Promise<T>;
+    },
+  };
+
+  test.each([
+    ["a comment", "comment/c0de"],
+    ["a reply to a message", "message/beef"],
+  ])("a return that names %s finds the person who asked", async (_, post) => {
+    const ref = `dispatch://ACME-1/${post}`;
+    expect(await requestRead(dispatch, `as asked in ${ref}`, "ACME-1")).toEqual({
+      ref,
+      state: "read",
+      authorKind: "person",
+      at: AT,
+      asksForReturn: true,
+    });
+  });
+
+  test("the daemon's message gives the reason of the return", async () => {
+    expect(await reasonOf(dispatch, "ACME-1", { role: "tester" }, AT)).toBe("R2 fails");
+  });
+});
+
 describe("collect and resolve with local readers", () => {
   const scratch = temporaryDirectories("forward-count");
   const ISSUE = "ACME-9";
@@ -248,16 +301,19 @@ describe("collect and resolve with local readers", () => {
           return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
         return Response.json([{ key: ISSUE }]);
       case `/api/v2/issues/${ISSUE}/step-tasks`:
-        return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
+        return pageOf(tasks, url);
       case `/api/v1/issues/${ISSUE}/events`:
-      case `/api/v1/issues/${ISSUE}/messages`:
         return Response.json([]);
-      case `/api/v1/issues/${ISSUE}/comments`:
-        return Response.json(
+      case `/api/v2/issues/${ISSUE}/messages`:
+        return pageOf([], url);
+      case `/api/v2/issues/${ISSUE}/comments`:
+        return pageOf(
           moves.map(({ record, from, reason }) => ({
+            id: record.id,
             created_at: record.ended_at,
             body: `Legion moved this issue from ${from} back to implementing at the ${record.role}'s request: ${reason}`,
-          }))
+          })),
+          url
         );
       case `/api/v1/issues/${ISSUE}/coverage`:
         return Response.json({ requirements: [] });
@@ -414,6 +470,16 @@ function taskWithFailedRetro(task: string) {
       },
     ],
   };
+}
+
+function pageOf(rows: readonly object[], url: URL) {
+  const [limit, offset] = ["limit", "offset"].map((name) => Number(url.searchParams.get(name)));
+  return Response.json({
+    items: rows.slice(offset, (offset ?? 0) + (limit ?? 0)),
+    total: rows.length,
+    limit,
+    offset,
+  });
 }
 
 const outDirectory = temporaryDirectories("forward-count");
