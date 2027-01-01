@@ -133,7 +133,9 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	for _, one := range l.asked.News {
-		l.say(one)
+		if one.ID != l.asked.CutOff {
+			l.say(one)
+		}
 	}
 	go l.mail.Run(ctx)
 	if s.Role != "" && !s.Resumed {
@@ -243,7 +245,6 @@ func (l *link) register(ctx context.Context) error {
 		}
 		return err
 	}
-	l.served()
 	if err := l.keepRole(ctx, own); err != nil {
 		return fmt.Errorf("the session's role: %w", err)
 	}
@@ -292,6 +293,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 		return answer, errors.New("the listener gives the session no consumer")
 	}
 	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
+	l.served()
 	return answer, l.leave(ctx)
 }
 

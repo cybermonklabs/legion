@@ -688,7 +688,12 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 	l := &link{
 		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession,
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
-		put: func(m Message, _ func(string)) { *told = append(*told, m) }, takeBack: func(string) bool { return false }, mail: NewMail(MailConfig{}),
+		put: func(m Message, _ func(string)) {
+			if !slices.ContainsFunc(*told, func(each Message) bool { return each.ID == m.ID }) {
+				*told = append(*told, m)
+			}
+		},
+		takeBack: func(string) bool { return false }, mail: NewMail(MailConfig{}),
 	}
 	l.begin()
 	l.asked.Instance = ownInstance
@@ -738,9 +743,9 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 				require.Contains(t, l.fault(), reason)
 
 				refused = ""
-				for range 2 {
-					require.NoError(t, l.register(t.Context()))
-				}
+				_, err := l.registerAsked(t.Context(), nil)
+				require.NoError(t, err)
+				require.NoError(t, l.register(t.Context()))
 				require.Len(t, *told, 2*lost+2)
 				require.True(t, (*told)[2*lost+1].Quiet)
 				require.Contains(t, text((*told)[2*lost+1]), "Messages from Envoy come into this conversation again")
@@ -749,10 +754,27 @@ func TestTheAgentHearsOnceThatItsMailIsOnAnotherPath(t *testing.T) {
 
 			refused = "path_too_old"
 			require.NoError(t, l.register(t.Context()))
+			last := (*told)[4]
+			for _, saved := range []bool{false, true} {
+				if saved {
+					require.NoError(t, l.change(func(a *asked) { a.News = nil }))
+				}
+				again, told := start()
+				again.early.Store(true)
+				refused = reason
+				require.ErrorContains(t, again.register(t.Context()), reason)
+				require.Empty(t, *told, "the news takes the turn of the agent's task")
+				again.early.Store(false)
+				for range 2 {
+					require.NoError(t, again.register(t.Context()))
+				}
+				if saved {
+					require.Empty(t, *told, "a restart tells it again")
+				} else {
+					require.Equal(t, []Message{last}, *told, "a restart loses it")
+				}
+			}
 			again, told := start()
-			refused = reason
-			require.NoError(t, again.register(t.Context()))
-			require.Empty(t, *told, "a restart tells it again")
 			refused = ""
 			require.NoError(t, again.register(t.Context()))
 			require.Len(t, *told, 1)
@@ -783,9 +805,7 @@ func TestAnotherConversationHearsNothingOfAnEarlierOnesPath(t *testing.T) {
 			require.NoError(t, l.change(func(a *asked) { a.Conversations = []string{ownSession, "session-0"} }))
 
 			next, told := startLink(t, state, answer)
-			for _, one := range next.wants().News {
-				require.NotContains(t, one.Text, "No message from Envoy")
-			}
+			require.Empty(t, next.wants().News)
 			require.NoError(t, next.register(t.Context()))
 			require.Empty(t, *told)
 			refused = true
@@ -810,63 +830,87 @@ func TestOtherRefusalsAreNotToldAsAnotherPath(t *testing.T) {
 	}
 }
 
+func startRefusedPod(t *testing.T, role string) (p *pod, moved *atomic.Bool, refused chan struct{}) {
+	t.Helper()
+	server := listenerservertest.Start(t)
+	target, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	moved, refused = new(atomic.Bool), make(chan struct{}, 100)
+	moved.Store(true)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/interests/subscribe" || !moved.Load() {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		status, said := pathRefused("path_too_old")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(said)
+		refused <- struct{}{}
+	}))
+	t.Cleanup(front.Close)
+	return newPodAt(t, server, front.URL, role, http.NotFoundHandler(), func(*hub) {}), moved, refused
+}
+
 // The agent is idle, and its mail would be what wakes it.
 func TestAnIdleAgentHearsThatItsMailIsOnAnotherPath(t *testing.T) {
 	t.Parallel()
-	for _, role := range []string{"", legionsRole} {
-		t.Run("with the role "+role, func(t *testing.T) {
-			t.Parallel()
-			server := listenerservertest.Start(t)
-			target, err := url.Parse(server.URL)
-			require.NoError(t, err)
-			proxy := httputil.NewSingleHostReverseProxy(target)
-			var moved atomic.Bool
-			moved.Store(true)
-			asked := make(chan struct{}, 100)
-			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/interests/subscribe" || !moved.Load() {
-					proxy.ServeHTTP(w, r)
-					return
-				}
-				status, said := pathRefused("path_too_old")
-				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(said)
-				asked <- struct{}{}
-			}))
-			t.Cleanup(front.Close)
-			p := newPodAt(t, server, front.URL, role, http.NotFoundHandler(), func(*hub) {})
-			if role != "" {
-				testwait.Receive(t, "the program to ask Envoy", asked)
-				var said map[string]any
-				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
-				require.Contains(t, said["registration_error"], "path_too_old")
-				for range 2 {
-					testwait.Receive(t, "the program to ask Envoy again", asked)
-				}
-				_, waiting := p.texts()
-				require.Empty(t, waiting, "the news takes the turn of the agent's task")
-				p.begin()
-			}
-			p.awaitWaiting(t, 1)
-			p.mu.Lock()
-			turns, heard := p.turns, p.hub.texts[p.waiting[0]]
-			p.mu.Unlock()
-			require.Equal(t, 1, turns)
-			require.Contains(t, heard, "install the plugin 9.9.9 or later")
-			require.Empty(t, p.registered(t).SessionID)
+	p, moved, _ := startRefusedPod(t, "")
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	turns, heard := p.turns, p.hub.texts[p.waiting[0]]
+	p.mu.Unlock()
+	require.Equal(t, 1, turns)
+	require.Contains(t, heard, "install the plugin 9.9.9 or later")
+	require.Empty(t, p.registered(t).SessionID)
 
-			moved.Store(false)
-			var said map[string]any
-			require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
-			p.awaitWaiting(t, 2)
-			p.send(t, 1)
-			p.awaitWaiting(t, 3)
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			require.Contains(t, p.hub.texts[p.waiting[1]], "Messages from Envoy come into this conversation again")
-			require.Contains(t, p.hub.texts[p.waiting[2]], "message 1.")
-		})
+	moved.Store(false)
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	p.awaitWaiting(t, 2)
+	p.send(t, 1)
+	p.awaitWaiting(t, 3)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, p.hub.texts[p.waiting[1]], "Messages from Envoy come into this conversation again")
+	require.Contains(t, p.hub.texts[p.waiting[2]], "message 1.")
+}
+
+func TestTheNewsOfAnotherPathWaitsForTheAgentsTask(t *testing.T) {
+	t.Parallel()
+	p, _, refused := startRefusedPod(t, legionsRole)
+	quiet := func() {
+		t.Helper()
+		testwait.Receive(t, "the program to ask Envoy", refused)
+		var said map[string]any
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+		require.Contains(t, said["registration_error"], "path_too_old")
+		for range 2 {
+			testwait.Receive(t, "the program to ask Envoy again", refused)
+		}
+		_, waiting := p.texts()
+		require.Empty(t, waiting, "the news takes the turn of the agent's task")
 	}
+	quiet()
+	p.killProgram(t)
+	for len(refused) > 0 {
+		<-refused
+	}
+	file := Settings{StateDir: p.state}.askedFile()
+	own, err := readAsked(file)
+	require.NoError(t, err)
+	one := news{ID: pathNews + "1", Text: "the news of an earlier start", Wakes: true}
+	own.News, own.CutOff = []news{one}, one.ID
+	require.NoError(t, own.save(file))
+	p.startProgram(t)
+	quiet()
+
+	p.begin()
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Equal(t, 1, p.turns)
+	require.Equal(t, one.Text, p.hub.texts[p.waiting[0]])
 }
 
 func registeredAnswer(topics ...string) listenerwire.SubscribeResponse {
