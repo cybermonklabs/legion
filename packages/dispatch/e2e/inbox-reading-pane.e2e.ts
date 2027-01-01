@@ -18,6 +18,7 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
+import { readsDocument } from "./document-reads";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
@@ -1134,11 +1135,9 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
-    const documentRead = await holdFirstRequest(
-      page,
-      new RegExp(`/api/v1/artifacts/${documentId}(\\?|$)`),
-      { method: "GET" }
-    );
+    const documentRead = await holdFirstRequest(page, (url) => readsDocument(url, documentId), {
+      method: "GET",
+    });
     const textRead = page.waitForResponse((response) =>
       new RegExp(`/api/v1/artifacts/${documentId}/text(\\?|$)`).test(response.url())
     );

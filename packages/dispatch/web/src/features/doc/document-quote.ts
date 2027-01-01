@@ -21,7 +21,9 @@ import type { EditorHandle, EditorOptions } from "./editor";
 export type DocumentQuoteReply = NonNullable<EditorOptions["onQuoteReply"]>;
 
 export function useDocumentQuoteReply(
-  artifact: Artifact | undefined,
+  artifact:
+    | Pick<Artifact, "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">
+    | undefined,
   page: boolean,
   version: number | undefined,
   refuse: (message: string | undefined) => void,

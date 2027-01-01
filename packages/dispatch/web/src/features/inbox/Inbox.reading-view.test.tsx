@@ -584,7 +584,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
     const getAsk = mockAskReads([only]);
     const getIssue = mockIssueReads();
-    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
       approval: { carries_version: null, latest_version: 4, state: "awaiting" },
       created_at: only.created_at,
       created_by: { id: "alice", kind: "user" },
@@ -657,7 +657,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       unmount();
       viewport.restore();
       answerAsk.mockRestore();
-      getArtifact.mockRestore();
+      getArtifactWithVersions.mockRestore();
       getVersion.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -3780,7 +3780,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
         const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
         const getAsk = mockAskReads([first, second]);
         const getIssue = mockIssueReads();
-        const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+        const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
           approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           created_at: first.created_at,
           created_by: { id: "alice", kind: "user" },
@@ -3871,7 +3871,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           setAnswerPick(second.id, { held: false, other: false, selected: [] });
           setAnswerDraft(second.id, "");
           answerAsk.mockRestore();
-          getArtifact.mockRestore();
+          getArtifactWithVersions.mockRestore();
           getVersion.mockRestore();
           getAsk.mockRestore();
           getInbox.mockRestore();
