@@ -24,7 +24,7 @@ const documentsOwedWindowsFromState = `
 	  and (not exists (
 		select 1 from embedding_window_states w
 		where w.kind = '` + DocumentWindowKind + `' and w.owner_key = v.artifact_id::text
-		  and w.block_state = ` + documentBlockState + `
+		  and w.block_state = coalesce(v.version::text, '')
 	  ) or not exists (
 		select 1 from embeddings e
 		where e.kind = '` + DocumentWindowKind + `' and split_part(e.id, '#', 1) = v.artifact_id::text

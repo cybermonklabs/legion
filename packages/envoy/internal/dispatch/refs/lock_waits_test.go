@@ -92,7 +92,7 @@ func TestTheWindowWritesTableLockWaitsPastTheRolesDefault(t *testing.T) {
 	owner := uuid.NewString()
 	windows := []itemblocks.Window{{IDSuffix: "b1", Covers: []string{"b1"}, Text: "A held window"}}
 	write := func(ctx context.Context, tx pgx.Tx) error {
-		return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, blockState{query: `select 'v1'::text as block_state`})
+		return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, unmarkedOwner)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "an item's window input tables (queueWindowsBounded)", Hold: hold, Wait: write},
