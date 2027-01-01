@@ -62,12 +62,8 @@ func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, apitest.TestRepositoryIDOf(r.PathValue("owner")+"/"+r.PathValue("repo")), r.PathValue("owner")+"/"+r.PathValue("repo"))
-	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", github.Repository)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", github.Commit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", github.CommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", github.Compare)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch}", github.ExactBranch)

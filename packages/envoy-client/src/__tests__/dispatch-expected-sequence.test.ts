@@ -123,10 +123,10 @@ function listed(row: {
   readonly status: string;
   readonly parent: string | null;
 }): Record<string, unknown> {
-  const unpaged = answersOf(LIST_ROUTE).find(({ schema }) => schema.type === "array");
+  const unpaged = answersOf(LIST_ROUTE).find(({ schema }) => schema["type"] === "array");
   if (unpaged === undefined) throw new Error(`${LIST_ROUTE} declares no unpaged listing`);
   return {
-    ...(instance(unpaged.schema.items as Schema, "least", 0, unpaged.held) as object),
+    ...(instance(unpaged.schema["items"] as Schema, "least", 0, unpaged.held) as object),
     ...row,
   };
 }
@@ -154,8 +154,8 @@ const server = Bun.serve({
           ...storedIssue,
           children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
         });
-        if (snapshotSequence === undefined) delete answer.last_seq;
-        else answer.last_seq = snapshotSequence;
+        if (snapshotSequence === undefined) delete answer["last_seq"];
+        else answer["last_seq"] = snapshotSequence;
         return Response.json(answer);
       }
       if (pathname === "/api/v1/issues" && request.method === "GET") {
@@ -259,8 +259,8 @@ describe("issue-update --expected-sequence", () => {
     expect(code, stdout).toBe(0);
     expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.labels).toEqual(["web", "api"]);
-    expect(patch.expected_sequence).toBe(7);
+    expect(patch["labels"]).toEqual(["web", "api"]);
+    expect(patch["expected_sequence"]).toBe(7);
   });
 
   test("a write the issue moved past ends with ISSUE_CHANGED and exit 1", async () => {
@@ -278,7 +278,7 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.labels).toEqual(["web", "api"]);
+    expect(patch["labels"]).toEqual(["web", "api"]);
     expect(Object.keys(patch)).not.toContain("expected_sequence");
   });
 
@@ -287,8 +287,8 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.labels).toEqual([]);
-    expect(patch.expected_sequence).toBe(7);
+    expect(patch["labels"]).toEqual([]);
+    expect(patch["expected_sequence"]).toBe(7);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -408,8 +408,8 @@ describe("issue-update --remove-external-link", () => {
     expect(code, stdout).toBe(0);
     expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.external_links).toEqual([]);
-    expect(patch.expected_sequence).toBe(ISSUE.last_seq);
+    expect(patch["external_links"]).toEqual([]);
+    expect(patch["expected_sequence"]).toBe(ISSUE.last_seq);
     expect(storedIssue.external_links).toEqual([]);
     expect(stdout.split("\n")[0]).toBe(`ACME-1: unlinked ${REMOVED_URL} (0 links)`);
   });
@@ -423,8 +423,8 @@ describe("issue-update --remove-external-link", () => {
     expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
     expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v2/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
-    expect(patch.expected_sequence).toBe(ISSUE.last_seq);
+    expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
+    expect(patch["expected_sequence"]).toBe(ISSUE.last_seq);
     expect(storedIssue.external_links).toEqual([...LINKS, CONCURRENT_LINK]);
     expect(storedIssue.title).toBe("Changed elsewhere");
   });
@@ -440,8 +440,8 @@ describe("issue-update --remove-external-link", () => {
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.expected_sequence).toBe(7);
-    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+    expect(patch["expected_sequence"]).toBe(7);
+    expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -485,8 +485,8 @@ describe("issue-update --remove-external-link", () => {
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v2/issues/ACME-1");
-    expect(patch.expected_sequence).toBe(7);
-    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+    expect(patch["expected_sequence"]).toBe(7);
+    expect(patch["external_links"]).toEqual([LINKS[0], LINKS[2]]);
   });
 
   test("additions, clear-all, a closing reason and status-change options are refused before network access", async () => {
