@@ -96,6 +96,34 @@ func TestGuardKeepsTheVariablesOfTheRunsDeadlineThatDeadlineShExports(t *testing
 	fixtureenv.RequireGuarded(t)
 }
 
+func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.T) {
+	// Not parallel: Guard and t.Setenv change the process environment.
+	t.Setenv("PATH", "")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "https")
+	kept := [][2]string{{"LEGION_DEADLINE_END", "4102444800"}, {"LEGION_DEADLINE_BUDGET", "25"}}
+	for _, variable := range kept {
+		t.Setenv(variable[0], variable[1])
+	}
+	cleared := []string{"LEGION_ACTION_DEADLINE_MS", "LEGION_DEADLINE_OTHER", "LEGION_DEADLINE_ENDS", "LEGION_DEADLINE_BUDGETS"}
+	for _, name := range cleared {
+		t.Setenv(name, "guarded")
+	}
+	if err := fixtureenv.Guard(); err != nil {
+		t.Fatal(err)
+	}
+	for _, variable := range kept {
+		if got, set := os.LookupEnv(variable[0]); !set || got != variable[1] {
+			t.Errorf("after Guard, %s is %q (set %t); want %q kept: testwait reads it", variable[0], got, set, variable[1])
+		}
+	}
+	for _, name := range cleared {
+		if got, set := os.LookupEnv(name); set {
+			t.Errorf("after Guard, %s is %q; want it unset: of the LEGION_ variables, Guard keeps the run's deadline by the exact names LEGION_DEADLINE_END and LEGION_DEADLINE_BUDGET", name, got)
+		}
+	}
+	fixtureenv.RequireGuarded(t)
+}
+
 // TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet stops when the -test.timeout that TestMain
 // records ends no later than allowancePastTheDeadline plus guardMargin past LEGION_DEADLINE_END,
 // counted from the time that TestMain reads before flag.Parse. guardMargin is in that sum because
