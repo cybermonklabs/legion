@@ -7,15 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"maps"
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strconv"
-	"strings"
-	"testing"
-
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -27,10 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
 )
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
@@ -56,7 +56,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})
+			apptest.RegisterModules(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerfixture.CallerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true
@@ -608,7 +608,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
-		{reportWriteRow, reportCases(false)},
+		{callerfixture.ReportWriteRow, reportCases(false)},
 		{apitest.TaskTextReadRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},

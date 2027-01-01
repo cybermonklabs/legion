@@ -1,0 +1,179 @@
+//go:build testhooks
+
+package app_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
+	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+type statedDocument struct {
+	Paths      map[string]map[string]json.RawMessage `json:"paths"`
+	Components struct {
+		Schemas map[string]json.RawMessage `json:"schemas"`
+	} `json:"components"`
+}
+
+type statedOperation struct {
+	ID         string `json:"operationId"`
+	TestHook   bool   `json:"x-test-hook"`
+	Parameters []struct {
+		Name string `json:"name"`
+	} `json:"parameters"`
+	Responses    map[string]json.RawMessage `json:"responses"`
+	RefusalCodes map[string]json.RawMessage `json:"x-refusal-codes"`
+}
+
+func readDocument(t *testing.T, rendered []byte) statedDocument {
+	t.Helper()
+	var document statedDocument
+	if err := json.Unmarshal(rendered, &document); err != nil {
+		t.Fatal(err)
+	}
+	return document
+}
+
+// TestTheJoinedDocumentHoldsEachOperationOnce renders the documents of the module list with the
+// scratch module added: they hold each composed route once and nothing else, a test hook in the
+// hooks' own document alone, and every path and schema of package api's rows keeps its bytes but for
+// a schema that both parts name.
+func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
+	t.Parallel()
+	rows, err := api.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	composition := app.BuildSets(append(app.Modules(), scratchModule()), append(humadoc.Sets(), scratchops.Operations), everyRouteDeps)
+	joined, err := composition.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stated := 0
+	paths := map[string]map[string]json.RawMessage{}
+	for _, file := range joined {
+		for path, methods := range readDocument(t, file.Bytes).Paths {
+			if hook := strings.Contains(path, "/_test"); hook != (file.Path == api.OpenAPITestHooksDocumentPath) {
+				t.Errorf("%s states %s, whose path is a test hook's: %t", file.Path, path, hook)
+			}
+			paths[path] = methods
+			stated += len(methods)
+		}
+	}
+	for _, route := range composition.Routes {
+		if paths[route.Pattern()][strings.ToLower(route.Method())] == nil {
+			t.Errorf("%s of module %s is composed, and the document does not state it", route.Key(), route.Module)
+		}
+	}
+	if stated != len(composition.Routes) {
+		t.Errorf("the documents state %d operations, want the %d composed routes", stated, len(composition.Routes))
+	}
+	type wantedOperation struct {
+		path, method, id string
+		mediaType        string
+		hook             bool
+		parameters       []string
+		statuses         []string
+		refusal          string
+	}
+	documents := [][]wantedOperation{
+		{
+			{"/api/v1/scratch/paints/{name}", "get", "getApiV1ScratchPaintsByName", "application/json", false, []string{"name", "shade", "session"}, []string{"200", "400"}, "ErrorBody"},
+			{"/api/v1/projects/{key}/scratch-paints", "post", "postApiV1ProjectsByKeyScratchPaints", "application/json", false, []string{"key", "session"}, []string{"201", "400"}, "ErrorBody"},
+		},
+		{
+			{"/api/v2/scratch/paints/{name}", "get", "getApiV2ScratchPaintsByName", "application/json", false, []string{"name", "shade", "session"}, []string{"200", "400"}, "ErrorBody"},
+			{"/api/v2/scratch/paints/{name}/coats", "get", "getApiV2ScratchPaintsByNameCoats", "text/event-stream", false, nil, []string{"200", "400"}, "ErrorBody"},
+			{"/api/v2/projects/{key}/scratch-paints", "post", "postApiV2ProjectsByKeyScratchPaints", "application/json", false,
+				[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ErrorBodyWithInvocationSteps"},
+		},
+	}
+	if everyRouteDeps.TestHooks.On() {
+		documents = append(documents, []wantedOperation{
+			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},
+			{"/api/v2/_test/scratch/strip", "post", "postApiV2TestScratchStrip", "application/json", true, nil, []string{"200"}, "ErrorBodyWithInvocationSteps"},
+		})
+	}
+	if len(joined) != len(documents) {
+		t.Fatalf("the module list renders %d documents, want %d", len(joined), len(documents))
+	}
+	for index, stated := range documents {
+		before, after := readDocument(t, rows[index].Bytes), readDocument(t, joined[index].Bytes)
+		for _, want := range stated {
+			raw, held := after.Paths[want.path][want.method]
+			if !held {
+				t.Errorf("%s states no %s %s", joined[index].Path, want.method, want.path)
+				continue
+			}
+			var got statedOperation
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			var parameters []string
+			for _, parameter := range got.Parameters {
+				parameters = append(parameters, parameter.Name)
+			}
+			if got.ID != want.id || got.TestHook != want.hook || want.parameters != nil && !slices.Equal(parameters, want.parameters) {
+				t.Errorf("%s %s is %s, a test hook %t, with parameters %v, want %s, %t and %v",
+					want.method, want.path, got.ID, got.TestHook, parameters, want.id, want.hook, want.parameters)
+			}
+			for _, status := range append(want.statuses, "default") {
+				if got.Responses[status] == nil {
+					t.Errorf("%s %s states no answer %s: %s", want.method, want.path, status, raw)
+				}
+			}
+			if answer := string(got.Responses[want.statuses[0]]); !strings.Contains(answer, `"`+want.mediaType+`"`) {
+				t.Errorf("%s %s states its answer %s as %s, want %s", want.method, want.path, want.statuses[0], answer, want.mediaType)
+			}
+			if stated := got.RefusalCodes["QUERY_KEY_UNKNOWN"] != nil; stated == (strings.HasPrefix(want.path, "/api/v1/") || want.hook) {
+				t.Errorf("%s %s states QUERY_KEY_UNKNOWN among its refusal codes: %t", want.method, want.path, stated)
+			}
+			if !strings.Contains(string(got.Responses["default"]), `"#/components/schemas/`+want.refusal+`"`) {
+				t.Errorf("%s %s states its default refusal as %s, want %s", want.method, want.path, got.Responses["default"], want.refusal)
+			}
+		}
+		for path, methods := range before.Paths {
+			for method, raw := range methods {
+				if !bytes.Equal(after.Paths[path][method], raw) {
+					t.Errorf("%s %s of a row changed in the joined document", method, path)
+				}
+			}
+		}
+		for name, schema := range before.Components.Schemas {
+			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
+			if !shared && !bytes.Equal(after.Components.Schemas[name], schema) {
+				t.Errorf("the schema %s of the rows changed in the joined document", name)
+			}
+			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
+			}
+		}
+	}
+}
+
+// TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation holds each document's bytes, whose
+// escapes an encoding of it again would change.
+func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
+	t.Parallel()
+	rows, err := api.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := app.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, file := range files {
+		if file.Version != rows[index].Version || file.Path != rows[index].Path || !bytes.Equal(file.Bytes, rows[index].Bytes) {
+			t.Errorf("%s is not the bytes package api renders", file.Path)
+		}
+	}
+}
