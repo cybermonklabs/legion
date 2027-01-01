@@ -350,6 +350,7 @@ type CommitPullsFake struct {
 	Gone          map[string]bool
 	servesCommits bool
 	CommitReads   map[string]int
+	served        []string
 }
 
 func (f *CommitPullsFake) Fork(repo string) {
@@ -438,10 +439,18 @@ func (f *CommitPullsFake) Sent() int {
 	return f.requests
 }
 
-func (f *CommitPullsFake) Record(*http.Request) {
+func (f *CommitPullsFake) Record(r *http.Request) {
 	f.mu.Lock()
 	f.requests++
+	f.served = append(f.served, r.Method+" "+r.URL.Path)
 	f.mu.Unlock()
+}
+
+// SentSince is each request GitHub received after the first sent ones (Sent), as "METHOD path".
+func (f *CommitPullsFake) SentSince(sent int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.served[min(sent, len(f.served)):])
 }
 
 func (f *CommitPullsFake) ServeCommitList(w http.ResponseWriter, r *http.Request) {

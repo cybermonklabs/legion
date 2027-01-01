@@ -1,5 +1,5 @@
-// Package refsindex indexes a stored version's blocks at once, for a writer with no write phase to
-// queue them on: the seeds, and a test that indexes a version itself.
+// Package refsindex indexes a stored version's blocks and writes a document's windows at once, for a
+// writer with no write phase to queue them on: the seeds, and a test that indexes a version itself.
 package refsindex
 
 import (
@@ -71,4 +71,14 @@ func IndexBlocks(
 		return nil, false, graphstore.Uncaused{}, err
 	}
 	return slices.Concat(indexing.Moved(), cited), indexing.Won(), indexing.Stated(), nil
+}
+
+// WriteDocumentWindows writes all the windows of a document in tx, which holds the document's owner.
+func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset) error {
+	windows := refs.NewDocumentWindows(artifactID, markdown, blocks)
+	for {
+		if last, err := windows.Write(ctx, tx); err != nil || last {
+			return err
+		}
+	}
 }
