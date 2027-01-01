@@ -173,39 +173,37 @@ export function callRead(turn: Turn): void {
 const confirmable = ({ follows, mailbox }: Session): readonly SessionGapId[] =>
   mailbox.savedGaps.filter((gap) => !isGapBeingSaved(follows, gap));
 
-function receiptOf(state: Session): ReceiptRequest | undefined {
-  const gaps = confirmable(state);
-  const forRoom = receiptForRoom(state, gaps);
-  const { store } = state.mailbox;
-  if (forRoom !== undefined || store === undefined || !isAnyRead(state)) return forRoom;
+type Receipt = Omit<ReceiptRequest, "mailbox_id" | "log_id">;
+
+/** @internal What the host has finished, also where the receipt for it still waits for the first page. */
+function finished(state: Session): Receipt | undefined {
   const isPlaceOwed = allOf(state).some((one) => place(one) !== undefined);
   const host = handled(state.mailbox, state.follows.base?.log_id);
   const newest = newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
   const fresh = newest !== state.handledAnswered ? newest : null;
+  const gaps = confirmable(state);
   const givenAgain = finishedGiven(state.again);
   if (!isPlaceOwed && fresh === null && gaps.length + givenAgain.length === 0) return undefined;
-  return {
-    mailbox_id: store,
-    log_id: state.follows.base?.log_id ?? state.mailbox.number.log_id,
-    places: standingPlaces(state),
-    handled: fresh,
-    gaps,
-    given_again: givenAgain,
-  };
+  return { places: standingPlaces(state), handled: fresh, gaps, given_again: givenAgain };
 }
 
-const isPlaceNewIn = (state: Session, { places }: ReceiptRequest): boolean =>
+function receiptOf(state: Session): ReceiptRequest | undefined {
+  const forRoom = receiptForRoom(state, confirmable(state));
+  const { store } = state.mailbox;
+  if (forRoom !== undefined || store === undefined || !isAnyRead(state)) return forRoom;
+  const receipt = finished(state);
+  const log_id = state.follows.base?.log_id ?? state.mailbox.number.log_id;
+  return receipt && { mailbox_id: store, log_id, ...receipt };
+}
+
+const isPlaceNewIn = (state: Session, { places }: Receipt): boolean =>
   allOf(state).some((one) => places.has(one.session) && isPlaceNew(one));
 
-function hasNews(state: Session): boolean {
-  const receipt = receiptOf(state);
-  return (
-    receipt !== undefined &&
-    (receipt.handled !== null ||
-      receipt.gaps.some((gap) => isGapNew(state.mailbox, gap)) ||
-      isPlaceNewIn(state, receipt))
-  );
-}
+const isNews = (state: Session, receipt: Receipt | undefined): boolean =>
+  receipt !== undefined &&
+  (receipt.handled !== null ||
+    receipt.gaps.some((gap) => isGapNew(state.mailbox, gap)) ||
+    isPlaceNewIn(state, receipt));
 
 function hasReceipt(state: Session): boolean {
   if (isAnyRead(state)) return receiptOf(state) !== undefined;
@@ -276,7 +274,7 @@ export function owed(state: Session): boolean {
     ) ||
     isPlaceOut ||
     (hasReceipt(state) &&
-      ((!isHeld && (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||
+      ((!isHeld && (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && isNews(state, finished(state))))) ||
         isOut("receipt")))
   );
 }
@@ -336,7 +334,7 @@ export function callReceipt(turn: Turn): void {
   if (turn.state.lanes.receipt.hold === "repair" && isPlaceNewIn(turn.state, receipt))
     lane(turn, "receipt", {});
   if (
-    !(turn.state.lanes.receipt.hold === "repair" && hasNews(turn.state)) &&
+    !(turn.state.lanes.receipt.hold === "repair" && isNews(turn.state, receipt)) &&
     !can(turn, turn.state.lanes.receipt)
   )
     return;

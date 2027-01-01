@@ -36,6 +36,11 @@ const orders = [
     order: "an older mail is answered → mail is answered from a full record → all is healed",
   },
   {
+    name: "a full record brings an own loss to a later connection, which sends no list",
+    start: "a connection after another one",
+    order: "a gap is stored → mail is answered from a full record → all is healed",
+  },
+  {
     name: "the gaps of a full record wait for the first page of another mailbox",
     start: "a read for a gap",
     order:
