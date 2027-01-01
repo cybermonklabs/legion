@@ -144,11 +144,11 @@ func designGateSteps(steps []record.DesignStep) string {
 }
 
 func productionCheckLine(key string, project config.Project) string {
-	effect := "no production check"
+	effect := "names no production check role in the plans it sends Dispatch, so Dispatch generates no production task"
 	if role := project.ProductionCheck; role != "" {
-		effect = fmt.Sprintf("a production check the %s works", role)
+		effect = fmt.Sprintf("names the %s as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report", role)
 	}
-	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
+	return fmt.Sprintf("projects.%s.production_check: %s — Legion opens no production check, and %s",
 		key, project.ProductionCheckWord(), effect)
 }
 

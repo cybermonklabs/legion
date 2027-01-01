@@ -648,6 +648,7 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	eventWrites     func(ctx context.Context) error
 	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
@@ -678,11 +679,14 @@ type rig struct {
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
 	frozen                map[claim.Token]uint64
+	startClock            clock.Clock
 }
 
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+func withStartClock(c clock.Clock) rigOption { return func(g *rig, _ *Options) { g.startClock = c } }
 
 func withTestBootTimeout() rigOption {
 	return func(g *rig, o *Options) {
@@ -992,6 +996,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
 	}
+	if g.eventWrites != nil {
+		kube = heldEventsKube{kube, g.eventWrites}
+	}
 	if g.podLogs != nil {
 		kube = probeLogKube{kube, g.podLogs}
 	}
@@ -1013,10 +1020,16 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
+		if g.startClock != nil {
+			r.clock = g.startClock
+		}
 		if err := r.start(ctx, g.clients); err != nil {
 			t.Fatal(err)
 		}
 		g.r = r
+	}
+	if g.startClock == nil {
+		g.r.keptSettledAfter = time.Time{}
 	}
 	g.awaitWatches(opened)
 	if !g.noController {
