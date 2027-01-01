@@ -177,9 +177,15 @@ func TestAHiddenRowOfEqualScoreChangesNothingInTheReadersList(t *testing.T) {
 // one score than four scans of a kind read, each four times as deep as the one before, and adds as
 // many rows of that score that they may not read, at times between theirs. Their list holds the rows
 // written last before the hidden rows come, after them, and after the pieces of each index are joined.
+// The lists are read at small depths, so that a few hundred rows make a tie as deep as thousands make
+// at production's depths.
 func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testing.T) {
 	t.Parallel()
-	const equal = 6700
+	const equal = 350
+	depths := core.SearchKeywordListDepthsForTest{Rows: 15, Scan: 51, KindRows: 5, KindScan: 5}
+	if fourth := depths.Depths().Deeper().Deeper().Deeper(); equal <= fourth.KindScan {
+		t.Fatalf("the fourth scan of a kind reads %d rows, so a tie of %d rows ends in it", fourth.KindScan, equal)
+	}
 	database := newKeywordListWorld(t, nil, "HOME", "PRIV")
 	indexes := []string{searchkit.SearchBM25IndexForTest, searchkit.SearchBM25KindIndexForTest("comment")}
 	for _, index := range indexes {
@@ -197,7 +203,7 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		}
 	}
 	home := func(wideRows int) searchkit.SearchParametersFieldsForTest {
-		return searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", WideRows: wideRows, Text: "aurora"}
+		return searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", WideRows: wideRows, Text: "aurora", ListDepths: &depths}
 	}
 	searches := []keywordListSearch{
 		{name: "wide", fields: home(1)},
@@ -214,7 +220,7 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		}
 		return names
 	}
-	want := [][]string{newest(core.SearchKeywordListRows), newest(contracts.SearchKindDepth), newest(contracts.SearchKindDepth), newest(contracts.SearchKindDepth)}
+	want := [][]string{newest(depths.Rows), newest(depths.KindRows), newest(depths.KindRows), newest(depths.KindRows)}
 	requireNewest := func(moment string) {
 		t.Helper()
 		for at, list := range readLists(t, database, searches, oneList) {
@@ -228,7 +234,7 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		apitest.SeedExec(t, database, "the join of "+index, `select bm25_force_merge($1::text)`, index)
 	}
 	requireNewest("after the join")
-	if all := readLists(t, database, []keywordListSearch{{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: 1}}}, oneList)[0]; slices.Equal(all, want[0]) {
+	if all := readLists(t, database, []keywordListSearch{{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: 1, ListDepths: &depths}}}, oneList)[0]; slices.Equal(all, want[0]) {
 		t.Error("control: the list of a reader of every project holds no hidden row, so the hidden rows are not in the tie")
 	}
 }

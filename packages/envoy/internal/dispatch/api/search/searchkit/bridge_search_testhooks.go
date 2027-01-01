@@ -148,9 +148,13 @@ const (
 )
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true, Conditions: true}, true)
+}
+
+func keywordListDepthsForTest(depths core.SearchKeywordListDepthsForTest) core.SearchKeywordListDepths {
 	read := depths.Depths()
 	read.Looked = searchBM25ConditionCandidateLimit
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, read, core.SearchQueryParts{Words: true, Conditions: true}, true)
+	return read
 }
 
 var SearchKeywordListScoreForTest = searchKeywordListScore

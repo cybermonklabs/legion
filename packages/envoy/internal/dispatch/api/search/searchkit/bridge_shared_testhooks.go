@@ -43,7 +43,12 @@ func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, rerank: f.Rerank, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
+	parameters := &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, rerank: f.Rerank, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
+	if f.ListDepths != nil {
+		depths := keywordListDepthsForTest(*f.ListDepths)
+		parameters.listDepths = &depths
+	}
+	return parameters
 }
 
 func NewSuggestionSourceForTest(f core.SuggestionSourceFieldsForTest) *SuggestionSource {
@@ -185,6 +190,7 @@ type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
 	Lists          SearchKeywordLists
+	ListDepths     *core.SearchKeywordListDepthsForTest
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
