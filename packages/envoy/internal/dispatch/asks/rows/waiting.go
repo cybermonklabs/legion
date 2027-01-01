@@ -41,7 +41,7 @@ func WaitsOn(login string) string {
 }
 
 // OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
-// its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append
+// its document as ar. Both AskedOfPersonJoins and projectOfComment (api/conversations/project_scope.go) append
 // it so the join has one spelling across the module.
 const OwnerProjectJoin = `
 	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`

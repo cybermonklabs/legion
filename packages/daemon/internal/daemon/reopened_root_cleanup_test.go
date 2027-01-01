@@ -79,7 +79,7 @@ func TestATreeCleanupKeepsTheSandboxesOfARootReopenedBeforeItReadsWhereTheyBelon
 			if _, err := st.OpenTreeLifecycle(ctx, "legion", rootKey, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: rootKey,
+			architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, Issue: rootKey,
 				Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1}
 			if _, err := st.PutClaim(ctx, architect); err != nil {
 				t.Fatal(err)

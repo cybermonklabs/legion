@@ -298,15 +298,19 @@ test("a list that another tab folds hands the focus inside it to its own fold bu
   expect(document.activeElement).toBe(away);
 });
 
-test("a list folds and opens when the browser refuses to store the choice", async () => {
-  const user = userEvent.setup();
-  renderRail({ agentState: pins });
-  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+function refuseToStore(): void {
   const storage = installCountingStorage();
   spies.push({ mockRestore: storage.restore });
   window.localStorage.setItem = () => {
     throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
   };
+}
+
+test("a list folds and opens when the browser refuses to store the choice", async () => {
+  const user = userEvent.setup();
+  renderRail({ agentState: pins });
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  refuseToStore();
 
   await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
@@ -319,15 +323,23 @@ test("a list whose fold could not be stored follows what another tab stores late
   const user = userEvent.setup();
   renderRail({ agentState: pins });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  const storage = installCountingStorage();
-  spies.push({ mockRestore: storage.restore });
-  window.localStorage.setItem = () => {
-    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-  };
+  refuseToStore();
 
   await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
   foldInAnotherTab("agents", true);
+  expect(document.getElementById("rail-pinned-agents")).toBeNull();
+  foldInAnotherTab("agents", false);
+  expect(rowTexts()).toHaveLength(3);
+});
+
+test("a list whose fold could not be stored opens when another tab stores it as open for the first time", async () => {
+  const user = userEvent.setup();
+  refuseToStore();
+  renderRail({ agentState: pins });
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+
+  await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
   foldInAnotherTab("agents", false);
   expect(rowTexts()).toHaveLength(3);
