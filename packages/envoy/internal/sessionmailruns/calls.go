@@ -57,6 +57,8 @@ type answer struct {
 	heartbeat *native.HeartbeatAnswer
 	list      *native.SessionListResult
 	page      *native.SessionMailPage
+	// endsShort says that the page ends below the number that its read named, and names no reason.
+	endsShort bool
 	places    *native.SessionPlaces
 	refused   *native.SessionRefuseResult
 	// stays is a page that cannot be read because its number has not risen.
@@ -83,11 +85,13 @@ func readAnswer(c call, raw []byte) answer {
 		}
 	case native.SessionCallVerbMail:
 		a, err := native.DecodeSessionMailAnswer(raw)
+		endsShort := false
 		if err == nil && a.Result != nil {
-			a.Result.More = a.Result.More || endsBelowReach(*c.mail, *a.Result)
+			endsShort = endsBelowReach(*c.mail, *a.Result)
+			a.Result.More = a.Result.More || endsShort
 		}
 		if err == nil && c.readable(a.Result) && !c.contradicts(a.Refusal) {
-			return answer{refusal: a.Refusal, page: a.Result}
+			return answer{refusal: a.Refusal, page: a.Result, endsShort: endsShort}
 		}
 		if err == nil && a.Result != nil && c.isOfItsMailbox(a.Result) && c.stays(a.Result) {
 			return answer{stays: a.Result}

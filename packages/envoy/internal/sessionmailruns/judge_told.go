@@ -119,13 +119,13 @@ func (w *world) goesForAPage() {
 }
 
 // pageHelps ends the count where a page has brought something, has taken the reading further or has left nothing more to read. The first
-// page of the program may count as one that took it further, or not.
-func (w *world) pageHelps(isNew, isFurther, isFirst bool) {
+// page of the program may count as one that took it further, or not, and so may one of a mailbox that had been read as far before.
+func (w *world) pageHelps(isNew, isFurther, mayCount bool) {
 	why, _ := w.wantsAPage()
 	switch {
-	case isNew, why == "", isFurther && !isFirst:
+	case isNew, why == "", isFurther && !mayCount:
 		w.wants, w.idleFrom, w.movedAt = nil, time.Time{}, time.Now()
-	case isFirst:
+	case mayCount:
 		w.wants, w.movedAt = append(w.wants, time.Now()), time.Now()
 	}
 }
@@ -349,6 +349,13 @@ func (w *world) judgeAsked(s Status, says Said) {
 	moved := time.Since(s.Mail.AnsweredMovedAt)
 	if got.DroppedLive > says.DroppedLive && got.DroppedLive <= says.DroppedLive+w.behindHoles {
 		got.DroppedLive = says.DroppedLive
+	}
+	reads := uint64(0)
+	for _, n := range got.Reads {
+		reads += n
+	}
+	if w.readsForOthers && reads == uint64(w.readsGone) && got.CameLive+got.CameByPage == says.CameLive+says.CameByPage {
+		got.CameLive, got.CameByPage, got.Reads = says.CameLive, says.CameByPage, says.Reads
 	}
 	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce || (moved-says.MovedAgo.d()).Abs() > atOnce {
 		w.fail("told", "the library says of its mail %+v, open for %s, moved %s ago, want %+v", got, open, moved, says)
