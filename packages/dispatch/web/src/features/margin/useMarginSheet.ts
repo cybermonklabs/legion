@@ -144,6 +144,11 @@ export function useMarginSheet(
   const [tab, setTab] = useState<MarginTab>("comments");
   const [expandedOwnerId, setExpandedOwnerId] = useState<string>();
   const [expandedThreadKey, setExpandedThreadKey] = useState<string>();
+  useEffect(() => {
+    const reset = () => setExpandedThreadKey(undefined);
+    window.addEventListener("resize", reset);
+    return () => window.removeEventListener("resize", reset);
+  }, []);
   const [editingCommentId, setEditingCommentId] = useState<string>();
   const [sheetThread, setSheetThread] = useState<{ key: string; visit?: string }>();
   const [showResolved, setShowResolved] = useState(false);
