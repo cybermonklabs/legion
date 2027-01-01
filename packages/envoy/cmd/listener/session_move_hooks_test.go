@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestARequestThatWaitsIsDroppedOnceTheSideIsKnownAgain(t *testing.T) {
@@ -134,4 +135,61 @@ func TestASideThatIsNotKnownRefusesOtherTopicsBesideACreateUnderWay(t *testing.T
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1", otherTopic)).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
 	held.let()
+}
+
+func TestAHeartbeatIsRefusedOnceTheSessionMoves(t *testing.T) {
+	t.Parallel()
+	c, s := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "moves", "notifications.team.moves")
+	records := followMoves(t, c.a.sessionConsumerRig)
+	c.keep(t, s)
+	records.put(t, s.id, moveOpen)
+	c.a.deps.consumers.paths.Ask(testwait.Context(t), s.id, nil)
+	c.register(t, s, "a heartbeat once the move is open", causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: "path_elsewhere"})
+	if _, err := c.a.consumers.Info(testwait.Context(t), s.id); err != nil {
+		t.Fatalf("the consumer of a session whose move may still be given up: %v", err)
+	}
+}
+
+func TestARegistrationBesideItsOwnCreateHearsOfTheMove(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*native.Transfer){"open": moveOpen, "new_side": moveEnded(native.SideNative, false)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			session := "ses_moves_beside_create_" + name
+			rig := newSessionConsumerRig(t)
+			rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+			records := followMoves(t, rig)
+			held := holdCreates(t, rig, session, nil)
+			defer held.let()
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			records.put(t, session, change)
+			for _, topics := range [][]string{nil, {otherTopic}} {
+				rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1", topics...)).requireRefused(t, http.StatusServiceUnavailable, "path_elsewhere")
+			}
+		})
+	}
+}
+
+func TestAHeartbeatPastTheListenersTrustServesOnWhileTheSideIsNotKnown(t *testing.T) {
+	t.Parallel()
+	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
+		c, s := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "trust_ends", "notifications.team.moves")
+		records := followMoves(t, c.a.sessionConsumerRig)
+		moment := c.trustClock()
+		c.keep(t, s)
+		created := c.a.created(t, s.id)
+		begin(records, s.id)
+		asked := records.reads.asked.Load()
+		moment.Advance(registrationTrustedFor(s.id))
+		for _, beat := range []string{"the first heartbeat past the trust", "the one after it"} {
+			c.register(t, s, beat+", while the side is not known", wantFullPath)
+		}
+		if records.reads.asked.Load() == asked {
+			t.Error("no heartbeat past the trust asked for the session's path")
+		}
+		standIn := startSessionStandIn(t, c.url, s.id, answerDone)
+		event, _ := c.a.storeEvent(t, "notifications.team.moves")
+		requireFrames(t, standIn.receive(t, 1), event)
+		c.a.requireSameConsumer(t, s.id, created)
+	})
 }

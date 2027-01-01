@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/docs/BUILD.bazel b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+index 99b872b92f4f19b8edc6b00445cf570eab837a44..94a775cc5d96f9b07cc7caf059ac0a7f9e90c8a6 100644
+--- a/packages/envoy/internal/dispatch/docs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+@@ -71,6 +71,11 @@ go_library(
+         "hold_timings.go",
+         "image_links_fit.go",
+         "ledger.go",
++        "ledger_commit.go",
++        "ledger_credit.go",
++        "ledger_pending.go",
++        "ledger_texts.go",
++        "ledger_versions.go",
+         "livewrite.go",
+         "logged_fault.go",
+         "lostedit.go",
