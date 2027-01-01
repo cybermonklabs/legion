@@ -39,7 +39,7 @@ func blockRuns(before, after []*Node) (runs []BlockRun) {
 	first, last := sameEnds(before, after)
 	add(BlockKept, first)
 	next := first
-	for index, partner := range partnersOf(before[first:len(before)-last], after[first:len(after)-last]) {
+	for index, partner := range partnersOf(before[first:len(before)-last], after[first:len(after)-last], (*Node).ID) {
 		if partner < 0 {
 			add(BlockDeleted, 1)
 			continue
@@ -72,14 +72,14 @@ func sameEnds(before, after []*Node) (first, last int) {
 	return first, last
 }
 
-func partnersOf(before, after []*Node) []int {
-	first, places := firstPlaces(before), firstPlaces(after)
+func partnersOf[K comparable](before, after []*Node, key func(*Node) K) []int {
+	first, places := firstPlaces(before, key), firstPlaces(after, key)
 	partners, previous := make([]int, len(before)), make([]int, len(before))
 	var ends []int
 	for old, block := range before {
 		partners[old] = -1
-		place, found := places[block.ID()]
-		if !found || first[block.ID()] != old {
+		place, found := places[key(block)]
+		if !found || first[key(block)] != old {
 			continue
 		}
 		partners[old] = place
@@ -108,11 +108,12 @@ func partnersOf(before, after []*Node) []int {
 	return partners
 }
 
-func firstPlaces(blocks []*Node) map[string]int {
-	places := make(map[string]int, len(blocks))
+func firstPlaces[K comparable](blocks []*Node, key func(*Node) K) map[K]int {
+	var none K
+	places := make(map[K]int, len(blocks))
 	for index, block := range blocks {
-		if _, found := places[block.ID()]; !found && block.ID() != "" {
-			places[block.ID()] = index
+		if _, found := places[key(block)]; !found && key(block) != none {
+			places[key(block)] = index
 		}
 	}
 	return places

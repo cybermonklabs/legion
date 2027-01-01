@@ -132,7 +132,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 			if mutationErr = checkReviewedDocument(ctx, read, precondition.Document); mutationErr != nil {
 				return
 			}
-			stamped := stampAskBlockIDs(tree)
+			stamped := start.stampAskBlockIDs()
 			var unguarded []model.EditBlockPrecondition
 			if write.batch, unguarded, err = write.run(start); err != nil {
 				mutationErr = err
@@ -256,7 +256,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
 		ledgerFrom(ctx).stageRemovedMarks(write, batch.removedMarks)
 	}
-	if dropped := droppedAskBlocks(batch.beforeTree, next); len(dropped) > 0 {
+	if dropped := droppedAskBlocks(pmdoc.DifferingBlocks(batch.beforeTree, next)); len(dropped) > 0 {
 		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, next, by, true); err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 		}
@@ -346,7 +346,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
-		stamped := stampAskBlockIDs(tree)
+		stamped := start.stampAskBlockIDs()
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, write.removal, working); err != nil {
 			return err
 		}
@@ -375,6 +375,13 @@ func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument,
 		return current, nil
 	}
 	return treeOfUnshared(doc)
+}
+
+func (t *batchTree) stampAskBlockIDs() []stampedAsk {
+	if t.distinctIDs {
+		return nil
+	}
+	return stampAskBlockIDs(t.node)
 }
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
