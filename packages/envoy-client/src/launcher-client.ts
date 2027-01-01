@@ -14,8 +14,6 @@ import {
   type LauncherEndedTurn,
   type LauncherEndReason,
   type LauncherExistingMessage,
-  type LauncherMayStart,
-  type LauncherMustWait,
   type LauncherProof,
   type LauncherRefusal,
   type LauncherStopOutcome,
@@ -36,8 +34,6 @@ export type {
   LauncherEndedTurn,
   LauncherEndReason,
   LauncherExistingMessage,
-  LauncherMayStart,
-  LauncherMustWait,
   LauncherProof,
   LauncherRefusal,
   LauncherStopOutcome,
@@ -628,21 +624,7 @@ export function requestAgent(socket: LauncherSocket): Promise<LauncherAgentIdent
     .send({ v: LAUNCHER_VERSION, id, kind: "agent" })
     .then((line): LauncherAgentIdentity => {
       if (line.state !== "ok") throw new Error(`agent request refused: ${line.state}`);
-      const identity = LauncherAgentIdentitySchema.parse(line);
-      const hasTaskIssue = identity.task_issue !== undefined;
-      const hasAttempt = identity.attempt !== undefined;
-      const hasLaunch = identity.launch !== undefined;
-      const hasBinding = identity.binding_id !== undefined;
-      if (
-        hasTaskIssue !== hasAttempt ||
-        hasTaskIssue !== hasLaunch ||
-        hasTaskIssue !== hasBinding
-      ) {
-        throw new Error(
-          "agent identity: task_issue, attempt, launch and binding_id must come together or be absent together"
-        );
-      }
-      return identity;
+      return LauncherAgentIdentitySchema.parse(line);
     });
 }
 

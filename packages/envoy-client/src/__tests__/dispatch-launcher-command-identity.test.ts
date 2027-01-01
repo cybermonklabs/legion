@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createUnixServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -342,15 +342,19 @@ describe("declare-wait: identity from task.json", () => {
   test("declare-wait with incomplete task.json (missing task_key) refuses", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
-    writeTaskFile(dir, {
-      state: "started",
-      issue: "INFRA-200",
-      attempt: "attempt-uuid-1",
-      launch: 2,
-      binding_id: "bind-uuid-1",
-      session: SESSION_ID,
-      at: "2027-01-01T00:00:00.000Z",
-    });
+    writeFileSync(
+      join(dir, "task.json"),
+      JSON.stringify({
+        state: "started",
+        issue: "INFRA-200",
+        attempt: "attempt-uuid-1",
+        launch: 2,
+        binding_id: "bind-uuid-1",
+        team_run: "run-uuid-1",
+        session: SESSION_ID,
+        at: "2027-01-01T00:00:00.000Z",
+      })
+    );
 
     const { io, stderr } = collectIo();
     const code = await runDeclareWaitCommand(

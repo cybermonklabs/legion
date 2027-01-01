@@ -133,7 +133,7 @@ describe("requestAgent", () => {
     env = undefined;
   });
 
-  test("agent with task (fixture values)", async () => {
+  test("agent of an issue (fixture values)", async () => {
     env = setup();
     const socket = new LauncherSocket(env.socketPath);
     socket.connect();
@@ -144,37 +144,13 @@ describe("requestAgent", () => {
       issue: "LEGION-208",
       role: "implementer",
       session: "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-      task_issue: "LEGION-208",
-      attempt: "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-      launch: 2,
-      binding_id: "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
       saved: "/work/.legion/saved",
     });
     const r = await p;
     expect(r.issue).toBe("LEGION-208");
-    expect(r.attempt).toBe("3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d");
-    expect(r.launch).toBe(2);
-    expect(r.binding_id).toBe("c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0");
-    socket.destroy();
-  });
-
-  test("agent between tasks -- no launch triple", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-208",
-      role: "implementer",
-      session: "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-      saved: "/work/.legion/saved",
-    });
-    const r = await p;
-    expect(r.attempt).toBeUndefined();
-    expect(r.launch).toBeUndefined();
-    expect(r.binding_id).toBeUndefined();
+    expect(r.role).toBe("implementer");
+    expect(r.session).toBe("f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61");
+    expect(r.saved).toBe("/work/.legion/saved");
     socket.destroy();
   });
 
@@ -206,154 +182,8 @@ describe("requestAgent", () => {
     await expect(p).rejects.toThrow("agent request refused");
     socket.destroy();
   });
-
-  test("partial launch triple: attempt without launch rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("partial launch triple: launch without binding_id rejects", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      launch: 1,
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("launch 0 rejects (refused fixture)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      role: "tester",
-      session: "s",
-      attempt: "a",
-      launch: 0,
-      binding_id: "b",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow();
-    socket.destroy();
-  });
-
-  test("task_issue with launch triple passes (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-208",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-      saved: "/s",
-    });
-    const r = await p;
-    expect(r.role).toBe("implementer");
-    expect(r.attempt).toBe("a");
-    expect(r.task_issue).toBe("LEGION-208");
-    socket.destroy();
-  });
-
-  test("task_issue can differ from issue (cross-team task)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-311",
-      attempt: "a",
-      launch: 2,
-      binding_id: "b",
-      saved: "/s",
-    });
-    const r = await p;
-    expect(r.issue).toBe("LEGION-100");
-    expect(r.task_issue).toBe("LEGION-311");
-    socket.destroy();
-  });
-
-  test("task_issue without launch triple rejects (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      task_issue: "LEGION-208",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
-
-  test("attempt without task_issue rejects (v9)", async () => {
-    env = setup();
-    const socket = new LauncherSocket(env.socketPath);
-    socket.connect();
-    const p = requestAgent(socket);
-    const req = await env.received();
-    env.answerTo(req["id"] as string, {
-      state: "ok",
-      issue: "LEGION-100",
-      role: "implementer",
-      session: "s",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
-      saved: "/s",
-    });
-    await expect(p).rejects.toThrow(
-      "task_issue, attempt, launch and binding_id must come together"
-    );
-    socket.destroy();
-  });
 });
+
 describe("requestDeclareWait", () => {
   let env: ReturnType<typeof setup> | undefined;
   afterEach(() => {
@@ -587,10 +417,6 @@ describe("createLauncherClient", () => {
       issue: "X-1",
       role: "impl",
       session: "s",
-      task_issue: "X-1",
-      attempt: "a",
-      launch: 1,
-      binding_id: "b",
       saved: "/s",
     });
     expect((await p).issue).toBe("X-1");

@@ -180,7 +180,8 @@ describe("task start via runTaskStartCommand", () => {
     );
 
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("no task is ready");
   });
 
   test("saved text unchanged even when equal to credential", async () => {

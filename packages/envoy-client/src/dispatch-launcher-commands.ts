@@ -20,12 +20,12 @@ export const LAUNCHER_COMMANDS = [
     name: DECLARE_WAIT_COMMAND,
     sentence: "Save a wait to the durable store, then declare it",
     help: () =>
-      "dispatch declare-wait --body <json>\ndispatch declare-wait --waiting-on <text> --wake-at <iso> --own-job | --no-own-job\n\nSave a wait to the durable store, then declare it to the launcher.\nThe wait is saved atomically before declaring.\nRequires ENVOY_LAUNCHER_SOCKET.",
+      "dispatch declare-wait --body <json>\ndispatch declare-wait --body-file <path | ->\ndispatch declare-wait --waiting-on <text> --wake-at <iso> --own-job | --no-own-job\n\nSave a wait to the durable store, then declare it to the launcher.\nThe wait is saved atomically before declaring.\nRequires ENVOY_LAUNCHER_SOCKET.",
   },
   {
     name: REPORT_COMMAND,
     sentence: "Save a report to the durable store, then send it",
     help: () =>
-      "dispatch report --body <json>\n\nSave a report to the durable store, then send it.\nIn a managed session, the identity comes from the launcher.\nThe report is saved before sending; the launcher retries the saved bytes with the same key.",
+      "dispatch report --body <json>\ndispatch report --body-file <path | ->\n\nSave a report to the durable store, then send it.\nIn a managed session, the identity comes from the launcher.\nThe report is saved before sending; the launcher retries the saved bytes with the same key.",
   },
 ] as const;

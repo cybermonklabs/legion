@@ -79,6 +79,7 @@ go_test(
         "launch_baseline_test.go",
         "launcher_test.go",
         "launcherpane_real_test.go",
+        "launcherpane_test.go",
         "launcherpath_test.go",
         "launchgate_test.go",
         "memory_test.go",

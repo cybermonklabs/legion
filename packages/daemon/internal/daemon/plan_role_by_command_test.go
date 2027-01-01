@@ -173,6 +173,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 	retro := dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
 	checker := ofPlan("checker", stepplan.TypeReview)
 	checker.Repository, checker.PullRequest = pacedLaunchRepo, pacedLaunchPull
+	prober := dispatch.WorkflowTask{ID: "check", BlockID: "check", Role: "prober", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
 	for _, tc := range []struct {
 		name     string
 		task     dispatch.WorkflowTask
@@ -181,6 +182,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 		never    string
 	}{
 		{name: "a reviewer of the plan", task: checker, servesAs: claim.RoleReviewer, asks: []string{`"verdict"`, `"commit": "` + pacedLaunchHead + `"`}, never: `"body"`},
+		{name: "a tester of the repository, whose task has no type", task: prober, servesAs: claim.RoleTester, asks: []string{`"verdict"`, `"commit": "` + pacedLaunchHead + `"`}, never: `"body"`},
 		{name: "a retro", task: retro, servesAs: claim.RoleImplementer, asks: []string{`"rating": 4`, `"rating_reason"`}, never: `"verdict"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,5 +224,27 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 				t.Errorf("the saved claim serves as %q after the start, want %q for the daemon that reads it after a restart", c.ServedRole(), tc.servesAs)
 			}
 		})
+	}
+}
+
+func TestTheSettingOfAClaimIsTheOneOfTheRoleThatItServesAs(t *testing.T) {
+	t.Parallel()
+	reviewersByCommand := func(role claim.Role) bool { return role == claim.RoleReviewer }
+	for _, tc := range []struct {
+		name        string
+		programRole func(claim.Role) bool
+		role, as    claim.Role
+		want        bool
+	}{
+		{"a role of a plan that serves as the reviewer", reviewersByCommand, "checker", claim.RoleReviewer, true},
+		{"a role of a plan that serves as the tester", reviewersByCommand, "checker", claim.RoleTester, false},
+		{"a role of a plan on Oh My Pi", reviewersByCommand, "checker", "", false},
+		{"the reviewer", reviewersByCommand, claim.RoleReviewer, "", true},
+		{"no role by command", nil, "checker", claim.RoleReviewer, false},
+	} {
+		c := supervise.Claim{Role: tc.role, SessionRun: supervise.SessionRun{ServesAs: tc.as}}
+		if got := configuredByCommand(tc.programRole, c); got != tc.want {
+			t.Errorf("%s: by command is %t, want %t", tc.name, got, tc.want)
+		}
 	}
 }

@@ -1,10 +1,12 @@
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { dispatchWithoutFile } from "./dispatch-commands/host-session";
+import type { ActiveDispatchConfig } from "./dispatch-config";
 import {
-  type ActiveDispatchConfig,
-  type DispatchEnvironment,
-  dispatchSettings,
-} from "./dispatch-config";
-import { type DeadlineTimer, defaultDeadlineTimer } from "./dispatch-launcher-cli-shared";
+  type DeadlineTimer,
+  defaultDeadlineTimer,
+  errorSuffix,
+  raceAbort,
+} from "./dispatch-launcher-cli-shared";
 import {
   isAnswerNotKept,
   isFinalAnswer,
@@ -13,27 +15,11 @@ import {
   type SavedAnswer,
   saveAnswer,
 } from "./dispatch-saved-request";
-import type { EnvoyConfig } from "./envoy-config";
-
-const NO_FILE: EnvoyConfig = {
-  kind: "read",
-  path: "",
-  dispatch: {},
-  envoy: {},
-  checkout: null,
-  missing: null,
-  warnings: [],
-};
-
 export async function resolveWorkerCredential(
   env: Readonly<Record<string, string | undefined>>,
-  session: string | undefined,
-  command: string
+  session: string | undefined
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly reason: string }> {
-  const resolution = await dispatchSettings(env as DispatchEnvironment, NO_FILE, {
-    session,
-    tokenFiles: true,
-  });
+  const resolution = await dispatchWithoutFile(env, session);
   if (resolution.enabled) return { config: resolution };
   if (env["DISPATCH_TOKEN"] === "") {
     return { reason: "no credential (DISPATCH_TOKEN is not set or empty)" };
@@ -42,7 +28,7 @@ export async function resolveWorkerCredential(
     reason:
       env["DISPATCH_URL"] === undefined
         ? "DISPATCH_URL is not set"
-        : `dispatch ${command}: dispatch config: ${resolution.error ?? resolution.notice}`,
+        : `dispatch config: ${resolution.error ?? resolution.notice}`,
   };
 }
 
@@ -94,7 +80,7 @@ export interface SendToDispatchArgs {
   readonly key: string;
   readonly body: string;
   readonly savedDir: string;
-  readonly config: ActiveDispatchConfig;
+  readonly config: () => ReturnType<typeof resolveWorkerCredential>;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readonly timerImpl?: DeadlineTimer;
 }
@@ -115,11 +101,25 @@ async function sendWithDeadline(
   args: SendToDispatchArgs,
   signal: AbortSignal
 ): Promise<SendOutcome> {
-  const { method, path, key, body, savedDir, config } = args;
+  const { method, path, key, body, savedDir } = args;
+  let config: ActiveDispatchConfig;
+  try {
+    const login = await raceAbort(args.config(), signal);
+    if ("reason" in login) return { kind: "no-answer", detail: login.reason };
+    config = login.config;
+  } catch (error) {
+    return {
+      kind: "no-answer",
+      detail: signal.aborted
+        ? "send timed out"
+        : `cannot read the worker login${errorSuffix(error)}`,
+    };
+  }
   const credential = config.credential;
   const secrets = new Set<string>();
 
   function redact(text: string): string {
+    text = text.replace(/\p{Cc}/gu, "");
     for (const s of secrets) {
       text = text.replaceAll(s, "[REDACTED]");
     }
@@ -131,7 +131,11 @@ async function sendWithDeadline(
 
   let credHeaders: Readonly<Record<string, string>>;
   try {
-    credHeaders = await credential.headers(method, url, undefined, signal);
+    signal.throwIfAborted();
+    credHeaders = await raceAbort(
+      Promise.resolve(credential.headers(method, url, undefined, signal)),
+      signal
+    );
   } catch {
     if (signal.aborted) {
       return { kind: "no-answer", detail: "send timed out" };
@@ -148,13 +152,18 @@ async function sendWithDeadline(
       reqHeaders.set(hk, hv);
     }
     reqHeaders.set(IDEMPOTENCY_KEY_HEADER, key);
-    response = await fetchFn(url, {
-      method,
-      headers: reqHeaders,
-      body,
-      redirect: "manual",
-      signal,
-    });
+    signal.throwIfAborted();
+    response = await raceAbort(
+      fetchFn(url, {
+        method,
+        headers: reqHeaders,
+        body,
+        redirect: "manual",
+        keepalive: false,
+        signal,
+      }),
+      signal
+    );
   } catch {
     if (signal.aborted) {
       return { kind: "no-answer", detail: "send timed out" };
@@ -164,7 +173,8 @@ async function sendWithDeadline(
 
   let responseBody: string;
   try {
-    responseBody = await response.text();
+    responseBody = await raceAbort(response.text(), signal);
+    signal.throwIfAborted();
   } catch {
     const earlyKey = response.headers.get(IDEMPOTENCY_KEY_HEADER);
     const reached = earlyKey === key;
@@ -258,7 +268,8 @@ async function sendWithDeadline(
 
   function leaksSecret(value: unknown): boolean {
     if (typeof value === "string") {
-      return [...secrets].some((s) => value.includes(s));
+      const visible = value.replace(/\p{Cc}/gu, "");
+      return [...secrets].some((s) => value.includes(s) || visible.includes(s));
     }
     if (Array.isArray(value)) {
       return value.some(leaksSecret);

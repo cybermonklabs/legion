@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,21 +17,16 @@ import {
   isFinalAnswer,
   isKeyCommitted,
   isSafeKey,
-  listPendingReports,
   listPendingRequests,
-  listPendingWaits,
   newestUncountedReport,
   newIdempotencyKey,
   readSavedAnswer,
   readSavedRequest,
-  removeSavedPair,
-  reportPathFields,
-  reportReceiptPath,
-  reportSubmitPath,
   type SavedReportFields,
   type SavedWaitFields,
   saveAnswer,
   saveRequest,
+  writeTaskFile,
 } from "../dispatch-saved-request";
 
 const dirs: string[] = [];
@@ -97,51 +101,33 @@ describe("isAllowedReportPath", () => {
   });
 });
 
-describe("reportReceiptPath", () => {
-  test("converts plural reports to singular report for GET receipt", () => {
-    expect(reportReceiptPath("/api/v2/issues/INFRA-100/runs/attempt-1/reports")).toBe(
-      "/api/v2/issues/INFRA-100/runs/attempt-1/report"
-    );
-  });
-
-  test("leaves singular report path unchanged (pre-change saved files)", () => {
-    expect(reportReceiptPath("/api/v2/issues/INFRA-100/runs/attempt-1/report")).toBe(
-      "/api/v2/issues/INFRA-100/runs/attempt-1/report"
-    );
-  });
-});
-
-describe("reportSubmitPath", () => {
-  test("converts singular report to plural reports for PUT submission", () => {
-    expect(reportSubmitPath("/api/v2/issues/INFRA-100/runs/attempt-1/report")).toBe(
-      "/api/v2/issues/INFRA-100/runs/attempt-1/reports"
-    );
-  });
-
-  test("leaves plural reports path unchanged (current saved files)", () => {
-    expect(reportSubmitPath("/api/v2/issues/INFRA-100/runs/attempt-1/reports")).toBe(
-      "/api/v2/issues/INFRA-100/runs/attempt-1/reports"
-    );
-  });
-});
-
-describe("reportPathFields", () => {
-  test("extracts issue and attempt from plural reports path", () => {
-    const fields = reportPathFields("/api/v2/issues/INFRA-100/runs/attempt-1/reports");
-    expect(fields).toEqual({ issue: "INFRA-100", attempt: "attempt-1" });
-  });
-
-  test("extracts issue and attempt from singular report path (pre-change saved files)", () => {
-    const fields = reportPathFields("/api/v2/issues/INFRA-100/runs/attempt-1/report");
-    expect(fields).toEqual({ issue: "INFRA-100", attempt: "attempt-1" });
-  });
-
-  test("returns undefined for non-report paths", () => {
-    expect(reportPathFields("/api/v1/issues/INFRA-100/comments")).toBeUndefined();
-  });
-});
-
 describe("saveRequest and readSavedRequest", () => {
+  test("only the plural report endpoint for this issue and attempt can be saved for PUT", () => {
+    const dir = tempDir();
+    for (const path of [
+      "/api/v2/issues/INFRA-100/runs/attempt-1/report",
+      "/api/v2/issues/INFRA-101/runs/attempt-1/reports",
+      "/api/v2/issues/INFRA-100/runs/attempt-2/reports",
+      "/api/v1/issues/INFRA-100/comments",
+    ]) {
+      const report = sampleReport({ path });
+      expect(() => saveRequest(dir, report)).toThrow();
+      expect(existsSync(join(dir, `${report.key}.json`))).toBe(false);
+    }
+  });
+
+  test("saving an answer retains both files and removes the report from the pending list", () => {
+    const dir = tempDir();
+    const fields = sampleReport();
+    const saved = saveRequest(dir, fields);
+    const answer = { status: 200, body: "ok", at: new Date().toISOString() };
+    saveAnswer(dir, fields.key, answer);
+    expect(readSavedRequest(join(dir, `${fields.key}.json`))).toEqual(saved);
+    expect(JSON.parse(readFileSync(join(dir, `${fields.key}.answer.json`), "utf8"))).toEqual(
+      answer
+    );
+    expect(listPendingRequests(dir, "report")).toEqual([]);
+  });
   test("saves and reads a report round-trip with attempt field", () => {
     const dir = tempDir();
     const fields = sampleReport();
@@ -161,6 +147,7 @@ describe("saveRequest and readSavedRequest", () => {
     expect(read.kind).toBe("report");
     expect(read.body).toBe(fields.body);
     expect(read.attempt).toBe("attempt-1");
+    expect(read.path).toBe("/api/v2/issues/INFRA-100/runs/attempt-1/reports");
     expect(read.launch).toBe(1);
   });
 
@@ -187,13 +174,13 @@ describe("saveRequest and readSavedRequest", () => {
     const file = join(dir, `${fields.key}.json`);
     writeFileSync(file, JSON.stringify({ v: 1, ...fields }));
     expect(() => readSavedRequest(file)).toThrow("own_job");
-    expect(listPendingWaits(dir)).toEqual([]);
+    expect(listPendingRequests(dir, "wait")).toEqual([]);
     writeFileSync(file, JSON.stringify({ v: 1, ...fields, own_job: false }));
     const read = readSavedRequest(file);
     expect(read.body).toBe(fields.body);
     expect(read.kind === "wait" && read.own_job).toBe(false);
     expect(read.number).toBeUndefined();
-    expect(listPendingWaits(dir)).toEqual([file]);
+    expect(listPendingRequests(dir, "wait")).toEqual([read]);
   });
 
   test("invalid launch, verb, path, time and byte count cannot identify a saved request", () => {
@@ -224,7 +211,7 @@ describe("saveRequest and readSavedRequest", () => {
     ] as const) {
       const answer = { status, body: JSON.stringify({ code }), at: new Date().toISOString() };
       writeFileSync(join(dir, `${report.key}.answer.json`), JSON.stringify(answer));
-      expect(listPendingReports(dir)).toEqual([join(dir, `${report.key}.json`)]);
+      expect(listPendingRequests(dir, "report")).toEqual([report]);
     }
   });
 
@@ -446,20 +433,20 @@ describe("listPendingRequests", () => {
     saveAnswer(dir, r1.key, { status: 200, body: "ok", at: new Date().toISOString() });
     const pending = listPendingRequests(dir);
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(r2.key);
+    expect(pending[0]?.key).toBe(r2.key);
   });
 });
 
-describe("listPendingReports", () => {
+describe("listPendingRequests for reports", () => {
   test("returns only pending reports, not waits", () => {
     const dir = tempDir();
     const report = sampleReport();
     const wait = sampleWait();
     saveRequest(dir, report);
     saveRequest(dir, wait);
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(report.key);
+    expect(pending[0]?.key).toBe(report.key);
   });
 
   test("a malformed answer file does not hide a report from pending", () => {
@@ -467,9 +454,9 @@ describe("listPendingReports", () => {
     const report = sampleReport();
     saveRequest(dir, report);
     writeFileSync(join(dir, `${report.key}.answer.json`), "not valid json\n");
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(report.key);
+    expect(pending[0]?.key).toBe(report.key);
   });
 
   test("an answer file with missing required fields does not hide a report", () => {
@@ -477,9 +464,9 @@ describe("listPendingReports", () => {
     const report = sampleReport();
     saveRequest(dir, report);
     writeFileSync(join(dir, `${report.key}.answer.json`), JSON.stringify({}) + "\n");
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(report.key);
+    expect(pending[0]?.key).toBe(report.key);
   });
 
   test("a valid answer file correctly hides a report from pending", () => {
@@ -487,25 +474,46 @@ describe("listPendingReports", () => {
     const report = sampleReport();
     saveRequest(dir, report);
     saveAnswer(dir, report.key, { status: 200, body: '{"ok":true}', at: new Date().toISOString() });
-    const pending = listPendingReports(dir);
+    const pending = listPendingRequests(dir, "report");
     expect(pending).toHaveLength(0);
   });
 });
 
-describe("listPendingWaits", () => {
+describe("listPendingRequests for waits", () => {
   test("returns only pending waits, not reports", () => {
     const dir = tempDir();
     const report = sampleReport();
     const wait = sampleWait();
     saveRequest(dir, report);
     saveRequest(dir, wait);
-    const pending = listPendingWaits(dir);
+    const pending = listPendingRequests(dir, "wait");
     expect(pending).toHaveLength(1);
-    expect(pending[0]).toContain(wait.key);
+    expect(pending[0]?.key).toBe(wait.key);
   });
 });
 
 describe("newestUncountedReport", () => {
+  test("equal sequence numbers use the timestamp before the key and the key for equal times", () => {
+    const earlier = "2026-12-01T00:00:00.000Z";
+    const later = "2026-12-02T00:00:00.000Z";
+    for (const [first, second, time, expected] of [
+      ["z", "a", later, "a"],
+      ["a", "z", earlier, "z"],
+      ["z", "a", earlier, "z"],
+      ["a-", "a", earlier, "a-"],
+    ] as const) {
+      const dir = tempDir();
+      for (const [key, saved_at] of [
+        [first, earlier],
+        [second, time],
+      ] as const) {
+        const file = { ...sampleReport({ key, saved_at }), v: 1, number: 3 };
+        writeFileSync(join(dir, `${key}.json`), `${JSON.stringify(file)}\n`);
+      }
+      expect(newestUncountedReport(dir, "attempt-1", 2)).toBe(join(dir, `${expected}.json`));
+    }
+  });
+
   test("a 2xx ANSWER_NOT_KEPT answer does not count", () => {
     const dir = tempDir();
     const report = sampleReport({ attempt: "attempt-1", launch: 1 });
@@ -584,20 +592,6 @@ describe("newestUncountedReport", () => {
     saveRequest(dir, report);
     const newest = newestUncountedReport(dir, "attempt-1", 2);
     expect(newest).toBeUndefined();
-  });
-});
-
-describe("removeSavedPair", () => {
-  test("removes request and answer files", () => {
-    const dir = tempDir();
-    const fields = sampleReport();
-    saveRequest(dir, fields);
-    saveAnswer(dir, fields.key, { status: 200, body: "ok", at: new Date().toISOString() });
-    expect(existsSync(join(dir, `${fields.key}.json`))).toBe(true);
-    expect(existsSync(join(dir, `${fields.key}.answer.json`))).toBe(true);
-    removeSavedPair(dir, fields.key);
-    expect(existsSync(join(dir, `${fields.key}.json`))).toBe(false);
-    expect(existsSync(join(dir, `${fields.key}.answer.json`))).toBe(false);
   });
 });
 
@@ -689,4 +683,34 @@ describe("key validation in saveAnswer", () => {
       saveAnswer(dir, "../escape", { status: 200, body: "ok", at: "2026-12-28T00:00:00Z" })
     ).toThrow("not a safe filename component");
   });
+});
+
+test("a directory open failure cannot replace the task before the error", () => {
+  const dir = tempDir();
+  const path = join(dir, "task.json");
+  writeFileSync(path, "prior task");
+  chmodSync(dir, 0o300);
+  try {
+    let readable = false;
+    try {
+      closeSync(openSync(dir, "r"));
+      readable = true;
+    } catch {}
+    const save = () =>
+      writeTaskFile(dir, {
+        state: "failed",
+        session: "new",
+        reason: "test failure",
+        at: new Date().toISOString(),
+      });
+    if (readable) {
+      save();
+      expect(JSON.parse(readFileSync(path, "utf8")).state).toBe("failed");
+    } else {
+      expect(save).toThrow();
+      expect(readFileSync(path, "utf8")).toBe("prior task");
+    }
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });

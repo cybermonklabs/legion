@@ -1,21 +1,16 @@
+import { type LauncherTaskStarted, LauncherTaskStartedSchema } from "@legion/contracts/launcher";
 import type { RequestCredential } from "./bearer";
-import { type DeadlineTimer, defaultDeadlineTimer } from "./dispatch-launcher-cli-shared";
+import {
+  DeadlineExceeded,
+  type DeadlineTimer,
+  defaultDeadlineTimer,
+  errorSuffix,
+  raceAbort,
+} from "./dispatch-launcher-cli-shared";
 import { parseV2Error } from "./dispatch-launcher-send";
 
 const TASK_START_BASE_DELAY_MS = 1_000;
 const TASK_START_TIMEOUT_MS = 90_000;
-
-const TASK_JSON = "task.json";
-
-export interface TaskStartIdentity {
-  readonly issue: string;
-  readonly task_key: string;
-  readonly attempt: string;
-  readonly launch: number;
-  readonly binding_id: string;
-  readonly team_run: string;
-  readonly read_at: string;
-}
 
 export interface PendingLaunch {
   readonly attempt: string;
@@ -26,7 +21,7 @@ export type TaskStartResult =
   | {
       readonly ok: true;
       readonly text: string;
-      readonly identity: TaskStartIdentity;
+      readonly identity: LauncherTaskStarted;
     }
   | {
       readonly ok: false;
@@ -43,29 +38,6 @@ export interface ConflictIdentity {
 }
 
 export type { DeadlineTimer } from "./dispatch-launcher-cli-shared";
-
-class DeadlineExceeded extends Error {}
-
-function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    p.catch(() => {});
-    throw new DeadlineExceeded();
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new DeadlineExceeded());
-    signal.addEventListener("abort", onAbort, { once: true });
-    p.then(
-      (v) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(v);
-      },
-      (e) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(e);
-      }
-    );
-  });
-}
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -156,7 +128,7 @@ export async function authenticatedTaskStart(
       resolution = await raceAbort(login(), ac.signal);
     } catch (error) {
       if (error instanceof DeadlineExceeded) return timedOut();
-      return { ok: false, reason: "task start: cannot read the worker login" };
+      return { ok: false, reason: `cannot read the worker login${errorSuffix(error)}` };
     }
     if ("reason" in resolution) return { ok: false, reason: resolution.reason };
     const { url: dispatchUrl, credential } = resolution.config;
@@ -198,6 +170,7 @@ export async function authenticatedTaskStart(
             headers,
             signal: ac.signal,
             redirect: "manual",
+            keepalive: false,
           }),
           ac.signal
         );
@@ -254,7 +227,7 @@ export async function authenticatedTaskStart(
         }
         if (
           typeof obj["launch"] !== "number" ||
-          !Number.isInteger(obj["launch"]) ||
+          !Number.isSafeInteger(obj["launch"]) ||
           obj["launch"] < 1
         ) {
           return {
@@ -262,27 +235,16 @@ export async function authenticatedTaskStart(
             reason: redact("task start: response has invalid launch"),
           };
         }
-        if (
-          typeof obj["read_at"] !== "string" ||
-          Number.isNaN(Date.parse(obj["read_at"] as string))
-        ) {
-          return {
-            ok: false as const,
-            reason: redact("task start: response has invalid read_at"),
-          };
+        const identity = LauncherTaskStartedSchema.safeParse({
+          ...obj,
+          state: "started",
+          session: sessionId,
+          at: obj["read_at"],
+        });
+        if (!identity.success) {
+          return { ok: false as const, reason: redact("task start: response has invalid read_at") };
         }
-
-        const identity: TaskStartIdentity = {
-          issue: obj["issue"] as string,
-          task_key: obj["task_key"] as string,
-          attempt: obj["attempt"] as string,
-          launch: obj["launch"] as number,
-          binding_id: obj["binding_id"] as string,
-          team_run: obj["team_run"] as string,
-          read_at: obj["read_at"] as string,
-        };
-
-        return { ok: true, text: obj["text"] as string, identity };
+        return { ok: true, text: obj["text"] as string, identity: identity.data };
       }
 
       if (response.status === 401) {
@@ -292,7 +254,10 @@ export async function authenticatedTaskStart(
       if (response.status === 404) {
         return {
           ok: false as const,
-          reason: redact("no task is ready"),
+          reason:
+            parseV2Error(responseBody).code === "NO_TASK_READY"
+              ? "no task is ready"
+              : "HTTP 404 while reading the task",
           preserve: true,
         };
       }
@@ -338,4 +303,4 @@ export async function authenticatedTaskStart(
   }
 }
 
-export { buildQueryString, TASK_JSON, TASK_START_TIMEOUT_MS };
+export { buildQueryString, TASK_START_TIMEOUT_MS };

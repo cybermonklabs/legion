@@ -20,98 +20,57 @@ import {
 afterEach(() => cleanupAll());
 
 describe("a launcher status cannot settle a saved wait", () => {
-  test("untrusted launcher status 404 leaves the wait pending", async () => {
-    const dir = tempDir();
-    let key: unknown;
-    const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
-      if (kind === "declare-wait") {
-        key = fields["key"];
-        return { id: "", state: "answered", status: 404, body: '{"code":"NOT_FOUND"}' };
-      }
-      return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
+  for (const [status, body, wait] of [
+    [
+      404,
+      '{"code":"NOT_FOUND"}',
+      { waiting_on: "approval", wake_at: "2026-12-29T12:00:00Z", own_job: false },
+    ],
+    [
+      409,
+      '{"code":"CONFLICT"}',
+      { waiting_on: "review", wake_at: "2026-12-29T14:00:00Z", own_job: false },
+    ],
+    [200, '{"ok":true}', { waiting_on: "CI", wake_at: "2026-12-29T16:00:00Z", own_job: true }],
+    [
+      403,
+      '{"code":"FORBIDDEN"}',
+      { waiting_on: "auth", wake_at: "2026-12-29T20:00:00Z", own_job: false },
+    ],
+    [
+      201,
+      '{"created":true}',
+      { waiting_on: "task", wake_at: "2026-12-29T22:00:00Z", own_job: false },
+    ],
+  ] as const) {
+    test(`untrusted launcher status ${status} leaves the wait pending`, async () => {
+      const dir = tempDir();
+      let key: unknown;
+      const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
+        if (kind === "declare-wait") {
+          key = fields["key"];
+          return { id: "", state: "answered", status, body };
+        }
+        return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
+      });
+      writeStartedTask(dir);
+
+      const { io, stdout, stderr } = collectIo();
+      const code = await runDeclareWaitCommand(
+        ["--body", JSON.stringify(wait)],
+        { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+        io
+      );
+
+      expect(code).toBe(0);
+      if (typeof key !== "string") throw new Error("The launcher did not receive a wait key");
+      expect(JSON.parse(stdout.join(""))).toEqual({ key, saved: true, sent: false });
+      expect(readSavedRequest(join(dir, `${key}.json`)).key).toBe(key);
+      expect(readdirSync(dir)).not.toContain(`${key}.answer.json`);
+      expect(stderr.join("")).toContain("declare-wait refused: answered");
+      expect(stderr.join("")).toContain("the launcher will send it");
     });
-    writeStartedTask(dir);
-
-    const { io, stdout, stderr } = collectIo();
-    const code = await runDeclareWaitCommand(
-      [
-        "--body",
-        JSON.stringify({ waiting_on: "approval", wake_at: "2026-12-29T12:00:00Z", own_job: false }),
-      ],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io
-    );
-
-    expect(code).toBe(0);
-    if (typeof key !== "string") throw new Error("The launcher did not receive a wait key");
-    expect(JSON.parse(stdout.join(""))).toEqual({ key, saved: true, sent: false });
-    expect(readSavedRequest(join(dir, `${key}.json`)).key).toBe(key);
-    expect(readdirSync(dir)).not.toContain(`${key}.answer.json`);
-    expect(stderr.join("")).toContain("declare-wait refused: answered");
-    expect(stderr.join("")).toContain("the launcher will send it");
-  });
-
-  test("untrusted launcher status 409 leaves the wait pending", async () => {
-    const dir = tempDir();
-    let key: unknown;
-    const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
-      if (kind === "declare-wait") {
-        key = fields["key"];
-        return { id: "", state: "answered", status: 409, body: '{"code":"CONFLICT"}' };
-      }
-      return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
-    });
-    writeStartedTask(dir);
-
-    const { io, stdout, stderr } = collectIo();
-    const code = await runDeclareWaitCommand(
-      [
-        "--body",
-        JSON.stringify({ waiting_on: "review", wake_at: "2026-12-29T14:00:00Z", own_job: false }),
-      ],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io
-    );
-
-    expect(code).toBe(0);
-    if (typeof key !== "string") throw new Error("The launcher did not receive a wait key");
-    expect(JSON.parse(stdout.join(""))).toEqual({ key, saved: true, sent: false });
-    expect(readSavedRequest(join(dir, `${key}.json`)).key).toBe(key);
-    expect(readdirSync(dir)).not.toContain(`${key}.answer.json`);
-    expect(stderr.join("")).toContain("declare-wait refused: answered");
-    expect(stderr.join("")).toContain("the launcher will send it");
-  });
-
-  test("untrusted launcher status 200 leaves the wait pending", async () => {
-    const dir = tempDir();
-    let key: unknown;
-    const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
-      if (kind === "declare-wait") {
-        key = fields["key"];
-        return { id: "", state: "answered", status: 200, body: '{"ok":true}' };
-      }
-      return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
-    });
-    writeStartedTask(dir);
-
-    const { io, stdout, stderr } = collectIo();
-    const code = await runDeclareWaitCommand(
-      [
-        "--body",
-        JSON.stringify({ waiting_on: "CI", wake_at: "2026-12-29T16:00:00Z", own_job: true }),
-      ],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io
-    );
-
-    expect(code).toBe(0);
-    if (typeof key !== "string") throw new Error("The launcher did not receive a wait key");
-    expect(JSON.parse(stdout.join(""))).toEqual({ key, saved: true, sent: false });
-    expect(readSavedRequest(join(dir, `${key}.json`)).key).toBe(key);
-    expect(readdirSync(dir)).not.toContain(`${key}.answer.json`);
-    expect(stderr.join("")).toContain("declare-wait refused: answered");
-    expect(stderr.join("")).toContain("the launcher will send it");
-  });
+  }
 
   test("declare-wait saved state still exits OK", async () => {
     const dir = tempDir();
@@ -129,68 +88,6 @@ describe("a launcher status cannot settle a saved wait", () => {
     );
 
     expect(code).toBe(0);
-  });
-
-  test("untrusted launcher status 403 leaves the wait pending", async () => {
-    const dir = tempDir();
-    let key: unknown;
-    const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
-      if (kind === "declare-wait") {
-        key = fields["key"];
-        return { id: "", state: "answered", status: 403, body: '{"code":"FORBIDDEN"}' };
-      }
-      return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
-    });
-    writeStartedTask(dir);
-
-    const { io, stdout, stderr } = collectIo();
-    const code = await runDeclareWaitCommand(
-      [
-        "--body",
-        JSON.stringify({ waiting_on: "auth", wake_at: "2026-12-29T20:00:00Z", own_job: false }),
-      ],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io
-    );
-
-    expect(code).toBe(0);
-    if (typeof key !== "string") throw new Error("The launcher did not receive a wait key");
-    expect(JSON.parse(stdout.join(""))).toEqual({ key, saved: true, sent: false });
-    expect(readSavedRequest(join(dir, `${key}.json`)).key).toBe(key);
-    expect(readdirSync(dir)).not.toContain(`${key}.answer.json`);
-    expect(stderr.join("")).toContain("declare-wait refused: answered");
-    expect(stderr.join("")).toContain("the launcher will send it");
-  });
-
-  test("untrusted launcher status 201 leaves the wait pending", async () => {
-    const dir = tempDir();
-    let key: unknown;
-    const { socketPath } = mockLauncherSocket(dir, (kind, fields) => {
-      if (kind === "declare-wait") {
-        key = fields["key"];
-        return { id: "", state: "answered", status: 201, body: '{"created":true}' };
-      }
-      return { id: "", state: "ok", ...AGENT_IDENTITY, saved: dir };
-    });
-    writeStartedTask(dir);
-
-    const { io, stdout, stderr } = collectIo();
-    const code = await runDeclareWaitCommand(
-      [
-        "--body",
-        JSON.stringify({ waiting_on: "task", wake_at: "2026-12-29T22:00:00Z", own_job: false }),
-      ],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io
-    );
-
-    expect(code).toBe(0);
-    if (typeof key !== "string") throw new Error("The launcher did not receive a wait key");
-    expect(JSON.parse(stdout.join(""))).toEqual({ key, saved: true, sent: false });
-    expect(readSavedRequest(join(dir, `${key}.json`)).key).toBe(key);
-    expect(readdirSync(dir)).not.toContain(`${key}.answer.json`);
-    expect(stderr.join("")).toContain("declare-wait refused: answered");
-    expect(stderr.join("")).toContain("the launcher will send it");
   });
 });
 

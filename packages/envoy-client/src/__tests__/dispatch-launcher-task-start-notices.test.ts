@@ -4,7 +4,7 @@ import type { Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTaskStartCommand } from "../dispatch-launcher-task-start-command";
-import { readSavedRequest, saveAnswer, saveRequest } from "../dispatch-saved-request";
+import { readSavedRequest, readTaskFile, saveAnswer, saveRequest } from "../dispatch-saved-request";
 import { LAUNCHER_SOCKET_VARIABLE } from "../launcher-client";
 import {
   collectIo,
@@ -29,6 +29,14 @@ function tempDir(): string {
 
 function sock(dir: string) {
   return mockLauncherSocket(dir, servers);
+}
+
+function env(socketPath: string): Record<string, string> {
+  return {
+    [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+    DISPATCH_URL: "http://localhost:9999",
+    DISPATCH_TOKEN: "tok",
+  };
 }
 
 function makeReport(
@@ -319,8 +327,8 @@ describe("task start: notice ordering by number, saved_at, key", () => {
   test("saved_at breaks tie when numbers equal", async () => {
     const dir = tempDir();
     const { socketPath } = sock(dir);
-    makeReport(dir, "early-time", 2, { number: 5, saved_at: "2026-12-01T00:00:00.000Z" });
-    makeReport(dir, "late-time", 3, { number: 5, saved_at: "2027-01-15T00:00:00.000Z" });
+    makeReport(dir, "zzz-early-time", 2, { number: 5, saved_at: "2026-12-01T00:00:00.000Z" });
+    makeReport(dir, "aaa-late-time", 3, { number: 5, saved_at: "2027-01-15T00:00:00.000Z" });
 
     const { io, stdout } = collectIo();
     io.fetchImpl = taskFetch(5);
@@ -337,8 +345,8 @@ describe("task start: notice ordering by number, saved_at, key", () => {
 
     expect(code).toBe(0);
     const errText = stdout.join("");
-    expect(errText).toContain("late-time");
-    expect(errText).not.toContain("early-time");
+    expect(errText).toContain("aaa-late-time");
+    expect(errText).not.toContain("zzz-early-time");
   });
 });
 
@@ -557,3 +565,124 @@ describe("saveRequest: number persistence", () => {
     expect(onDisk.number).toBe(2);
   });
 });
+
+for (const history of ["none", "report", "wait", "both"]) {
+  test(`task output with ${history} preserves all of the task and separates the notices`, async () => {
+    const dir = tempDir();
+    const { socketPath } = sock(dir);
+    const { io, stdout } = collectIo();
+    const text = "  First line\n\nLast line with a space ";
+    writeFileSync(join(dir, "broken.json"), "{bad");
+    const notices: string[] = [];
+    if (history === "report" || history === "both") {
+      makeReport(dir, "earlier", 1);
+      notices.push(
+        `An earlier start of this work saved a report that does not count. It is in the file \`${join(dir, "earlier.json")}\`; the answer of Dispatch lies beside it if there is one. Do not do the work again. Check whether that report is still true. If it is, send it as your own with \`dispatch report\`. If it is not, do only what is missing, and report that.`
+      );
+    }
+    if (history === "wait" || history === "both") {
+      makeWait(dir, "waiting", 1);
+      notices.push(
+        `An earlier start of this work declared a wait. It does not hold for you. It is in the file \`${join(dir, "waiting.json")}\`. Check whether you still have to wait. If you do, declare it again with \`dispatch declare-wait\`.`
+      );
+    }
+    io.fetchImpl = async () => Response.json({ ...VALID_200_BODY, launch: 2, text });
+    expect(await runTaskStartCommand(["task", "start"], env(socketPath), io)).toBe(0);
+    const prefix = history === "none" ? "" : `${notices.join("\n")}\n\n`;
+    expect(stdout.join("")).toBe(prefix + text);
+  });
+}
+
+test("a saved path that cannot be listed stops the task read before the request", async () => {
+  const dir = tempDir();
+  const saved = join(dir, "file");
+  writeFileSync(saved, "existing file");
+  const { socketPath } = mockLauncherSocket(dir, servers, () => ({
+    id: "",
+    state: "ok",
+    session: SESSION_ID,
+    issue: "INFRA-100",
+    role: "implementer",
+    saved,
+  }));
+  const { io, stderr } = collectIo();
+  let requests = 0;
+  io.fetchImpl = async () => {
+    requests++;
+    return Response.json(VALID_200_BODY);
+  };
+  expect(await runTaskStartCommand(["task", "start"], env(socketPath), io)).toBe(1);
+  expect(requests).toBe(0);
+  expect(stderr.join("")).toContain("cannot list saved reports");
+  expect(readFileSync(saved, "utf8")).toBe("existing file");
+});
+
+test("a new unreadable sequence after GET cannot hide the task already saved", async () => {
+  const dir = tempDir();
+  const { socketPath } = sock(dir);
+  const { io, stdout, stderr } = collectIo();
+  io.fetchImpl = async () => {
+    makeReport(dir, "overflow", 1, { number: Number.MAX_SAFE_INTEGER + 1 });
+    return Response.json({ ...VALID_200_BODY, launch: 2 });
+  };
+  expect(await runTaskStartCommand(["task", "start"], env(socketPath), io)).toBe(0);
+  expect(readTaskFile(dir)?.state).toBe("started");
+  expect(stdout.join("")).toBe(VALID_200_BODY.text);
+  expect(stderr.join("")).toContain("cannot read earlier notices");
+});
+
+test("a missing task route leaves prior bytes untouched and identifies the HTTP failure", async () => {
+  const dir = tempDir();
+  const { socketPath } = sock(dir);
+  const { io, stderr } = collectIo();
+  const file = join(dir, "task.json");
+  const original = "prior state without a final newline";
+  writeFileSync(file, original);
+  io.fetchImpl = async () => new Response("unavailable", { status: 404 });
+  expect(await runTaskStartCommand(["task", "start"], env(socketPath), io)).toBe(1);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(stderr.join("")).toContain("HTTP 404");
+  expect(stderr.join("")).not.toContain("no task is ready");
+});
+
+test("a lost launcher socket identifies the connection failure", async () => {
+  const { io, stderr } = collectIo();
+  expect(await runTaskStartCommand(["task", "start"], env(join(tempDir(), "missing")), io)).toBe(1);
+  expect(stderr.join("")).toContain("launcher socket");
+  expect(stderr.join("")).not.toContain("task.json");
+});
+
+for (const started of [false, true]) {
+  test(`an unsafe saved number stops the task read and ${started ? "protects the started task" : "records the failure"}`, async () => {
+    const dir = tempDir();
+    const { socketPath } = sock(dir);
+    const { io, stderr, stdout } = collectIo();
+    const task = join(dir, "task.json");
+    const { read_at, text: _text, ...assigned } = VALID_200_BODY;
+    const original = JSON.stringify({
+      ...assigned,
+      state: "started",
+      session: SESSION_ID,
+      at: read_at,
+    });
+    if (started) writeFileSync(task, original);
+    makeReport(dir, "overflow", 1, { number: Number.MAX_SAFE_INTEGER + 1 });
+    let calls = 0;
+    io.fetchImpl = async () => {
+      calls++;
+      return Response.json(VALID_200_BODY);
+    };
+    expect(await runTaskStartCommand(["task", "start"], env(socketPath), io)).toBe(1);
+    expect(calls).toBe(0);
+    expect(stdout.join("")).toBe("");
+    if (started) expect(readFileSync(task, "utf8")).toBe(original);
+    else {
+      const failure = readTaskFile(dir);
+      if (failure?.state !== "failed") throw new Error("expected a failure record");
+      expect(failure?.session).toBe(SESSION_ID);
+      expect(failure?.reason).toContain("number");
+      expect(stderr.join("")).toContain(failure?.reason ?? "missing failure");
+    }
+    expect(stderr.join("")).not.toContain("cannot list");
+  });
+}

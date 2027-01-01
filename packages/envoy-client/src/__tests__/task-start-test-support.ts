@@ -6,14 +6,8 @@ export const SESSION_ID = "test-session-abc";
 
 export const IDENTITY = {
   issue: "INFRA-100",
-  task_issue: "INFRA-100",
-  task_key: "do-the-thing",
-  team_run: "run-uuid-1",
   role: "implementer",
   session: SESSION_ID,
-  attempt: "attempt-abc",
-  launch: 1,
-  binding_id: "bind-xyz",
   saved: "",
 };
 

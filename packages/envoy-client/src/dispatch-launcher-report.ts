@@ -1,5 +1,7 @@
 import type { WorkflowRunReportInput } from "@legion/contracts/dispatch-api-v2";
+import { cutText } from "@legion/contracts/text-cut";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { oneLineJson } from "./dispatch-commands/one-line-json";
 import { type LauncherCliIo, validateArgv } from "./dispatch-launcher-cli-shared";
 import { readBody, submit } from "./dispatch-launcher-submit";
 
@@ -25,6 +27,10 @@ const pullFields = {
   pull_id: true,
   merge_commit: true,
 } satisfies Record<keyof NonNullable<WorkflowRunReportInput["pull_request"]>, true>;
+function fieldName(key: string): string {
+  return oneLineJson(cutText(key, 200));
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -81,17 +87,22 @@ export async function runReportCommand(
     io.stderr("dispatch report: body must not contain a session field\n");
     return REFUSED;
   }
-  if (Object.keys(facts).some((key) => !Object.hasOwn(reportFields, key))) {
-    io.stderr("dispatch report: unknown report field\n");
+  const unknownReportField = Object.keys(facts).find((key) => !Object.hasOwn(reportFields, key));
+  if (unknownReportField !== undefined) {
+    io.stderr(`dispatch report: unknown report field ${fieldName(unknownReportField)}\n`);
     return USAGE;
   }
   const pull = facts["pull_request"];
-  if (
-    pull !== undefined &&
-    (!isObject(pull) || Object.keys(pull).some((key) => !Object.hasOwn(pullFields, key)))
-  ) {
-    io.stderr("dispatch report: invalid pull_request or unknown field\n");
-    return USAGE;
+  if (pull !== undefined) {
+    if (!isObject(pull)) {
+      io.stderr("dispatch report: pull_request must be a JSON object\n");
+      return USAGE;
+    }
+    const unknownPullField = Object.keys(pull).find((key) => !Object.hasOwn(pullFields, key));
+    if (unknownPullField !== undefined) {
+      io.stderr(`dispatch report: unknown pull_request field ${fieldName(unknownPullField)}\n`);
+      return USAGE;
+    }
   }
   return submit({ kind: "report", body: facts }, env, io);
 }

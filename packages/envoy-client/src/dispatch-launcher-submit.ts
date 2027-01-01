@@ -1,6 +1,7 @@
 import { OK, REFUSED } from "./dispatch-commands/exit-codes";
 import {
   connectSocket,
+  errorCode,
   LAUNCHER_COMMAND_TIMEOUT_MS,
   type LauncherCliIo,
   LauncherTimeoutError,
@@ -65,20 +66,7 @@ export function readBody(
 
 function startedTask(savedDir: string, session: string, command: string, io: LauncherCliIo) {
   const task = readTaskFile(savedDir);
-  if (
-    task?.state !== "started" ||
-    task.session !== session ||
-    typeof task.issue !== "string" ||
-    typeof task.attempt !== "string" ||
-    typeof task.binding_id !== "string" ||
-    typeof task.launch !== "number" ||
-    !Number.isSafeInteger(task.launch) ||
-    task.launch < 1 ||
-    typeof task.task_key !== "string" ||
-    !task.task_key ||
-    typeof task.team_run !== "string" ||
-    !task.team_run
-  ) {
+  if (task?.state !== "started" || task.session !== session || !task.task_key || !task.team_run) {
     io.stderr(`dispatch ${command}: no started task. Run dispatch task start first.\n`);
     return undefined;
   }
@@ -126,7 +114,7 @@ function pendingPull(
     ? `Dispatch cannot confirm the original identity of ${repo}#${number} yet.`
     : "Dispatch cannot confirm the pull request identity yet.";
   const advice =
-    "The report is saved and the launcher will retry. If that is a wrong number, run dispatch report with the correct one.";
+    "The report is saved and the launcher will retry. If the number is right, end the turn. If that is a wrong number, run dispatch report with the correct one.";
   let detail = line(reason ?? "");
   if (detail.startsWith(prefix)) detail = detail.slice(prefix.length).trim();
   if (detail.startsWith("Dispatch cannot confirm the original identity of ")) detail = "";
@@ -161,16 +149,7 @@ function refusal(
 
 function failureCode(error: unknown): string {
   if (error instanceof UnexpectedWaitReply) return error.message;
-  if (
-    error instanceof Error &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    /^E[A-Z0-9_]{1,30}$/.test(error.code)
-  )
-    return error.code;
-  if (error instanceof TypeError) return "TypeError";
-  if (error instanceof RangeError) return "RangeError";
-  return "could not process the Dispatch response";
+  return errorCode(error) ?? "unknown cause";
 }
 
 export async function submit(
@@ -193,7 +172,7 @@ export async function submit(
     const identity = await withTimeout(
       queryAgentIdentity(socket),
       LAUNCHER_COMMAND_TIMEOUT_MS,
-      `dispatch ${command}`,
+      "launcher identity",
       () => socket.destroy()
     );
     const savedDir = identity.saved;
@@ -247,19 +226,13 @@ export async function submit(
     try {
       if (body.kind === "wait" && !(await maySendWait(socket, key, io)))
         return refuse("launcher could not read the saved wait");
-      const resolved = await resolveWorkerCredential(env, task.session, command);
-      if ("reason" in resolved) {
-        explain(`${resolved.reason}; ${advice}`);
-        answer(false);
-        return OK;
-      }
       const outcome = await sendToDispatch({
         method: fields.method,
         path: fields.path,
         key,
         body: fields.body,
         savedDir,
-        config: resolved.config,
+        config: () => resolveWorkerCredential(env, task.session),
         fetchImpl: io.fetchImpl,
         timerImpl: io.timerImpl,
       });

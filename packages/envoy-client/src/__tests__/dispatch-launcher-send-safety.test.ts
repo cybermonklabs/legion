@@ -47,15 +47,17 @@ function credArgs(savedDir: string) {
     key: crypto.randomUUID(),
     body: '{"test": true}',
     savedDir,
-    config: {
-      enabled: true as const,
-      url: "http://localhost:1",
-      credential: {
-        scheme: "Bearer" as const,
-        headers: async () => ({ Authorization: `Bearer ${canary}` }),
-        secret: () => canary,
+    config: async () => ({
+      config: {
+        enabled: true as const,
+        url: "http://localhost:1",
+        credential: {
+          scheme: "Bearer" as const,
+          headers: async () => ({ Authorization: `Bearer ${canary}` }),
+          secret: () => canary,
+        },
       },
-    },
+    }),
   };
 }
 
@@ -274,7 +276,7 @@ describe("sendToDispatch: connection and body failures", () => {
       timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
-        clock.blocked(signal);
+
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
@@ -283,7 +285,7 @@ describe("sendToDispatch: connection and body failures", () => {
           const k = h.get("Idempotency-Key");
           if (k) headers["Idempotency-Key"] = k;
         }
-        return new Response(
+        const response = new Response(
           new ReadableStream({
             start(controller) {
               controller.enqueue(new TextEncoder().encode("{"));
@@ -292,6 +294,12 @@ describe("sendToDispatch: connection and body failures", () => {
           }),
           { status: 200, headers }
         );
+        const read = response.text.bind(response);
+        response.text = () => {
+          clock.blocked(signal);
+          return read();
+        };
+        return response;
       },
     });
     await clock.expire();
@@ -313,8 +321,8 @@ describe("sendToDispatch: connection and body failures", () => {
       timerImpl: clock.timer,
       fetchImpl: async (_url, init) => {
         const signal = init?.signal;
-        clock.blocked(signal);
-        return new Response(
+
+        const response = new Response(
           new ReadableStream({
             start(controller) {
               controller.enqueue(new TextEncoder().encode("{"));
@@ -323,6 +331,12 @@ describe("sendToDispatch: connection and body failures", () => {
           }),
           { status: 200 }
         );
+        const read = response.text.bind(response);
+        response.text = () => {
+          clock.blocked(signal);
+          return read();
+        };
+        return response;
       },
     });
     await clock.expire();
@@ -407,18 +421,20 @@ describe("sendToDispatch: idempotency key not overridden by credential", () => {
       key: savedKey,
       body: '{"test": true}',
       savedDir: testDir,
-      config: {
-        enabled: true as const,
-        url: "http://localhost:1",
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => ({
-            Authorization: "Bearer tok",
-            "Idempotency-Key": "wrong",
-          }),
-          secret: () => "",
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({
+              Authorization: "Bearer tok",
+              "Idempotency-Key": "wrong",
+            }),
+            secret: () => "",
+          },
         },
-      },
+      }),
       fetchImpl: async (_url, init) => {
         const h = new Headers(init?.headers as HeadersInit);
         const k = h.get("Idempotency-Key");
@@ -445,18 +461,20 @@ describe("sendToDispatch: idempotency key not overridden by credential", () => {
       key: savedKey,
       body: "{}",
       savedDir: testDir,
-      config: {
-        enabled: true as const,
-        url: "http://localhost:1",
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => ({
-            Authorization: "Bearer tok",
-            "idempotency-key": "wrong-lower",
-          }),
-          secret: () => "",
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({
+              Authorization: "Bearer tok",
+              "idempotency-key": "wrong-lower",
+            }),
+            secret: () => "",
+          },
         },
-      },
+      }),
       fetchImpl: async (_url, init) => {
         const h = new Headers(init?.headers as HeadersInit);
         const k = h.get("Idempotency-Key");
@@ -668,15 +686,17 @@ describe("sendToDispatch: JSON-escaped credential detection", () => {
       key: requestKey,
       body: "{}",
       savedDir: testDir,
-      config: {
-        enabled: true as const,
-        url: "http://localhost:1",
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => ({ Authorization: `Bearer ${secret}` }),
-          secret: () => secret,
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({ Authorization: `Bearer ${secret}` }),
+            secret: () => secret,
+          },
         },
-      },
+      }),
       fetchImpl: async (_url, init) => {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -733,15 +753,17 @@ describe("sendToDispatch: credential in JSON property name", () => {
       key: requestKey,
       body: "{}",
       savedDir: testDir,
-      config: {
-        enabled: true as const,
-        url: "http://localhost:1",
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => ({ Authorization: `Bearer ${secret}` }),
-          secret: () => secret,
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({ Authorization: `Bearer ${secret}` }),
+            secret: () => secret,
+          },
         },
-      },
+      }),
       fetchImpl: async (_url, init) => {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
@@ -784,4 +806,67 @@ describe("sendToDispatch: credential in JSON property name", () => {
       expect(saved.body).toBe(exactBody);
     }
   });
+});
+
+test("a saved PUT disables connection reuse for its single-use login proof", async () => {
+  const args = credArgs(tempDir());
+  const reuse: Array<boolean | undefined> = [];
+  const result = await sendToDispatch({
+    ...args,
+    fetchImpl: async (_url, init) => {
+      reuse.push(init?.keepalive);
+      return echoKeyResponse(init, "{}", 200);
+    },
+  });
+  expect(result.kind).toBe("final");
+  expect(reuse).toEqual([false]);
+});
+
+test("a control character cannot hide a credential in a coded 403 reason", async () => {
+  const args = credArgs(tempDir());
+  const split = `${canary.slice(0, 7)}\u001b${canary.slice(7)}`;
+  const result = await sendToDispatch({
+    ...args,
+    fetchImpl: async (_url, init) =>
+      echoKeyResponse(
+        init,
+        JSON.stringify({ code: "RUN_REPORT_FORBIDDEN", error: `retry ${split}` }),
+        403
+      ),
+  });
+  expect(result.kind).toBe("not-yet");
+  if (result.kind === "not-yet") {
+    expect(result.reason).toBe("retry [REDACTED]");
+    expect(result.reason?.replace(/\p{Cc}/gu, "")).not.toContain(canary);
+    expect(result.detail.replace(/\p{Cc}/gu, "")).not.toContain(canary);
+  }
+});
+
+test("a control character cannot hide a credential in an echoed 503", async () => {
+  const args = credArgs(tempDir());
+  const split = `${canary.slice(0, 7)}\u001b${canary.slice(7)}`;
+  const result = await sendToDispatch({
+    ...args,
+    fetchImpl: async (_url, init) =>
+      echoKeyResponse(
+        init,
+        JSON.stringify({ code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: `retry ${split}` }),
+        503
+      ),
+  });
+  expect(result.kind).toBe("no-answer");
+  if (result.kind === "no-answer") expect(result.detail).toBe("response contained credential");
+  expect(readSavedAnswer(args.savedDir, args.key)).toBeUndefined();
+});
+
+test("a control character cannot hide a credential in a saved refusal", async () => {
+  const args = credArgs(tempDir());
+  const split = `${canary.slice(0, 7)}\n${canary.slice(7)}`;
+  const result = await sendToDispatch({
+    ...args,
+    fetchImpl: async (_url, init) =>
+      echoKeyResponse(init, JSON.stringify({ error: `invalid ${split}` }), 400),
+  });
+  expect(result.kind).toBe("no-answer");
+  expect(readSavedAnswer(args.savedDir, args.key)).toBeUndefined();
 });

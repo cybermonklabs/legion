@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { bearerCredential } from "../bearer";
 import { runDeclareWaitCommand, runReportCommand } from "../dispatch-launcher-cli";
 import { sendToDispatch } from "../dispatch-launcher-send";
 import { readSavedRequest } from "../dispatch-saved-request";
@@ -8,6 +9,7 @@ import {
   AGENT_IDENTITY,
   cleanupAll,
   collectIo,
+  createFakeTimers,
   echoKeyResponse,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
@@ -200,7 +202,7 @@ describe("report send deadline and retryable responses", () => {
       async (_input: RequestInfo | URL, init?: RequestInit) => {
         callCount++;
         const signal = init?.signal;
-        clock.blocked(signal);
+
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
@@ -210,7 +212,7 @@ describe("report send deadline and retryable responses", () => {
           const k = h.get("Idempotency-Key");
           if (k) headers["Idempotency-Key"] = k;
         }
-        return new Response(
+        const response = new Response(
           new ReadableStream({
             start(controller) {
               controller.enqueue(new TextEncoder().encode("{"));
@@ -223,6 +225,12 @@ describe("report send deadline and retryable responses", () => {
           }),
           { status: 200, headers }
         );
+        const read = response.text.bind(response);
+        response.text = () => {
+          clock.blocked(signal);
+          return read();
+        };
+        return response;
       },
       { preconnect(): void {} }
     );
@@ -592,6 +600,7 @@ describe("no secret leakage during credential failure", () => {
     let headersCalled = 0;
     let fetchCalled = 0;
     const credential = {
+      ...bearerCredential(canary),
       secret() {
         return canary;
       },
@@ -607,7 +616,7 @@ describe("no secret leakage during credential failure", () => {
       key: "test-key",
       body: "{}",
       savedDir: tempDir(),
-      config: { url: "http://127.0.0.1:1", credential } as never,
+      config: async () => ({ config: { enabled: true, url: "http://127.0.0.1:1", credential } }),
       fetchImpl() {
         fetchCalled++;
         throw new Error("unexpected fetch");
@@ -629,6 +638,7 @@ describe("no secret leakage during credential failure", () => {
     let fetchCalled = 0;
     let sawAbort = false;
     const credential = {
+      ...bearerCredential(canary),
       secret() {
         return canary;
       },
@@ -650,7 +660,7 @@ describe("no secret leakage during credential failure", () => {
       key: "test-key",
       body: "{}",
       savedDir: tempDir(),
-      config: { url: "http://127.0.0.1:1", credential } as never,
+      config: async () => ({ config: { enabled: true, url: "http://127.0.0.1:1", credential } }),
       timerImpl: clock.timer,
       fetchImpl() {
         fetchCalled++;
@@ -668,4 +678,97 @@ describe("no secret leakage during credential failure", () => {
     expect(headersCalled).toBe(1);
     expect(fetchCalled).toBe(0);
   });
+});
+
+for (const stage of ["login", "headers", "fetch", "body"] as const) {
+  test(`login and ${stage} share one deadline even if ${stage} ignores abort`, async () => {
+    const clock = createFakeTimers();
+    const release = Promise.withResolvers<void>();
+    const dir = tempDir();
+    let puts = 0;
+    let reached = false;
+    let settled = false;
+    async function hold() {
+      reached = true;
+      await release.promise;
+    }
+    const credential = bearerCredential("test");
+    const send = sendToDispatch({
+      method: "PUT",
+      path: "/api/v2/test",
+      key: "once",
+      body: "{}",
+      savedDir: dir,
+      timerImpl: clock.timer,
+      config: async () => {
+        clock.advance(20_000);
+        if (stage === "login") await hold();
+        return {
+          config: {
+            enabled: true,
+            url: "http://127.0.0.1:1",
+            credential: {
+              ...credential,
+              async headers(...args) {
+                if (stage === "headers") await hold();
+                return credential.headers(...args);
+              },
+            },
+          },
+        };
+      },
+      async fetchImpl(_url, init) {
+        puts++;
+        if (stage === "fetch") await hold();
+        const response = echoKeyResponse(init, "{}", 200);
+        if (stage === "body")
+          response.text = async () => {
+            await hold();
+            return "{}";
+          };
+        return response;
+      },
+    }).finally(() => {
+      settled = true;
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(reached).toBe(true);
+      clock.advance(9_999);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      clock.advance(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(true);
+      expect(await send).toMatchObject({
+        kind: "no-answer",
+        detail: stage === "body" ? "response body timed out" : "send timed out",
+      });
+    } finally {
+      release.resolve();
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(puts).toBe(stage === "login" || stage === "headers" ? 0 : 1);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+}
+
+test("a failed login reports the file error without showing the credential or sending", async () => {
+  let sends = 0;
+  const result = await sendToDispatch({
+    method: "PUT",
+    path: "/api/v2/test",
+    key: "once",
+    body: "{}",
+    savedDir: tempDir(),
+    config: async () => {
+      throw Object.assign(new Error("synthetic-login-secret"), { code: "EACCES" });
+    },
+    fetchImpl: async () => {
+      sends++;
+      return new Response();
+    },
+  });
+  expect(result).toEqual({ kind: "no-answer", detail: "cannot read the worker login (EACCES)" });
+  expect(sends).toBe(0);
 });

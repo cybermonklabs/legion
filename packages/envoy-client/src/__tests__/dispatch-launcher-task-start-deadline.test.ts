@@ -199,12 +199,14 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
     const clock = createFakeTimers();
     let callCount = 0;
     const delays: number[] = [];
+    const reuse: Array<boolean | undefined> = [];
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
       async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
-      async () => {
+      async (_url, init) => {
+        reuse.push(init?.keepalive);
         callCount++;
         return new Response("unavailable", { status: 503 });
       },
@@ -220,6 +222,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
       expect(result.reason).toContain("timed out");
     }
     expect(callCount).toBe(7);
+    expect(reuse).toEqual(Array(7).fill(false));
     expect(delays[0]).toBe(1000);
     expect(delays[1]).toBe(2000);
     expect(delays[2]).toBe(4000);
@@ -385,4 +388,21 @@ test("a login read that never finishes shares the 90-second task deadline", asyn
   clock.advance(90_000);
   expect(await pending).toEqual({ ok: false, reason: "task start: timed out" });
   expect(requests).toBe(0);
+});
+
+test("a failed worker login identifies the file error without disclosing the credential", async () => {
+  let calls = 0;
+  const result = await authenticatedTaskStart(
+    SESSION_ID,
+    async () => {
+      throw Object.assign(new Error("synthetic-login-secret"), { code: "EACCES" });
+    },
+    [],
+    async () => {
+      calls++;
+      return Response.json(VALID_200_BODY);
+    }
+  );
+  expect(result).toEqual({ ok: false, reason: "cannot read the worker login (EACCES)" });
+  expect(calls).toBe(0);
 });

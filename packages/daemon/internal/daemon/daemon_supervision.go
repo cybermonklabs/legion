@@ -115,15 +115,15 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
 	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
-	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
+	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
+	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
 		return err
 	}
 	if err := p.taskEnds.restore(ctx, st, registry.Runs()); err != nil {
 		return err
 	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
-		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
+		p.agentRegistry, p.agentRuns = registry, runs
 		p.agentProgramRole = func(role claim.Role) bool {
 			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
 		}
@@ -135,6 +135,10 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 		p.setAgentRuns(p.agentRuns)
 	}
 	return nil
+}
+
+func configuredByCommand(programRole func(claim.Role) bool, c supervise.Claim) bool {
+	return programRole != nil && programRole(c.ServedRole())
 }
 
 var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
@@ -232,8 +236,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			return ordered && run.Generation == generation
 		},
 		TaskByCommand: func(c supervise.Claim) bool {
-			configured := p.agentProgramRole != nil && p.agentProgramRole(c.ServedRole())
-			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
+			return supervise.TaskByCommand(c, configuredByCommand(p.agentProgramRole, c), p.agentRuns.ordered(c.Token, c.Generation))
 		},
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,

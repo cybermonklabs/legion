@@ -49,7 +49,8 @@ describe("task start reads task from Dispatch", () => {
       },
       io
     );
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("no task is ready");
   });
   test("credential in v2.code at generic 400 is redacted", async () => {
     const dir = tempDir();
@@ -357,7 +358,7 @@ describe("task start reads task from Dispatch", () => {
     expect(callCount).toBe(2);
     expect(stdout.join("")).toBe("after 503 stream error");
   });
-  test("plain text 404 preserves body in error message", async () => {
+  test("plain text 404 reports the missing route without echoing its body", async () => {
     const dir = tempDir();
     const { socketPath } = taskStartSocket(dir);
     const { io, stderr } = collectIo();
@@ -372,7 +373,9 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("route unavailable");
+    expect(stderr.join("")).not.toContain("no task is ready");
   });
   test("successful repeat: identical bytes both times", async () => {
     const dir = tempDir();

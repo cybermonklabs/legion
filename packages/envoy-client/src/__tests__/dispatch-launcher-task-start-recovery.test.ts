@@ -100,10 +100,10 @@ for (const started of [true, false]) {
     if (before !== undefined) expect(readFileSync(join(dir, "task.json"), "utf8")).toBe(before);
     else {
       const task = readTaskFile(dir);
-      expect(task?.state).toBe("failed");
+      if (task?.state !== "failed") throw new Error("expected a failure record");
       expect(task?.session).toBe(AGENT_IDENTITY.session);
       expect(task?.reason).toBeTruthy();
-      expect(stderr.join("")).toContain(task!.reason!);
+      expect(stderr.join("")).toContain(task.reason);
     }
   });
 }

@@ -80,12 +80,8 @@ describe("queryAgentIdentity", () => {
       id: "req-1",
       state: "ok",
       issue: "INFRA-100",
-      task_issue: "INFRA-100",
       role: "implementer",
       session: "session-abc",
-      attempt: "run-1",
-      launch: 1,
-      binding_id: "bind-1",
       saved: "/tmp/saved",
     }));
 
@@ -93,9 +89,6 @@ describe("queryAgentIdentity", () => {
     expect(identity.issue).toBe("INFRA-100");
     expect(identity.role).toBe("implementer");
     expect(identity.session).toBe("session-abc");
-    expect(identity.attempt).toBe("run-1");
-    expect(identity.launch).toBe(1);
-    expect(identity.binding_id).toBe("bind-1");
     expect(identity.saved).toBe("/tmp/saved");
   });
 

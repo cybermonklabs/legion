@@ -167,7 +167,7 @@ describe("task start reads task from Dispatch", () => {
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("no task is ready");
   });
-  test("404: leaves task.json unchanged and reports no task ready", async () => {
+  test("an unrelated 404 identifies the HTTP error", async () => {
     const dir = tempDir();
     const { socketPath } = taskStartSocket(dir);
     const { io, stderr, stdout } = collectIo();
@@ -189,7 +189,8 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("no task is ready");
     expect(stdout.join("")).toBe("");
   });
   test("404 with no code: exits 1 with context", async () => {
@@ -207,7 +208,8 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("no task is ready");
   });
   test("403 RUN_REPORT_FORBIDDEN: login refusal, exits 1", async () => {
     const dir = tempDir();
@@ -327,7 +329,8 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("no task is ready");
   });
   test("without launcher socket, returns REFUSED", async () => {
     const { io, stderr } = collectIo();
@@ -512,7 +515,8 @@ describe("task start reads task from Dispatch", () => {
       },
       io
     );
-    expect(stderr.join("")).toContain("no task is ready");
+    expect(stderr.join("")).toContain("HTTP 404");
+    expect(stderr.join("")).not.toContain("no task is ready");
     expect(stderr.join("")).not.toContain(secretToken);
   });
   test("credential redacted from thrown network error that includes it", async () => {

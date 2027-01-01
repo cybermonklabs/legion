@@ -935,7 +935,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() ||
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
-				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.ServedRole()) {
+				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && configuredByCommand(w.agentProgramRole, c) {
 				return m.StartTaskProcess(ctx, "", nil)
 			}
 			if noDelivery {

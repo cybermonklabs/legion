@@ -9,6 +9,7 @@ import {
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
   STARTED_TASK,
+  spawnDispatch,
   tempDir,
   trackServer,
   writeStartedTask,
@@ -24,25 +25,6 @@ const TASK_IDENTITY = {
   binding_id: STARTED_TASK.binding_id,
   team_run: STARTED_TASK.team_run,
 };
-
-const DISPATCH_ENTRY = join(import.meta.dir, "../../bin/dispatch.ts");
-
-async function spawnDispatch(
-  args: string[],
-  env: Record<string, string>
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([process.execPath, DISPATCH_ENTRY, ...args], {
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code: code ?? 1, stdout, stderr };
-}
 
 describe("spawned dispatch command integration", () => {
   test("hostile ambient session id is overwritten by launcher identity", async () => {
@@ -243,7 +225,7 @@ describe("spawned dispatch command integration", () => {
 
     const httpServer = createServer((_req, res) => {
       res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }));
+      res.end(JSON.stringify({ code: "NO_TASK_READY", error: "no task ready" }));
     });
     const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
     httpServer.listen(0, "127.0.0.1", onListening);
@@ -295,7 +277,8 @@ describe("spawned dispatch command integration", () => {
     });
 
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("no task is ready");
+    expect(result.stderr).toContain("HTTP 404");
+    expect(result.stderr).not.toContain("no task is ready");
   });
 
   test("report through spawned process: report saved with correct path and attribution", async () => {

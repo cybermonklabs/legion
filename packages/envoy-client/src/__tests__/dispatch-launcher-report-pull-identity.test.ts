@@ -28,7 +28,6 @@ function tempDir(): string {
 
 const IDENTITY = {
   issue: "INFRA-100",
-  task_issue: "INFRA-100",
   task_key: "do-the-thing",
   team_run: "run-uuid-1",
   role: "implementer",
@@ -54,7 +53,9 @@ function mockLauncherSocket(savedDir: string): { socketPath: string; server: Net
           const answer: LauncherWireLine = {
             id: request.id,
             state: "ok",
-            ...IDENTITY,
+            issue: IDENTITY.issue,
+            role: IDENTITY.role,
+            session: IDENTITY.session,
             saved: savedDir,
           };
           conn.write(`${JSON.stringify(answer)}\n`);
@@ -213,6 +214,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
     expect(errText).toContain("launcher will retry");
     expect(errText).toContain("wrong number");
     expect(errText).not.toContain("Keep this report pending");
+    expect(errText).toContain("If the number is right, end the turn.");
     expect(errText).not.toContain("end the turn without sending again");
     expect(errText.endsWith("\n")).toBe(true);
     expect(CONTROLS_RE.test(errText.slice(0, -1))).toBe(false);
@@ -347,6 +349,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
     expect(errText).toContain(
       "If that is a wrong number, run dispatch report with the correct one."
     );
+    expect(errText).toContain("If the number is right, end the turn.");
     expect(errText).not.toContain("end the turn without sending again");
   });
 

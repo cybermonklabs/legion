@@ -444,15 +444,17 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
       key: read.key,
       body: read.body,
       savedDir: dir,
-      config: {
-        enabled: true as const,
-        url: "http://localhost:1",
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => ({ Authorization: "Bearer test" }),
-          secret: () => "",
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({ Authorization: "Bearer test" }),
+            secret: () => "",
+          },
         },
-      },
+      }),
       fetchImpl: async (_url, init) => {
         emittedBody = typeof init?.body === "string" ? init.body : undefined;
         const h = new Headers(init?.headers as HeadersInit);
@@ -500,15 +502,17 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
       key: read.key,
       body: read.body,
       savedDir: dir,
-      config: {
-        enabled: true as const,
-        url: "http://localhost:1",
-        credential: {
-          scheme: "Bearer" as const,
-          headers: async () => ({ Authorization: "Bearer test" }),
-          secret: () => "",
+      config: async () => ({
+        config: {
+          enabled: true as const,
+          url: "http://localhost:1",
+          credential: {
+            scheme: "Bearer" as const,
+            headers: async () => ({ Authorization: "Bearer test" }),
+            secret: () => "",
+          },
         },
-      },
+      }),
       fetchImpl: async (_url, init) => {
         emittedBody = typeof init?.body === "string" ? init.body : undefined;
         const h = new Headers(init?.headers as HeadersInit);
