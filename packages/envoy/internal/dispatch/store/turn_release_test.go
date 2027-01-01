@@ -69,8 +69,9 @@ func TestARepeatThatHasWaitedLongLeavesThePlaceOfItsOvertakenAttempt(t *testing.
 	process := newTurnProcess(t, database, "turn-release-repeat", releasingAfter(time.Second))
 	ctx, leave := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return true })
 	t.Cleanup(leave)
+	began := time.Now()
 	process.leavePlaceOfAnOvertakenAttempt(ctx, free, stuck)
-	release, began := holdOutside(t, database, stuck), time.Now()
+	release := holdOutside(t, database, stuck)
 	repeat := process.start(ctx, "the repeat", lockEach(stuck))
 	later := process.begin(turnRequestContext(t), "a later write of the free issue", free)
 	if waited := time.Since(began); waited < time.Second {
