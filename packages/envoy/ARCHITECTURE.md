@@ -465,7 +465,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
-  `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
+  `GET /api/v2/asks?source=` reads its question map in a `store.Pool.Snapshot`, with a begin and a commit of its own.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
 
@@ -587,6 +587,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
+- A person's rebuild compares the builds of the live processes two times, before it reads the stored history and before it writes the new one, since a deploy can start between them.
+  It keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
+  It holds the lock of its issue, or of the document where that has none, while it reads the stored updates, so other writes there wait for that read.
+
 - `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
   The edit loads and renders the stored document, or copies the open one, and reads its tree.
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
@@ -637,10 +641,25 @@ The four share one module, which pins their dependency versions, and one image; 
   An editor reads the document after each message: with a change cut in two it deletes a block whose content is still to come, and the deletion is stored as the reader's edit.
   A page that opens a document first builds its editor once the whole document is there.
 
+- A page that holds a history that Dispatch replaced is closed at its first message, before its text arrives, and its browser then opens the new history.
+  The server decides it by two readings of the page's state vector: a client that the replacement recorded in `doc_retired_clients` and that the room does not hold, and a page that shares no client with the room.
+  The second reading is needed because, once updates are folded, one stored update can hold every old client, and where that update does not decode the replacement can record none of them.
+  Neither reading uses the history generation of `doc_room_state`, because a page sends the clients that it holds and not the generation that it loaded.
+
 - No copy of a document that the server works on, the room included, deletes a format mark that covers no text after a change from elsewhere (`bootstrapLoadedState`, `documentCopyOptions`).
   ygo can do that after each update, but the word of such a mark can be in the next one, and would then be stored without its bold, its code or its link.
   A mark to spare shows nowhere, and later edits of the text remove it.
   A page that leaves such marks alone needs a server that does too: the server tells no page what it deleted, and a page that puts a mark back onto a deleted one stores nothing.
+
+- An empty line can hold a Yjs text with nothing in it, and each page that types there writes into that text.
+  The document's tree has no node for such a text, so the server's writer counts it nowhere (`isEmptyText` in `internal/dispatch/pmdoc/update.go`).
+  If the writer took it for a difference, an edit above the line could write another line's words into the text, and what a page is typing there would stand in that other line.
+  An empty text is kept while it is the text of an empty place; where words follow it directly, those are the text.
+  So a write that deletes the line break between an empty text and words deletes the empty text too: two people who type at once in a line with an empty text in front of its words find the whole line twice.
+  Where a line is stored like that already, the writer changes the words and leaves the empty text, since a page that types there can move the whole line into it at that moment.
+  The writer puts words into an empty text only where the line holds nothing else, and otherwise into a text of their own in front of it.
+  A page can delete an empty text that stands beside other parts of a line at its next key there, and the words that it holds with it.
+  The server makes no empty text itself while a server that takes one for a difference can run beside it or be its way back.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
@@ -670,7 +689,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
-  A rebuild refuses a document whose owner changed after the rebuild read it, except where this same process took the free document or gave it up: no other process can have opened it then.
+  A rebuild refuses a document whose owner changed after the rebuild read it, except where this same process took the free document or gave it up.
+  Another process can have that document open for a moment even so, because a process opens a document before it takes it; the store then refuses an append from its room, which holds the replaced history.
   An append and a history delete need no ownership, only the document's room lock.
   A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
   Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
@@ -706,6 +726,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
+
+- Compaction reads the document in a Snapshot and holds no room lock while it folds.
 
 - A read of a document asks for the document's stored head, or for the stamp of a cached one, on a pool that no load of a whole document uses (`store.DocumentChecksPoolSize`), because a load holds its connection for as long as it folds the history, and a short read behind it would wait as long; a read inside a write's transaction asks for the head on that transaction.
   A holder of one of its connections runs one statement or one read-only batch, waits for no lock and takes no other connection, so the pool cannot deadlock.
@@ -896,8 +918,9 @@ The four share one module, which pins their dependency versions, and one image; 
   This check runs outside the transaction, leaves fast requests without another identity read, and excludes background work, an architecture import that callers can share, and an approved command-bar change.
   Its credential resolution contributes to the request's one authentication-time observation; the preceding wait does not.
   A write that takes its turn (`Pool.BeginInTurn`) runs the check once, before it waits: the check can ask the broker, and a write whose turn is up holds up each later write of its issue.
-  Only a storing transaction that commits successfully completes this check for the request; a rollback or failed commit leaves it due after another wait.
+  Only a transaction that commits a write completes this check for the request; a rollback or failed commit leaves it due after another wait.
   The same check asks once more just before the write commits, because a write can wait after it: in memory for its turn, or for a lock with its transaction already open (`store.WithBeforeWrite`, `core.CredentialStandsOn`).
+  A transaction whose record holds no write, such as one of a request's own books, is not asked again there.
   It asks only when the last answer is more than four seconds old, or one second for a broker token.
   An answer is as old as its question: a request can wait between the two, and the credential can end meanwhile.
   A process can use an identity (`identity.IdentityCacheTTL`) and a broker's answer (`oauthwire.MaxValidFor`) for a time after the credential ended, and each of those times with its age here stays below the ten seconds that a revocation has.
@@ -908,7 +931,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The completion of a GitHub account link is mounted beside the API's routes, so it installs the check before its commit itself (`api.Background.AskAtCommit`); the ages above hold there too.
   A side record that commits before a wait must leave out the request's credential and commit callbacks, or it spends that check and can retain the key of a write that stores nothing.
   The recovery point that a step of a named invocation stores is a record of the step's key, as the claim is, so it does not complete the check.
-  It takes the check all the same, because a change outside the database follows it.
+  It takes the check at its begin all the same, because a change outside the database follows it.
   A v1 agent upload establishes its body's actor before a key can release a kept or recovered success; unrelated form errors do not replace independently established admission.
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
@@ -1773,7 +1796,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
   Writers that share a lock hold each other up only where one of them stands at that lock.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
-  `store.TurnLimits` can refuse a request that has committed nothing, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
+  `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
   A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
   No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
@@ -1781,7 +1804,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
   A step that a block schema install overtakes keeps its place in line between its transactions (`store.KeepPlaceForRepeat`), so no later writer of the process goes before its repeat, except while the repeat loads its document.
+  The repeat goes on with the answer that the check before a write gave the first attempt, and a place that is kept holds no connection and no lock.
   A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+  Such a step keeps no place for a repeat of its own, and it takes a place that its caller kept out of the line before it waits.
   When it gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
@@ -1818,6 +1843,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy whose subject or origin is a private name goes only to a session whose rights name the project of that name, whatever the list of private projects says, and one whose text is not the event of its name goes to nobody.
   A listener without a list judges such a copy too.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
+
+- The first-handling proof of a direct Send is two stream records that the listener writes apart from the Send, so either can land after the session asks Dispatch to accept the Send.
+  The session's accept names in `Prefer: wait` how long it still waits, and Dispatch waits for the records until one second before that end and accepts nothing by them after it, because a session that has given up already shows the Send as a card.
+  The session sends it on every try, and after a lost answer it asks again at the latest halfway to that end.
 
 - Each forward and keep the listener stores names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), the subject its message was first published on, one value the listener sets and never takes from a route's caller, since that subject alone may name the project the message belongs to.
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
@@ -2975,6 +3004,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
+- A transaction that `store.Pool` begins (`Begin`, `BeginTx`) records whether it wrote, and it hands out no connection.
+  A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.BackendPID`, `store.TxStatus` or `store.ConnClosed`.
+  The mark of a request's `Idempotency-Key` commits only with a transaction whose record holds a write.
+  The step of the Legion fence does not follow the record: it asks PostgreSQL whether the transaction wrote, so a transaction that keeps only a request's own books is fenced too.
+  A write beside the request that must leave its key unmarked begins under `store.AsideFromRequest`, since otherwise a repeat can be told that a write landed which nobody made.
+  The record comes from the texts of the statements, so no statement goes out on a connection where Postgres would run something else for its text, because of a setting or of a statement that an earlier borrower prepared: a connection that the store lent raw serves no transaction again, unless its holder gave it back as new.
+  The pool refuses a text that begins or ends a transaction, and a `DO` block, whose statements it cannot read.
+  The server refuses a `DATABASE_URL` that sets a query mode in which Postgres runs a part of a batch before it has parsed the rest.
+
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.
   It cannot mask a secret that no form names, such as a password or a signing key, or a token that a cut left shorter than its form.
@@ -3177,11 +3215,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
-
-- A page that holds a history that Dispatch replaced is closed at its first message, before its text arrives, and its browser then opens the new history.
-  The server decides it by two readings of the page's state vector: a client that the replacement recorded in `doc_retired_clients` and that the room does not hold, and a page that shares no client with the room.
-  The second reading is needed because, once updates are folded, one stored update can hold every old client, and where that update does not decode the replacement can record none of them.
-  Neither reading uses the history generation of `doc_room_state`, because a page sends the clients that it holds and not the generation that it loaded.
 
 ## Session access
 

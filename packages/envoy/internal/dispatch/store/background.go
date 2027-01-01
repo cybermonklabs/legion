@@ -97,6 +97,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		return err
 	}
 	watchInTurn(p)
+	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	tx, err := w.begin(ctx)

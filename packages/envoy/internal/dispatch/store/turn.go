@@ -112,10 +112,10 @@ func WithTurnWait(ctx context.Context, limit time.Duration) context.Context {
 	return context.WithValue(ctx, turnWaitKey{}, limit)
 }
 
-// WithTurnRequest marks ctx as one request's, whose waits for its turn can have a limit until the
-// first commit of a transaction that a Pool opened under ctx (Pool.BeginInTurn). A write under a
-// context without the mark waits without a limit, and so does one under WithoutBeforeCommit, whose
-// commit is no part of the request's own change.
+// WithTurnRequest marks ctx as one request's, whose waits for its turn can have a limit until a
+// transaction that a Pool opened under ctx commits with a write in its record (Pool.BeginInTurn). A
+// write under a context without the mark waits without a limit, and so does one under
+// AsideFromRequest, whose commit is no part of the request's own change.
 func WithTurnRequest(ctx context.Context) context.Context {
 	ownWait, _ := ctx.Value(turnWaitKey{}).(time.Duration)
 	return context.WithValue(ctx, turnRequestKey{}, &turnRequest{ownWait: ownWait})
@@ -265,14 +265,17 @@ type turnWriter struct {
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
-	if w.committed, err = beforeWrite(ctx); err != nil {
+	var kept uint64
+	if place := w.repeat.placeIn(w.queue); place != nil {
+		kept, w.committed = place.turn.number, place.committed
+	} else if w.committed, err = beforeWrite(ctx); err != nil {
 		return nil, err
 	}
 	w.started = time.Now()
 	if w.step != nil {
 		w.turn = w.joinStep(ctx)
 	} else {
-		w.turn = w.queue.join(w.request, w.repeat.number(w.queue), w.load)
+		w.turn = w.queue.join(w.request, kept, w.load)
 	}
 	granted := false
 	defer func() {
@@ -306,7 +309,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 }
 
 func (w *turnWriter) leave() {
-	if !w.repeat.keep(w.queue, w.turn) {
+	if !w.repeat.keep(w) {
 		w.queue.end(w.turn)
 	}
 }
@@ -417,7 +420,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			answered(granted)
 		}
 	}()
-	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), w.options)
+	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options})
 	if err != nil {
 		return nil, turnLock{}, err
 	}
@@ -747,6 +750,10 @@ func (t *turnTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (s *turnSavepoint) Unwrapped() pgx.Tx { return s.Tx }
 
+func (s *turnSavepoint) RollbackAndRelease(ctx context.Context) error {
+	return RollbackAndRelease(ctx, s.Tx)
+}
+
 func (t *turnTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return beginTurnSavepoint(ctx, t.Tx, t)
 }
@@ -765,7 +772,7 @@ func beginTurnSavepoint(ctx context.Context, tx pgx.Tx, root *turnTx) (pgx.Tx, e
 
 func (t *turnTx) Commit(ctx context.Context) error {
 	stored := true
-	defer func() { t.end(stored) }()
+	defer func() { t.leave(stored) }()
 	if !t.limit.stop() {
 		stored = false
 		_ = t.Tx.Rollback(context.WithoutCancel(ctx))
@@ -779,12 +786,12 @@ func (t *turnTx) Commit(ctx context.Context) error {
 func (t *turnTx) Rollback(ctx context.Context) error {
 	t.rolledBack = true
 	if !t.opening {
-		defer t.end(false)
+		defer t.leave(false)
 	}
 	return t.Tx.Rollback(ctx)
 }
 
-func (t *turnTx) end(stored bool) {
+func (t *turnTx) leave(stored bool) {
 	if t.over {
 		return
 	}

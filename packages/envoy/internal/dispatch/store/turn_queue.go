@@ -31,13 +31,13 @@ const (
 )
 
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
-// long one request waits in all, over each of its transactions, before its first commit, and Requests
-// is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
-// all locks together, wait at a lock in Postgres, each with a connection: eight, or one less than
-// the pool has. The others are of a step of the server (Pool.InBackground): GiveWay is how long it
-// lets each write go before it, Round is how long it waits for several locks before it begins again
-// with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold is how long
-// it keeps its locks where it states no time.
+// long one request waits in all, over each of its transactions, before its first commit that holds a
+// write, and Requests is how many requests wait for one owner. Zero is no limit for either. Places is
+// how many writers, for all locks together, wait at a lock in Postgres, each with a connection: eight,
+// or one less than the pool has. The others are of a step of the server (Pool.InBackground): GiveWay
+// is how long it lets each write go before it, Round is how long it waits for several locks before it
+// begins again with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold
+// is how long it keeps its locks where it states no time.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int
@@ -89,6 +89,7 @@ type turn struct {
 	outside bool
 	placed  bool
 	step    bool
+	kept    bool
 	found   map[turnLock]bool
 
 	gaveBack    uint64
@@ -282,10 +283,12 @@ func (q *turnQueue) keepPlace(t *turn) bool {
 	if t.ended {
 		return false
 	}
+	q.leavePlace(t)
 	q.noteWork(t)
-	t.state = turnWaiting
+	t.state, t.kept = turnWaiting, true
 	clear(t.claims)
 	clear(t.waits)
+	clear(t.found)
 	q.wakeAll()
 	return true
 }

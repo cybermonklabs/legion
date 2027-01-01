@@ -1222,6 +1222,133 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
 }
 
+// TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs holds both waits of a stop on a database that does not answer: each
+// goes on at its next look once what it waits for is there, ends the probe that still runs, and logs no silent database.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
+	type stop struct {
+		pool   *store.Pool
+		fake   *clocktest.Fake
+		bounds silenceBounds
+		logged *markedLog
+		began  time.Time
+		at     time.Time
+	}
+	takeConnection := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
+		t.Helper()
+		conn, err := pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("take the connection that comes back late: %v", err)
+		}
+		t.Cleanup(conn.Release)
+		return conn
+	}
+	freeze := func(t *testing.T, pool *store.Pool, relay *databaseRelay) *stop {
+		relay.freeze()
+		began := time.Date(2026, time.December, 31, 7, 0, 0, 0, time.UTC)
+		s := &stop{pool: pool, fake: clocktest.New(began), bounds: shutdownProbes(0), logged: capturedLog(t), began: began, at: began}
+		s.bounds.clock = s.fake
+		return s
+	}
+	begin := func(wait func()) <-chan struct{} {
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			wait()
+		}()
+		return returned
+	}
+	step := func(t *testing.T, s *stop, returned <-chan struct{}, what string, by time.Duration) {
+		t.Helper()
+		s.at = s.at.Add(by)
+		if awaitArmedUnlessReturned(t, s.fake, returned, fmt.Sprintf("the stop to wait for %s, %v after it began", what, s.at.Sub(s.began)), s.at) {
+			t.Fatalf("the stop went on before %s", what)
+		}
+		s.fake.Set(s.at)
+	}
+	comesBackBetweenLooks := func(t *testing.T, s *stop, returned <-chan struct{}, comeBack func()) {
+		t.Helper()
+		step(t, s, returned, "a look while the probe hangs", s.bounds.pause)
+		if awaitArmedUnlessReturned(t, s.fake, returned, "the stop to wait for its next look", s.at.Add(s.bounds.pause)) {
+			t.Fatal("the stop went on before what it waits for was there")
+		}
+		s.fake.Advance(50 * time.Millisecond)
+		comeBack()
+	}
+	requireWentOn := func(t *testing.T, s *stop, returned <-chan struct{}, what string) {
+		t.Helper()
+		if !awaitArmedUnlessReturned(t, s.fake, returned, what+" to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("%s waits on %v after the stop began, with nothing left to wait for", what, s.at.Sub(s.began))
+		}
+		if logged := s.logged.String(); strings.Contains(logged, "once the database stopped answering") {
+			t.Errorf("%s says that it exits because the database stopped answering, want no such line:\n%s", what, logged)
+		}
+	}
+	closesAllButHealth := func(t *testing.T, s *stop) {
+		t.Helper()
+		ended, end := context.WithCancel(context.Background())
+		end()
+		testwait.Eventually(t, "the pool's close to have only the health probes' pool left", func() bool {
+			_, err := s.pool.HealthyOn(ended, nil)
+			return errors.Is(err, store.ErrPoolClosed)
+		})
+	}
+
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (comeBack func())
+	}{
+		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) func() {
+			close(drained)
+			return takeConnection(t, pool).Release
+		}},
+		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) func() {
+			return func() { close(drained) }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, relay := relayedPool(t)
+			drained := make(chan struct{})
+			comeBack := row.hold(t, pool, drained)
+			s := freeze(t, pool, relay)
+			var idle bool
+			returned := begin(func() { idle = waitUntilIdle(drained, pool, s.bounds) })
+			for failed := 1; failed < silentProbes; failed++ {
+				step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+				step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+			}
+			comesBackBetweenLooks(t, s, returned, comeBack)
+			testwait.Eventually(t, "every connection to be back", func() bool { return pool.Use().InUse == 0 })
+			step(t, s, returned, "the next look", s.bounds.pause)
+			requireWentOn(t, s, returned, "waitUntilIdle")
+			if !idle {
+				t.Error("waitUntilIdle = false, want true: every connection was back before the last probe was over")
+			}
+			if armed := s.fake.Armed(); len(armed) != 0 {
+				t.Errorf("waitUntilIdle left timers armed for %v, want none", armed)
+			}
+
+			returned = begin(func() { closePool(pool, s.bounds) })
+			closesAllButHealth(t, s)
+			step(t, s, returned, "closePool's first pause", s.bounds.pause)
+			requireWentOn(t, s, returned, "closePool")
+		})
+	}
+
+	t.Run("the last connection comes back while the pool closes", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		held := takeConnection(t, pool)
+		s := freeze(t, pool, relay)
+		returned := begin(func() { closePool(pool, s.bounds) })
+		step(t, s, returned, "the pause before the first probe", s.bounds.pause)
+		comesBackBetweenLooks(t, s, returned, held.Release)
+		closesAllButHealth(t, s)
+		step(t, s, returned, "the next look", s.bounds.pause)
+		requireWentOn(t, s, returned, "closePool")
+	})
+}
+
 type databaseRelay struct {
 	url    string
 	frozen chan struct{}

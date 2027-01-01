@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -112,4 +115,151 @@ func TestAStepThatRepeatsNoMoreLeavesItsPlace(t *testing.T) {
 			process.requireNobodyLeft()
 		})
 	}
+}
+
+func (p *turnProcess) leavePlaceOfAnOvertakenAttempt(ctx context.Context, owners ...Owner) {
+	p.t.Helper()
+	if err := p.begin(ctx, "the overtaken attempt", owners...).Rollback(ctx); err != nil {
+		p.t.Fatalf("roll the attempt back: %v", err)
+	}
+	p.awaitCounts("the attempt's place", turnCounts{kept: 1})
+}
+
+func TestARepeatThatFindsARowBusyStillGoesBeforeTheWriterBehindItsPlace(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	if _, err := database.Pool.Exec(t.Context(), `create table repeat_rows as select 1 as id`); err != nil {
+		t.Fatal(err)
+	}
+	process := newTurnProcess(t, database, "turn-repeat-row", defaultTurnLimits)
+	overtaken := true
+	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
+	process.leavePlaceOfAnOvertakenAttempt(ctx, issues[0])
+	waiter := process.start(turnRequestContext(t), "the writer behind the place", lockEach(issues[0]))
+	process.awaitCounts("the place and the writer behind it", turnCounts{inMemory: 1, kept: 1})
+	lockRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := LockRows(ctx, tx, `select id from repeat_rows for update`)
+		return err
+	}
+	releaseRow := holdLockedOutside(t, database, lockRow)
+	var tries atomic.Int64
+	started := process.start(ctx, "the repeat", func(ctx context.Context, tx pgx.Tx) error {
+		tries.Add(1)
+		return errors.Join(LockOwner(ctx, tx, issues[0]), lockRow(ctx, tx))
+	})
+	testwait.Eventually(t, "the repeat to try twice", func() bool { return tries.Load() >= 2 })
+	releaseRow()
+	repeat := process.granted(started, "the repeat whose row is free")
+	process.awaitCounts("the repeat at work before the writer behind its place", turnCounts{inMemory: 1, working: 1})
+	overtaken = false
+	requireTurnCommit(t, repeat)
+	requireTurnCommit(t, process.granted(waiter, "the writer behind the place"))
+	release()
+	process.requireNobodyLeft()
+}
+
+func TestAStepBehindAKeptPlaceHoldsUpNoWriteOfItsOtherLock(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, time.Hour
+	process := newTurnProcess(t, database, "turn-repeat-step", limits)
+	overtaken := true
+	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
+	process.leavePlaceOfAnOvertakenAttempt(ctx, issues[0])
+	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7010"}
+	step := process.startStep(turnBackground(t), stepOfPullRequest(pull, issues[0]))
+	process.awaitCounts("the step behind the place", turnCounts{inMemory: 1, kept: 1})
+	requireTurnCommit(t, process.granted(process.startLocking(t, pull), "a write that needs the step's other lock alone"))
+	process.awaitCounts("the step still behind the place", turnCounts{inMemory: 1, kept: 1})
+	repeat := process.begin(ctx, "the repeat", issues[0])
+	process.awaitCounts("the repeat at work before the step", turnCounts{inMemory: 1, working: 1})
+	overtaken = false
+	requireTurnCommit(t, repeat)
+	requireStep(t, "the step", step)
+	release()
+	process.requireNobodyLeft()
+}
+
+func TestAStepOfTheServerTakesTheKeptPlaceOfItsCallerOutOfTheLine(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay = -1
+	process := newTurnProcess(t, database, "turn-repeat-own-step", limits)
+	ctx, release := KeepPlaceForRepeat(turnBackground(t), func() bool { return true })
+	process.leavePlaceOfAnOvertakenAttempt(ctx, issues[0])
+	err := testwait.Receive(t, "the step that the overtaken step starts to end", process.startStep(ctx, BackgroundStep{
+		Name: "role-copies", Opening: lockAtMost(issues),
+		Work: func(context.Context, pgx.Tx) error { return errStepWork },
+	}))
+	if !errors.Is(err, errStepWork) {
+		t.Fatalf("the step = %v, want %v", err, errStepWork)
+	}
+	process.awaitCounts("no place of the failed step", turnCounts{})
+	release()
+	process.requireNobodyLeft()
+}
+
+func TestTheCheckBeforeAWriteRunsOnceForAllAttemptsThatKeepTheirPlace(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	if _, err := database.Pool.Exec(t.Context(), `create table repeat_writes (attempt integer)`); err != nil {
+		t.Fatal(err)
+	}
+	process := newTurnProcess(t, database, "turn-repeat-check", defaultTurnLimits)
+	checks, committed := 0, 0
+	checked := WithBeforeWrite(turnRequestContext(t), func(context.Context) (func(), error) {
+		checks++
+		return func() { committed++ }, nil
+	}, nil)
+	overtaken := true
+	ctx, release := KeepPlaceForRepeat(checked, func() bool { return overtaken })
+	write := func(what string) pgx.Tx {
+		tx := process.begin(ctx, what, issues[0])
+		if _, err := tx.Exec(ctx, `insert into repeat_writes values (1)`); err != nil {
+			t.Fatalf("write in %s: %v", what, err)
+		}
+		return tx
+	}
+	for _, attempt := range []string{"the first attempt", "the second attempt"} {
+		if err := write(attempt).Rollback(ctx); err != nil {
+			t.Fatalf("roll %s back: %v", attempt, err)
+		}
+	}
+	overtaken = false
+	requireTurnCommit(t, write("the attempt that stands"))
+	if checks != 1 || committed != 1 {
+		t.Errorf("the check before the write ran %d times and heard of %d commits over three attempts, want 1 and 1", checks, committed)
+	}
+	requireTurnCommit(t, write("the step's next write"))
+	if checks != 2 || committed != 2 {
+		t.Errorf("the check ran %d times and heard of %d commits after the next write, want 2 and 2", checks, committed)
+	}
+	release()
+	process.requireNobodyLeft()
+}
+
+func TestARepeatWhoseContextEndsWhileItWaitsLeavesItsPlaceToItsStep(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-repeat-ended", defaultTurnLimits)
+	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return true })
+	process.leavePlaceOfAnOvertakenAttempt(ctx, issues[0])
+	releaseIssue := holdOutside(t, database, issues[0])
+	ended, end := context.WithCancel(ctx)
+	repeat := process.start(ended, "the repeat", lockEach(issues[0]))
+	process.awaitCounts("the repeat in line before its place", turnCounts{inLine: 1, kept: 1})
+	waiter := process.start(turnRequestContext(t), "the writer behind the place", lockEach(issues[0]))
+	process.awaitCounts("the writer behind both", turnCounts{inMemory: 1, inLine: 1, kept: 1})
+	end()
+	if got := testwait.Receive(t, "the repeat to end", repeat); !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("the repeat whose context ended = %v, want %v", got.err, context.Canceled)
+	}
+	process.awaitCounts("the place without its repeat", turnCounts{inMemory: 1, kept: 1})
+	release()
+	process.awaitCounts("the writer in line once the step ended", turnCounts{inLine: 1})
+	releaseIssue()
+	requireTurnCommit(t, process.granted(waiter, "the writer behind the place"))
+	process.requireNobodyLeft()
 }

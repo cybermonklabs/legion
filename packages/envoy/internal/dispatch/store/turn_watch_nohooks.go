@@ -8,11 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func watchOpened(_ context.Context, tx pgx.Tx, _ pgx.TxOptions) pgx.Tx { return tx }
+func watchOpened(context.Context, *pgx.Conn, bool) (forget func()) { return nil }
 
-func unwatched(tx pgx.Tx) pgx.Tx { return tx }
+func watchUnchecked(pgx.Tx) {}
 
 func watchOpening(pgx.Tx, bool) {}
+
+func watchRows(pgx.Tx, string) {}
 
 func watchInTurn(*Pool) {}
 

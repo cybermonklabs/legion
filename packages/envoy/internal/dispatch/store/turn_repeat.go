@@ -10,8 +10,13 @@ type turnRepeatKey struct{}
 type turnRepeat struct {
 	again func() bool
 	mu    sync.Mutex
-	queue *turnQueue
-	place *turn
+	place *keptPlace
+}
+
+type keptPlace struct {
+	queue     *turnQueue
+	turn      *turn
+	committed func()
 }
 
 // KeepPlaceForRepeat marks ctx as that of a step that runs again, in a new transaction, for as long
@@ -20,7 +25,9 @@ type turnRepeat struct {
 // process that came later goes between the two, except while the repeat loads its document
 // (Pool.BeginInTurnLoading). The caller calls release once the step runs no more.
 //
-// What the step waits for before that next write must not itself wait behind that place.
+// What the step waits for before that next write must not itself wait behind that place. The next write
+// goes on with what the check before a write (WithBeforeWrite) answered the first. A step of the
+// server (Pool.InBackground) keeps no place, and takes a kept one out of the line before it joins.
 func KeepPlaceForRepeat(ctx context.Context, again func() bool) (_ context.Context, release func()) {
 	repeat := &turnRepeat{again: again}
 	return context.WithValue(ctx, turnRepeatKey{}, repeat), repeat.leavePlace
@@ -31,29 +38,29 @@ func turnRepeatOf(ctx context.Context) *turnRepeat {
 	return repeat
 }
 
-func (r *turnRepeat) keep(queue *turnQueue, t *turn) bool {
+func (r *turnRepeat) keep(w *turnWriter) bool {
 	if r == nil || !r.again() {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.place != nil || !queue.keepPlace(t) {
+	if r.place != nil || !w.queue.keepPlace(w.turn) {
 		return false
 	}
-	r.queue, r.place = queue, t
+	r.place = &keptPlace{queue: w.queue, turn: w.turn, committed: w.committed}
 	return true
 }
 
-func (r *turnRepeat) number(queue *turnQueue) uint64 {
+func (r *turnRepeat) placeIn(queue *turnQueue) *keptPlace {
 	if r == nil {
-		return 0
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.place == nil || r.queue != queue {
-		return 0
+	if r.place == nil || r.place.queue != queue {
+		return nil
 	}
-	return r.place.number
+	return r.place
 }
 
 func (r *turnRepeat) leavePlace() {
@@ -61,10 +68,10 @@ func (r *turnRepeat) leavePlace() {
 		return
 	}
 	r.mu.Lock()
-	place, queue := r.place, r.queue
-	r.place, r.queue = nil, nil
+	place := r.place
+	r.place = nil
 	r.mu.Unlock()
 	if place != nil {
-		queue.end(place)
+		place.queue.end(place.turn)
 	}
 }

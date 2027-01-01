@@ -2257,7 +2257,7 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // loses the mark, and the link then reaches the row at the pull request's next event, as the
 // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
 // The mark commits in a transaction of the shared pool of its own, which takes no request-write
-// step and no commit mark a keyed request's context carries (store.WithoutBeforeCommit): it is the
+// step and no commit mark a keyed request's context carries (store.AsideFromRequest): it is the
 // reconcile's bookkeeping of a write that has committed and marked its request's Idempotency-Key,
 // and no part of that write. It does take the Legion fence's step (store.WithFenceStep), so a
 // raise of the fence between a daemon's write and this one can lose the mark too.
@@ -2278,7 +2278,7 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 }
 
 func leaveLinkedHeadUnread(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	return duty.WriteFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 			return err
@@ -3018,7 +3018,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		!refusalStands(read) && a.servesWindow(head.Repo)
-	written, err := upsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head)
+	written, err := upsertPullRequestHead(store.AsideFromRequest(ctx), pool, broker, *head)
 	if err != nil {
 		return headRefresh{row: head}, err
 	}
@@ -3485,7 +3485,7 @@ func StoreHeadEvidence(ctx context.Context, pool *store.Pool, broker *events.Bro
 func storeHeads(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls,
 	write func(context.Context, *store.Pool, *events.Broker, PullRequestHead) (headWritten, error),
 ) (written, applied int, err error) {
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	for _, head := range pulls.Heads {
 		stored, err := write(ctx, pool, broker, head)
 		if err != nil {

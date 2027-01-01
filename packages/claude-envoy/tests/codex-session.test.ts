@@ -9,6 +9,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
@@ -22,7 +23,6 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
-import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
