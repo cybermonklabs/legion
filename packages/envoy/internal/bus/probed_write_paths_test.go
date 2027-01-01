@@ -320,3 +320,69 @@ func TestARefusalReadWhoseRepeatGivesNoVerdictBeforeTheCallersDeadlineStaysUncer
 		t.Fatalf("the read of %s dialed %d connections for a definite answer, want 1, its repeat's", read, got)
 	}
 }
+
+func TestAnEpochTheRepeatOfARefusedReadAnswersIsAskedAtTheRepeat(t *testing.T) {
+	t.Parallel()
+	read := jsAPI("STREAM.INFO", probedOther)
+	s := startProbedWriteServer(t, read)
+	r := s.connect(t, probedAnsweredWait)
+	var dials atomic.Int64
+	dialing, ready := make(chan struct{}), make(chan struct{})
+	hook := func(ctx context.Context) {
+		if dials.Add(1) > 1 {
+			return
+		}
+		select {
+		case dialing <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+		}
+	}
+	r.client.definiteDialIn.Store(&hook)
+	before := len(s.proxy.Traffic().APIRequests)
+	ctx, cancel := context.WithTimeout(t.Context(), probedAnsweredWait)
+	defer cancel()
+	type answer struct {
+		epoch int64
+		asked time.Time
+		err   error
+	}
+	ended := make(chan answer, 1)
+	go func() {
+		epoch, asked, err := StreamEpochFromLeader(ctx, r.client.Connection(), probedOther)
+		ended <- answer{epoch: epoch, asked: asked, err: err}
+	}()
+	select {
+	case <-dialing:
+		s.regrant(t)
+		close(ready)
+	case got := <-ended:
+		t.Fatalf("the epoch read of %s = %d, %v before it dialed a connection for its repeat, want the refusal of %s to leave it uncertain", probedOther, got.epoch, got.err, read)
+	case <-testwait.GiveUpContext(t).Done():
+		t.Fatalf("the epoch read of %s neither dialed a connection for its repeat nor ended", probedOther)
+	}
+	got := testwait.Receive(t, "the end of the epoch read of "+probedOther, ended)
+	info, err := s.admin.StreamInfo(probedOther, nats.Context(r.long))
+	if err != nil {
+		t.Fatalf("read the stream %s: %v", probedOther, err)
+	}
+	if want := StreamEpoch(info.Created); got.err != nil || got.epoch != want {
+		t.Fatalf("the epoch read of %s = %d, %v; want %d from its repeat on a connection of its own", probedOther, got.epoch, got.err, want)
+	}
+	var asks []testnats.APIRequest
+	for _, request := range s.proxy.Traffic().APIRequests[before:] {
+		if request.Subject == read {
+			asks = append(asks, request)
+		}
+	}
+	if len(asks) != 2 || asks[0].Conn == asks[1].Conn {
+		t.Fatalf("the epoch read sent %s %d times (%+v), want twice: refused on the client's connection, then again on a connection of its own", read, len(asks), asks)
+	}
+	if !got.asked.After(asks[0].At) || got.asked.After(asks[1].At) {
+		t.Fatalf("the epoch read says it asked at %s, want a time after the refused request at %s and not after the repeat that answered it at %s", got.asked, asks[0].At, asks[1].At)
+	}
+}

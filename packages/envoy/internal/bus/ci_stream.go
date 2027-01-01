@@ -51,7 +51,12 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 				return conn.RequestWithContext(ctx, subject, nil)
 			})
 		}, func(sent error) (*nats.Msg, bool, error) {
-			return definiteAfterRequest(ctx, reads.owner, &nats.Msg{Subject: subject}, sent)
+			again := time.Now()
+			reply, definite, verdict := definiteAfterRequest(ctx, reads.owner, &nats.Msg{Subject: subject}, sent)
+			if definite {
+				asked = again
+			}
+			return reply, definite, verdict
 		})
 		if err != nil {
 			return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
