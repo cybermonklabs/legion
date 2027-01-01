@@ -360,9 +360,6 @@ var (
 )
 
 func asOfWriteMatches(statement string) [][]string {
-	if strings.ContainsFunc(statement, func(r rune) bool { return r > 0x7f }) {
-		return asOfWriteTable.FindAllStringSubmatch(statement, -1)
-	}
 	lower := strings.ToLower(statement)
 	for _, verb := range [...]string{"insert", "delete", "merge", "truncate", "update"} {
 		for rest := lower; ; {
