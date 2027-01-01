@@ -489,6 +489,11 @@
       "name": "outbox_first_reading",
       "sha256": "8c2c15ff4530b6d9420d1d6a1b8da0a1af5b173f48023682b956989075802cef",
       "effect": "adds"
+    },
+    {
+      "name": "project_release_cluster",
+      "sha256": "7e45d6a1f61eb83dee1fbf302fd08ffc13089907314b208948afc0582e0d3a5c",
+      "effect": "adds"
     }
   ],
   "maps": {
