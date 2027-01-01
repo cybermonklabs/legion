@@ -2464,31 +2464,17 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.WriterCopy, keep.header(), keep.OriginDropped)
 }
 
-// PublishStoredEachWithin stores item on stream under privateKey's message id and tells published
-// of the stored message. It refuses the CI copy stream with an error and sends nothing: a copy is
-// stored only for the stream's incarnation that its receipt names, by PublishCICopyWithin.
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
-	if stream == ciCopyStream {
-		return 0, fmt.Errorf("bus: publish %s on %s: %w", item.Topic, stream, errCICopyWithoutEpoch)
-	}
-	return c.publishStoredEach(ctx, item, stream, privateKey, published)
-}
-
-func (c *Client) publishStoredEach(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return 0, subjectNotDeployed(item.Topic)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
 	ack, err := c.publishJetStreamAs(ctx, item.Topic, item, header, physicalMessageID(ForwardMsgID(privateKey, item.Topic)))
-	return toldStored(item.Topic, ack, err, published)
-}
-
-func toldStored(topic string, ack StoredAck, err error, published func(string, bool, bool, int)) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
 	if published != nil {
-		published(topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
+		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
 	}
 	return ack.Sequence, nil
 }

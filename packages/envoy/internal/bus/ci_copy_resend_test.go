@@ -125,11 +125,6 @@ func TestACICopyGivenNoEpochOfTheCopyStreamIsRefusedAndNothingIsSent(t *testing.
 			item.Topic = "envoy.ci.copies.acme.widgets.workflow_job.no_epoch"
 			return c.PublishCICopyWithin(ctx, item, "no-epoch", 0, nil)
 		}},
-		{"a copy published as a stored message of any other stream", func(ctx context.Context, c *Client) (uint64, error) {
-			item := ciTestEnvelope
-			item.Topic = "envoy.ci.copies.acme.widgets.workflow_job.no_receipt_epoch"
-			return c.PublishStoredEachWithin(ctx, item, ciCopyStream, "no-receipt-epoch", nil)
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

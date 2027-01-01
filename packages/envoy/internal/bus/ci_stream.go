@@ -47,17 +47,17 @@ func (c *Client) requestStoreStep(ctx context.Context, subject string, data []by
 var errCICopyWithoutEpoch = errors.New("a CI copy is published only for an epoch of the copy stream, and none was given")
 
 // PublishCICopyWithin stores item on the CI copy stream under privateKey's message id, as
-// PublishStoredEachWithin stores a message on another stream, for the copy stream's incarnation
-// epoch (StreamEpoch of its creation time) that the copy's receipt names. An epoch of 0 or less
-// names no incarnation, so the copy is refused with an error and nothing is sent. The copy stream
-// holds the copies alone, one message each: the listener reads the stream's epoch again after the
-// copy's acknowledgement and answers 503 where it changed, and an operator replaces the stream only
-// with the CI lane suspended and its copy writers drained.
+// PublishStoredEachWithin does, for the copy stream's incarnation epoch (StreamEpoch of its creation
+// time) that the copy's receipt names. An epoch of 0 or less names no incarnation, so the copy is
+// refused with an error and nothing is sent. The copy stream holds the copies alone, one message
+// each: the listener reads the stream's epoch again after the copy's acknowledgement and answers
+// 503 where it changed, and an operator replaces the stream only with the CI lane suspended and its
+// copy writers drained.
 func (c *Client) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
 	if epoch <= 0 {
 		return 0, fmt.Errorf("bus: publish %s on %s: %w", item.Topic, ciCopyStream, errCICopyWithoutEpoch)
 	}
-	return c.publishStoredEach(ctx, item, ciCopyStream, privateKey, published)
+	return c.PublishStoredEachWithin(ctx, item, ciCopyStream, privateKey, published)
 }
 
 // StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation

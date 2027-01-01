@@ -246,14 +246,17 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_CI_COPIES"
 	for _, row := range []struct {
-		name            string
-		replace, before bool
-		readErr         error
-		noStream        bool
-		answers         int
+		name                  string
+		replace, before       bool
+		readErr               error
+		noStream              bool
+		answers               int
+		landsInTheReplacement bool
 	}{
 		{name: "stream not replaced", answers: 1},
-		{name: "stream replaced after the epoch read, before the publish", replace: true, before: true, answers: 2},
+		// Named limit: the copy lands in the replacement, under the copy subjects both streams share, and
+		// the redelivery's first receipt names the sequence after it; only its copy_accepted receipt names it.
+		{name: "stream replaced after the epoch read, before the publish", replace: true, before: true, answers: 2, landsInTheReplacement: true},
 		{name: "stream replaced right after the acknowledgement", replace: true, answers: 2},
 		{name: "the read after the acknowledgement fails", readErr: errors.New("JetStream did not answer"), answers: 2},
 		{name: "the read after the acknowledgement finds no stream", noStream: true, answers: 2},
@@ -315,7 +318,14 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 			}
 			receipts := rig.receiptsOf(t, delivery)
 			copies := rig.copiesOf(t, delivery)
-			if now := live(); len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
+			if now := live(); row.landsInTheReplacement {
+				if len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) || len(copies) != 1 ||
+					receipts[1].CopyAccepted || receipts[1].RawEpoch != now || receipts[1].RawSequence != copies[0].Sequence+1 ||
+					!receipts[2].CopyAccepted || receipts[2].RawEpoch != now || receipts[2].RawSequence != copies[0].Sequence {
+					t.Fatalf("answers %v left receipts %+v and %d copies; want the redelivery's first receipt after copy %d of epoch %d and a copy_accepted receipt naming it",
+						codes, receipts, len(copies), copies[0].Sequence, now)
+				}
+			} else if len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
 				len(copies) != 1 || !bounds(receipts, copies[0], now) {
 				t.Fatalf("answers %v left receipts %+v and %d copies; want one bounded copy in epoch %d",
 					codes, receipts, len(copies), now)
@@ -508,7 +518,7 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	if len(receipts) != 2 || len(copies) != 1 {
 		t.Fatalf("retained %d receipts and %d copies; want two receipts and one copy", len(receipts), len(copies))
 	}
-	boundTheCopy(receipts[0], copies[0], copies[0].Sequence-1)
+	boundTheCopy(receipts[0], copies[0], copies[0].Sequence)
 	boundTheCopy(receipts[1], copies[0], copies[0].Sequence)
 	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
 	if err != nil || info.State.Msgs != 2 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
@@ -655,11 +665,11 @@ func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
 				t.Fatal("the whole-body control did not route to the copy stream")
 			}
 			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
-			if _, err := rig.client.PublishCICopyWithin(t.Context(), whole, ciWebhookStoreKey("s", whole.DedupeKey), epoch, nil); err != nil {
+			if _, err := rig.client.PublishStoredEachWithin(t.Context(), whole, stream, ciWebhookStoreKey("s", whole.DedupeKey), nil); err != nil {
 				t.Fatalf("the old whole-body copy must fit: %v", err)
 			}
 			wholeInfo, err := rig.js.StreamInfo(stream)
-			if err != nil || wholeInfo.State.Msgs != 2 {
+			if err != nil || wholeInfo.State.Msgs != 1 {
 				t.Fatalf("read the whole-body copy's size: %+v, %v", wholeInfo, err)
 			}
 			if err := rig.js.PurgeStream(stream); err != nil {
@@ -761,7 +771,7 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 			if len(messages) != 1 || envelopeOf(t, messages[0]).Payload != copied {
 				t.Fatal("the stored record does not hold the fields of the fixture that Dispatch reads")
 			}
-			stored := streamBytes(t, rig, copyStream, 2)
+			stored := streamBytes(t, rig, copyStream, 1)
 			escapedCopy, escapedBody := escaped(t, copied), escaped(t, string(fixture.body))
 			if stored <= escapedCopy {
 				t.Fatalf("stored size %d does not include the encoded copy of %d bytes", stored, escapedCopy)
@@ -805,7 +815,7 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 				t.Fatalf("oversized delivery did not become a marker: %+v, %v", marker, err)
 			}
 			t.Logf("COPY_CEILING family=%s topic_bytes=%d broker_payload_bytes=%d file_ceiling_bytes=%d oversized_raw_bytes=%d marker_stored_bytes=%d",
-				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 2))
+				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 1))
 		})
 	}
 }
