@@ -35,6 +35,7 @@ import {
   releasePageFrom,
 } from "./schema-admission";
 import { settlesWithin } from "./settled";
+import { tearDown } from "./teardown-errors";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { type Dist, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
@@ -105,8 +106,14 @@ export async function splitContext(
   api: DispatchProcess
 ): Promise<BrowserContext> {
   const context = await browser.newContext();
-  await pinContext(context, page, api);
-  await signIn(context, "alice");
+  try {
+    await pinContext(context, page, api);
+    await signIn(context, "alice");
+  } catch (error) {
+    return await tearDown({ error }, [
+      ["the close of a context that was not set up", () => context.close()],
+    ]);
+  }
   return context;
 }
 
@@ -349,11 +356,11 @@ export function readInstalledBuilds(
 }
 
 export async function attributedSchema(target: DispatchProcess): Promise<BlockSchema> {
-  const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
+  const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
     headers: pinnedTo(target),
   });
   if (response.status !== 200) {
-    throw new Error(`${builds[target]} answered GET /api/v1/schema/blocks ${response.status}`);
+    throw new Error(`${builds[target]} answered GET /api/v2/block-schema ${response.status}`);
   }
   const attribution: unknown = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}");
   const answeredBy =

@@ -436,7 +436,7 @@ async function clickWrite(
 }
 
 async function servedPair(site: SafeDeleteScenarioContext) {
-  const manifest = await api<unknown>(site, "/api/v1/schema/blocks");
+  const manifest = await api<unknown>(site, "/api/v2/block-schema");
   if (manifest.status !== 200 || !record(manifest.body)) {
     throw new ScenarioSetupError(
       `UNKNOWN: the served block manifest answered ${answerLine(manifest)}`

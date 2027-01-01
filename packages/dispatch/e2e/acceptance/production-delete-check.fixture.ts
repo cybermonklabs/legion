@@ -100,7 +100,7 @@ const server = Bun.serve({
         sign_in_required: false,
       });
     }
-    if (url.pathname === "/api/v1/schema/blocks") {
+    if (url.pathname === "/api/v2/block-schema") {
       if (fault !== "changed-served-manifest") return Response.json(manifest);
       const changed =
         events.at(-1)?.action === "authenticate" &&
