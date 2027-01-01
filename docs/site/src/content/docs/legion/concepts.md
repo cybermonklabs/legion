@@ -1028,11 +1028,18 @@ phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and diagnoses the failure.
 The architect opens a Dispatch ask if a person needs to retry the claim.
-When a root's architect runs out, the daemon logs the failure and addresses the failure notice to
+When a root's architect fails, the daemon logs the failure and addresses the failure notice to
 that architect.
-The daemon starts it again only while the root waits in `accepting` for that architect.
-Otherwise, while the tree runs and does not linger, its claim stays failed until the operator
-retries it with `legion claims retry` once the cause is fixed.
+After a failure that no budget counts, such as a system prompt too large to launch or a provider
+error that cannot clear, the daemon starts it again at once, wherever the root stands. Each such
+start counts as one failed launch, and the architect's ready sets the count back to zero, so a
+cause that fails every start ends its claim as `launch failures ran out` once those starts spend
+`launch_failure_limit`.
+After a budget ran out, the daemon starts it again only while the root waits in `accepting` for
+that architect. Otherwise its claim stays failed until the operator retries it with
+`legion claims retry` once the cause is fixed.
+Neither start comes while the root is done, parked or held because its task was stopped, or while
+the tree lingers.
 A child's architect that runs out holds nothing. The architect above it is told and takes
 the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
 child's next phase start.
@@ -1043,7 +1050,9 @@ each launch failure it counts. A claim with `launch_failure_limit` failed launch
 hour is not launched again until the oldest of them is an hour old, and it takes no turn of the
 wake pacing while it waits, so a role that cannot start takes no turns from the roles that can.
 The workflow's own retry of the failed claim, such as the one a start makes every minute while its
-task cannot be delivered, starts the launch budget over but launches nothing inside that hour. The
+task cannot be delivered, starts the launch budget over, except the restart of a root architect
+after a failure that no budget counts, which adds one failed launch to it, as above; neither
+launches anything inside that hour. The
 claim waits to launch with no process, and the daemon logs one WARN line, `supervise: this
 claim's launches failed launch_failure_limit times within the hour; …`, with `failedLaunches`,
 `limit`, `until` (the moment the claim is launched again) and the `cause` of the latest failure.

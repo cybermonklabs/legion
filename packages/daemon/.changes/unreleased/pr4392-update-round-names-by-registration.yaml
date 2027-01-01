@@ -24,9 +24,8 @@ body: |-
   suspended already when the earlier pod went. So such an end can name a role whose
   work the pod does not hold. A role that failed before the round opened is no member of it, so no
   end names it as one that lost work; the sweep's replacement, through a process in the pod or
-  through a claim whose launch waits on it, names a failed role with a session on its line, and the
-  replacement through a process names it in its message too where the read of the workspace found
-  work or failed; and a role that fails after it joined the round stays a member. A role with no
+  through a claim whose launch waits on it, names a failed role with a session on its line; and a
+  role that fails after it joined the round stays a member. A role with no
   session and no pod in its set, as one that never ran an agent and is refused for the pod with no
   session, is named at no end. The sweep's replacement, through a process in the pod or through a
   claim whose launch waits on it, names a role the round passed over on its line only where the

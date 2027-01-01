@@ -21,9 +21,6 @@ body: |-
   The daemon API floor remains the released `reviewer-own-clone` entry.
   No reviewer-only floor or exact-image wait remains: the general paced update round replaces a below-floor pod for every role, without a separate reviewer launch or delivery hold.
   The general image, contract and session-identity checks remain.
-  A known-current reviewer's workspace check uses its own shim.
-  If a legacy or unrecorded-contract reviewer's shim answers clean, the launcher also checks the ordinary issue workspace in the same recorded pod.
-  A work-bearing or failed shim read returns directly.
   Head changes still relaunch the reviewer on its recorded session before the next review task or merge-forward message.
   Every Oh My Pi resume of every role carries `--resume-in-cwd`, on tmux and in issue pods, by file and by session id.
   So a resumed session runs in its launch directory, the issue workspace, and not in the directory it was saved in.
