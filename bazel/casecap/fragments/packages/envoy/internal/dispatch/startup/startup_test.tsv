@@ -1,4 +1,3 @@
-["TestADeliveryRankCutoverWhoseEventAppendFailsChangesNothing"]	300
 ["TestALapsedProcessThatRejoinsWakesTheAnnouncer"]	300
 ["TestAPassThatFindsTheAnnounceLockHeldRetries"]	300
 ["TestAProcessThatLapsesAfterAPassReadTheFleetIsFoundAtTheNextLapse"]	300
@@ -12,7 +11,6 @@
 ["TestTheAnnouncerAnnouncesWhenTheLastOldProcessLeaves"]	300
 ["TestTheAnnouncersReadsOfTheRegistryUseTheHeartbeatIndex"]	300
 ["TestTheBuiltEnvelopeIsTheSharedFixture"]	300
-["TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild"]	300
 ["TestTheFleetsBuildIsAnnouncedOnceEachTimeItChanges"]	300
 ["TestTheUnpublishedReadIsServedByItsPartialIndex"]	300
 ["TestTwoAnnouncersAtOnceAnnounceAndPublishOnce"]	300

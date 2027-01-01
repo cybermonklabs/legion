@@ -18,6 +18,7 @@ var writtenAgain = map[string]string{
 	"function events_controller_feed":      "both write the same events, and the later one only asks first whether a controller can receive one",
 	"function events_controller_feed_lock": "the later one only locks fewer projects, and no row keeps a lock",
 	"function session_clause_visible":      "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
+	"function messages_row_security_stamp": "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
 }
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.

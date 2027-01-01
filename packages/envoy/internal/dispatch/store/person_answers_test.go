@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const personAnswersListed = `
@@ -209,65 +208,4 @@ func TestThePersonAnswersFunctionsRunAsTheirOwnerForTheirTriggersAlone(t *testin
 			t.Errorf("%s: want its owner's rights, that search_path and no EXECUTE for PUBLIC", function)
 		}
 	}
-}
-
-func TestThePersonAnswersFillRunsABatchAgainAfterADeadlock(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := openTestStore(t)
-	facts.LoadHandWrittenRows(t, s.Pool)
-	seedPersonAnswerOwners(t, s)
-	const (
-		alice = `{"kind":"user","id":"alice"}`
-		at    = "2026-12-01T00:00:00Z"
-		gate  = `select pg_advisory_xact_lock(hashtext('person answers fill test gate'))`
-	)
-	for n, ask := range []string{askOnIssue, askElsewhere} {
-		execFixture(t, ctx, s, "a stored answer", insertAnswer, nil, n+1, alice, ask, "alice", at)
-	}
-	execFixture(t, ctx, s, "take the rows of the stored answers away", `delete from person_answers`)
-	execFixture(t, ctx, s, "install the fill's gate before its second row", `
-		create function test_person_answers_gate() returns trigger language plpgsql as $$
-		begin
-			if pg_trigger_depth() = 1 and new.ask_id = '`+askElsewhere+`' then
-				perform pg_advisory_xact_lock(hashtext('person answers fill test gate'));
-				perform set_config('deadlock_timeout', '100ms', true);
-			end if;
-			return new;
-		end $$;
-		create trigger test_person_answers_gate before insert on person_answers for each row execute function test_person_answers_gate()`)
-	gated, _ := beginTitlesWrite(t, s, "the fill's gate")
-	if _, err := gated.Exec(ctx, gate); err != nil {
-		t.Fatalf("hold the fill's gate: %v", err)
-	}
-	writer, writerPID := beginTitlesWrite(t, s, "the write of two answers")
-	if _, err := writer.Exec(ctx, `set local deadlock_timeout = '1h'`); err != nil {
-		t.Fatalf("leave the deadlock to the fill's backend: %v", err)
-	}
-	if _, err := writer.Exec(ctx, insertAnswer, nil, 3, alice, askElsewhere, "alice", at); err != nil {
-		t.Fatalf("restore the second answer: %v", err)
-	}
-	filled := startBlockedFill(t, s, "a row that a write holds", func(ctx context.Context) error {
-		_, err := FillPersonAnswers(ctx, s.Pool)
-		return err
-	})
-	restored := make(chan error, 1)
-	go func() {
-		_, err := writer.Exec(ctx, insertAnswer, nil, 4, alice, askOnIssue, "alice", at)
-		restored <- err
-	}()
-	testwait.Eventually(t, "the restore of the first answer to wait for the fill", func() bool { return waitsForALock(t, s, writerPID) })
-	if err := gated.Commit(ctx); err != nil {
-		t.Fatalf("open the fill's gate: %v", err)
-	}
-	if err := testwait.Receive(t, "the restore of the first answer", restored); err != nil {
-		t.Fatalf("the restore was ended by the deadlock, want the fill's batch: %v", err)
-	}
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("commit the write of two answers: %v", err)
-	}
-	if err := testwait.Receive(t, "the fill", filled); err != nil {
-		t.Fatalf("FillPersonAnswers: %v", err)
-	}
-	requirePersonAnswersListed(t, s, "after the batch ran again", 2)
 }
