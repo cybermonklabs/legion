@@ -954,8 +954,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 // dispatch://<producer>. The cutover from the done-only blocker rule is on from the start, so
 // whole's admission is judged by the planned-merge rule (store.IssueBlockerDecisionJoin) at every
 // read, and each hold can fail for the evidence it names. newMergeWaiters with no branch builds the
-// same issues before any read has recorded the default branch of protectedDeliveryRepo. repo is
-// protectedDeliveryRepo in the letter case that the pull requests and the reports give it.
+// same issues before any read has recorded the default branch of protectedDeliveryRepo.
 type protectedMergeWaiters struct {
 	tour      *testserver.RouteTour
 	producer  testserver.DependencyPlanIssue
@@ -1051,9 +1050,6 @@ func (w protectedMergeWaiters) WriteHead(t *testing.T, judged, attributed bool, 
 	w.writeHeadOf(t, w.producer.Issue.Key, "legion/work", judged, attributed, number, head, base, merge)
 }
 
-// writeContaining stores the pull request #72 of the issue containing at head, merged into main at
-// merge unless merge is empty. A pull request of the producer that merged at head landed through it.
-// Dispatch records the outcome that it owes that merge only where judged is true.
 func (w protectedMergeWaiters) writeContaining(t *testing.T, containing, head, merge string, judged bool) {
 	t.Helper()
 	w.writeHeadOf(t, containing, "legion/containing", judged, true, 72, head, "main", merge)
