@@ -179,10 +179,12 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		t.Helper()
 		versions := number(t, f, versionCount, issue.PrimaryArtifactID)
 		before := currentText(t, f, issue.Key)
+		_, token, err := f.documents.TextWithToken(t.Context(), issue.PrimaryArtifactID)
+		must(t, err)
 		tx := begin(t, f, pgx.ReadCommitted)
 		ctx, ledger := f.documents.Join(t.Context(), tx)
 		defer ledger.Discard()
-		_, err := f.documents.ReplaceText(ctx, issue.PrimaryArtifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, nil)
+		_, err = f.documents.ReplaceText(ctx, issue.PrimaryArtifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, &model.EditPrecondition{Document: token})
 		must(t, err)
 		must(t, ledger.Commit(t.Context()))
 		if got, pending := number(t, f, versionCount, issue.PrimaryArtifactID), number(t, f, pendingCount, issue.PrimaryArtifactID); got != versions || pending != 1 {
