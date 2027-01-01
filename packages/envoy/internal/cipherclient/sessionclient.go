@@ -137,7 +137,7 @@ func NewSessionClient(ctx context.Context, getenv func(string) string, own strin
 		return nil, err
 	}
 	kind := strings.TrimSpace(getenv(IdentityVar))
-	client.keyFromIdentity = boxKey != nil || (kind == IdentityKubernetes || kind == IdentityPane) && strings.TrimSpace(getenv(KeyDirVar)) != ""
+	client.keyFromIdentity = boxKey != nil || (kind == IdentityKubernetes || kind == IdentityOIDC || kind == IdentityPane) && strings.TrimSpace(getenv(KeyDirVar)) != ""
 	return client, nil
 }
 
@@ -231,7 +231,11 @@ func (s sessionMetadataSource) Token(ctx context.Context) (string, string, error
 func resolveSessionSource(ctx context.Context, source Source) (Source, []string, error) {
 	switch current := source.(type) {
 	case *ProjectedToken:
-		return resolveSessionAssertion(ctx, current, IdentityKubernetes)
+		route := IdentityKubernetes
+		if current.tokenType() == oauthwire.SubjectTokenTypeJWT {
+			route = IdentityOIDC
+		}
+		return resolveSessionAssertion(ctx, current, route)
 	case *WorkflowRunTokenFile:
 		return resolveSessionAssertion(ctx, current, "github-actions-file")
 	case *PaneIdentity:
