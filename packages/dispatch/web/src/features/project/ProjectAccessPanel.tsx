@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -16,7 +16,6 @@ import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -309,26 +308,14 @@ export function ProjectAccessPanel({
         </p>
         <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
           {canEdit ? (
-            <button
-              aria-checked={isPrivate}
-              aria-label="Private project"
-              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
+            <Switch
+              checked={isPrivate}
+              label="Private project"
               {...heldPress(busy, () => {
                 if (isPrivate) setAskingPublic(true);
                 else submit({ kind: "visibility", visibility: "private" });
               })}
-              role="switch"
-              type="button"
-            >
-              <span
-                aria-hidden
-                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
-              >
-                <span
-                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-                />
-              </span>
-            </button>
+            />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
