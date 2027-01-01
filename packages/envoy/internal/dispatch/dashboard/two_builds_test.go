@@ -73,7 +73,7 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 // a reader with - a page one process served, asking another for the chunks of its own build - and
 // it is the claim the browser suite's two-process row used to make over two live servers
 // (two-builds.multiprocess.e2e.ts), made here at the seam that answers it: routes.staticHandler
-// (routes/router.go) over WebDistDir, falling back to the AssetStore (routes/assets.go) that
+// (routes/dashboard_files.go) over WebDistDir, falling back to the AssetStore (routes/assets.go) that
 // dashboard.Publish fills at boot (INFRA-1404).
 func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	pool := storetest.Open(t).Pool
@@ -145,7 +145,7 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 				t.Run(build.name+"'s "+path+" from "+process.name, func(t *testing.T) {
 					// What the row is for: where the file is not the serving build's own, that
 					// process's dist must not hold it, so the 200 below can only have come from
-					// the asset store - routes.staticHandler (routes/router.go) reads WebDistDir
+					// the asset store - routes.staticHandler (routes/dashboard_files.go) reads WebDistDir
 					// first and falls back to the AssetStore (routes/assets.go) for what it
 					// lacks. The shared runtime chunk is in both dists, and both processes read
 					// it from their own.
