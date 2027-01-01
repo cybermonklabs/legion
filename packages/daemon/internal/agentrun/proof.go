@@ -2,12 +2,14 @@ package agentrun
 
 import (
 	"cmp"
+	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -45,7 +47,7 @@ func (r *runner) promptOf(t *turn) *sent {
 		s.sought = append(s.sought, Sought{ID: id, Blocks: t.blocks})
 	}
 	if !s.named && message.Turn == t.id {
-		s.sought = []Sought{{Blocks: t.blocks, More: r.toldShells(t.id), Since: message.Window.Since, Until: message.Window.Until}}
+		s.sought = []Sought{{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until}}
 	}
 	return s
 }
@@ -100,7 +102,7 @@ func (r *runner) find(s *sent) (shown, read bool) {
 
 func (r *runner) locate(s *sent) bool {
 	for _, sought := range s.sought {
-		places, err := r.program.Shows(s.conversation, sought)
+		places, err := r.shows(s.conversation, sought)
 		if err != nil {
 			r.log.Error("look for a message in the conversation", "message", s.id, "error", err)
 			return false
@@ -153,6 +155,9 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 			r.log.Error("the place of a message in the conversation is not saved", "message", s.id, "error", err)
 			return false
 		}
+		if place.Row != "" && place.Message == "" {
+			r.watchers.Go(func() { r.nameRow(s.conversation, line) })
+		}
 	}
 	if s.turn != "" {
 		if err := r.failure(r.journal.Shown(s.turn, s.id)); err != nil {
@@ -170,83 +175,109 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	}
 	delete(r.messages, s.id)
 	delete(r.unshown, s.id)
-	if place.Row != "" && place.Message == "" {
-		r.watchers.Go(func() { r.nameRow(s.conversation, line) })
-	}
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
-		if r.journal.Message(s.id).Unread {
-			r.watchers.Go(func() { r.untilRead(s.id, s.turn, s.conversation, place) })
-		}
 	}
 	r.notify()
 	return true
 }
 
-func (r *runner) isRead(conversation string, place Place) (bool, error) {
+func (r *runner) completeProofs() error {
+	for id := range r.saved {
+		message := r.journal.Message(id)
+		if message.Turn == "" || message.State == journal.MessageStarted {
+			continue
+		}
+		if err := r.failure(r.journal.Shown(message.Turn, id)); err != nil {
+			return fmt.Errorf("save the proof of the message %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func (r *runner) readUnread(ctx context.Context) {
+	past, count := 0, 0
+	for wait, late := firstLook, 0; ; {
+		r.mu.Lock()
+		changed, ended := r.changed, r.past
+		r.mu.Unlock()
+		unread, read := r.unanswered()
+		if ended != past || unread != count {
+			past, count, wait, late = ended, unread, firstLook, 0
+		}
+		late++
+		if unread > 0 && (!read || late <= missedLooks || !r.pointToUnread(ended)) {
+			if backoff.Sleep(ctx, wait) != nil {
+				return
+			}
+			wait = min(2*wait, slowestLook)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+	}
+}
+
+func (r *runner) unanswered() (unread int, read bool) {
+	messages, _ := r.journal.Unread()
+	read = true
+	for _, id := range messages {
+		answered, err := r.isAnswered(id)
+		if answered {
+			err = r.failure(r.journal.Seen(id))
+		}
+		if err != nil {
+			r.log.Error("look whether the model read a message", "message", id, "error", err)
+			read = false
+		}
+		if !answered || err != nil {
+			unread++
+		}
+	}
+	return unread, read
+}
+
+func (r *runner) isAnswered(id string) (bool, error) {
+	r.mu.Lock()
+	var place Place
+	for _, lines := range r.claims {
+		for _, line := range lines {
+			if line.Delivery == id {
+				place = line.Place
+			}
+		}
+	}
+	conversation := r.conversation
+	r.mu.Unlock()
 	for _, id := range []string{place.Row, place.Message} {
-		if places, err := r.program.Shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
+		if id == "" || conversation == "" {
+			continue
+		}
+		if places, err := r.shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
 			return err == nil, err
 		}
 	}
 	return false, nil
 }
 
-func (r *runner) untilRead(id, turn, conversation string, place Place) {
-	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
-		_, over := r.journal.End(turn)
-		read, err := r.isRead(conversation, place)
-		switch {
-		case err != nil:
-			r.log.Error("look whether the model read a message", "message", id, "error", err)
-		case read:
-			if err := r.failure(r.journal.Seen(id)); err != nil {
-				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
-			}
-			return
-		case over:
-			late++
-		}
-		if backoff.Sleep(r.life, wait) != nil {
-			return
-		}
-	}
-	if !r.untilNoRewind() {
-		return
-	}
-	defer r.mu.Unlock()
-	if end, _ := r.journal.LastEnd(); end.Turn != turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() || !r.journal.Message(id).Unread {
-		return
-	}
-	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
-		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", turn, "error", err)
-	}
-}
-
-func (r *runner) untilNoRewind() bool {
+func (r *runner) pointToUnread(past int) bool {
 	r.mu.Lock()
-	for r.rewinding {
-		changed := r.changed
-		r.mu.Unlock()
-		if await(r.life, changed) != nil {
-			return false
-		}
-		r.mu.Lock()
+	defer r.mu.Unlock()
+	_, due := r.journal.Unread()
+	if !due || r.session == nil || r.closing || r.past != past || !r.free() || r.owes() || r.triesAgain() {
+		return true
 	}
-	return true
+	if slices.ContainsFunc(r.items, func(it *item) bool { return it.soon }) {
+		return false
+	}
+	err := r.begin(journal.KindPointing, "", []acp.ContentBlock{acp.TextBlock(unreadNote)})
+	if err != nil {
+		r.log.Error("the turn for the unread messages did not start", "error", err)
+	}
+	return err == nil
 }
 
-func (r *runner) watchUnread() {
-	for _, id := range r.journal.Unread() {
-		var place Place
-		for _, lines := range r.claims {
-			for _, line := range lines {
-				if line.Delivery == id {
-					place = line.Place
-				}
-			}
-		}
-		turn, conversation := r.journal.Message(id).Turn, r.conversation
-		r.watchers.Go(func() { r.untilRead(id, turn, conversation, place) })
-	}
-}
+const unreadNote = "What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on."

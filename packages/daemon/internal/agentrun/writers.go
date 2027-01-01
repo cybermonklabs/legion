@@ -74,19 +74,24 @@ func (r *runner) unclaimed(id string, place Place) bool {
 }
 
 func (r *runner) nameRow(conversation string, line written) {
-	if backoff.Sleep(r.life, firstLook) != nil {
-		return
-	}
-	places, err := r.program.Shows(conversation, Sought{ID: line.Row})
-	if err == nil && len(places) > 0 && places[0].Message != "" {
+	var err error
+	for wait, looks := firstLook, 0; looks < missedLooks; wait, looks = 2*wait, looks+1 {
+		if backoff.Sleep(r.life, wait) != nil {
+			return
+		}
+		var places []Place
+		if places, err = r.program.Shows(conversation, Sought{ID: line.Row}); err != nil || len(places) == 0 || places[0].Message == "" {
+			continue
+		}
 		line.Message = places[0].Message
 		r.mu.Lock()
 		err = r.claim(line)
 		r.mu.Unlock()
+		if err == nil {
+			return
+		}
 	}
-	if err != nil {
-		r.log.Error("after a new start the clients do not see who wrote a message", "message", line.Delivery, "error", err)
-	}
+	r.log.Error("after a new start the clients do not see who wrote a message", "message", line.Delivery, "error", err)
 }
 
 func (r *runner) again(update acpclient.Update) bool {

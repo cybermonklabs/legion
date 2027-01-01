@@ -33,7 +33,6 @@ type dispatchEvent struct {
 		Omitted     bool     `json:"payload_omitted"`
 		AskID       *string  `json:"ask_id"`
 		Artifact    *string  `json:"artifact_id"`
-		Direct      *string  `json:"direct_session_id"`
 		AskQuestion string   `json:"ask_question"`
 		Question    string   `json:"question"`
 		Answer      *struct {
@@ -44,6 +43,7 @@ type dispatchEvent struct {
 		Target      string        `json:"target"`
 		IssueKey    *string       `json:"issue_key"`
 		BroadcastID *string       `json:"broadcast_id"`
+		Direct      string        `json:"direct_session_id"`
 		EditedAt    string        `json:"edited_at"`
 	} `json:"-"`
 	Raw json.RawMessage `json:"payload"`
@@ -90,13 +90,18 @@ func readDispatchEvent(payload string) dispatchEvent {
 }
 
 func (e dispatchEvent) personsMessage() bool {
-	return e.Type == "message.created" && e.Delivery != nil && e.Payload.ID != "" && e.Payload.Author.Kind == "user"
+	p := e.Payload
+	direct := e.Type == "message.created" || e.Type == "comment.created" && p.Direct != ""
+	return direct && e.Delivery != nil && p.ID != "" && p.Author.Kind == "user"
 }
 
 func (e dispatchEvent) byPersonFor(session string, handedOver bool) bool {
 	p := e.Payload
-	to := p.Target == "session:"+session || handedOver && strings.HasPrefix(p.Target, "session:")
-	return to && e.toOneSession() && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
+	to := p.Direct
+	if target, named := strings.CutPrefix(p.Target, "session:"); named {
+		to = target
+	}
+	return (to == session || handedOver && to != "") && e.toOneSession() && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
 }
 
 func (e dispatchEvent) toOneSession() bool {

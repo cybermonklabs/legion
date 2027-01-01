@@ -73,7 +73,10 @@ describe("the connection", () => {
       await bench.run(MINUTE);
       expect(waits(bench.askedAt("catchup"))).toEqual([5 + random * 1.25]);
     }
-    for (const verb of ["catchup", "receipt"]) {
+    for (const [verb, missing] of [
+      ["catchup", "a page of its mail"],
+      ["receipt", "an answer of the service"],
+    ] as const) {
       const one = await heldWithOpen("m1");
       one.service.isSilentTo = (text) => text.startsWith(verb);
       one.answer("m1", "handled");
@@ -81,10 +84,12 @@ describe("the connection", () => {
       const from = new Date(one.clock.now()).toISOString().slice(0, 19);
       await one.run(119);
       expect([one.hears(), one.logged]).toEqual([[], []]);
-      await one.run(HOUR / 2);
+      await one.run(3);
       expect(one.hears()).toEqual(["reviewer silent"]);
+      await one.run(HOUR / 2);
+      expect(one.hears()).toEqual([]);
       expect(one.logged).toEqual([
-        expect.stringMatching(new RegExp(`^error: .*an answer.*since ${from}`)),
+        expect.stringMatching(new RegExp(`^error: .*waits for ${missing} since ${from}`)),
       ]);
       one.service.isSilentTo = () => false;
       await one.run(7 * MINUTE);
@@ -99,8 +104,10 @@ describe("the connection", () => {
       if (changes) named.program.signInAgain(rightsTo("ACME", "OPS"));
       await named.run(109);
       expect([named.hears(), named.logged]).toEqual([[], []]);
-      await named.run(8 * MINUTE);
+      await named.run(3);
       expect(named.hears()).toEqual(["reviewer silent"]);
+      await named.run(7 * MINUTE);
+      expect(named.hears()).toEqual([]);
       expect(named.logged).toEqual([expect.stringMatching(/^warn: .*a pause that the service/)]);
       await named.run(2 * MINUTE);
       expect(named.hears()).toEqual(["reviewer answers", "m1"]);
@@ -128,7 +135,7 @@ describe("the connection", () => {
       if (bench.hears().includes("reviewer silent")) toldAt.push(bench.now - from);
     }
     expect(toldAt).toHaveLength(1);
-    expect(toldAt[0]).toBeLessThan(4 * MINUTE);
+    expect(toldAt[0]).toBeLessThan(122);
     expect(bench.logged.filter((line) => line.startsWith("error: "))).toHaveLength(1);
   });
 
@@ -153,7 +160,7 @@ describe("the connection", () => {
 
   test("P7: a missing heartbeat answer holds up no role mail", async () => {
     const bench = newBench();
-    bench.service.isSilentTo = isHeartbeat;
+    for (let n = 0; n < 100; n += 1) bench.service.plan("heartbeat", { answer: "lost" });
     bench.start();
     await bench.run(1);
     bench.service.store("m1");
@@ -170,13 +177,99 @@ describe("the connection", () => {
     bench.program.mail.want(TESTER);
     bench.service.store("m1");
     await bench.run(1);
-    expect(bench.hears()).toEqual(["presence-silent", "tester held", "m1"]);
+    expect(bench.hears()).toEqual(["presence-silent", "tester held"]);
+    await bench.run(90);
+    expect(bench.hears()).toEqual(["m1"]);
     await bench.run(HOUR / 2);
     expect(bench.hears()).toEqual([]);
     expect(bench.asked("release")).toEqual([]);
     expect(bench.service.waiting()).toBe(0);
     expect(Math.max(...waits(bench.askedAt("heartbeat")).slice(1))).toBeLessThanOrEqual(30);
   });
+
+  test("P8: no heartbeat reaches the service, it pushes no more after five minutes, and each message of both roles comes within 90 seconds", async () => {
+    const bench = await held();
+    bench.program.mail.want(TESTER);
+    await bench.run(1);
+    bench.service.isSilentTo = isHeartbeat;
+    await bench.run(6 * MINUTE);
+    expect(bench.hears()).toEqual(["tester held", "presence-silent"]);
+    bench.forgetAsked();
+    for (let n = 1; n <= 30; n += 1) {
+      await bench.run((n * 37) % 90);
+      bench.service.store(`m${n}`, { role: n % 2 === 0 ? "reviewer" : "tester" });
+      await bench.run(90.1);
+      expect(bench.hears()).toEqual([`m${n}`]);
+    }
+    expect(new Set(waits(bench.askedAt("catchup")))).toEqual(new Set([0, 90]));
+    bench.service.isSilentTo = () => false;
+    await bench.run(40);
+    expect(bench.hears()).toEqual(["presence-answers"]);
+    bench.forgetAsked();
+    await bench.run(20 * MINUTE);
+    expect(bench.asked("catchup")).toEqual([]);
+    bench.service.store("m31");
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["m31"]);
+  });
+
+  test("P8: no heartbeat is answered, a read of the mail is told to wait 200 seconds, and the next one goes after them", async () => {
+    const bench = await held();
+    bench.service.isSilentTo = isHeartbeat;
+    await bench.run(6 * MINUTE);
+    bench.forgetAsked();
+    const raw = '{"protocol":1,"result":"unavailable","retry_after_ms":200000}';
+    bench.service.plan("catchup", { answer: { raw } });
+    await bench.run(6 * MINUTE);
+    const [first = 0, second = 0] = bench.askedAt("catchup");
+    expect(second - first).toBeGreaterThanOrEqual(200);
+    expect(second - first).toBeLessThan(260);
+  });
+
+  for (const [run, how, word, answer] of [
+    [
+      "5",
+      "refused with bad_request",
+      "presence-refused",
+      '{"result":"refused","code":"bad_request"}',
+    ],
+    [
+      "4",
+      "refused with not_allowed",
+      "presence-refused",
+      '{"result":"refused","code":"not_allowed"}',
+    ],
+    [
+      "",
+      "unsent, as the presence does not fit",
+      "presence-unfit",
+      '{"result":"unfit","field":"title"}',
+    ],
+  ] as const) {
+    test(`P8${run && `, ${run}`}: each heartbeat is ${how}, and each message comes within 90 seconds until one stands`, async () => {
+      const bench = newBench();
+      bench.service.instead = (verb) => (verb === "heartbeat" ? answer : undefined);
+      bench.start();
+      await bench.run(6 * MINUTE);
+      expect(bench.hears().sort()).toEqual([word, "reviewer held"]);
+      bench.forgetAsked();
+      for (let n = 1; n <= 10; n += 1) {
+        await bench.run((n * 37) % 90);
+        bench.service.store(`m${n}`);
+        await bench.run(90.1);
+        expect(bench.hears()).toEqual([`m${n}`]);
+      }
+      expect(new Set(waits(bench.askedAt("catchup")))).toEqual(new Set([90]));
+      bench.service.instead = undefined;
+      await bench.run(90);
+      bench.forgetAsked();
+      await bench.run(20 * MINUTE);
+      expect(bench.asked("catchup")).toEqual([]);
+      bench.service.store("m11");
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["m11"]);
+    });
+  }
 
   const cuts: Readonly<Record<string, (bench: Bench) => Promise<void>>> = {
     "comes back": async (bench) => {
@@ -191,18 +284,18 @@ describe("the connection", () => {
     async (_name, cut) => {
       const bench = await held();
       bench.service.isSilentTo = isHeartbeat;
-      const from = bench.now;
       const told: string[] = [];
       let silentAt = Number.POSITIVE_INFINITY;
-      for (let minute = 0; minute < 20; minute += 1) {
-        await bench.run(MINUTE);
-        await cut(bench);
+      for (let second = 1; second <= 20 * MINUTE; second += 1) {
+        await bench.run(1);
         const heard = bench.hears();
-        if (heard.includes("presence-silent")) silentAt = bench.now - from;
+        if (heard.includes("presence-silent")) silentAt = bench.now;
         told.push(...heard);
+        if (second % MINUTE === 0) await cut(bench);
       }
       expect(told).toEqual(["presence-silent"]);
-      expect(silentAt).toBeLessThan(4 * MINUTE);
+      const [unanswered = 0] = bench.askedAt("heartbeat");
+      expect(silentAt - unanswered).toBeLessThan(122);
       expect(isKept(bench)).toBe(true);
     }
   );

@@ -1,7 +1,10 @@
 import type {
   BlockMark,
+  CursorPlace,
+  CursorReturn,
   DocumentJSON,
   EditorInsertHost,
+  EditorLineHosts,
   EditorReferencePicker,
   EditorReferences,
   PendingPicture,
@@ -43,7 +46,10 @@ export interface FakeEditor {
   insertHost: EditorInsertHost | null | undefined;
   insertedPictures: [RetryPlace, PendingPicture][];
   insertPictureResult: boolean;
+  cursorReturns: CursorReturn;
+  returnedCursors: { readonly place: CursorPlace; readonly reveal: boolean }[];
   removedPictures: string[];
+  lineHosts: EditorLineHosts | null | undefined;
   removePictureResult: RetryPlace | undefined;
   resolvedPictures: [string, string][];
   resolvePictureResult: boolean;
@@ -64,6 +70,7 @@ interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
   outcome: SaveOutcome;
   readmitted: number;
+  reconnected: number;
   savedAsked: number;
 }
 
@@ -97,7 +104,7 @@ export function markedText(tree: DocumentJSON | undefined, type: string): string
 }
 
 export function fakeDocumentRuntime(
-  seed: { editableText?: boolean; text?: string } = {}
+  seed: { cursorReturns?: CursorReturn; editableText?: boolean; text?: string } = {}
 ): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
@@ -122,8 +129,12 @@ export function fakeDocumentRuntime(
       readmit() {
         connection.readmitted += 1;
       },
+      reconnect() {
+        connection.reconnected += 1;
+      },
       outcome: { unsaved: [] },
       readmitted: 0,
+      reconnected: 0,
       async saved() {
         connection.savedAsked += 1;
         return connection.outcome;
@@ -151,8 +162,11 @@ export function fakeDocumentRuntime(
       focuses: [],
       insertHost: undefined,
       insertedPictures: [],
+      cursorReturns: seed.cursorReturns ?? "back",
       insertPictureResult: false,
+      lineHosts: undefined,
       insertions: [],
+      returnedCursors: [],
       markdown: undefined,
       options,
       remoteMarks: [],
@@ -237,6 +251,9 @@ export function fakeDocumentRuntime(
         editor.documentJSON = tree;
         root.textContent = textOf(tree);
       },
+      setLineHosts(hosts: EditorLineHosts | null) {
+        editor.lineHosts = hosts;
+      },
       setMarkdown(markdown: string) {
         editor.markdown = markdown;
         root.textContent = markdown;
@@ -271,6 +288,12 @@ export function fakeDocumentRuntime(
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
         takeText();
+      },
+      returnCursor(place: CursorPlace, { reveal }: { reveal: boolean }) {
+        if (editor.destroyed || editor.access !== "edit") return "later";
+        editor.returnedCursors.push({ place, reveal });
+        if (editor.cursorReturns === "back") root.focus();
+        return editor.cursorReturns;
       },
       focusComment: () => root.focus({ preventScroll: true }),
       linkAtCaret: () => null,
@@ -308,6 +331,10 @@ export function fakeDocumentRuntime(
     );
     editors.push(editor);
     const construction: EditorConstruction = {
+      cursorPlace: () => {
+        const at = editors.length;
+        return { anchor: at, anchorBlock: null, head: at, headBlock: null, type: "text" };
+      },
       destroy: async () => {
         await handle.destroy();
       },
@@ -316,6 +343,7 @@ export function fakeDocumentRuntime(
         if (heldSaves !== undefined) await heldSaves;
         await saved();
       },
+      returnCursor: handle.returnCursor,
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };

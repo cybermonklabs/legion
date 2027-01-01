@@ -3,9 +3,14 @@ package cipher
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 func TestBrokerRefusalLogsOnlyCodesWithAValidShape(t *testing.T) {
@@ -33,6 +38,33 @@ func TestBrokerRefusalLogsOnlyCodesWithAValidShape(t *testing.T) {
 		}
 		if strings.Contains(fmt.Sprint(fields), canary) {
 			t.Error("the broker code canary reached the safe log fields")
+		}
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAMetadataReadWhoseRedirectFailsLogsItsFieldsAndNotTheBrokersAddress(t *testing.T) {
+	const told = "told-by-the-broker-not-a-secret"
+	for name, address := range map[string]string{
+		"a refused address":     "http://" + testport.Refused(t) + "/?key=" + told,
+		"an unreadable address": "http://[" + told,
+	} {
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", address)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}))
+		t.Cleanup(broker.Close)
+		var logs logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
+		if got := New(broker.URL, tokenFile(t, "account-token")).Capabilities(t.Context()); got != unreadCapabilities {
+			t.Errorf("%s: capabilities = %+v, want those of an unread broker", name, got)
+		}
+		out := logs.String()
+		if strings.Count(out, "authorization server metadata could not be read") != 1 || !strings.Contains(out, "*url.Error") {
+			t.Errorf("%s: logged, want one line that names the failed call's error types:\n%s", name, out)
+		}
+		if strings.Contains(out, told) {
+			t.Errorf("%s: the log holds the address that the broker's answer named:\n%s", name, out)
 		}
 	}
 }

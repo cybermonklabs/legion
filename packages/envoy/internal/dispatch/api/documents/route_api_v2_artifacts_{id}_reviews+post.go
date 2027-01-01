@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,14 +33,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: core.V2DocumentIDs(),
+		ApproveOnly: true,
+		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		IDs: documentkit.V2DocumentIDs(),
 		Refusals: core.SelectedPlanRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.ValuePastBoundRefusal, NoSettledVersionRefusal, reviewInvalidRefusal,
 			core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
-			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		}...),
 		RefusalForm: core.RefusalProblem,
 	}

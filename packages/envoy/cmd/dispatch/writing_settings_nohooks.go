@@ -14,7 +14,9 @@ func resolveWritingTestSettings(settingValues, *writingSettings, *settingProblem
 	return standInModel{}
 }
 
-func refuseTestModelQuotas(writingSettings, func(modelGroupSpec, modelGroup, string, string)) {}
+func (writingTestSettings) refuseTestModelQuotas(func(modelGroupSpec, modelGroup, string, string)) {}
+
+func (modelGroupTestSettings) effort(effort string) string { return effort }
 
 func (modelGroupTestSettings) standInToken() func(context.Context) (string, error) { return nil }
 

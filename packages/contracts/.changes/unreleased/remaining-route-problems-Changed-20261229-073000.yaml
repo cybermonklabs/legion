@@ -4,8 +4,6 @@ body: |-
   lenses, limit set, members, OpenAPI document, priorities, request-key receipt counts,
   server processes, source maps and users declare the API's RFC 9457 problem refusals under
   application/problem+json, including the richer deleted-document refusal of Define.
-  The router's cookie-origin 403, invalid X-Forwarded-For 400 and dev-host 421 remain plain
-  {code, error} under application/json until the final refusal part.
 time: 2026-12-29T07:30:00Z
 custom:
     Issue: remaining-route-problems

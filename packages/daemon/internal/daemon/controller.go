@@ -106,13 +106,13 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed {
+	if !supervise.IsGone(state) {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -270,16 +270,18 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
-func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
-	return controller.NewProber(controller.ProberOptions{
-		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log,
-	})
+func controllerProber(cfg config.Config, p plan, pool *store.Pool, log *slog.Logger) *controller.Prober {
+	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
+	if p.roleService != nil {
+		options.RoleHolder = p.roleHolder(cfg.EnvoyURL, pool, log)
+	}
+	return controller.NewProber(options)
 }
 
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {
 	launched := cfg.ControllerLaunch == config.ControllerLaunchDaemon
 	log = log.With("mode", string(cfg.ControllerLaunch))
-	prober := controllerProber(cfg, p, log)
+	prober := controllerProber(cfg, p, st.Pool(), log)
 	ticker := time.NewTicker(p.orphanSweep)
 	defer ticker.Stop()
 	var logged time.Time

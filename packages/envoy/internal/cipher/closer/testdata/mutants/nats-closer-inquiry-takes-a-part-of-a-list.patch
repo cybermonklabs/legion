@@ -1,0 +1,14 @@
+# nats-closer-inquiry-takes-a-part-of-a-list: a list with fewer connections than its total says that the server holds none of the session.
+# package: ./internal/cipher/closer/
+# must fail: TestSessionObservationNeverCuts/a-part-of-a-list-shows-a-connection-and-never-that-there-is-none
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -281,7 +281,7 @@
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+ 	for _, inquiry := range inquiries {
+-		if shown := present[inquiry.user()]; shown || whole && slices.Contains(inquiry.Servers, server) {
++		if shown := present[inquiry.user()]; shown || slices.Contains(inquiry.Servers, server) {
+ 			c.replies = append(c.replies, Reply{Look: inquiry.Look, Question: inquiry.Question, Server: server, Present: shown})
+ 		}
+ 	}

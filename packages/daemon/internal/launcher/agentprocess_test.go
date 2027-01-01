@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -43,6 +44,12 @@ func TestTheClientsSocketHasItsDirectoryBehindASymlinkOfTheImage(t *testing.T) {
 	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir)
 	if err != nil {
 		t.Fatalf("an agent whose roles directory lies behind a symlink of the image does not start: %v", err)
+	}
+	if err := os.WriteFile(settings.Clients, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rolefile.Remove(settings.Clients); err != nil {
+		t.Fatalf("a run after the first one cannot replace the socket at %s: %v", settings.Clients, err)
 	}
 	listener, err := net.Listen("unix", settings.Clients)
 	if err != nil {

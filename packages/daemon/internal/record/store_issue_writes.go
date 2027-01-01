@@ -309,6 +309,7 @@ func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]
 	if tag.RowsAffected() == 0 {
 		return nil, nil
 	}
+	noteStopResumed(ctx, key)
 	return []string{key}, nil
 }
 

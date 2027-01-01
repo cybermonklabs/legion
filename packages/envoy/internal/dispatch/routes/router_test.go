@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -429,13 +430,17 @@ func TestAuthStartDrawsAStateAndANonceOfTwentyFourBytesEach(t *testing.T) {
 // callbackOn delivers the issuer's redirect, code and state, to handler from a browser holding
 // cookie (none when nil).
 func callbackOn(handler http.Handler, code, state string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, callbackWith(code, state, cookie))
+	return response
+}
+
+func callbackWith(code, state string, cookie *http.Cookie) *http.Request {
 	callback := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil)
 	if cookie != nil {
 		callback.AddCookie(cookie)
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, callback)
-	return response
+	return callback
 }
 
 // signIn runs a whole sign-in as the person claims names: start, the pool's sign-in, callback.
@@ -2754,20 +2759,62 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("%s %s status %d: %s", method, path, response.Code, response.Body.String())
 		}
-		if got := response.Header().Get("Content-Type"); got != "application/json" {
+		if got := response.Header().Get("Content-Type"); got != "application/problem+json" {
 			t.Fatalf("%s %s content type %q", method, path, got)
 		}
-		var body map[string]string
+		var body map[string]any
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 			t.Fatalf("%s %s body %q: %v", method, path, response.Body.String(), err)
 		}
-		want := map[string]string{
-			"code":  "NO_ROUTE",
-			"error": "no route for " + method + " " + path,
-			"hint":  "GET /api/v2 lists every route",
+		noRoute := "no route for " + method + " " + path
+		want := map[string]any{
+			"type":   dispatchwire.ProblemType("NO_ROUTE"),
+			"title":  "Not Found",
+			"status": float64(http.StatusNotFound),
+			"detail": noRoute,
+			"code":   "NO_ROUTE",
+			"error":  noRoute,
+			"hint":   "GET /api/v2 lists every route",
 		}
 		if !reflect.DeepEqual(body, want) {
 			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
+		}
+	}
+}
+
+// A refusal the router writes before a route answers takes the form of the version whose route the
+// request's encoded path names, as http.ServeMux reads it: each segment is decoded alone, so an
+// encoded slash or dot-dot in one never moves the path to the other version.
+//
+// Control: a form read from the decoded path answers the /api/v2 row plain and the /api/v1 row as a
+// problem.
+func TestARouterRefusalTakesTheFormOfTheRouteItsEncodedPathNames(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.ServerURL = refusalOrigin })
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const problem, plain = "application/problem+json", "application/json"
+	for _, test := range []struct{ path, contentType string }{
+		{"/api/v2/issues/..%2F..%2Fv1/comments", problem},
+		{"/api/%762/issues", problem},
+		{"/%61pi/v2/issues", problem},
+		{"/api/v1/../v2/issues", problem},
+		{"/api/v2", problem},
+		{"/api/v1/issues/..%2F..%2Fv2/comments", plain},
+		{"/api/%761/issues", plain},
+		{"/api%2Fv2/issues", plain},
+		{"/api/v2/../v1/issues", plain},
+		{"/api", plain},
+		{"/", plain},
+	} {
+		request := httptest.NewRequest(http.MethodPost, refusalOrigin+test.path, nil)
+		request.Header.Set("Origin", "http://other.example.test")
+		request.AddCookie(cookie)
+		response := routerRefusalRequest(handler, request)
+		if got := response.Header().Get("Content-Type"); response.Code != http.StatusForbidden || got != test.contentType {
+			t.Errorf("POST %s from another origin: %d under %q, want 403 under %q: %s", test.path, response.Code, got, test.contentType, response.Body)
 		}
 	}
 }
@@ -2810,7 +2857,12 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	cases := []noRoute{
 		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
+		{http.MethodGet, "/api/v1/..%2F..%2Fissues", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v1/..%2F..%2Fsource-maps%2Fno.map", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v2/..%2F..%2Fsource-maps%2Fno.map", http.StatusNotFound, "NO_ROUTE"},
 		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodPut, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	cases = append(cases,

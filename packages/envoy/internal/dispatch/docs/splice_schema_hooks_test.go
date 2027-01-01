@@ -121,11 +121,10 @@ func TestAnEditAfterASchemaInstallTakesTheWholeWay(t *testing.T) {
 			} else if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("open the document: %v", err)
 			}
-			prepared, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+			prepared, err := loadEdit(context.Background(), service, artifactID)
 			if err != nil {
 				t.Fatalf("the load before the lock: %v", err)
 			}
-			defer release()
 			pmdoctest.UseBlockSchema(t, reversed)
 			renders, reads := countRenders(t), readForkReads(service)
 			var version int

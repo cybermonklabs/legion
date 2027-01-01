@@ -24,7 +24,7 @@ export function PriorityChip({
   const label = place === undefined ? id : orderLabel(place - 1);
   const named = priorityName(id, place, title);
   const whole = title ?? id;
-  const chip = `rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline ${
+  const chip = `inline-flex min-h-5 items-center rounded-md border px-1 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline ${
     inherited
       ? `border-dashed ${borderStrong} ${textMutedOnCanvas}`
       : `${borderTransparent} ${badgePrimary.bg} ${badgePrimary.text}`
@@ -36,7 +36,7 @@ export function PriorityChip({
       }
       className={
         titled
-          ? "group flex min-w-0 items-baseline gap-1.5"
+          ? "group flex min-w-0 items-baseline gap-2"
           : "group inline-flex shrink-0 items-center max-md:relative max-md:min-w-0! max-md:after:absolute max-md:after:inset-y-0 max-md:after:left-1/2 max-md:after:w-11 max-md:after:-translate-x-1/2"
       }
       title={tooltips ? (inherited ? `${whole}, inherited from an issue above` : whole) : undefined}

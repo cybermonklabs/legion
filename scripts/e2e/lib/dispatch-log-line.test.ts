@@ -335,6 +335,7 @@ describe("dispatchLogLineRefusal", () => {
     ':39.834Z","severity":"WARNING","message":"dispatch: agent disconnected","session":"s1"}',
     '","message":"dispatch: request","route":"/api/v1/issues","status":503}',
     '  ✓  1 [chromium] › e2e/doc-li{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR","message":"dispatch: stream write failed"}',
+    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: li"severity":"ERROR","message":"dispatch: stream write failed"}',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INtime=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed"',
     'level=ERROR msg="x{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":200}',
   ];

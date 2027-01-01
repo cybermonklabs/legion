@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -160,6 +163,14 @@ func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 		if hash != previous.Hash() && state.Generation == previous.Generation {
 			t.Fatalf("%s: snapshot changed at write %d without a new generation (%d)", key, i, state.Generation)
 		}
+	}
+}
+
+func requireNewGeneration(t *testing.T, before, after State) {
+	t.Helper()
+	if after.Hash() == before.Hash() || after.Generation <= before.Generation {
+		t.Fatalf("the record went from generation %d and snapshot %s to %d and %s, want a new snapshot in a new generation",
+			before.Generation, before.Hash(), after.Generation, after.Hash())
 	}
 }
 
@@ -818,4 +829,357 @@ func requireNoErrors(t *testing.T, what string, errs []error) {
 	if failed > 0 {
 		t.Fatalf("%s: %d of %d calls failed (first, call %d: %v)", what, failed, len(errs), first, errs[first])
 	}
+}
+
+const wonTry = 100 * time.Millisecond
+
+type noBackoffClock struct{ *clocktest.Fake }
+
+func (noBackoffClock) Sleep(context.Context, time.Duration) error { return nil }
+
+type endsAt struct {
+	context.Context
+	at time.Time
+}
+
+func (c endsAt) Deadline() (time.Time, bool) { return c.at, true }
+
+type slowPutJS struct {
+	jetstream.KeyValue
+	put func()
+}
+
+func (kv slowPutJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	written, err := kv.KeyValue.Update(ctx, key, value, revision)
+	kv.put()
+	return written, err
+}
+
+type gapRig struct {
+	t     *testing.T
+	s     *Store
+	kv    *writeKV
+	fake  *clocktest.Fake
+	h     head
+	waits chan struct{}
+}
+
+func newGapRig(t *testing.T, took time.Duration) *gapRig {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	s, kv := wrapStore(t, conn, 0)
+	r := &gapRig{t: t, s: s, kv: kv, fake: standingFake(), waits: make(chan struct{}, 8),
+		h: head{"example-org", "example-repo", "42", "8888888888888888888888888888888888888888"}}
+	s.clock = noBackoffClock{r.fake}
+	s.gapHook = func(string) { r.waits <- struct{}{} }
+	r.takes(took)
+	if err := record(s, r.h.check("seed", 400, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+		t.Fatalf("seed the record: %v", err)
+	}
+	r.takes(0)
+	return r
+}
+
+func (r *gapRig) takes(took time.Duration) {
+	r.kv.onWrite(func(int) error {
+		r.fake.Advance(took)
+		return nil
+	})
+}
+
+func (r *gapRig) check(ctx context.Context, name string, id uint64) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- errorOf(r.s.Record(ctx, r.h.check(name, id, "completed", "success", "2026-09-24T01:00:00Z")))
+	}()
+	return done
+}
+
+func (r *gapRig) waitsNotWrites(write <-chan error) error {
+	select {
+	case <-r.waits:
+		return nil
+	case err := <-write:
+		return fmt.Errorf("the write returned %v right after the store's won write, want it to wait until another writer could have its turn", err)
+	case <-testwait.Context(r.t).Done():
+		return errors.New("the write neither waited nor returned")
+	}
+}
+
+func (r *gapRig) mustWait(write <-chan error) {
+	r.t.Helper()
+	if err := r.waitsNotWrites(write); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *gapRig) gaps() int {
+	r.s.combineMu.Lock()
+	defer r.s.combineMu.Unlock()
+	return len(r.s.gaps)
+}
+
+func (r *gapRig) gap() chan struct{} {
+	r.s.combineMu.Lock()
+	defer r.s.combineMu.Unlock()
+	return r.s.gaps[r.h.key()]
+}
+
+func (r *gapRig) endsAfter(d time.Duration) {
+	r.t.Helper()
+	gap := r.gap()
+	r.fake.Advance(d - 1)
+	if gap == nil || r.gap() != gap {
+		r.t.Fatalf("the store left the record to other writers for less than %s after its won write", d)
+	}
+	r.fake.Advance(1)
+	if r.gap() == gap {
+		r.t.Fatalf("the store still leaves the record to other writers %s after its won write", d)
+	}
+}
+
+func (r *gapRig) returns(what string, write <-chan error) error {
+	r.t.Helper()
+	return testwait.Receive(r.t, what+" to return", write)
+}
+
+func (r *gapRig) wantChecks(names ...string) {
+	r.t.Helper()
+	checks := getState(r.t, r.s, r.h.owner, r.h.repo, r.h.number, r.h.sha).Checks
+	if got := slices.Sorted(maps.Keys(checks)); !slices.Equal(got, names) {
+		r.t.Fatalf("the record holds the checks %v, want %v", got, names)
+	}
+}
+
+// A try wins only where no other writer puts the record between its read and its put. A store that
+// writes a record again as soon as a write of it won leaves a store with a longer try no turn, and
+// that one's deliveries fail.
+func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
+	t.Parallel()
+	t.Run("the next batch waits, and takes the deliveries that come meanwhile", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		writes := []<-chan error{r.check(t.Context(), "check-0", 500)}
+		r.mustWait(writes[0])
+		for i := 1; i < 3; i++ {
+			writes = append(writes, r.check(t.Context(), fmt.Sprintf("check-%d", i), uint64(500+i)))
+			waitQueued(t, r.s, r.kv, r.h.key(), i+1)
+		}
+		r.endsAfter(gapFactor * wonTry)
+		for i, write := range writes {
+			if err := r.returns("a delivery after the gap", write); err != nil {
+				t.Fatalf("check-%d: %v", i, err)
+			}
+		}
+		if n := len(r.kv.states(r.h.key())); n != 2 {
+			t.Fatalf("the record was written %d times, want once before the gap and once after it", n)
+		}
+		r.wantChecks("check-0", "check-1", "check-2", "seed")
+	})
+
+	t.Run("another commit does not wait", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		other := r.h
+		other.sha = "9999999999999999999999999999999999999999"
+		if err := record(r.s, other.check("build", 501, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatalf("write another commit in the gap: %v", err)
+		}
+		r.endsAfter(gapFactor * wonTry)
+		if n := r.gaps(); n != 0 {
+			t.Fatalf("the store keeps %d gaps after the last of them ended", n)
+		}
+	})
+
+	t.Run("a caller that ends in the gap hands the lead on", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		leaving, leave := context.WithCancel(t.Context())
+		defer leave()
+		first := r.check(leaving, "check-0", 500)
+		r.mustWait(first)
+		second := r.check(t.Context(), "check-1", 501)
+		waitQueued(t, r.s, r.kv, r.h.key(), 2)
+		leave()
+		if err := r.returns("the caller that ended", first); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the caller that ended in the gap got %v, want its context's end", err)
+		}
+		r.mustWait(second)
+		r.endsAfter(gapFactor * wonTry)
+		if err := r.returns("the next caller", second); err != nil {
+			t.Fatalf("the caller behind the one that ended: %v", err)
+		}
+		r.wantChecks("check-1", "seed")
+	})
+
+	t.Run("a caller with less time than the leader is written with it, or ends alone", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		leader := r.check(t.Context(), "check-0", 500)
+		r.mustWait(leader)
+		joins := func(name string, id uint64, left time.Duration, queued int) <-chan error {
+			t.Helper()
+			ctx, cancel := r.fake.WithTimeout(t.Context(), left)
+			t.Cleanup(cancel)
+			write := r.check(ctx, name, id)
+			waitQueued(t, r.s, r.kv, r.h.key(), queued)
+			return write
+		}
+		const gap = gapFactor * wonTry
+		ends := joins("check-1", 501, gap-1, 2)
+		lasts := joins("check-2", 502, gap+recordBudget/2, 3)
+		r.fake.Advance(gap - 1)
+		if err := r.returns("the caller whose time ends in the gap", ends); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the caller whose time ended in the gap got %v, want its deadline", err)
+		}
+		r.fake.Advance(1)
+		if err := errors.Join(r.returns("the leader", leader), r.returns("the caller whose time outlasts the gap", lasts)); err != nil {
+			t.Fatalf("the leader and the caller whose time outlasts the gap: %v", err)
+		}
+		r.wantChecks("check-0", "check-2", "seed")
+	})
+
+	t.Run("Dispatch's writer, whose writes of a head end by themselves, leaves none", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, 0)
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		writer := dispatchWriter(t, conn, WithWriterClock(r.fake), WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(kv.Legacy(), slowPutJS{kv.WatchHandle(), func() { r.fake.Advance(wonTry) }}, kv.Streams())
+		}))
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		writer.store.gapHook = func(string) { leave() }
+		for _, name := range []string{"check-0", "check-1"} {
+			if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{r.h.check(name, 500, "completed", "success", "2026-09-24T01:00:00Z")}); err != nil {
+				t.Fatalf("%s: %v, want it written with no wait", name, err)
+			}
+		}
+		r.wantChecks("check-0", "check-1", "seed")
+	})
+
+	t.Run("a request that ends soon waits only while it keeps the time of its own write", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		r.fake.StepWall(time.Since(r.fake.Now()) + time.Hour)
+		write := r.check(endsAt{t.Context(), r.fake.Now().Add(recordBudget + wonTry)}, "check-0", 500)
+		r.mustWait(write)
+		r.fake.Advance(wonTry)
+		if err := r.returns("the write of a request that ends soon", write); err != nil {
+			t.Fatalf("the write of a request that ends soon: %v", err)
+		}
+	})
+
+	t.Run("a long won try holds the next write for half its retry budget, and leaves it the whole of it", func(t *testing.T) {
+		t.Parallel()
+		const half = recordBudget / 2
+		r := newGapRig(t, RecordWait/gapFactor+time.Millisecond)
+		write := r.check(t.Context(), "check-0", 500)
+		r.mustWait(write)
+		other, ctx := r.s.watcher.KV().WatchHandle(), testnats.Context(t)
+		r.kv.onWrite(func(call int) error {
+			if call > 1 {
+				r.fake.Advance(wonTry)
+				return nil
+			}
+			r.fake.Advance(half + time.Millisecond)
+			entry, err := other.Get(ctx, r.h.key())
+			if err != nil {
+				return err
+			}
+			_, err = other.Update(ctx, r.h.key(), entry.Value(), entry.Revision())
+			return err
+		})
+		r.endsAfter(half)
+		if err := r.returns("a write that loses one race after a long won try", write); err != nil {
+			t.Fatalf("the write lost its budget to the gap: %v", err)
+		}
+		if n := r.kv.writeCalls(); n != 3 {
+			t.Fatalf("the record was put %d times, want the lost try, the other writer's and the won try", n)
+		}
+		r.endsAfter(gapFactor * wonTry)
+	})
+
+	for _, tc := range []struct {
+		name        string
+		stall, wait time.Duration
+	}{
+		{"a delivery behind a stalled put keeps the time of its own write", 3 * time.Second, 0},
+		{"a delivery behind a slow put waits only while it keeps the time of its own write", 1500 * time.Millisecond, 500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGapRig(t, 0)
+			entered, release := r.kv.holdNextWrite()
+			slow := r.check(t.Context(), "check-0", 500)
+			testwait.Receive(t, "the slow put", entered)
+			behind := r.check(t.Context(), "check-1", 501)
+			waitQueued(t, r.s, r.kv, r.h.key(), 1)
+			r.fake.Advance(tc.stall)
+			release()
+			if err := r.returns("the slow put", slow); err != nil {
+				t.Fatalf("the slow put: %v", err)
+			}
+			if tc.wait > 0 {
+				r.mustWait(behind)
+				r.fake.Advance(tc.wait)
+			}
+			select {
+			case <-r.waits:
+				t.Fatalf("%s after it came the delivery still waits for other writers, want it written", tc.stall+tc.wait)
+			case err := <-behind:
+				if err != nil {
+					t.Fatalf("the delivery behind the slow put: %v", err)
+				}
+			case <-testwait.Context(t).Done():
+				t.Fatalf("%s after it came the delivery is not written", tc.stall+tc.wait)
+			}
+			r.wantChecks("check-0", "check-1", "seed")
+		})
+	}
+
+	t.Run("a write that fails leaves no gap", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, 0)
+		r.kv.onWrite(func(int) error {
+			r.fake.Advance(wonTry)
+			return natsgo.ErrMaxPayload
+		})
+		if err := r.returns("a refused write", r.check(t.Context(), "check-0", 500)); err == nil {
+			t.Fatal("the refused write returned no error")
+		}
+		if n := r.gaps(); n != 0 {
+			t.Fatalf("a write that did not land left %d gaps", n)
+		}
+	})
+
+	t.Run("a second store's write lands at its first try", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		second := openStore(t, conn)
+		second.clock = noBackoffClock{standingFake()}
+		var write <-chan error
+		var waited error
+		tries := 0
+		second.casHook = func(string) {
+			if tries++; tries == 1 {
+				write = r.check(context.Background(), "check-0", 500)
+				waited = r.waitsNotWrites(write)
+			}
+		}
+		if err := record(second, r.h.check("from-the-second-store", 600, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatalf("the second store's write: %v", err)
+		}
+		if waited != nil || tries != 1 {
+			t.Fatalf("the second store needed %d tries, want one: %v", tries, waited)
+		}
+		r.endsAfter(gapFactor * wonTry)
+		if err := r.returns("the first store's next write", write); err != nil {
+			t.Fatalf("the first store's next write: %v", err)
+		}
+		r.wantChecks("check-0", "from-the-second-store", "seed")
+	})
 }

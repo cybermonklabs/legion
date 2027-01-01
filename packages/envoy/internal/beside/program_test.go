@@ -45,15 +45,15 @@ const (
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
-		err := Run(context.Background(), Settings{
-			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+		os.Exit(Main(context.Background(), Settings{
+			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
+			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		})
-		fmt.Fprintln(os.Stderr, "the program ended:", err)
-		os.Exit(1)
+		}))
 	}
 	os.Exit(listenerservertest.Main(m))
 }
@@ -69,6 +69,8 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 type pod struct {
 	*hub
 	server      *listenerservertest.Server
+	listener    string
+	resumed     bool
 	wire        *testnats.Proxy
 	dispatch    *httptest.Server
 	socket      string
@@ -98,7 +100,13 @@ func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 
 func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
-	p := &pod{hub: startHub(t), role: role, server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
+	server := listenerservertest.Start(t)
+	return newPodAt(t, server, server.URL, role, dispatch, change)
+}
+
+func newPodAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	p := &pod{hub: startHub(t), role: role, server: server, listener: listener, dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	change(p.hub)
@@ -141,7 +149,7 @@ func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
 
 func (p *pod) another(t *testing.T, session string) *pod {
 	t.Helper()
-	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
+	q := &pod{hub: startHub(t), server: p.server, listener: p.listener, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
 	q.session = session
 	q.socket = q.listen()
 	q.startProgram(t)
@@ -153,7 +161,10 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
+	if p.resumed {
+		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -652,10 +663,16 @@ func TestTheAgentHearsThatEnvoyLostMessages(t *testing.T) {
 func TestDispatchHearsWhatTheAgentLeftAtItsEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		slow  time.Duration
-		heard bool
-	}{{"a slow Dispatch", 500 * time.Millisecond, true}, {"a Dispatch that hangs", time.Hour, false}} {
+		name      string
+		slow      time.Duration
+		heard     bool
+		givesBack bool
+	}{
+		{"a slow Dispatch", 500 * time.Millisecond, true, false},
+		{"a Dispatch that hangs", time.Hour, false, false},
+		{"a slow Dispatch, and the program gives back", 500 * time.Millisecond, true, true},
+		{"a Dispatch that hangs, and the program gives back", time.Hour, false, true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			dispatch := &dispatched{slow: row.slow}
@@ -664,18 +681,33 @@ func TestDispatchHearsWhatTheAgentLeftAtItsEnd(t *testing.T) {
 			p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))
 			p.awaitWaiting(t, 1)
 			p.save()
-			p.sayEnded()
-			p.stop()
+			if row.givesBack {
+				testwait.Eventually(t, "the report to Dispatch to begin", func() bool {
+					dispatch.mu.Lock()
+					defer dispatch.mu.Unlock()
+					return dispatch.begun > 0
+				})
+				p.program.Terminate(t)
+			} else {
+				p.sayEnded()
+				p.stop()
+			}
 			ended := time.Now()
 			p.program.WaitExit(t, "the end of the agent")
 			require.Less(t, time.Since(ended), 4*time.Second, "the launcher gives the program five seconds")
+			require.Equal(t, row.givesBack, p.program.Cmd.ProcessState.ExitCode() == 0, "only status 0 says that all is given back")
+			if row.givesBack {
+				require.Empty(t, p.registered(t).SessionID)
+			}
 			if !row.heard {
 				require.Empty(t, dispatch.wrote())
 				return
 			}
 			require.Len(t, dispatch.wrote(), 1)
 			wantWrite(t, "PUT /api/v2/messages/d1/deliveries/2/state {"+self+`,"state":"saved"}`, dispatch.wrote()[0])
-			p.awaitConfirmed(t)
+			if !row.givesBack {
+				p.awaitConfirmed(t)
+			}
 		})
 	}
 }

@@ -44,6 +44,19 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	return program, settings
 }
 
+func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	text := settings.RoleText
+	settings.RoleText += ".link"
+	if err := os.Symlink(text, settings.RoleText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codex.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
+		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	}
+}
+
 func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
@@ -215,17 +228,24 @@ const (
 	shownSteered = `{"timestamp":"2026-12-30T05:37:05.811Z","ordinal":39,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_3","client_id":"7a123c87","content":[{"type":"text","text":"Say also the word STEER.","text_elements":[]}]}}}`
 	noted        = `{"timestamp":"2026-12-30T05:37:06.810Z","ordinal":39,"type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
+	begun        = `{"timestamp":"2026-12-30T05:38:40.100Z","ordinal":18,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a2c54c-0001"}}`
+	completed    = `{"timestamp":"2026-12-30T05:38:42.100Z","ordinal":20,"type":"event_msg","payload":{"type":"task_complete","turn_id":"01a2c54c-0001","last_agent_message":null}}`
+	toolEnded    = `{"timestamp":"2026-12-30T05:38:41.900Z","ordinal":20,"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"done"}}`
+	aborted      = `{"timestamp":"2026-12-30T05:38:41.100Z","ordinal":19,"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}`
 	requested    = `{"timestamp":"2026-12-30T05:37:06.410Z","ordinal":38,"type":"token_usage_record","payload":{"thread_id":"` + conversation + `","usage":{}}}`
 )
 
 func TestAConversationIsReadWithoutASymlink(t *testing.T) {
 	t.Parallel()
 	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
-	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "file": "sessions/2026/12/30/" + first} {
+	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "a linked directory": "sessions/2026/12/31", "file": "sessions/2026/12/30/" + first} {
 		t.Run(at, func(t *testing.T) {
 			t.Parallel()
 			program, settings := prepare(t)
 			keep(t, settings, first, question)
+			if err := os.Mkdir(filepath.Join(settings.Home, "sessions/2026/12/31"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if want != "" {
 				path, apart := filepath.Join(settings.Home, want), filepath.Join(t.TempDir(), "apart")
 				if err := errors.Join(os.Rename(path, apart), os.Symlink(apart, path)); err != nil {
@@ -249,7 +269,7 @@ func TestConversationShowsAMessage(t *testing.T) {
 		t.Fatalf("a conversation without a file: %+v, %v", places, err)
 	}
 	keep(t, settings, first, surroundings, question, everything, requested, compacted)
-	keep(t, settings, second, steered, shownSteered, requested, noted)
+	keep(t, settings, second, steered, shownSteered, requested, toolEnded, noted)
 	all := []acp.ContentBlock{
 		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
 		acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/note.md", Text: "The note."}}),
@@ -292,6 +312,47 @@ func TestConversationShowsAMessage(t *testing.T) {
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
+	}
+}
+
+func TestOnlyAnAnswerToTheAgentReadsAMessage(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		rows []string
+		want bool
+	}{
+		"nothing after it":                          {[]string{begun, requested, question, completed}, false},
+		"an answer after it":                        {[]string{begun, question, requested, completed}, true},
+		"an answer that runs a tool":                {[]string{begun, question, requested, toolEnded}, true},
+		"an answer, and a person stops the tool":    {[]string{begun, question, requested, aborted}, true},
+		"the next turn began":                       {[]string{begun, requested, question, completed, begun}, false},
+		"a person stopped the request":              {[]string{begun, question, aborted}, false},
+		"a compaction before its own row":           {[]string{question, begun, requested}, false},
+		"it dies before its own row":                {[]string{question, begun, requested, begun, completed}, false},
+		"a compaction asks once":                    {[]string{question, begun, requested, compacted, completed}, false},
+		"it asks twice":                             {[]string{question, begun, requested, requested, compacted, completed}, false},
+		"the turn after it reads the message":       {[]string{question, begun, requested, requested, compacted, completed, begun, requested, completed}, true},
+		"the model had the message before":          {[]string{begun, question, requested, completed, begun, requested, requested, compacted, completed}, true},
+		"inside a turn, before the next request":    {[]string{begun, requested, toolEnded, question, requested, requested, compacted}, false},
+		"inside a turn, after the next request":     {[]string{begun, question, requested, requested, compacted, requested, completed}, true},
+		"inside a turn, after an answer":            {[]string{begun, question, requested, toolEnded, requested, compacted}, true},
+		"no row says that its turn began":           {[]string{question, requested, compacted}, false},
+		"no such row, the model had it before":      {[]string{question, requested, toolEnded, requested, compacted}, true},
+		"two compactions, and nothing between them": {[]string{question, begun, requested, compacted, completed, begun, requested, compacted, completed}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			keep(t, settings, first, tc.rows...)
+			sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}, Seen: true}
+			if places, err := program.Shows(conversation, sought); len(places) > 0 != tc.want || err != nil {
+				t.Errorf("read at %+v (%v), want %t", places, err, tc.want)
+			}
+			sought.Seen = false
+			if places, err := program.Shows(conversation, sought); len(places) != 1 || err != nil {
+				t.Errorf("in the conversation at %+v (%v), want one place", places, err)
+			}
+		})
 	}
 }
 

@@ -28,7 +28,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
@@ -50,10 +50,14 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { answerMyInbox } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
@@ -65,8 +69,14 @@ import {
   answerIssuePatches,
   type IssuePatchRoute,
 } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import {
+  KEPT_ORDERS,
+  ORDERS_WITHOUT_KEY,
+  walkKeptRefusals,
+} from "../../__tests__/walk-kept-refusals";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   ApiError,
@@ -92,7 +102,6 @@ import type {
   Artifact,
   Ask,
   AskRead,
-  AskSnooze,
   Comment,
   CredentialPendingRow,
   DispatchEvent,
@@ -171,6 +180,8 @@ import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -858,7 +869,6 @@ test.each([1024, 1279])(
     const hidden = (control: HTMLElement) =>
       control.querySelector<HTMLElement>("[aria-hidden='true']");
     const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
-    const tick = () => doneItem().querySelector('svg[data-icon="check"]')?.parentElement;
     try {
       const waiting = await screen.findByRole("button", { name: "Blocked on you" });
       expect(waiting.textContent).toBe("You");
@@ -877,11 +887,11 @@ test.each([1024, 1279])(
       if (more === undefined) throw new Error("the bar drew no More");
       await user.click(more);
       expect(doneItem()).toHaveAttribute("aria-checked", "false");
-      expect(tick()).toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeNull();
 
       await user.click(doneItem());
       await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
-      expect(tick()).not.toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeVisible();
     } finally {
       unmount();
       listMyReplies.mockRestore();
@@ -1707,7 +1717,9 @@ test("the reader's own answer leaves the Inbox on the next read, even though the
     if (row === null) throw new Error("ask-b row missing");
     const preceding = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
     if (preceding === null) throw new Error("The preceding row was not drawn");
-    const precedingControl = focusableIn(preceding)
+    const precedingHead = preceding.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (precedingHead === null) throw new Error("The preceding question drew no head");
+    const precedingControl = focusableIn(precedingHead)
       .filter((control) => !takesText(control))
       .at(-1);
     expect(precedingControl).toBeDefined();
@@ -2150,7 +2162,6 @@ test("a priority pick that moves the row under the reader's hand out of a band i
     const trigger = within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") });
     await user.click(trigger);
     await user.keyboard("p0");
-    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
@@ -2274,7 +2285,7 @@ test("Priority hands the focus on at its press", async () => {
 async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<void> {
   act(() => priority.focus());
   await user.keyboard("{Enter}");
-  await user.keyboard("P2");
+  await user.keyboard("{ArrowDown}");
   await user.keyboard("{Enter}");
 }
 
@@ -4347,6 +4358,54 @@ test("Assign to me stays held until it goes with its row, in the commit that dra
   }
 });
 
+test("an Assign to me that lands as its row goes, after the reader's press ended, still hands the focus its row held to the list's own stop", async () => {
+  const user = userEvent.setup();
+  const orphan = issueAsk(
+    {
+      id: "ask-orphan",
+      issue: { assignee: null, key: "CORE-3", title: "Nobody's issue" },
+      issue_key: "CORE-3",
+      question: "Orphan question?",
+    },
+    null
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([orphan]);
+  const getAsk = mockAskReads([orphan]);
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
+  try {
+    await screen.findByText("Orphan question?");
+    const button = screen.getByRole("button", { name: "Assign CORE-3 to me" });
+    await user.click(button);
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
+    );
+    expect(button).toHaveFocus();
+    fireEvent.pointerDown(document.body);
+    expect(button).toHaveFocus();
+    getInbox.mockResolvedValue([
+      {
+        ...orphan,
+        issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
+        waiting_on_person: "alice",
+      },
+    ]);
+    await act(async () => {
+      save.resolve(narrowIssueOf(orphan, "alice"));
+      await save.promise;
+    });
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Assign to me goes with its row in the commit that draws its answer, though a second row shares its band", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(
@@ -4834,14 +4893,16 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   } finally {
     everyone.unmount();
   }
-  const waitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Orphan question?");
     expect(await screen.findByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
-    waitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -5007,7 +5068,7 @@ test("Snooze folds a row into Snoozed until the reader un-snoozes it", async () 
       within(later as HTMLElement).getByRole("button", { name: "Un-snooze CORE-2: Which format?" })
     );
     await waitFor(() => expect(headings()).toEqual(["Waiting on you (2)"]));
-    expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", undefined, keyedAttempt);
+    expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", { snoozed_until: null }, keyedAttempt);
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 2 items/ })).toBeTruthy();
   } finally {
@@ -5167,7 +5228,7 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
   const row = issueAsk({ id: "ask-b", question: "Which format?" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-b/snooze", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/ask/ask-b", new TypeError("Failed to fetch"))
   );
   const getAsk = mockAskReads([row]);
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5180,7 +5241,7 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the snooze", "saved", {
-        method: "PUT",
+        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );
@@ -5197,7 +5258,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-a/snooze", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/ask/ask-a", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -5222,7 +5283,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
 
     view.rerender(drawn("ask-a"));
     snoozeAsk.mockImplementation((_id, { snoozed_until }) => {
-      const { promise, resolve } = Promise.withResolvers<AskSnooze>();
+      const { promise, resolve } = Promise.withResolvers<AskSnoozeMark>();
       setTimeout(() => resolve({ snoozed_until }), 100);
       return promise;
     });
@@ -6644,9 +6705,7 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
     const silent = Promise.withResolvers<{ snoozed_until: string }>();
     setTimeout(
       () =>
-        silent.reject(
-          new RequestTimeoutError("/api/v1/me/asks/ask-b/snooze", KEYED_SEND_ATTEMPT_MS)
-        ),
+        silent.reject(new RequestTimeoutError("/api/v2/me/marks/ask/ask-b", KEYED_SEND_ATTEMPT_MS)),
       KEYED_SEND_ATTEMPT_MS
     );
     return silent.promise;
@@ -6673,7 +6732,7 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
     expect(drawnSnooze("ask-b", "CORE-2: Which format?")).toBe("Snooze free");
     expect(within(rowOf("ask-b")).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the snooze", "saved", {
-        method: "PUT",
+        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );
@@ -8483,6 +8542,10 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
   }
 });
 
+function countReadsOf(getMyInbox: Mock<typeof api.getMyInbox>): number {
+  return getMyInbox.mock.calls.filter(([query]) => query?.shape === "counts").length;
+}
+
 test("the reader's own answer takes its row off the list and selects the next one", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -8494,7 +8557,9 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [second];
     return {
@@ -8508,8 +8573,8 @@ test("the reader's own answer takes its row off the list and selects the next on
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
-    const countReads = getAsksWaitingCount.mock.calls.length;
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8518,13 +8583,13 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
   } finally {
     stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8617,14 +8682,16 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const answerAsk = answerAskAnswers().mockImplementation(() => refusal.promise);
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const { queryClient, unmount } = renderInbox();
   const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
-    const countReads = getAsksWaitingCount.mock.calls.length;
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8652,7 +8719,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
-    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
 
     answerAsk.mockImplementation(async () => {
       served = [second];
@@ -8676,7 +8743,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     unmount();
     narrow();
     answerAsk.mockRestore();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -11352,13 +11419,28 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-c")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More selection actions" }));
-    await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
-    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
-    await screen.findByText("Snoozing 2…");
+    await onFakeClock(async () => {
+      await pickIn(
+        userOnFakeClock(),
+        () => screen.getByLabelText("Snooze selected asks"),
+        "Tomorrow"
+      );
+      await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
+      await screen.findByText("Snoozing 2…");
 
-    getInbox.mockResolvedValue(remaining);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      getInbox.mockResolvedValue(remaining);
+      await act(async () => {
+        const beforeHeldRead = getInbox.mock.calls.length;
+        const read = queryClient.refetchQueries({ queryKey: ["inbox"] });
+        await jump(0);
+        expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
+        await jump(SEND_DEADLINE_MS);
+        expect(
+          getInbox.mock.calls.length,
+          "the held Inbox read starts when the send deadline passes"
+        ).toBeGreaterThan(beforeHeldRead);
+        await read;
+      });
     });
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByText("This item left your Inbox.")).toHaveAttribute("role", "status");
@@ -11515,8 +11597,8 @@ test("a snooze the column's head writes keeps that column on its row, in flight 
     const head = await waitFor(() => within(screen.getByTestId("inbox-pane")).getByRole("alert"));
     expect(head).toHaveTextContent("snoozed_until must be in the future");
     expect(
-      within(screen.getByTestId("inbox-pane")).getByRole("button", { name: "Retry" })
-    ).toBeTruthy();
+      within(screen.getByTestId("inbox-pane")).queryByRole("button", { name: "Retry" })
+    ).toBeNull();
     expect(selectedIds()).toEqual(["ask-a"]);
   } finally {
     unmount();
@@ -12642,6 +12724,8 @@ interface InboxRetrySurface {
   readonly out: string;
   readonly answered: () => KeptRetryRoute;
   readonly reads: () => () => void;
+  readonly withoutKey?: { readonly status: number; readonly said: string; readonly retry: boolean };
+  readonly doubt: { readonly made: string; readonly what: string };
 }
 
 function questionColumnReads(rows: readonly InboxRow[]): () => () => void {
@@ -12686,6 +12770,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-a",
     answered: answerAskAnswers,
     code: "CAP_EXCEEDED",
+    doubt: { made: "saved", what: "your answer" },
     kept: {
       label: "Answer to “Which approach?”",
       request: answerAskRequest("ask-a", answerAskInput(RETRY_QUESTION, ["Ship"], "")),
@@ -12701,6 +12786,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-a",
     answered: answerIssueComments,
     code: "COMMENT_INVALID",
+    doubt: { made: "sent", what: "your clarification" },
     kept: {
       label: "Question back on “Which approach?”",
       request: askCommentRequest(RETRY_QUESTION, "Ship what, exactly?"),
@@ -12716,6 +12802,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "reply:ask-done",
     answered: answerIssueComments,
     code: "COMMENT_INVALID",
+    doubt: { made: "posted", what: "your reply" },
     kept: {
       label: "Reply on “Which approach?”",
       request: askCommentRequest(RETRY_SETTLED, "Thanks, shipping it."),
@@ -12747,6 +12834,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-a",
     answered: answerAskHandOns,
     code: "ASK_NOT_OPEN",
+    doubt: { made: "made", what: "the hand-on of this question" },
     kept: {
       label: "Ask handed to bob",
       request: askHandOnRequest("ask-a", "bob"),
@@ -12756,12 +12844,18 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Handing on…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
+    withoutKey: {
+      retry: true,
+      said: 'Dispatch has not confirmed the hand-on of this question: it may have been made. Dispatch\'s last answer: "only open asks may be handed to another person".',
+      status: 409,
+    },
     words: "only open asks may be handed to another person",
   },
   {
     a: "ask-a",
     answered: answerAskSnoozes,
     code: "SNOOZE_INVALID",
+    doubt: { made: "saved", what: "the snooze" },
     kept: {
       label: "Ask snoozed",
       request: askSnoozeRequest("ask-a", "2026-11-20T09:00:00Z"),
@@ -12777,7 +12871,9 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-c",
     answered: answerAskAnswers,
     code: "CAP_EXCEEDED",
+    doubt: { made: "recorded", what: "your approval" },
     kept: {
+      about: "artifact-1@4",
       label: "Approval of spec.md",
       request: answerAskRequest("ask-c", answerAskInput(RETRY_APPROVAL, ["Approve"], "")),
       subject: "approval:ask-c",
@@ -12807,11 +12903,12 @@ async function selectRow(user: UserEvent, id: string): Promise<void> {
   await waitFor(() => expect(selectedIds()).toEqual([id]));
 }
 
-async function expectShownAgainAsText(words: string): Promise<void> {
+async function expectShownAgainAsText(words: string, retry: boolean): Promise<void> {
   const said = await within(screen.getByTestId("inbox-pane")).findByText(words);
-  expect(
-    within(said.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
-  ).toBeInTheDocument();
+  const offered = within(said.parentElement as HTMLElement).queryAllByRole("button", {
+    name: "Retry",
+  });
+  expect(offered).toHaveLength(retry ? 1 : 0);
   expect(alertsSaying(words)).toHaveLength(0);
 }
 
@@ -12845,9 +12942,15 @@ for (const surface of INBOX_RETRY_SURFACES) {
         sent.mockImplementation(() => refused.promise);
         await user.click(within(note).getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
+        const { code, withoutKey, words } = surface;
+        const { retry, said } = withoutKey ?? { retry: code !== "CAP_EXCEEDED", said: words };
         const refuse = async () => {
           await act(async () => {
-            refused.reject(new ApiError(422, { code: surface.code, error: surface.words }));
+            refused.reject(
+              withoutKey === undefined
+                ? new ApiError(422, { code, error: words })
+                : refusedNamingNoKey(withoutKey.status, code, words)
+            );
             await refused.promise.catch(() => undefined);
           });
         };
@@ -12856,15 +12959,15 @@ for (const surface of INBOX_RETRY_SURFACES) {
           await selectRow(user, RETRY_OTHER.id);
           await refuse();
           const [alert] = await waitFor(() => {
-            const alerts = alertsSaying(surface.words);
+            const alerts = alertsSaying(said);
             expect(alerts).toHaveLength(1);
             return alerts;
           });
           expect(shortRow(surface.a)).toContainElement(alert ?? null);
-          expect(within(shortRow(surface.a)).getByText(surface.words)).toBeInTheDocument();
+          expect(within(shortRow(surface.a)).getByText(said)).toBeInTheDocument();
           expectPendingChangesQuiet();
           await selectRow(user, surface.a);
-          await expectShownAgainAsText(surface.words);
+          await expectShownAgainAsText(said, retry);
           expectPendingChangesQuiet();
           return;
         }
@@ -12878,7 +12981,7 @@ for (const surface of INBOX_RETRY_SURFACES) {
 
         await refuse();
         const [alert] = await waitFor(() => {
-          const alerts = alertsSaying(surface.words);
+          const alerts = alertsSaying(said);
           expect(alerts).toHaveLength(1);
           return alerts;
         });
@@ -12886,11 +12989,11 @@ for (const surface of INBOX_RETRY_SURFACES) {
         expect(shortRow(surface.a)).not.toContainElement(alert ?? null);
         expectPendingChangesQuiet();
         await selectRow(user, RETRY_OTHER.id);
-        expect(await within(shortRow(surface.a)).findByText(surface.words)).toBeInTheDocument();
-        expect(alertsSaying(surface.words)).toHaveLength(0);
+        expect(await within(shortRow(surface.a)).findByText(said)).toBeInTheDocument();
+        expect(alertsSaying(said)).toHaveLength(0);
         expectPendingChangesQuiet();
         await selectRow(user, surface.a);
-        await expectShownAgainAsText(surface.words);
+        await expectShownAgainAsText(said, retry);
         expectPendingChangesQuiet();
       } finally {
         unmount();
@@ -12902,6 +13005,193 @@ for (const surface of INBOX_RETRY_SURFACES) {
     });
   }
 }
+
+async function withKeptRetry(
+  surface: InboxRetrySurface,
+  body: (page: {
+    readonly client: QueryClient;
+    readonly refuseWith: (refusal: () => ApiError) => void;
+    readonly retryOf: (place: HTMLElement) => Promise<HTMLElement | null>;
+    readonly sent: KeptRetryRoute;
+    readonly user: UserEvent;
+  }) => Promise<void>
+): Promise<void> {
+  const narrow = widenToReadingPane();
+  const restoreReads = surface.reads();
+  const sent = surface.answered();
+  sent.mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload(surface.kept);
+  const { client, writes } = reloadWith(key, kept);
+  const { unmount } = renderInbox(surface.route, { beside: <PendingWritesIndicator />, client });
+  try {
+    await waitFor(() => expect(selectedIds()).toEqual([surface.a]));
+    await body({
+      client,
+      refuseWith: (refusal) => sent.mockImplementation(() => Promise.reject(refusal())),
+      retryOf: async (place) => {
+        const discard = await within(place).findByRole("button", { name: "Discard" });
+        return within(discard.parentElement as HTMLElement).queryByRole("button", {
+          name: "Retry",
+        });
+      },
+      sent,
+      user: userEvent.setup(),
+    });
+  } finally {
+    unmount();
+    narrow();
+    writes.clear();
+    sent.mockRestore();
+    restoreReads();
+  }
+}
+
+for (const surface of INBOX_RETRY_SURFACES) {
+  const { doubt } = surface;
+  if (surface.withoutKey !== undefined) continue;
+  test(`a Retry in the Inbox refused before its key was read: ${surface.name}, A's row and the card drawn again still say that it may have been ${doubt.made}, and once a Retry is refused for good none of them offers another`, async () => {
+    await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
+      const said = (words: string) =>
+        `Dispatch has not confirmed ${doubt.what}: it may have been ${doubt.made}. Dispatch's last answer: "${words}".`;
+      const refusals = [
+        {
+          offers: true,
+          refusal: refusedBeforeKey,
+          text: `${said("This attempt was forbidden")} With a Retry, it can be ${doubt.made} twice.`,
+        },
+        {
+          offers: false,
+          refusal: () => new ApiError(413, { code: "CAP_EXCEEDED", error: surface.words }),
+          text: said(surface.words),
+        },
+      ];
+      for (const [index, { offers, refusal, text }] of refusals.entries()) {
+        refuseWith(refusal);
+        const retry = await retryOf(screen.getByTestId("inbox-pane"));
+        await user.click(retry as HTMLElement);
+        await waitFor(() => expect(sent.mock.calls).toHaveLength(index + 2));
+        await waitFor(() => expect(alertsSaying(refusal().message)).toHaveLength(1));
+
+        await selectRow(user, RETRY_OTHER.id);
+        expect(await within(shortRow(surface.a)).findByText(text)).toBeInTheDocument();
+        await selectRow(user, surface.a);
+        await expectShownAgainAsText(text, offers);
+        const inPending = await retryOf(screen.getByTestId("pending-writes"));
+        expect(inPending === null).toBe(!offers);
+      }
+    });
+  });
+}
+
+const doubtOf = ({ doubt: { made, what } }: InboxRetrySurface) =>
+  `Dispatch has not confirmed ${what}: it may have been ${made}.`;
+
+test.each(
+  INBOX_RETRY_SURFACES.flatMap((surface) =>
+    (surface.withoutKey === undefined ? KEPT_ORDERS : ORDERS_WITHOUT_KEY).map((order) => ({
+      ...order,
+      ...surface,
+    }))
+  )
+)(
+  "$name kept over a reload says in the column what its row in Pending changes says, sent again by $order",
+  async ({ order: _order, steps, ...surface }) => {
+    await withKeptRetry(surface, async ({ client, retryOf, sent }) => {
+      const place = () => screen.getByTestId("inbox-pane");
+      await retryOf(place());
+      await onFakeClock(() =>
+        walkKeptRefusals({ client, doubt: doubtOf(surface), place, sent, steps })
+      );
+    });
+  }
+);
+
+test.each([...INBOX_RETRY_SURFACES])(
+  "$name whose first Retry goes from Pending changes while another row is selected says the refusal in its row and in the column drawn again",
+  async (surface) => {
+    await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
+      const said = `${doubtOf(surface)} Dispatch's last answer: "This attempt was forbidden".`;
+      await retryOf(screen.getByTestId("inbox-pane"));
+      await selectRow(user, RETRY_OTHER.id);
+      refuseWith(refusedBeforeKey);
+      await user.click((await retryOf(screen.getByTestId("pending-writes"))) as HTMLElement);
+      await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
+      await waitFor(() => expect(shortRow(surface.a).textContent).toContain(said));
+      await selectRow(user, surface.a);
+      await retryOf(screen.getByTestId("inbox-pane"));
+      expect(screen.getByTestId("inbox-pane").textContent).toContain(said);
+      expect(alertsSaying(said)).toHaveLength(0);
+    });
+  }
+);
+
+test.each([...INBOX_RETRY_SURFACES])(
+  "$name refused in the column and again from Pending changes while another row is selected says so in its row and in the column drawn again",
+  async (surface) => {
+    await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
+      const said = `${doubtOf(surface)} Dispatch's last answer: "This attempt was forbidden".`;
+      refuseWith(refusedBeforeKey);
+      await user.click((await retryOf(screen.getByTestId("inbox-pane"))) as HTMLElement);
+      await waitFor(() => expect(alertsSaying(said)).toHaveLength(1));
+
+      await selectRow(user, RETRY_OTHER.id);
+      await user.click((await retryOf(screen.getByTestId("pending-writes"))) as HTMLElement);
+      await waitFor(() => expect(sent.mock.calls).toHaveLength(3));
+      await waitFor(() => expect(shortRow(surface.a).textContent).toContain(said));
+      await selectRow(user, surface.a);
+      await retryOf(screen.getByTestId("inbox-pane"));
+      expect(screen.getByTestId("inbox-pane").textContent).toContain(said);
+      expect(alertsSaying(said)).toHaveLength(0);
+    });
+  }
+);
+
+test("the Inbox's Approve, refused before its key was read and then for the form of The Spec from Pending changes, gives the findings after the doubt, with no Retry there nor in Pending changes", async () => {
+  const surface = INBOX_RETRY_SURFACES.find(({ a }) => a === RETRY_APPROVAL.id);
+  if (surface === undefined) throw new Error("no surface draws the approval request");
+  await withKeptRetry(surface, async ({ refuseWith, retryOf, user }) => {
+    const pane = screen.getByTestId("inbox-pane");
+    refuseWith(refusedBeforeKey);
+    await user.click((await retryOf(pane)) as HTMLElement);
+    await waitFor(() => expect(alertsSaying("This attempt was forbidden")).toHaveLength(1));
+
+    refuseWith(specFormRefusal);
+    await user.click((await retryOf(screen.getByTestId("pending-writes"))) as HTMLElement);
+    await waitFor(() => expect(alertsSaying(specFormRefusalBody.refusal)).toHaveLength(1));
+    expect(await retryOf(screen.getByTestId("pending-writes"))).toBeNull();
+    expect(alertsSaying("").map((alert) => alert.textContent)).toEqual([
+      `Dispatch has not confirmed your approval: it may have been recorded. ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Send request for changes.`,
+    ]);
+    expect(within(pane).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+});
+
+test("an Approve of the Inbox that is refused says so as an approval in its row, once another row is selected", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]);
+  const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS);
+  const refused = new ApiError(403, { code: "FORBIDDEN", error: "only a reviewer approves" });
+  answerAskAnswers().mockImplementation(() => Promise.reject(refused));
+  const { unmount } = renderInbox("/?group=none&item=ask-c");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const approve = await within(pane).findByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(approve);
+    expect(await within(pane).findByRole("alert")).toHaveTextContent("only a reviewer approves");
+    const other = RETRY_APPROVAL_ROWS.find(({ id }) => id !== "ask-c")?.id ?? "";
+    await selectRow(user, other);
+    expect(within(shortRow("ask-c")).getByRole("alert").textContent).toBe(
+      "only a reviewer approves"
+    );
+  } finally {
+    unmount();
+    narrow();
+    restore();
+    getInbox.mockRestore();
+  }
+});
 
 test("a row the reader defers hands the selection to the next one, and the last leaves no ?item=", async () => {
   const user = userEvent.setup();
@@ -13916,6 +14206,7 @@ describe("the approval mark", () => {
           <MarginProvider>
             <IssueHeader
               documentArtifact={spec}
+              documentPageVersion={undefined}
               isClosed={false}
               issue={issue}
               priorityWrite={idlePriorityWrite}

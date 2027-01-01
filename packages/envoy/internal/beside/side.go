@@ -41,12 +41,13 @@ const (
 // the first answer. A command goes on when the connection ends, so the next program gets its answer. What counts
 // as a command is the same as in shellCommandFrom of packages/contracts/src/agent-stream.ts.
 //
-// Reply is the route of Dispatch that takes the answer to this Attempt, for the mention Target of a comment.
+// Post is the message or the comment in Dispatch's API. Reply is the route that takes the answer to this Attempt,
+// for the mention Target of a comment.
 type Errand struct {
 	Text        string
 	Writer      string
 	Command, ID string
-	Reply       string
+	Post, Reply string
 	Attempt     int
 	Target      string
 }
@@ -56,16 +57,17 @@ func (e dispatchEvent) sideQuestion() bool {
 }
 
 func (e dispatchEvent) errand() Errand {
-	errand := Errand{Text: e.text(), Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
-	if e.Delivery.Comment == "" {
-		return errand
+	errand := Errand{Text: e.text(), Post: "messages/" + url.PathEscape(e.Payload.ID), Attempt: e.Delivery.Attempt}
+	switch {
+	case e.Delivery.Comment == "":
+		errand.Reply = errand.Post + "/replies"
+	case e.Payload.Direct != "" && e.IssueKey == nil && e.Payload.Artifact == nil:
+		errand.Post = "comments/" + url.PathEscape(e.Delivery.Comment)
+		errand.Reply = errand.Post + "/direct-replies"
+	default:
+		errand.Post = "comments/" + url.PathEscape(e.Delivery.Comment)
+		errand.Reply, errand.Target = errand.Post+"/replies", e.Delivery.Target
 	}
-	comment := "comments/" + url.PathEscape(e.Delivery.Comment)
-	if e.Payload.Direct != nil && e.IssueKey == nil && e.Payload.Artifact == nil {
-		errand.Reply = comment + "/direct-replies"
-		return errand
-	}
-	errand.Reply, errand.Target = comment+"/replies", e.Delivery.Target
 	return errand
 }
 
@@ -224,10 +226,7 @@ func later(err error) bool {
 
 func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	var saved sync.Once
-	report := func() {
-		message, _, _ := strings.Cut(errand.ID, "@")
-		l.reported(message, errand.Attempt, "")
-	}
+	report := func() { l.reported(errand, "") }
 	defer saved.Do(func() {})
 	conn, _, err := l.join(ctx, func(u acpclient.Update) {
 		var line struct {

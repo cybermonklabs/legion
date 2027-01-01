@@ -165,7 +165,8 @@ func servedBy(t *testing.T, body []byte) *dispatch.HTTPClient {
 
 func listedFact(t *testing.T, body []byte) DispatchIssue {
 	t.Helper()
-	issues, err := servedBy(t, body).ListIssues(context.Background(), "ACME", nil)
+	page := dispatchtest.RawPage(body)
+	issues, err := servedBy(t, page).ListIssues(context.Background(), "ACME", nil)
 	if err != nil || len(issues) != 1 {
 		t.Fatalf("list the issues: %d issues, %v; want the one row", len(issues), err)
 	}

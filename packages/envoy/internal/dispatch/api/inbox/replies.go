@@ -20,6 +20,8 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -125,11 +127,15 @@ func myRepliesDismissedForward(below bool) string {
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
-	query, next := myAgentDismissedRootsHead, 5
+	return myAgentDismissedForward(myAgentDismissedRootsHead, before, "")
+}
+
+func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string) string {
+	query, next := head, 5
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
@@ -141,6 +147,7 @@ var myDismissedReachesQuery = `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
+		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.message_id", "$4") + ` end
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
@@ -374,13 +381,13 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
-	if wantReply || after != nil {
+	if wantReply || after != nil || core.ViewerHidesRows(ctx) {
 		var viewer model.Viewer
 		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
@@ -434,12 +441,18 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		})
 	}
 	if wantAgent {
-		args := core.UnreadDirectRepliesArgs(caller.ID, nil)
-		pageQuery := myAgentPageQuery(state, from, counted)
-		if forward {
+		args := withAfter(myRepliesPageArgs(core.UnreadDirectRepliesArgs(caller.ID, nil), reach, from), after)
+		var pageQuery string
+		switch {
+		case core.ViewerHidesRows(ctx):
+			args = append(args, string(visibility))
+			pageQuery = heldMyAgentPageQuery(state, from, counted, forward, "$"+strconv.Itoa(len(args)))
+		case forward:
 			pageQuery = myAgentDismissedForwardQuery(from)
+		default:
+			pageQuery = myAgentPageQuery(state, from, counted)
 		}
-		first.Queue(pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after)...).Query(func(rows pgx.Rows) error {
+		first.Queue(pageQuery, args...).Query(func(rows pgx.Rows) error {
 			var err error
 			agentRows, agentTotal, err = s.ScanMyAgentRows(rows, counted)
 			return err
@@ -489,7 +502,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	response.Rows = append(response.Rows, rows...)
 	reader := s.ReadDisplayTrees(ctx, read.trees)
 	for _, gate := range gates {
-		core.RegisterApprovalGateTrees(reader, gate)
+		documentkit.RegisterApprovalGateTrees(reader, gate)
 	}
 	reader.Resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
@@ -609,6 +622,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	if askType != nil {
 		row.AskType = *askType
 	}
+	row.PriorityFrom = core.ShownIssueKey(ctx, row.PriorityFrom)
 	row.EditedAt = subjectEditedAt
 	var err error
 	if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {
@@ -633,14 +647,14 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply author: %w", err)
 		}
-		body = core.ShownCommentBody(ctx, row.Reply.Author, body)
+		body = conversationkit.ShownCommentBody(ctx, row.Reply.Author, body)
 	}
 	if rootAuthor != nil {
 		row.RootAuthor = &model.Actor{}
 		if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply root author: %w", err)
 		}
-		subject = core.ShownCommentBody(ctx, *row.RootAuthor, subject)
+		subject = conversationkit.ShownCommentBody(ctx, *row.RootAuthor, subject)
 	}
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if len(anchor) > 0 {
@@ -670,7 +684,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 	queueMyReplyAnswers(b, page, answered, origins)
 	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(issueKeys) != 0 {
-		gates = core.QueueApprovalGates(ctx, b, issueKeys)
+		gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
 	}
 	return gates, delivery.QueueSessionTitles(b, sessions)
 }

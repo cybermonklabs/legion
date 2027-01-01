@@ -1,11 +1,14 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { createStoreHold } from "./record-delivery";
+import type { Unavailable } from "./records";
 import { recordsOutage } from "./records-outage";
 
 const PLACE = "/state/records.jsonl";
 const DOWN = { kind: "unavailable", reason: "the disk is full" } as const;
 const UP = { kind: "found" } as const;
+const DAMAGED = { ...DOWN, damaged: true } as const;
+const LOST = { ...DOWN, lost: true } as const;
 const MINUTE = 60_000;
 const UNAVAILABLE = expect.stringContaining("Envoy inbound unavailable");
 const RESTORED = expect.stringContaining("Envoy inbound restored");
@@ -26,9 +29,9 @@ function tellerOnClock() {
   return {
     outage,
     told,
-    refusedAt(ms: number, askedAt?: number): number {
+    refusedAt(ms: number, askedAt?: number, answer: Unavailable = DOWN): number {
       clock = ms;
-      outage.refused(DOWN, PLACE, askedAt);
+      outage.refused(answer, PLACE, askedAt);
       return told.length;
     },
     openRefusedAt(ms: number): number {
@@ -47,6 +50,39 @@ function tellerOnClock() {
     },
   };
 }
+
+test("what to do about an outage is told again once it changes, and not while it stays the same", () => {
+  const teller = tellerOnClock();
+  teller.messageAt(0);
+  teller.refusedAt(0);
+  expect(teller.refusedAt(MINUTE + 1, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(2 * MINUTE, undefined, DAMAGED)).toBe(1);
+  expect(teller.refusedAt(3 * MINUTE, undefined, LOST)).toBe(2);
+  expect(teller.refusedAt(4 * MINUTE)).toBe(2);
+  expect(teller.refusedAt(5 * MINUTE, undefined, LOST)).toBe(2);
+});
+
+test.each([
+  ["of a damaged file says to repair or remove it, and what a removal loses", true],
+  ["of another refusal names no file to remove", false],
+])("the notice %s", (_, isDamaged) => {
+  const told: string[] = [];
+  let clock = 0;
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => false,
+    removalLoses: "the list of threads",
+    now: () => clock,
+  });
+  const answer = isDamaged ? DAMAGED : DOWN;
+  outage.openRefused(answer, PLACE);
+  clock = MINUTE + 1;
+  outage.openRefused(answer, PLACE);
+  expect(told).toEqual([expect.stringContaining(PLACE)]);
+  expect(told[0]?.includes("Repair it, or remove it")).toBe(isDamaged);
+  expect(told[0]?.includes("A removal loses")).toBe(isDamaged);
+  expect(told[0]?.includes("It also loses the list of threads.")).toBe(isDamaged);
+});
 
 test("an outage is told once a message has waited more than a minute in it, and never without one", () => {
   const teller = tellerOnClock();
@@ -80,6 +116,55 @@ test("each outage that is told is told as over once, and the next one has a minu
   expect(teller.told).toHaveLength(2);
   expect(teller.refusedAt(3 * MINUTE)).toBe(2);
   expect(teller.refusedAt(4 * MINUTE + 1)).toBe(3);
+});
+
+test("a session that is taken up again is told again of an outage that goes on, and of its end where only an earlier visit was told", () => {
+  const goesOn = tellerOnClock();
+  goesOn.messageAt(0);
+  goesOn.refusedAt(0);
+  expect(goesOn.refusedAt(2 * MINUTE)).toBe(1);
+  goesOn.outage.sessionChanged();
+  expect(goesOn.refusedAt(3 * MINUTE)).toBe(2);
+  expect(goesOn.refusedAt(4 * MINUTE)).toBe(2);
+
+  const isOver = tellerOnClock();
+  isOver.messageAt(0);
+  isOver.refusedAt(0);
+  isOver.refusedAt(2 * MINUTE);
+  isOver.outage.sessionChanged();
+  isOver.outage.answered();
+  expect(isOver.told).toEqual([UNAVAILABLE, RESTORED]);
+});
+
+test("each line names its outage by the time at which it began, also when it is told again after a return, and so does the end", () => {
+  let clock = 0;
+  const lines: { readonly isOver: boolean; readonly outage: number }[] = [];
+  const outage = recordsOutage({
+    show: (_, isOver, number) => lines.push({ isOver, outage: number }),
+    stopping: () => false,
+    now: () => clock,
+  });
+  const failAt = (ms: number, answer: Unavailable = DOWN): void => {
+    clock = ms;
+    outage.openRefused(answer, PLACE);
+  };
+  failAt(0);
+  failAt(2 * MINUTE);
+  failAt(3 * MINUTE, DAMAGED);
+  outage.sessionChanged();
+  failAt(4 * MINUTE, DAMAGED);
+  outage.answered();
+  failAt(5 * MINUTE);
+  failAt(7 * MINUTE);
+  outage.answered();
+  expect(lines).toEqual([
+    { isOver: false, outage: 0 },
+    { isOver: false, outage: 0 },
+    { isOver: false, outage: 0 },
+    { isOver: true, outage: 0 },
+    { isOver: false, outage: 5 * MINUTE },
+    { isOver: true, outage: 5 * MINUTE },
+  ]);
 });
 
 test("a start that fails for more than a minute is told without a message", () => {
@@ -119,17 +204,9 @@ test.each([4_000, 5_000])(
 );
 
 test("a successful open restores an outage after its failed opening runtime closed", () => {
-  const told: string[] = [];
-  let now = 0;
-  const outage = recordsOutage({
-    show: (text) => told.push(text),
-    stopping: () => false,
-    now: () => now,
-  });
-  outage.openRefused(DOWN, PLACE, 0);
-  now = MINUTE + 1;
-  outage.openRefused(DOWN, PLACE, 0);
-  expect(told).toHaveLength(1);
+  const { openRefusedAt, outage, told } = tellerOnClock();
+  openRefusedAt(0);
+  expect(openRefusedAt(MINUTE + 1)).toBe(1);
   outage.close();
   outage.answered();
   expect(told).toHaveLength(2);

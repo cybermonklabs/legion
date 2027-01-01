@@ -1,8 +1,11 @@
 package prompts
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func rolePart(t *testing.T, name string) string {
@@ -37,6 +40,100 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 	} {
 		if !strings.Contains(controller, sentence) {
 			t.Errorf("controller.md does not hold %q, want the controller told that the architect owns the verification wait", sentence)
+		}
+	}
+}
+
+// v-rerun-checks-candidate, the role instructions: at a pull request head that is a merge of its
+// base, each applicable manual before_merge check needs its own result, and the composed text of
+// every role, and the text a repository role in mode replace keeps, says which one role decides:
+// the merger after a merge it made, else the tester, else the reviewer where the issue has no
+// tester, else the architect. The implementer decides none. The role that sees the new head tells
+// the decider, or the architect when no one holds that role, and the merger tells the architect
+// which check is missing. The decider runs the check or records why the earlier pass still holds
+// with dispatch result --carried-from. No role is told that a merge of main keeps a check's pass.
+func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
+	t.Parallel()
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := []string{
+		"A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role.",
+		"At a head that is a base merge, each applicable non-CI `before_merge` check needs its own result, and one role decides it.",
+		"If the merger made the merge, the merger decides.",
+		"If anyone else made it, such as an implementer, another agent, a merge train or bot, or a person, the tester decides.",
+		"In that case, if the issue has no tester, the reviewer decides, and if the plan names neither, the architect decides.",
+		"Then it runs the check and records the result, or it records why the pass still holds with `dispatch result --issue <issue> --check <id> --commit <merge head> --carried-from <commit of that pass> --reason \"<one line>\"`.",
+		"No other role records a result for the check at that head, and an implementer records none for its own base merge.",
+	}
+	own := map[claim.Role][]string{
+		claim.RoleMerger: {
+			"If evidence is missing, tell the architect which task or check is missing and wait for it.",
+			"After a base merge that you made, you decide each applicable non-CI `before_merge` check at the merge head, as “Base merge” in “In an issue's pod” says.",
+		},
+		claim.RoleImplementer: {
+			"except at a head that is a base merge: there you record none, whoever made the merge, and “Base merge” in “In an issue's pod” says who decides.",
+		},
+		claim.RoleTester: {
+			"At a head that is a base merge, “Base merge” in “In an issue's pod” says who decides each such check and how.",
+		},
+		claim.RoleReviewer: {
+			"At a head that is a base merge, “Base merge” in “In an issue's pod”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.",
+		},
+		claim.RoleArchitect: {
+			"says who decides each such check: you, where the plan names neither a tester nor a reviewer and the merger did not make the merge. Otherwise get the role that it names to record the missing result.",
+		},
+	}
+	preserved := []string{"Dispatch preserves a pass across a forward merge", "forward merge of `main` can preserve a standing pass"}
+	read := func(t *testing.T, paths []string, err error) string {
+		t.Helper()
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("compose = %q, %v; want one text", paths, err)
+		}
+		body, err := os.ReadFile(paths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for _, row := range composeRows {
+		t.Run(row.name, func(t *testing.T) {
+			composed, err := composer.Compose(row.role, row.isRoot)
+			text := read(t, composed.RolePromptPaths, err)
+			replaced, err := composer.ComposeReplaced(row.role)
+			kept := read(t, replaced.RolePromptPaths, err)
+			for _, sentence := range pod {
+				if !strings.Contains(text, sentence) || !strings.Contains(kept, sentence) {
+					t.Errorf("the %s's text, or the text its replaced role keeps, lacks %q", row.name, sentence)
+				}
+			}
+			for _, sentence := range own[row.role] {
+				if !strings.Contains(text, sentence) {
+					t.Errorf("the %s's text lacks %q", row.name, sentence)
+				}
+			}
+			for _, words := range preserved {
+				if strings.Contains(text, words) {
+					t.Errorf("the %s's text says %q; want no role told that a merge of main keeps a check's pass", row.name, words)
+				}
+			}
+		})
+	}
+}
+
+// v-fix: during a CI fix only the fix agent pushes to the implementation's branch. Each checker role
+// finishes its own work and sends its findings to the fix, and the implementer that holds the fix is
+// the one agent that pushes there.
+func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
+	t.Parallel()
+	for name, sentence := range map[string]string{
+		"implementer.md": "During an assigned CI fix, you alone push to the delivery branch.",
+		"tester.md":      "If a CI fix is active, send those findings to its implementer and leave that branch's pushes to the fix agent.",
+		"reviewer.md":    "Push nothing to the reviewed branch while that fix runs: only the fix agent pushes there until it reports.",
+	} {
+		if !strings.Contains(rolePart(t, name), sentence) {
+			t.Errorf("%s does not hold %q, want its role told that only the fix agent pushes to the branch during a CI fix", name, sentence)
 		}
 	}
 }

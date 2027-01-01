@@ -59,6 +59,9 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/internal/dispatch/telemetry': 'telemetry',
             'packages/envoy/internal/dispatch/telemetry/reader': 'telemetry',
             'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
+            'packages/claude-envoy': 'telemetry',
+            'packages/claude-envoy/subpackage': 'telemetry',
+            'packages/claude-envoy-extra': 'clients',
             'packages/envoy/loadtest': 'scenarios',
             'packages/envoy/loadtest/interestload': 'scenarios',
             'packages/envoy/loadtestdata': 'envoy',
@@ -94,6 +97,15 @@ class MainGroupsTest(unittest.TestCase):
                 self.assertEqual(MODULE['part_of'](f'{prefix}//packages/dispatch:{target}'), 'layout')
         self.assertEqual(MODULE['part_of']('//packages/dispatch:e2e_layout_shard_24_data'), 'web')
         self.assertEqual(MODULE['part_of']('@external//packages/dispatch:e2e_layout'), 'rest')
+
+    def test_multiprocess_suites_and_their_tests_stay_on_one_worker(self):
+        for prefix in ('', '@', '@@'):
+            for target in ('e2e_multiprocess', 'e2e_multiprocess_dashboard_10',
+                           'e2e_multiprocess_two_builds_3', 'e2e_multiprocess_two_builds_3_roll_to_a'):
+                label = f'{prefix}//packages/dispatch:{target}'
+                self.assertEqual(MODULE['part_of'](label), 'events', label)
+        self.assertEqual(MODULE['part_of']('//packages/dispatch:e2e_multiprocessor'), 'web')
+        self.assertEqual(MODULE['part_of']('@external//packages/dispatch:e2e_multiprocess'), 'rest')
 
     def test_web_expands_once_and_keeps_each_nonmanual_rule(self):
         web = MODULE['WEB']

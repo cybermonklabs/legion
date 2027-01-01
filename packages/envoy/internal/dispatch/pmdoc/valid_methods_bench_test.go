@@ -50,22 +50,12 @@ func BenchmarkMoveBlock(b *testing.B) {
 	doc, valid := benchmarkDocument(b)
 	blockID := benchmarkMovedBlockID(b, doc)
 	target := Range{From: 0, To: nodeSize(doc.Children[0])}
-	b.Run("Function", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := MoveBlock(doc, blockID, target, true); err != nil {
-				b.Fatal(err)
-			}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := valid.MoveBlock(blockID, target, true, nil); err != nil {
+			b.Fatal(err)
 		}
-	})
-	b.Run("Method", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := valid.MoveBlock(blockID, target, true, nil); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+	}
 }
 
 func BenchmarkFindHeading(b *testing.B) {
@@ -75,104 +65,54 @@ func BenchmarkFindHeading(b *testing.B) {
 		b.Fatal("the generated document holds no heading")
 	}
 	title := titles[len(titles)-1]
-	b.Run("Function", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := FindHeading(doc, title, nil); err != nil {
-				b.Fatal(err)
-			}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := valid.FindHeading(title, nil); err != nil {
+			b.Fatal(err)
 		}
-	})
-	b.Run("Method", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := valid.FindHeading(title, nil); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+	}
 }
 
 func BenchmarkDeleteTableRow(b *testing.B) {
 	doc, valid := benchmarkDocument(b)
 	tableID := benchmarkTableID(b, doc)
-	b.Run("Function", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := DeleteTableRow(doc, tableID, 1); err != nil {
-				b.Fatal(err)
-			}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := valid.DeleteTableRow(tableID, 1); err != nil {
+			b.Fatal(err)
 		}
-	})
-	b.Run("Method", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := valid.DeleteTableRow(tableID, 1); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+	}
 }
 
 func BenchmarkDeleteTableColumn(b *testing.B) {
 	doc, valid := benchmarkDocument(b)
 	tableID := benchmarkTableID(b, doc)
-	b.Run("Function", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := DeleteTableColumn(doc, tableID, 0); err != nil {
-				b.Fatal(err)
-			}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := valid.DeleteTableColumn(tableID, 0); err != nil {
+			b.Fatal(err)
 		}
-	})
-	b.Run("Method", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := valid.DeleteTableColumn(tableID, 0); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+	}
 }
 
 func BenchmarkTableRowMarks(b *testing.B) {
 	doc, valid := benchmarkDocument(b)
 	tableID := benchmarkTableID(b, doc)
-	b.Run("Function", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := TableRowMarks(doc, tableID, 1); err != nil {
-				b.Fatal(err)
-			}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := valid.TableRowMarks(tableID, 1); err != nil {
+			b.Fatal(err)
 		}
-	})
-	b.Run("Method", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := valid.TableRowMarks(tableID, 1); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+	}
 }
 
 func BenchmarkTableColumnMarks(b *testing.B) {
 	doc, valid := benchmarkDocument(b)
 	tableID := benchmarkTableID(b, doc)
-	b.Run("Function", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := TableColumnMarks(doc, tableID, 0); err != nil {
-				b.Fatal(err)
-			}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := valid.TableColumnMarks(tableID, 0); err != nil {
+			b.Fatal(err)
 		}
-	})
-	b.Run("Method", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := valid.TableColumnMarks(tableID, 0); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
+	}
 }

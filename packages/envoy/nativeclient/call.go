@@ -2,48 +2,33 @@ package nativeclient
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-type purpose int
-
-const (
-	routine purpose = iota
-	afterLoss
-	beforeForce
-	afterBlind
-	afterNoLease
-	atHeartbeat
-)
-
 type call struct {
 	verb  string
 	key   string
-	why   purpose
-	wish  int
-	epoch uint64
 	body  func() ([]byte, error)
 	read  func(raw []byte) (verdict, error)
-	react func(verdict)
+	react func(result string, now time.Time)
 
-	since  time.Time
+	link   *link
+	epoch  uint64
+	rights uint64
 	went   time.Time
-	paused bool
+	at     time.Time
 	stale  bool
 	over   bool
-	blind  bool
 	tries  int
-	at     time.Time
 	open   uint64
+
 	cancel context.CancelFunc
 }
-
-type pause struct{ since, until time.Time }
 
 func (c *call) stop() {
 	if c.cancel != nil {
@@ -52,39 +37,36 @@ func (c *call) stop() {
 	c.open, c.cancel = 0, nil
 }
 
-func (c *call) looks() bool {
-	return c.verb == native.RoleCallVerbRead && (c.why == routine || c.why == atHeartbeat)
-}
-
-func (c *call) again(now time.Time) {
-	c.stop()
-	c.at = now
+func (h *holder) calls() (all []*call) {
+	for _, c := range []*call{h.reading, h.oldRead} {
+		if c != nil {
+			all = append(all, c)
+		}
+	}
+	if h.lease.epoch() != 0 && !h.lease.isRefused() {
+		for _, id := range slices.Sorted(maps.Keys(h.ends)) {
+			all = append(all, h.ends[id])
+		}
+	}
+	return all
 }
 
 func (h *holder) due(c *call) time.Time {
-	if h.needless(c) {
-		if c.open == 0 {
-			return time.Time{}
-		}
+	at := c.at
+	switch {
+	case c.stale && c.open != 0:
 		return c.went.Add(h.s.times.Repeat)
+	case c.stale:
+		return time.Time{}
+	case c.link != h.link, c.epoch != h.lease.epoch():
+		at = time.Time{}
 	}
-	if p := h.pauses[c.key]; p.until.After(c.at) {
-		return p.until
-	}
-	return c.at
+	return later(at, h.pauses[c.key])
 }
 
-func (h *holder) begin(c *call, now time.Time) *call {
-	c.since = h.silent[c.key]
-	if p := h.pauses[c.key]; p.until.After(now) {
-		c.since, c.paused = p.since, true
-	}
-	return c
-}
-
-func (h *holder) pause(c *call, until, now time.Time) {
-	maps.DeleteFunc(h.pauses, func(_ string, p pause) bool { return !p.until.After(now) })
-	h.pauses[c.key] = pause{since: c.since, until: until}
+func (h *holder) pause(key string, until, now time.Time) {
+	maps.DeleteFunc(h.pauses, func(_ string, at time.Time) bool { return !at.After(now) })
+	h.pauses[key] = later(h.pauses[key], until)
 }
 
 func (h *holder) send(c *call, now time.Time) {
@@ -92,45 +74,29 @@ func (h *holder) send(c *call, now time.Time) {
 		return
 	}
 	if c.open != 0 {
-		h.lastCall = lastCall{verb: c.verb, answer: "none", at: now}
-		c.paused = false
+		h.noteNone(c.verb, c.key, now)
 	}
 	c.stop()
-	switch {
-	case h.needless(c):
+	if c.stale {
 		h.forget(c)
 		return
-	case c.blind && !c.went.IsZero():
-		h.forget(c)
-		h.askBlindly()
-		return
 	}
-	if c.since.IsZero() {
-		c.since = now
+	epoch := h.lease.epoch()
+	if c.epoch != 0 && c.epoch != epoch {
+		h.endSilence(c.key, now)
 	}
-	c.went = now
-	if c.key == c.verb {
-		h.silent[c.key] = c.since
-	}
+	h.noteTry(c.key, now)
+	c.went, c.link, c.epoch, c.rights = now, h.link, epoch, h.lease.rightsNumber()
 	if c == h.reading {
 		h.pushedNow = false
 	}
 	c.tries++
-	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost))
+	wait := h.s.spread(doubled(h.s.times.Repeat, c.tries-1, h.s.times.RepeatMost*4/5))
 	c.at = now.Add(wait)
 	body, err := c.body()
 	if err != nil {
 		h.log().Error("a role call cannot be written", "call", c.verb, "error", err)
 		return
-	}
-	if c.verb == native.RoleCallVerbClaim {
-		h.claimSent = now
-		if c.why != afterNoLease && h.leaseGone && h.quiet(now) {
-			h.agains = 0
-		}
-		if c.why == afterNoLease || h.leaseGone {
-			h.lastAgain = now
-		}
 	}
 	pending, err := h.link.call(c.verb, body)
 	if errors.Is(err, errOver) {
@@ -140,90 +106,42 @@ func (h *holder) send(c *call, now time.Time) {
 		h.log().Warn("a role call cannot be sent", "call", c.verb, "error", err)
 		return
 	}
-	ctx, cancel := h.s.clock.WithTimeout(h.s.ctx, wait)
 	h.tries++
-	c.open, c.cancel = h.tries, cancel
-	if c.verb == native.RoleCallVerbRelease {
-		h.releasesOut++
-	}
-	mine := c.open
+	c.open = h.tries
+	number, over := c.open, h.link
+	ctx, cancel := h.s.clock.WithTimeout(h.s.ctx, wait)
+	c.cancel = cancel
 	h.s.work.Go(func() {
 		defer cancel()
 		raw, err := pending.Answer(ctx)
-		h.post(func() { h.answered(c, mine, raw, err) })
+		h.post(func() { h.answered(c, number, over, raw, err) })
 	})
 }
 
-func (h *holder) needless(c *call) bool {
-	switch c.verb {
-	case native.RoleCallVerbCatchup:
-		return c.stale
-	case native.RoleCallVerbClaim:
-		return !h.wanted || h.forbidden || h.ending || c.wish != h.wish.number
-	case native.RoleCallVerbRead:
-		if c.why == beforeForce {
-			return h.releasing != 0 || !h.wish.force || c.wish != h.wish.number
-		}
-		return h.releasing != 0 || h.outlived(c) || h.wish.force || c.why != afterLoss && h.claimIsDue()
-	case native.RoleCallVerbRelease:
-		return h.releasing != c.epoch || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
-	}
-	return false
-}
-
-func (h *holder) claimIsDue() bool {
-	return h.wanted && h.claimDue && !h.now().Before(h.claimAt)
-}
-
-func (h *holder) outlived(c *call) bool {
-	return c.verb == native.RoleCallVerbRead && c.why == afterLoss && h.lossBy.IsZero()
-}
-
 func (h *holder) forget(c *call) {
-	if c.verb == native.RoleCallVerbRead && !h.claimIsDue() {
-		delete(h.silent, c.key)
-	}
 	switch c {
 	case h.reading:
 		h.reading = nil
 	case h.oldRead:
 		h.oldRead = nil
-	case h.losing:
-		h.losing = nil
-	case h.asking:
-		h.asking = nil
-		if c.verb == native.RoleCallVerbRelease && h.releasing == c.epoch {
-			h.keep()
-		}
 	}
 	h.wake()
 }
 
-func (h *holder) askBlindly() {
-	if h.wish.force && h.wish.seenRead {
-		h.wish.force, h.wish.seenRead, h.wish.blind = false, false, true
-	}
-}
-
-func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
-	if c.open != mine {
+func (h *holder) answered(c *call, number uint64, over *link, raw []byte, err error) {
+	now := h.now()
+	switch {
+	case c.open != number || over != h.link:
 		return
-	}
-	if h.link != nil && h.link.replaced() {
-		if err != nil || c.verb != native.RoleCallVerbCatchup {
-			return
-		}
-		if v, err := c.read(raw); err == nil && (v.do == askHolder || v.do == claimAgain) {
-			c.stop()
-			c.react(v)
+	case over.replaced():
+		if v, err := c.read(raw); err == nil && c.verb == native.RoleCallVerbCatchup {
+			h.endsUnder(c, v.result, now)
 		}
 		return
 	}
 	c.open = 0
-	h.lastCall = lastCall{verb: c.verb, at: h.now()}
-	c.paused = false
+	h.noteNone(c.verb, c.key, now)
 	if err != nil {
-		h.lastCall.answer = "none"
 		return
 	}
 	v, err := c.read(raw)
@@ -231,168 +149,37 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 		h.lastCall.answer = "unreadable"
 		return
 	}
-	now := h.now()
-	if v.do == repeat {
-		h.lastCall.answer = "unavailable"
-		if c.verb == native.RoleCallVerbRelease && h.releasing == c.epoch {
-			h.releasesOut--
-		}
+	h.noteAnswer(c.key, v.result, now)
+	if v.result == native.RoleEndResultUnavailable {
 		if c.over {
 			c.stop()
 			h.forget(c)
 			return
 		}
-		c.tries, c.paused = 0, true
-		c.at = now.Add(max(h.s.times.PauseLeast, h.s.spread(v.wait)))
-		h.pause(c, c.at, now)
+		c.tries = 0
+		c.at = now.Add(max(h.s.times.PauseLeast, namedWait(v.wait, h.s.spread)))
+		h.pause(c.key, c.at, now)
 		return
-	}
-	h.lastCall.answer = resultOf(raw)
-	if h.lastCall.answer == native.RoleEndResultClaimAgain || h.lastCall.answer == string(native.LeaseResultNoLease) {
-		h.leaseGone = true
 	}
 	c.stop()
-	c.since = time.Time{}
-	delete(h.pauses, c.key)
-	delete(h.silent, c.key)
-	h.movedAt = now
-	switch c.verb {
-	case native.RoleCallVerbRead:
-		h.looked = c.went
-	case native.RoleCallVerbClaim:
-		h.renewed = c.went
-	}
-	if h.outlived(c) && v.do != giveUp {
-		h.forget(c)
-		return
-	}
-	c.react(v)
-	if c.verb == native.RoleCallVerbRead && v.do == forbid {
-		h.checkOwn = false
-	}
+	c.tries = 0
+	c.react(v.result, now)
 }
 
-func resultOf(raw []byte) string {
-	var answer struct {
-		Result string `json:"result"`
+func (h *holder) endsUnder(c *call, result string, now time.Time) {
+	if result == native.RoleEndResultSuperseded || result == native.RoleEndResultClaimAgain {
+		h.takes(h.lease.mailEnds(leaseMailEnd{
+			epoch: c.epoch, rights: c.rights, result: result, isPage: c.verb == native.RoleCallVerbCatchup,
+		}, now), now)
 	}
-	_ = json.Unmarshal(raw, &answer)
-	return answer.Result
-}
-
-func (h *holder) said(c *call) {
-	h.forget(c)
-	h.saidAt, h.checkNow = h.now(), false
-}
-
-func (h *holder) decided(c *call, v verdict) {
-	h.said(c)
-	if c.verb == native.RoleCallVerbClaim {
-		h.leaseGone = false
-	}
-	if v.do == claimSoftly && v.epoch != 0 && v.epoch <= h.dead && !h.lossBy.IsZero() {
-		h.askLoss = c.why != afterLoss && h.losing == nil
-		return
-	}
-	h.react(c, v)
 }
 
 func doubled(least time.Duration, n int, most time.Duration) time.Duration {
 	return min(least<<min(n, 16), most)
 }
 
-func (h *holder) named() native.HeldRole {
-	return native.HeldRole{Role: h.role.Name, Project: h.role.Project, HolderEpoch: h.epoch}
-}
-
-func (h *holder) newClaim(why purpose) *call {
-	mode, seen := native.RoleClaimModeSoft, h.wish.seen
-	if why == beforeForce {
-		mode = native.RoleClaimModeHard
-	} else {
-		seen = nil
-	}
-	c := &call{
-		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why, wish: h.wish.number, blind: why == beforeForce && seen == nil,
-		body: func() ([]byte, error) {
-			return native.EncodeRoleClaimRequest(native.RoleClaimRequest{
-				Role: h.role.Name, Project: h.role.Project, ClientInstanceID: h.s.cfg.ClientInstanceID,
-				Mode: mode, IfEpoch: seen, PreviousSessionID: h.previous,
-			})
-		},
-		read: func(raw []byte) (verdict, error) { return afterClaim(raw, h.standing()) },
-	}
-	c.react = func(v verdict) { h.decided(c, v) }
-	return c
-}
-
-func (h *holder) newAsk(why purpose) *call {
-	c := &call{
-		verb: native.RoleCallVerbRead, key: native.RoleCallVerbRead, why: why, wish: h.wish.number,
-		body: func() ([]byte, error) {
-			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
-		},
-		read: func(raw []byte) (verdict, error) { return afterRead(raw, h.standing()) },
-	}
-	c.react = func(v verdict) { h.decided(c, v) }
-	if why == afterBlind {
-		c.read = func(raw []byte) (verdict, error) { return afterBlindClaim(raw, h.standing()) }
-	}
-	if why == beforeForce {
-		var seen *uint64
-		c.read = func(raw []byte) (v verdict, err error) {
-			v, seen, err = beforeHardClaim(raw, h.standing())
-			return v, err
-		}
-		c.react = func(v verdict) {
-			h.said(c)
-			if v.do == nothing {
-				switch {
-				case !h.held:
-				case seen != nil:
-					h.superseded(h.saidAt)
-				default:
-					h.endEpoch(h.epoch, claimedAgain)
-				}
-				if h.answers(c) {
-					h.wish.seen, h.wish.seenRead = seen, true
-				}
-				return
-			}
-			if h.answers(c) {
-				h.wish.force = false
-			}
-			h.react(c, v)
-		}
-	}
-	return c
-}
-
-func (h *holder) newRelease() *call {
-	epoch := h.releasing
-	return &call{
-		verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease, epoch: epoch,
-		body: func() ([]byte, error) {
-			held := h.named()
-			held.HolderEpoch = epoch
-			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: held, Mode: h.releaseMode})
-		},
-		read: afterRelease,
-		react: func(v verdict) {
-			h.asking = nil
-			if h.releasing != epoch {
-				return
-			}
-			if h.wanted {
-				h.releaseMode = native.RoleReleaseModeRelease
-			}
-			how := goneToAnother
-			if v.do == claimAgain {
-				how = givenUp
-			}
-			h.endEpoch(epoch, how)
-		},
-	}
+func (h *holder) under(epoch uint64) native.HeldRole {
+	return native.HeldRole{Role: h.role.Name, Project: h.role.Project, HolderEpoch: epoch}
 }
 
 func (h *holder) newRead(now time.Time) *call {
@@ -407,24 +194,27 @@ func (h *holder) newRead(now time.Time) *call {
 	c := &call{
 		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup,
 		body: func() ([]byte, error) {
-			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.named(), After: after})
+			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.under(h.lease.epoch()), After: after})
 		},
 		read: func(raw []byte) (v verdict, err error) {
 			v, page, err = afterCatchup(raw, after)
 			return v, err
 		},
 	}
-	c.react = func(v verdict) {
+	c.react = func(result string, now time.Time) {
 		h.forget(c)
-		if v.do != take {
-			h.react(c, v)
-			return
-		}
-		if at := time.UnixMilli(int64(page.GapAt)); page.GapAt != 0 && at.After(h.savedGap) && !c.over {
-			h.row.owes(Item{Role: h.role, Gap: at}, after)
-		}
-		if !c.stale {
-			h.page(page, after, anew)
+		switch result {
+		case native.RoleCatchupResultPage:
+			if at := time.UnixMilli(int64(page.GapAt)); page.GapAt != 0 && at.After(h.savedGap) && !c.over {
+				h.row.owes(Item{Role: h.role, Gap: at}, after)
+			}
+			if !c.stale {
+				h.page(page, after, anew)
+			}
+		case native.RoleCatchupResultNotAllowed:
+			h.takes(h.lease.isNotAllowed(c.rights, now), now)
+		default:
+			h.endsUnder(c, result, now)
 		}
 	}
 	return c
@@ -432,7 +222,7 @@ func (h *holder) newRead(now time.Time) *call {
 
 func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) *call {
 	receipt := func() native.RoleReceiptRequest {
-		return native.RoleReceiptRequest{HeldRole: h.named(), Copy: id, Seq: seq}
+		return native.RoleReceiptRequest{HeldRole: h.under(h.lease.epoch()), Copy: id, Seq: seq}
 	}
 	c := &call{
 		verb: native.RoleCallVerbReceipt,
@@ -446,15 +236,15 @@ func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) 
 		}
 	}
 	c.key = c.verb + id
-	c.react = func(v verdict) {
-		if v.do == settled {
-			delete(h.ends, id)
-			if h.reading != nil {
-				h.doneSince[id] = true
-			}
+	c.react = func(result string, now time.Time) {
+		if result != native.RoleEndResultDone {
+			h.endsUnder(c, result, now)
 			return
 		}
-		h.react(c, v)
+		delete(h.ends, id)
+		if h.reading != nil {
+			h.doneSince[id] = true
+		}
 	}
 	return c
 }

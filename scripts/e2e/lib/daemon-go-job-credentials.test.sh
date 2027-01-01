@@ -47,7 +47,6 @@ esac
 BASH
 cat >"$bin/bazel" <<'BASH'
 #!/usr/bin/env bash
-echo '{"rule": {"name": "//bazel/postgres:server_pg_stat"}}'
 BASH
 cat >"$bin/tar" <<'BASH'
 #!/usr/bin/env bash
@@ -125,7 +124,7 @@ go_tests=postgres://postgres:ci@localhost:5432/postgres
   # shellcheck source-path=SCRIPTDIR source=daemon-go-job-run.sh
   . "$lib/daemon-go-job-run.sh"
   psql() { :; }
-  export DISPATCH_TEST_DATABASE_URL=$go_tests BROKER_TEST_DATABASE_URL=$go_tests DISPATCH_PG_STAT_DATABASE_URL=$go_tests
+  export DISPATCH_TEST_DATABASE_URL=$go_tests BROKER_TEST_DATABASE_URL=$go_tests
   export LEGION_TEST_PG_DSN=$go_tests LEGION_E2E_PG_DSN=$go_tests
   daemon_go_script_step 1 '{"script": "scripts/e2e/step.sh", "tools": ["bash"], "cases": ["a-case"]}' \
     "$go_tests" "$work/step/scratch" "$work/step" "$PATH"

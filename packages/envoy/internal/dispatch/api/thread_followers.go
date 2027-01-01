@@ -1,94 +1,76 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/contracts"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
-	s.changeThreadFollower(w, r, true)
-}
-
-func (s *server) unfollowCommentThread(w http.ResponseWriter, r *http.Request) {
-	s.changeThreadFollower(w, r, false)
-}
-
-func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, follow bool) {
-	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
-		return
-	}
-	sessionID, actor, ok := s.askRoutes().Follower(w, r, follow)
-	if !ok {
-		return
-	}
-
-	ctx := r.Context()
-	var comment model.Comment
-	var own core.Owner
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if comment, err = s.LoadComment(ctx, tx, r.PathValue("id")); err != nil {
+func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
+	var following conversations.CommentThreadFollower
+	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error {
+		followers, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollowers(ctx, tx, root)
+		if err != nil {
 			return err
 		}
-		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
-		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	root, askID, err := conversations.ThreadRootOf(ctx, tx, comment.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if askID != "" {
-		verb := "unfollow"
-		if follow {
-			verb = "follow"
+		index := slices.IndexFunc(followers, func(follower conversations.CommentThreadFollower) bool { return follower.SessionID == sessionID })
+		if index < 0 {
+			return fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", sessionID, root)
 		}
-		core.WriteError(w, r, apicode.AskThread, fmt.Sprintf(
-			"comment %s is in the thread of ask %s, which is the ask's to follow: run `dispatch %s --ask %s` (%s /api/v1/asks/%s/followers/%s)",
-			comment.ID, askID, verb, askID, r.Method, askID, sessionID))
-		return
+		following = followers[index]
+		following.Title = cmp.Or(stamped, following.Title)
+		return nil
+	}) {
+		core.WriteJSON(w, http.StatusOK, following)
 	}
-	if root == "" {
-		conversations.WriteThreadRootless(w, r, comment.ID)
-		return
+}
+
+// The kept answer holds the title that its first caller saw, and the gate in front of a repeat judges the comment alone.
+func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var following conversations.CommentThreadFollower
+	if err := json.Unmarshal(stored, &following); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer of a thread's follow: %w", err))
+		return false
 	}
-	changed, err := conversations.SetThreadFollow(ctx, tx, root, sessionID, follow)
+	if following.Title == "" {
+		return true
+	}
+	titles, err := s.SeenSessionTitles(r.Context(), s.Deps.Store.Pool, []string{following.SessionID})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		s.WriteHandlerError(w, r, fmt.Errorf("read the title of session %s for a repeated follow: %w", following.SessionID, err))
+		return false
 	}
-	if !changed {
+	if titles[following.SessionID] != "" {
+		return true
+	}
+	start, end, _ := core.TopLevelMember(stored, "title")
+	untitled := slices.Concat(stored[:start], []byte(`""`), stored[end:])
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	core.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
+	return false
+}
+
+func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request) {
+	if s.changeThreadFollowerV2(w, r, false, nil) {
 		w.WriteHeader(http.StatusNoContent)
-		return
 	}
-	kind := model.ThreadFollowerRemoved
-	if follow {
-		kind = model.ThreadFollowerAdded
+}
+
+func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read conversations.ThreadFollowRead) bool {
+	if !(&conversations.Server{Server: s.Server}).RequireCommentV2(w, r, r.PathValue("id")) {
+		return false
 	}
-	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
-		CommentID: root, SessionID: sessionID, By: actor,
-	}))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, event)
-	w.WriteHeader(http.StatusNoContent)
+	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().FollowerV2(w, r, follow, core.V2Body[core.ActorInput](r).Actor)
+	return ok && conversations.Of(s.Server).ChangeThreadFollower(w, r, sessionID, actor, follow, read)
 }

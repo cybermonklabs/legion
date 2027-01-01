@@ -55,7 +55,7 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
-		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row"}
+		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row", "end no_answer"}
 	want := map[string]float64{"path no_answer": s.unreadPaths(t)}
 	counts := s.reads(t)
 	for _, pair := range failed {

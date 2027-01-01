@@ -86,6 +86,7 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
       }
       return {
         ...state,
+        asked: moved ? state.asked.filter((asked) => asked !== state.cursor) : state.asked,
         cursor: event.cursor,
         drawn: event.drawn,
         pressed: moved ? undefined : state.pressed,
@@ -166,8 +167,8 @@ export type PagingShown = "more" | "loading" | "failed" | "end";
 
 export function pagingShown(state: PagingState): PagingShown {
   if (state.inFlight !== undefined) return "loading";
-  if (state.refused) return "failed";
-  return state.cursor === undefined ? "end" : "more";
+  if (state.cursor === undefined) return "end";
+  return state.refused ? "failed" : "more";
 }
 
 export interface InfinitePages<Page, Param> {

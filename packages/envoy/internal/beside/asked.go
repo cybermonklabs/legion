@@ -326,3 +326,20 @@ func (l *link) holder(ctx context.Context, role string) (listenerwire.RoleHolder
 	}
 	return holder, err
 }
+
+func (l *link) giveBack(ctx context.Context) error {
+	l.changing.Lock()
+	flushed, stop := context.WithTimeout(ctx, callTimeout)
+	defer stop()
+	if err := l.hub.FlushWithContext(flushed); err != nil {
+		return err
+	}
+	var answer listenerwire.DeleteSessionResponse
+	if err := l.call(ctx, http.MethodDelete, l.ListenerURL+"/v1/sessions/"+url.PathEscape(l.session)+"?client_instance_id="+url.QueryEscape(l.wants().Instance), nil, &answer); err != nil {
+		return err
+	}
+	if answer.Deleted == nil || !*answer.Deleted {
+		return errors.New("the session is still registered: " + answer.Reason)
+	}
+	return nil
+}

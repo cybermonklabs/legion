@@ -89,17 +89,20 @@ func (r *runner) prompt(t *turn) {
 	r.answered(t, response, err)
 }
 
-func (r *runner) nextTry(failure journal.TurnError) time.Time {
+func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {
 	retry, _ := r.journal.Retry()
 	failures := retry.Failures + 1
-	if failures > r.settings.NewTries || failure.Retryable != nil && !*failure.Retryable {
-		return time.Time{}
+	if failures > r.settings.NewTries {
+		return time.Time{}, true
 	}
-	next := time.Now().Add(backoff.Wait(retryDelay, failures))
+	if failure.Retryable != nil && !*failure.Retryable {
+		return time.Time{}, false
+	}
+	next = time.Now().Add(backoff.Wait(retryDelay, failures))
 	if failure.RetryAt.After(next) {
-		return failure.RetryAt
+		return failure.RetryAt, false
 	}
-	return next
+	return next, false
 }
 
 func (r *runner) tryAgain(ctx context.Context) {
@@ -295,6 +298,21 @@ func (r *runner) place(sought Sought) Place {
 	return place
 }
 
+func (r *runner) shows(conversation string, sought Sought) ([]Place, error) {
+	past, before := r.compacts()
+	places, err := r.program.Shows(conversation, sought)
+	if now, after := r.compacts(); sought.Seen && (before || after || now != past) {
+		return nil, err
+	}
+	return places, err
+}
+
+func (r *runner) compacts() (past int, compacts bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.past, r.turn != nil && r.turn.kind == journal.KindCompact
+}
+
 func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
 	taken := make([]acp.ContentBlock, len(blocks))
 	for i, block := range blocks {
@@ -437,8 +455,6 @@ func (h handler) Update(update acpclient.Update) {
 	h.runsOn()
 }
 
-// own says whether an update is about the agent itself, and not about a subagent. The runner does not know
-// the ID of the conversation while the program opens it.
 func (r *runner) own(update acpclient.Update) bool {
 	return (r.conversation == "" || string(update.SessionID) == r.conversation) && !r.program.Nested(update)
 }

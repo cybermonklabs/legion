@@ -1057,6 +1057,14 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			p.stop()
 			p.startAs(second)
 			p.startProgram(t)
+			testwait.Eventually(t, "the second conversation to be listed", func() bool {
+				status, _ := p.call(t, http.MethodGet, "/v1/registry/"+second, nil)
+				return status == http.StatusOK
+			})
+			file := Settings{StateDir: p.state}.askedFile()
+			noted, err := readAsked(file)
+			require.NoError(t, err)
+			require.Equal(t, []string{hubSession, second}, noted.Conversations, "the conversation was registered before it was noted")
 			testwait.Eventually(t, "the registration of the second conversation to be answered", func() bool {
 				var said map[string]any
 				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
@@ -1064,7 +1072,6 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			})
 			p.killProgram(t)
 			p.tell(t, second, "for the second")
-			file := Settings{StateDir: p.state}.askedFile()
 			own, err := readAsked(file)
 			require.NoError(t, err)
 			require.Equal(t, hubSession, own.Session, "the second conversation had the role already")

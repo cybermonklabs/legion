@@ -1,0 +1,13 @@
+# nats-duties-cut-wait-forgets-the-open-lists: a new login that comes while a pass waits for the lists that are being written makes it forget them.
+# package: ./internal/catchup/duties/
+# must fail: TestAListThatANewLoginCutsIsFinishedInTheSamePass/a_login_that_is_followed_during_the_wait
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -150,7 +150,6 @@
+ 	left, open := renew(sessions)
+ 	if len(open) > 0 && !log.ended() {
+ 		if c.Sleep(ctx, lists.WriterHas) != nil {
+-			left = append(open, left...)
+ 			open = nil
+ 		} else {
+ 			left, open = renew(open)

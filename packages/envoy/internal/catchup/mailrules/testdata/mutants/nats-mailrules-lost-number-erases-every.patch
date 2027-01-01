@@ -1,0 +1,13 @@
+# nats-mailrules-lost-number-erases-every: a known lost number erases unknown-current-log recovery.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALostNumberDoesNotReplaceTheEveryFact
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -314,6 +314,6 @@
+ func keepWholeWanted(old *WholeWanted, above LogPosition, now int64) *WholeWanted {
+-	out := WholeWanted{Above: above, Every: old != nil && old.Every, Since: now}
++	out := WholeWanted{Above: above, Since: now}
+ 	if old != nil && old.Above.LogID == above.LogID {
+ 		out = *old
+ 		if above.LogSeq > out.Above.LogSeq {
+ 			out.Above.LogSeq = above.LogSeq

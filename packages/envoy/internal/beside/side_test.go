@@ -25,12 +25,16 @@ type dispatched struct {
 	slow    time.Duration
 
 	mu     sync.Mutex
+	begun  int
 	writes []string
 }
 
 func (d *dispatched) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		body, _ := io.ReadAll(r.Body)
+		d.mu.Lock()
+		d.begun++
+		d.mu.Unlock()
 		select {
 		case <-time.After(d.slow):
 		case <-r.Context().Done():
@@ -69,6 +73,8 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 	message := fromPerson(t, "d1", "ana@example.com", "Which branch is this?")
 	comment := dispatchFrame(t, "mention, the API's send: PRIV's comment")
 	commentID := readDispatchEvent(comment.Payload).Payload.ID
+	post := dispatchFrame(t, "a direct post: a reply in the conversation")
+	postID := readDispatchEvent(post.Payload).Payload.ID
 	for _, row := range []struct {
 		name  string
 		e     listenerwire.Envelope
@@ -77,6 +83,7 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 	}{
 		{"a person's message", message, "person:ana@example.com: " + sideNote + "Which branch is this?", "POST /api/v2/messages/d1/replies {" + self + `,"attempt":2,` + answer + "}"},
 		{"a comment", comment, ": " + sideNote + "PRIV's comment", "POST /api/v2/comments/" + commentID + "/replies {" + self + `,"attempt":2,"target":"session:` + hubSession + `",` + answer + "}"},
+		{"a direct post", post, "person:alice: " + sideNote + "Look at the build.", "POST /api/v2/comments/" + postID + "/direct-replies {" + self + `,"attempt":2,` + answer + "}"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dispatch := &dispatched{}

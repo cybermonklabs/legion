@@ -19,7 +19,9 @@ import (
 
 var daemonTools = []string{"git", "jj", "gh"}
 
-func toolEnv(tool string) string { return "LEGION_" + strings.ToUpper(tool) + "_PATH" }
+func toolEnv(tool string) string {
+	return "LEGION_" + strings.ToUpper(strings.ReplaceAll(tool, "-", "_")) + "_PATH"
+}
 
 func resolveTools(lookupEnv func(string) (string, bool), stateDir string) (map[string]string, error) {
 	tools := map[string]string{}

@@ -6,6 +6,7 @@ depends_on:
   contracts: build
   dispatch-github: build
   dispatch-lib: build
+  dispatch-posts: build
   dispatch-text: build
   envoy: build
   envoy-listener: build

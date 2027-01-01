@@ -70,11 +70,9 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
-// ForAPerson says what a person has to do when a start is refused because of what lies at a path of
-// the journal or of the saved requests.
-const ForAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+const forAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
 
-// Refusal adds ForAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// Refusal adds forAPerson to err when what lies at the path is the cause: a wrong kind of file, or
 // content that cannot be read as what it should be. Any other error of the system, such as a full
 // disk, stays as it is, because the file at the path can be good.
 func Refusal(err error) error {
@@ -82,7 +80,7 @@ func Refusal(err error) error {
 	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
 		return err
 	}
-	return fmt.Errorf("%w; %s", err, ForAPerson)
+	return fmt.Errorf("%w; %s", err, forAPerson)
 }
 
 // Conversation is the conversation of the agent, and the directory that it works in. New says that a
@@ -109,6 +107,8 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
+	// KindPointing is a KindWork turn that points to each unread message, and BeginTurn gives and saves it as KindWork.
+	KindPointing Kind = "pointing"
 	// KindCompact is a compaction of the conversation. The launcher does not try it again.
 	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
@@ -161,13 +161,20 @@ func Retryable(status int) *bool {
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. It counts only for a turn that ends as failed.
+// and is zero when it does not. LastTry says that the failure used up the new tries after a model
+// error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
+// ends as failed.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
 	CostUSD float64                `json:"cost_usd,omitempty"`
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
+	LastTry bool                   `json:"last_try,omitempty"`
+}
+
+func (e Ending) halts() bool {
+	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow || e.Error.Code == CodeModelRefused
 }
 
 // Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
@@ -284,25 +291,25 @@ const (
 // program first, and Actor is who sent it: a message whose turn completed keeps both, and its Window,
 // because the conversation can show it later than the end.
 //
-// The other fields are only of messages of clients. Unread says of a started message that it went into a
-// turn, and that nobody knows yet whether the model read it there. Alone says that a turn ended without a
+// Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
+// that had it. Into says that the end of a job went into the turn that Turn names, and that nobody has found it in the
+// conversation yet. The other fields are only of messages of clients. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
 // its own the program or the launcher did not survive. Unsure says that another message with the same words
-// had no proof either when the launcher started, so nobody can tell which row is whose. TakenBack is a
-// started message that TakeBack got.
+// had no proof either when the launcher started, so nobody can tell which row is whose.
 type Message struct {
-	State     MessageState
-	Turn      string
-	Actor     string
-	Proof     launcherwire.Proof
-	Window    Window
-	Dropped   bool
-	Unread    bool
-	Alone     bool
-	Lost      int
-	Unsure    bool
-	Went      time.Time
-	TakenBack bool
+	State   MessageState
+	Turn    string
+	Actor   string
+	Proof   launcherwire.Proof
+	Window  Window
+	Dropped bool
+	Unread  bool
+	Into    bool
+	Alone   bool
+	Lost    int
+	Unsure  bool
+	Went    time.Time
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
@@ -389,6 +396,13 @@ func (j *Journal) Locked() bool {
 	return j.lock != nil
 }
 
+// Run returns the key of the run that the journal is in, or of the last one.
+func (j *Journal) Run() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Run
+}
+
 // Conversation gives the recorded conversation, or false when there is none.
 func (j *Journal) Conversation() (Conversation, bool) {
 	j.mu.Lock()
@@ -401,7 +415,11 @@ func (j *Journal) Conversation() (Conversation, bool) {
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held = nil
+			s.Held, s.Halted = nil, false
+			for id, m := range s.Messages {
+				m.Inside = false
+				s.Messages[id] = m
+			}
 		}
 		s.Conversation = conversation
 		return nil
@@ -550,10 +568,16 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // held back is owed again. actor is who sent the message, and words is a key of the words of a client's
 // message, and empty for each other one. An empty one keeps the actor or the words from before. The good
 // end of the turn proves a client's message, as Shown does.
+// A KindPointing turn is from then on the one that an unread message gets, and none of them gets another such turn,
+// unless the program or the launcher dies in this one. A message that had its own already keeps that one.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, error) {
 	var begun Turn
+	points := kind == KindPointing
+	if points {
+		kind = KindWork
+	}
 	err := j.change(func(s *state, now time.Time) error {
 		switch {
 		case message != "" && s.Messages[message].Proof != "":
@@ -566,9 +590,12 @@ func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, erro
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		for id, m := range s.Messages {
-			m.Stopped, m.Inside = false, m.Inside && m.Proof == ""
+			m.Stopped = false
 			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {
 				m.Window.Until = now
+			}
+			if points && m.unread() && m.Pointed == "" {
+				m.Pointed = begun.ID
 			}
 			s.Messages[id] = m
 		}
@@ -600,19 +627,63 @@ func (j *Journal) Steer(message, actor, words string) error {
 	})
 }
 
-// Unread gives the messages of which Message says that they are unread.
-func (j *Journal) Unread() (messages []string) {
+// Into saves that the end of a job goes into the turn that runs, before the program gets it. When Shown gives its proof,
+// it is unread. Until then a stop does not hold it, and Message says of it only that it went into the turn.
+func (j *Journal) Into(turn, job string) error {
+	return j.change(func(s *state, now time.Time) error {
+		m := s.Messages[job]
+		switch {
+		case m.Proof != "":
+			return ErrStarted
+		case s.Open == nil || s.Open.ID != turn:
+			return ErrNotOpen
+		}
+		m.Turn, m.Inside, m.At = turn, true, now
+		s.Messages[job] = m
+		return nil
+	})
+}
+
+// NotIn records that the end of a job surely did not get into the conversation in the turn that Into has saved.
+func (j *Journal) NotIn(job string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		m := s.Messages[job]
+		switch {
+		case !m.into():
+		case m.Window == Window{}:
+			delete(s.Messages, job)
+		default:
+			m.Inside = false
+			s.Messages[job] = m
+		}
+		return nil
+	})
+}
+
+// Unread gives the messages of which Message says that they are unread. Only Seen and another conversation change
+// that. due says whether a turn is to start by itself that points to them: one of them had no such turn yet, and
+// Halted does not hold it back.
+func (j *Journal) Unread() (messages []string, due bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for id, m := range j.state.Messages {
-		if m.Inside && m.Proof != "" {
-			messages = append(messages, id)
+		if m.unread() {
+			messages, due = append(messages, id), due || m.Pointed == ""
 		}
 	}
-	return messages
+	return messages, due && !j.state.Halted
 }
 
-// Seen records that the model read the message.
+// Halted says whether a turn ended with a person's stop, a full context or a refusal of the model, and since then no turn
+// of a prompt ended in another way. A compaction and a turn that the program started itself change nothing: Claude Code
+// can write a note about a dead job in one, and ask the model nothing. No turn for an unread message starts by itself then.
+func (j *Journal) Halted() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Halted
+}
+
+// Seen records that the model answered a request that had the message.
 func (j *Journal) Seen(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if m, known := s.Messages[message]; known {
@@ -644,38 +715,6 @@ func (j *Journal) Read(turn, message string) error {
 		s.prove(message, launcherwire.ProofRead, turn, now)
 		return nil
 	})
-}
-
-// TakeBack records that these messages, the last ones of the conversation, are out of it again and never
-// come in again. Each one counts as started, also one that the journal does not know. The launcher then
-// owes nothing for a turn, because the last one went with them.
-func (j *Journal) TakeBack(messages ...string) error {
-	return j.change(func(s *state, now time.Time) error {
-		for _, message := range messages {
-			s.prove(message, launcherwire.ProofTurn, cmp.Or(s.Messages[message].Turn, message), now)
-			m := s.Messages[message]
-			m.TakenBack, m.Inside, m.At = true, false, now
-			s.Messages[message] = m
-		}
-		s.Owed, s.Retry, s.Taking = nil, Retry{}, nil
-		return nil
-	})
-}
-
-// Take records that the launcher now asks the program to take these messages back, before it knows
-// whether the program does. TakeBack ends that, and so does Take without messages.
-func (j *Journal) Take(messages ...string) error {
-	return j.change(func(s *state, _ time.Time) error {
-		s.Taking = messages
-		return nil
-	})
-}
-
-// Taking gives the messages of the last Take that nothing ended.
-func (j *Journal) Taking() []string {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return slices.Clone(j.state.Taking)
 }
 
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the
@@ -741,7 +780,7 @@ func (j *Journal) Stop(turn string) error {
 		s.Open.Stopped = true
 		s.drop(true)
 		for id, m := range s.Messages {
-			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
+			if m.Proof == "" && !m.into() && (m.Turn == turn || m.Deferred) {
 				m.Deferred, m.Stopped, m.At = true, true, now
 				s.Messages[id] = m
 			}
@@ -766,8 +805,8 @@ func (j *Journal) Stop(turn string) error {
 // count when it completed and nothing is owed, and otherwise leaves the count and the time of the new
 // try as they were.
 //
-// Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
-// because the line to the daemon refuses them there.
+// Only an end that failed carries the error, the new try and the last try: EndTurn drops them from
+// each other end, because the line to the daemon refuses them there.
 //
 // keys are the keys of all reports and waits whose files are there now. The end gets those that no
 // earlier end got, and in the same save the journal keeps keys as the ones that it has given. So a key
@@ -775,7 +814,8 @@ func (j *Journal) Stop(turn string) error {
 // turns is in the next end. The journal forgets a key that is not in keys. So a caller that cannot list
 // the files does not end the turn.
 //
-// After a turn whose end has such a key there is no new try. When ending asks for one, EndTurn records
+// After a turn whose end has such a key there is no new try, and it is no last try either: the
+// answer to that report or wait decides what follows. When ending asks for a new try, EndTurn records
 // the end without it, and returns that end with ErrNoNewTry.
 func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Call) (End, error) {
 	var end End
@@ -789,7 +829,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
-			ending.Error, ending.NextTry = TurnError{}, time.Time{}
+			ending.Error, ending.NextTry, ending.LastTry = TurnError{}, time.Time{}, false
 		}
 		var saved []string
 		for _, key := range keys {
@@ -798,6 +838,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			}
 		}
 		s.Given = slices.Clone(keys)
+		if len(saved) > 0 {
+			ending.LastTry = false
+		}
 		if !ending.NextTry.IsZero() && len(saved) > 0 {
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry
@@ -818,6 +861,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 				m.Dropped = true
 				s.Messages[open.Message] = m
 			}
+		}
+		if open.Kind == KindWork || ending.halts() {
+			s.Halted = ending.halts()
 		}
 		s.ended(*open, ending.Reason, now)
 		s.owe(open.Kind, end, calls)
@@ -938,11 +984,14 @@ func (j *Journal) Message(id string) Message {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		message.State, message.Turn, message.Proof, message.Unread, message.TakenBack = MessageStarted, m.ProofTurn, m.Proof, m.Inside, m.TakenBack
+		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
 		return message
+	case m.into() && m.Window == Window{}:
+		return Message{Turn: m.Turn, Into: true}
 	case m.Stopped:
 		message.State = MessageStopped
 	}
+	message.Into = m.into()
 	message.Dropped, message.Alone, message.Lost, message.Unsure = m.Dropped, m.Alone, m.Lost, m.Unsure
 	return message
 }

@@ -63,12 +63,12 @@ func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMe
 	}
 }
 
-func (r consumerRun) acknowledgeDuplicate(ctx context.Context, log messageLog, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
+func (r consumerRun) acknowledgeDuplicate(ctx context.Context, log messageLog, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, position *streamPosition) bool {
 	if _, wake := decoded.Fact.(ListenerWake); wake && metadata.NumDelivered == 1 {
-		return acknowledged(message, metadata, r, failed)
+		return acknowledged(message, metadata, r, position)
 	}
 	logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
-	return r.acknowledgeTaskSource(ctx, message, metadata, decoded, failed)
+	return r.acknowledgeTaskSource(ctx, message, metadata, decoded, position)
 }
 
 type wakeCopiesKey struct{}

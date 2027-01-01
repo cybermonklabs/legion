@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -177,13 +179,13 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		callers   []string
 	}{
 		{"a document version", insertVersion, []any{notesID, text}, []string{"artifact_versions_search"}},
-		{"a version of an issue's spec", insertVersion, []any{specID, text}, []string{"artifact_versions_search", "artifact_versions_issues_search"}},
+		{"a version of an issue's spec", insertVersion, []any{specID, text}, []string{"artifact_versions_search"}},
 		{"a retitle of an issue with that spec", `update issues set title = $1 where key = 'PARSE-1'`, []any{retitled}, []string{"issues_search"}},
 		{"a comment", `insert into comments (issue_key, author, body) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"comments_search"}},
 		{"an ask", `insert into asks (issue_key, author, question) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"asks_search"}},
 		{"a message", `insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, []any{text}, []string{"messages_search"}},
-		{"the related-item picker", core.RelatedTermsSQLForTest, []any{text, "Parser input"}, []string{"search_vector"}},
-		{"the duplicate check", core.DuplicateEqualLexemesQueryForTest, []any{"PARSE", retitled, text, []string{},
+		{"the related-item picker", searchkit.RelatedTermsSQLForTest, []any{text, "Parser input"}, []string{"search_vector"}},
+		{"the duplicate check", graphkit.DuplicateEqualLexemesQueryForTest, []any{"PARSE", retitled, text, []string{},
 			refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, []string{"search_vector"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

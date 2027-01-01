@@ -10,6 +10,7 @@ import {
   facetCounts,
   isEpic,
   isQueued,
+  issueQueryStart,
   matchesFilters,
   matchesSearch,
   mergeMembers,
@@ -430,4 +431,62 @@ test("only a view its read answers in the server's order draws before the whole 
     { ...opened, page: 9 },
   ];
   for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
+});
+
+test("document table addresses express only departures from each query's starting view", () => {
+  const query = { labels: ["verified"], projects: [], statuses: [], priorities: [] };
+  const unfiltered = issueQueryStart(query);
+  const start = issueQueryStart({ ...query, statuses: ["todo"], priorities: ["P2", "none"] });
+  const other = new URLSearchParams("only=CORE-1&list2.page=3&list1.group=status&list1.q=ignored");
+  expect(readUrl(other, "list1", SERVER_ORDER, unfiltered)).toMatchObject({
+    sorting: [],
+    grouping: [],
+    filters: [],
+    search: "",
+    page: 0,
+    pageSize: 50,
+    selection: null,
+  });
+  const defaulted = readUrl(other, "list1", SERVER_ORDER, start);
+  expect(defaulted.filters).toEqual([
+    { id: "status", value: ["todo"] },
+    { id: "priority", value: ["2", ""] },
+  ]);
+  expect(writeUrl(other, defaulted, "list1", SERVER_ORDER, start).toString()).toBe(
+    "only=CORE-1&list2.page=3"
+  );
+  const address = writeUrl(
+    other,
+    {
+      ...defaulted,
+      sorting: [{ id: "key", desc: true }],
+      filters: [],
+      page: 1,
+      pageSize: 25,
+    },
+    "list1",
+    SERVER_ORDER,
+    start
+  );
+  expect([...address]).toEqual([
+    ["only", "CORE-1"],
+    ["list2.page", "3"],
+    ["list1.sort", "-key"],
+    ["list1.nofilter", "1"],
+    ["list1.nofilter", "priority"],
+    ["list1.page", "2"],
+    ["list1.size", "25"],
+  ]);
+  expect(readUrl(address, "list1", SERVER_ORDER, start)).toMatchObject({
+    sorting: [{ id: "key", desc: true }],
+    filters: [],
+    page: 1,
+    pageSize: 25,
+  });
+  expect(readUrl(address, "list2", SERVER_ORDER, start)).toMatchObject({
+    sorting: [],
+    filters: defaulted.filters,
+    page: 2,
+    pageSize: 50,
+  });
 });

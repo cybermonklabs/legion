@@ -74,16 +74,39 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 					count++
 				}
 			}
-			countResponse := personRequest(http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login, http.StatusOK)
-			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, countResponse).Count; got != count {
+			countResponse := personRequest(http.MethodGet, "/api/v2/me/asks/waiting-count", nil, login, http.StatusOK)
+			if got := apitest.DecodeBody[apiMoveInbox.AsksWaitingCountForTest](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
+			}
+			whole := apitest.DecodeBody[struct {
+				Items []struct {
+					Ask *struct {
+						ID string `json:"id"`
+						core.InboxCountRowForTest
+					} `json:"ask"`
+				} `json:"items"`
+				Counts apiMoveInbox.MeInboxCountsForTest `json:"counts"`
+			}](t, personRequest(http.MethodGet, "/api/v2/me/inbox", nil, login, http.StatusOK))
+			listed, awakeInTheDatabase := 0, 0
+			for _, item := range whole.Items {
+				if item.Ask == nil || item.Ask.WaitingOn != "human" {
+					continue
+				}
+				if item.Ask.SnoozedUntil == nil || !item.Ask.SnoozedUntil.After(time.Now()) {
+					awakeInTheDatabase++
+				}
+				if item.Ask.SnoozedUntil == nil || !item.Ask.SnoozedUntil.After(now) {
+					listed++
+					if !want[key{item.Ask.ID, login}] {
+						t.Errorf("%s: the whole Inbox of %s lists ask %s, which GET /api/v1/inbox does not", step, login, item.Ask.ID)
+					}
+				}
+			}
+			if listed != count || whole.Counts.AsksWaiting != awakeInTheDatabase {
+				t.Errorf("%s: the whole Inbox of %s lists %d asks and counts %d, want %d and %d", step, login, listed, whole.Counts.AsksWaiting, count, awakeInTheDatabase)
 			}
 			if waits := want[key{askID, login}]; waits != (login == wantLogin) {
 				t.Errorf("%s: Inbox says ask %s waits on %s = %t, want %t", step, askID, login, waits, login == wantLogin)
-			}
-			waits, err := platform.AskWaitsOn(ctx, database.Pool, askID, login, now)
-			if err != nil || waits != (login == wantLogin) {
-				t.Errorf("%s: AskWaitsOn(%s, %s) = %t, %v; want %t, nil", step, askID, login, waits, err, login == wantLogin)
 			}
 		}
 		pairs, err := platform.WaitingPairs(ctx, database.Pool, people, now)
@@ -176,7 +199,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	}
 
 	until := clock.Now().Add(time.Hour)
-	personRequest(http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze",
+	personRequest(http.MethodPatch, "/api/v2/me/marks/ask/"+ask,
 		map[string]string{"snoozed_until": until.Format(time.RFC3339)}, "bob", http.StatusOK)
 	check("snoozed", ask, "")
 	clock.Advance(time.Hour)
@@ -235,6 +258,14 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("recipient cannot read the private project", privateAsk, "")
+	asked := apitest.DecodeBody[model.Ask](t, personRequest(http.MethodPost, "/api/v1/issues/"+privateIssue.Key+"/asks", map[string]any{
+		"question": "May the notes go out today?", "asked_of": "bob",
+	}, "alice", http.StatusCreated)).ID
+	check("asked of a person who cannot read the project", asked, "")
+	apitest.SeedExec(t, database, "list bob on the private project",
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', 'bob', '{"kind":"user","id":"alice"}')`, privateProject)
+	check("the person asked is on the project's list", asked, "bob")
+	check("the assignee is on the project's list", privateAsk, "bob")
 }
 
 func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
@@ -290,12 +321,9 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		if len(listed) != 1 || !listed[askID] {
 			t.Errorf("Bob's Inbox waits %v, want only %s", listed, askID)
 		}
-		if got, err := platform.AskWaitsOn(ctx, database.Pool, askID, "bob", now); err != nil || got != listed[askID] {
-			t.Errorf("AskWaitsOn(%s, bob) = %t, %v; want %t, nil", askID, got, err, listed[askID])
-		}
-		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, "bob")
+		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, "bob")
 		apitest.RequirePushAnswer(t, count, http.StatusOK, "")
-		if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
+		if got := apitest.DecodeBody[apiMoveInbox.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
 		}
 		unified := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")
@@ -307,13 +335,10 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	check()
 	apitest.SeedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
-	for _, path := range []string{"/api/v1/inbox", "/api/v1/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
+	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
 		apitest.RequirePushAnswer(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
 	}
 	if pairs, err := platform.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now); err != nil || len(pairs) != 0 {
 		t.Errorf("waiting pairs after Bob became restricted = %+v, %v; want none", pairs, err)
-	}
-	if got, err := platform.AskWaitsOn(ctx, database.Pool, askID, "bob", now); err != nil || got {
-		t.Errorf("pre-send recheck after Bob became restricted = %t, %v; want false, nil", got, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,12 +77,19 @@ func TestAViewerGetsTheAgentsLastLines(t *testing.T) {
 // Dispatch hears first, and Envoy only then: a program that ends in between reports it again.
 func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
 	t.Parallel()
+	message, post := fromPerson(t, "d1", "ana@example.com", "Please start."), dispatchFrame(t, "a direct post: a reply in the conversation")
+	postID := readDispatchEvent(post.Payload).Payload.ID
 	for _, row := range []struct {
-		name, never, at, want string
+		name            string
+		e               listenerwire.Envelope
+		id              string
+		never, at, want string
 	}{
-		{"saved", "", "PUT /api/v2/messages/d1/deliveries/2/state", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
-		{"never taken", "plan_mode", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":2,"error":"it begins with /plan, and an agent of Legion does not go into plan mode. It does not go in when you send it again"}`},
-		{"given up", "program_died", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":2,"error":"the agent's program ended three times while it began to work on it, so it is not tried again. If you send it again, it counts as a new message"}`},
+		{"saved", message, "d1", "", "PUT /api/v2/messages/d1/deliveries/2/state", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
+		{"never taken", message, "d1", "plan_mode", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":2,"error":"it begins with /plan, and an agent of Legion does not go into plan mode. It does not go in when you send it again"}`},
+		{"given up", message, "d1", "program_died", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":2,"error":"the agent's program ended three times while it began to work on it, so it is not tried again. If you send it again, it counts as a new message"}`},
+		{"a post, saved", post, postID, "", "PUT /api/v2/comments/" + postID + "/deliveries/2/state", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
+		{"a post, never taken", post, postID, "plan_mode", "POST /api/v2/comments/" + postID + "/direct-replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":2,"error":"it begins with /plan, and an agent of Legion does not go into plan mode. It does not go in when you send it again"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -101,11 +109,11 @@ func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
 			}))
 			if row.never != "" {
 				p.mu.Lock()
-				p.never["d1"] = row.never
+				p.never[row.id] = row.never
 				p.mu.Unlock()
 			}
 			p.begin()
-			p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))
+			p.sendEvent(t, row.e, asDelivery("steer"))
 			if row.never == "" {
 				p.awaitWaiting(t, 1)
 				testwait.Span(t, 100*time.Millisecond, "a report would come at once, and nothing says that it does not")

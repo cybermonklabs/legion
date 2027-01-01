@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const roomAppendLinger = 50 * time.Millisecond
@@ -38,11 +39,19 @@ type BrowserUpdate struct {
 	guarded        []guardedRange
 	landed         []guardedRange
 	refusedCut     *[][2]uint64
+
+	othersMeasured   int64
+	unmeasuredCredit *UpdateCredit
 }
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
 
-type parkedWriteAdmissionKey struct{}
+type parkedEntryKey struct{}
+
+func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
+	entry, _ := ctx.Value(parkedEntryKey{}).(parkedBytes)
+	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
+}
 
 func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
 	var scratch [4]*schemaAdmission
@@ -66,8 +75,8 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 		checked = append(checked, admission)
 		return nil
 	}
-	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
-		return check(parked)
+	if parked, ok := ctx.Value(parkedEntryKey{}).(parkedBytes); ok {
+		return check(parked.admission)
 	}
 	var instance *roomInstance
 	for _, update := range updates {
@@ -200,12 +209,13 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 
-	opening := &store.LockBatch{}
+	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
-	queueRoomLock(opening, room)
+	var locks advisorystore.Batch
+	locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
 	gate := queueAppendGate(opening, room, nil)
 	open = true
-	if err := store.SendBatch(ctx, tx, opening); err != nil {
+	if err := locks.Send(ctx, tx, opening).Close(); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}
@@ -261,6 +271,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
+	if gating != nil {
+		updates = countUnmeasured(updates, gating, head)
+	}
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, err
 	}
@@ -268,6 +281,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil || len(updates) == 0 {
 		return 0, err
 	}
+	owes = owes || slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return update.ContentChanged })
 	first = persistence.Version(head + 1)
 	plan, err := p.appendWrites(ctx, nil, tx, room, head, updates, owes)
 	if err != nil {
@@ -326,9 +340,6 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
 	}
 	open, stored = false, int64(last)
-	if plan.announces {
-		p.countDocumentChange()
-	}
 	p.persistenceSeams.onAppendCommit(room, run)
 	if flush != nil && slices.Contains(taking[admitted:], flush.caller) {
 		flush.cursor.dropRefused()
@@ -365,6 +376,7 @@ func closeRoomConnection(logger *slog.Logger, conn *pgxpool.Conn, room string, c
 		logTo(logger).Error("dispatch: close the room append's connection",
 			"room", room, "rollback", cause, "error", err)
 	}
+	advisorystore.ReportClosed(dead)
 }
 
 func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool) (through uint64, wake <-chan struct{}, wait time.Duration) {
@@ -384,22 +396,6 @@ func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool)
 		}
 	}
 	return state.updateClasses[end-1].seq, nil, 0
-}
-
-func (s *Service) askRoomAppends(room string) (done func()) {
-	state := s.lockExistingState(room)
-	if state == nil {
-		return func() {}
-	}
-	state.appendsFlushed = time.Now()
-	state.appendWaiters++
-	state.appendLinger.wake()
-	s.unlockState(room, state)
-	return func() {
-		state.mu.Lock()
-		state.appendWaiters--
-		s.unlockState(room, state)
-	}
 }
 
 func batchRunLocked(queue []*queuedClass, at int) (end int, full bool) {

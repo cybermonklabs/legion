@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -259,31 +260,115 @@ func TestAMessageHasItsWriterAfterARestartWhenTheNextRowNamesIt(t *testing.T) {
 	})
 }
 
-func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
+type namesRowsAfter struct {
+	agentrun.Program
+	looks *atomic.Int32
+}
+
+func (p namesRowsAfter) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	places, err := p.Program.Shows(conversation, sought)
+	if sought.ID != "" && !sought.Seen && p.looks.Add(-1) >= 0 {
+		for i := range places {
+			places[i].Message = ""
+		}
+	}
+	return places, err
+}
+
+func TestAMessageHasItsWriterWhenItsRowIsNamedLate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := steered(t)
+		r := newRig(t)
+		var looks atomic.Int32
+		looks.Store(2)
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return namesRowsLater{namesRowsAfter{namesNoPrompt{program}, &looks}}
+		}
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			turn.ShowSteered(<-turn.Steers())
-			return turn.Hold()
-		}
-		claims := filepath.Join(r.dir, "writers.jsonl")
-		if err := errors.Join(os.RemoveAll(claims), os.Mkdir(claims, 0o700)); err != nil {
-			t.Fatal(err)
+			return agentruntest.Outcome{}
 		}
 		v := r.viewAs(ana, "write")
-		r.turn("m-1", "Do it.")
-		pass(time.Second)
-		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-		pass(time.Minute)
-		wantShown(t, r, "Use main.", 1)
-		v.wantStates("m-81")
-		if err := os.Remove(claims); err != nil {
-			t.Fatal(err)
-		}
+		at := time.Now().UnixMilli()
+		v.prompt("m-81", "Use main.")
 		pass(time.Minute)
 		v.wantStates("m-81", "saved")
+		if looks.Load() >= 0 {
+			t.Fatal("no look came after the program named the row")
+		}
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
 	})
+}
+
+type looksSlowly struct{ agentrun.Program }
+
+func (p looksSlowly) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	if sought.ID == "" {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return p.Program.Shows(conversation, sought)
+}
+
+func TestTwoLooksAtOnceLeaveAMessageItsWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return namesRowsLater{looksSlowly{namesNoPrompt{program}}}
+		}
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.Sleep(420 * time.Millisecond)
+			turn.Show()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		at := time.Now().UnixMilli()
+		v.prompt("m-81", "Use main.")
+		pass(time.Minute)
+		v.wantStates("m-81", "saved")
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("m-81", "Use main.", ana, at))
+	})
+}
+
+func TestAMessageIsSavedOnlyWhenItsRowIsOnTheDisk(t *testing.T) {
+	for what, put := range map[string]func(claims, apart string) error{
+		"a directory": func(claims, _ string) error { return os.Mkdir(claims, 0o700) },
+		"a symlink":   func(claims, apart string) error { return os.Symlink(apart, claims) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					return turn.Hold()
+				}
+				claims, apart := filepath.Join(r.dir, "writers.jsonl"), filepath.Join(t.TempDir(), "apart.jsonl")
+				if err := errors.Join(os.WriteFile(apart, nil, 0o600), os.RemoveAll(claims), put(claims, apart)); err != nil {
+					t.Fatal(err)
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.")
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				wantShown(t, r, "Use main.", 1)
+				v.wantStates("m-81")
+				if held, err := os.ReadFile(apart); err != nil || len(held) > 0 {
+					t.Errorf("the file at the end of the symlink has %q (%v), want nothing", held, err)
+				}
+				if err := os.Remove(claims); err != nil {
+					t.Fatal(err)
+				}
+				pass(time.Minute)
+				v.wantStates("m-81", "saved")
+			})
+		})
+	}
 }
 
 func TestWordsFromBeforeAMessageProveNothing(t *testing.T) {
@@ -699,7 +784,7 @@ func TestARowSoonAfterALaterTurnIsWaitedFor(t *testing.T) {
 			pass(100 * time.Millisecond)
 			v.prompt("m-82", "Go on.")
 			pass(time.Hour)
-			wantPrompts(t, r, "Do it.", "Go on.")
+			wantPrompts(t, r, "Do it.", "Go on.", pointing)
 			wantShown(t, r, "Use main.", 1)
 			v.wantStates("m-81", "saved")
 		})
@@ -850,6 +935,7 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() != "Do it." {
+						s.unseen.Store(false)
 						return agentruntest.Outcome{}
 					}
 					turn.ShowSteered(<-turn.Steers())
@@ -873,6 +959,92 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 				pass(time.Hour)
 				wantPrompts(t, r, tc.want...)
 				v.wantStates("m-81", "saved")
+			})
+		})
+	}
+}
+
+func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	person := func(_ *rig, v *viewer) { v.prompt("m-82", "/compact") }
+	dies := func(r *rig, v *viewer) {
+		person(r, v)
+		pass(time.Second)
+		r.dies()
+	}
+	for name, tc := range map[string]struct {
+		ends     agentruntest.Outcome
+		stops    bool
+		read     bool
+		compacts func(r *rig, v *viewer)
+		takes    time.Duration
+		later    []string
+	}{
+		"of a person":     {compacts: person, later: []string{"/compact", reads}},
+		"of the daemon":   {compacts: func(r *rig, _ *viewer) { r.compact() }, later: []string{"/compact", reads}},
+		"after a failure": {ends: agentruntest.Overloaded(), compacts: person, later: []string{"/compact", reads}},
+		"that takes long": {compacts: person, takes: time.Minute, later: []string{"/compact", reads}},
+		"two of them": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Second)
+			r.compact()
+		}, later: []string{"/compact", "/compact", reads}},
+		"one more after its turn": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Minute)
+			r.compact()
+		}, later: []string{"/compact", reads, "/compact"}},
+		"the launcher dies in it":    {compacts: dies, takes: time.Minute, later: []string{"/compact", reads}},
+		"the launcher dies after it": {compacts: dies, later: []string{"/compact", reads}},
+		"a person stops it": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Second)
+			v.stop(r.running())
+		}, takes: time.Minute, later: []string{"/compact"}},
+		"after a person's stop":               {stops: true, compacts: person, later: []string{"/compact"}},
+		"the model read it right before":      {read: true, compacts: person, later: []string{"/compact"}},
+		"the model read it before a long one": {read: true, compacts: person, takes: time.Minute, later: []string{"/compact"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
+				r.launch()
+				s.unseen.Store(true)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch {
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						defer s.unseen.Store(!tc.read)
+						return s.compacts(turn, tc.takes)
+					case turn.Text() != "Do it.":
+						turn.Show()
+						return agentruntest.Outcome{}
+					}
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					if tc.stops {
+						return turn.Hold()
+					}
+					return tc.ends
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Second)
+				v.wantStates("m-81", "saved")
+				if tc.stops {
+					v.stop(r.running())
+					pass(time.Second)
+				}
+				wantPrompts(t, r, "Do it.")
+				s.unseen.Store(!tc.read)
+				tc.compacts(r, v)
+				pass(time.Hour)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
+				wantShown(t, r, "Use main.", 1)
 			})
 		})
 	}
@@ -1059,7 +1231,7 @@ func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 				r.turn("m-1", "Do it.").next()
 				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-				pass(1100 * time.Millisecond)
+				pass(3 * time.Second)
 				v.wantStates("m-81", "saved")
 				s.unseen.Store(true)
 				r.dies()

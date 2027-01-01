@@ -15,7 +15,9 @@ import {
   editArtifact,
   getAsk,
   patchIssue,
+  putIssueState,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
@@ -27,6 +29,7 @@ import {
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
+import { expectView, viewPanel } from "./issue-views";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
 import { refPicker } from "./ref-picker";
@@ -83,6 +86,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     title: "Cache invalidation issue with a long descriptive title",
   });
   await createMessage(issue.key, { body: pinnedMessage }, session);
+  await putIssueState(issue.key, { pinned: true });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -96,7 +100,9 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(closeButton).toBeFocused();
       await assertTabTrapped(page, '[aria-label="Navigation"]');
 
-      const keySpan = page.getByText("CORE", { exact: true });
+      const keySpan = page
+        .getByRole("dialog", { name: "Navigation" })
+        .getByText(issue.key, { exact: true });
       const [keyBox, lineHeight] = await Promise.all([
         keySpan.boundingBox(),
         keySpan.evaluate((element) => Number.parseFloat(getComputedStyle(element).lineHeight)),
@@ -118,7 +124,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     } else {
       await page.goto(`/issues/${issue.key}`);
     }
-    await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+    await expectView(page, "Spec");
     if (isPhone) {
       const reviewToggle = page.getByRole("button", { name: "Open review panel (1 open ask)" });
       await expect(reviewToggle).toBeVisible();
@@ -136,7 +142,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       ).toBe(true);
       await page.getByRole("button", { name: /Close review panel/ }).click();
     }
-    await expect(page.getByRole("tabpanel", { name: "Spec" }).getByRole("article")).toContainText(
+    await expect(viewPanel(page, "Spec").getByRole("article")).toContainText(
       "The quick brown fox jumps over the lazy dog"
     );
     await expect(documentEditor(page).locator("table")).toBeVisible();
@@ -764,6 +770,31 @@ async function expectStacked(control: Locator): Promise<void> {
     expect.soft(row.top).toBeGreaterThanOrEqual(rows[index - 1].bottom - 1);
   }
 }
+
+// SLOW(>=2s): Opens five pages at the reader's own font size.
+test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
+  const login = "alexandria@example.com";
+  const context = await asUser(browser, login, { viewport: { height: 800, width: 280 } });
+  try {
+    const page = await context.newPage();
+    await setDefaultFont(page, 32);
+    for (const { path, title } of [
+      { path: "/agents", title: "Agents" },
+      { path: "/agents/broadcasts", title: "Broadcasts" },
+      { path: "/machines", title: "Machines" },
+      { path: "/priorities", title: "Priorities" },
+      { path: `/people/${encodeURIComponent(login)}`, title: login },
+    ]) {
+      await page.goto(path);
+      const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
+      await expect(heading).toBeVisible();
+      const cut = await heading.evaluate((element) => element.scrollWidth - element.clientWidth);
+      expect.soft(cut, path).toBe(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("a long name ends in an ellipsis wherever a link or control truncates it @phone", async ({

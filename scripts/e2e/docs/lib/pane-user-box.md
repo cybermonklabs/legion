@@ -32,6 +32,6 @@ The disposable checkout and the default evidence directory are made under the co
 Mount the source read-only and no host credential directory:
 
 ```sh
-docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-sudo.sh
-docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.5-trixie bash scripts/e2e/pane-user-sudo.sh
+docker run --rm -v "$PWD:/legion:ro" -w /legion golang:1.27.5-trixie bash scripts/e2e/pane-user-hostile.sh
 ```

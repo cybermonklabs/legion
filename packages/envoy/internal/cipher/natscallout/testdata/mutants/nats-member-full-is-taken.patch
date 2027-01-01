@@ -1,0 +1,13 @@
+# nats-member-full-is-taken: a token that says full lets a person in who is limited now, so the session uses every public project's mail until the token ends.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAPersonWhoBecomesLimitedIsLimitedAtTheNextSignIn
+# must fail: TestEachWordMeetsEachKind/full_and_a_limited_member
+--- a/packages/envoy/internal/cipher/natscallout/rights_member.go
++++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
+@@ -50,5 +50,5 @@
+ 		refused = refuse(labelMemberLimited, "rights changed: the token says full and its person is limited now, so get a new token")
+ 	}
+ 	refused.Session = valid.answer.Session
+-	return refused
++	return nil
+ }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,7 +24,7 @@ import (
 )
 
 func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
+	if _, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, core.V2Body[core.ActorInput](r).Actor); !ok {
 		return
 	}
 	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
@@ -64,21 +65,21 @@ func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) erro
 	return store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for update`, artifactID)
 }
 
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
+// 404 ARTIFACT_NOT_FOUND before any lock is taken (WithinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	bounded, cancel := core.BoundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
-	ctx := r.Context()
-	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
+	marked, bound := core.WithTransactionBound(r.Context())
+	tx, artifact, open, ok := s.beginRemovalWrite(w, r.WithContext(marked))
 	if !ok {
 		return
 	}
+	ctx, cancel := bound.Within(marked)
+	defer cancel()
+	r = r.WithContext(ctx)
 	defer tx.Rollback(ctx)
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -197,6 +198,7 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer store.HoldTurn(tx)()
 	if err := commitUnderBound(ctx, tx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

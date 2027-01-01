@@ -209,6 +209,70 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+// While the launcher looks for a message of a stopped turn, it takes a new offer for one that it has. So it can say
+// "dropped" when the next turn is over already, and then nothing else would bring the message.
+func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		kept  bool
+		then  []acp.StopReason
+		comes bool
+	}{
+		{"which ended well", false, nil, true},
+		{"which ended well, and the agent's program kept it", true, nil, true},
+		{"and after one that failed", false, []acp.StopReason{legionacp.StopReasonFailed}, true},
+		{"and after one that a person stopped", false, []acp.StopReason{acp.StopReasonCancelled}, false},
+		{"and after one that a person stopped, and the agent's program kept it", true, []acp.StopReason{acp.StopReasonCancelled}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.unsure = true
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			h.end(acp.StopReasonCancelled)
+			h.mu.Lock()
+			h.fates["m1"] = "slow"
+			h.beginLocked("")
+			h.mu.Unlock()
+			h.awaitAsked(2)
+			h.mu.Lock()
+			h.late(wentIn)
+			h.mu.Unlock()
+			r.catchUp(h)
+			h.mu.Lock()
+			h.endLocked(acp.StopReasonEndTurn)
+			if row.kept {
+				h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageWaiting})
+			}
+			for _, reason := range row.then {
+				h.beginLocked("")
+				h.completeLocked(reason)
+			}
+			turns := h.turns
+			h.held["m1"], h.waiting = !row.comes, nil
+			h.dropLocked("m1")
+			h.mu.Unlock()
+			if !row.comes {
+				testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
+				h.wantCalls("m1", legionacp.MethodSteering, legionacp.MethodSteering)
+				h.begin()
+			}
+			testwait.Eventually(t, "the message to go in again", func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return slices.Contains(h.waiting, "m1")
+			})
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, turns+1, h.turns)
+		})
+	}
+}
+
 // The program offers a message and has not read yet of a stop and of the next turn. The launcher takes the
 // message into that turn, so the stop says nothing of it.
 func TestAStopOfBeforeTheLauncherTookTheMessage(t *testing.T) {
@@ -803,6 +867,7 @@ func TestQuietMessagesKeepTheirOrderAlsoAfterARefusal(t *testing.T) {
 func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {
 	for _, when := range []string{"before the steer", "before the prompt"} {
 		t.Run(when, func(t *testing.T) {
+			t.Parallel()
 			h := startHub(t)
 			asks := 3
 			if h.closed = when == "before the steer"; !h.closed {
@@ -873,6 +938,19 @@ func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	require.Equal(t, []acp.ContentBlock{acp.TextBlock("look")}, h.blocks["m1"])
+}
+
+func TestTheLauncherGetsTheKeyThatTheSenderGaveTheMessage(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	r := join(t, h)
+	r.Put(Message{ID: "m1", Key: "task-7", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	h.waitFor("m1")
+	r.Put(Message{ID: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
+	h.waitFor("m1", "m2")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, map[string][]string{"m1": {legionacp.MethodSteering + " task-7", acp.AgentMethodSessionPrompt + " task-7"}}, h.keys)
 }
 
 func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {

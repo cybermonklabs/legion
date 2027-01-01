@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 func TestTopicComparisonVectors(t *testing.T) {
@@ -31,6 +34,18 @@ func TestTopicComparisonVectors(t *testing.T) {
 			}
 			if role != row.StoredRole || marked != row.Marked {
 				t.Fatalf("stored role: got %q (marked %t), want %q (marked %t) for stored %s, topic %s, role mark %q", role, marked, row.StoredRole, row.Marked, row.Subject, row.Topic, row.Mark)
+			}
+			if refusal != "" {
+				return
+			}
+			item := contracts.Envelope{Topic: row.Topic, Role: row.Mark}
+			stored, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, refused := ReadStoredFrame(row.Subject, stored)
+			if named := roleframe.RoleOf(item); refused != "" || frame.Role() != named {
+				t.Fatalf("an admitted frame's role: got %q (refusal %q), and its envelope names %q; want one role for stored %s, topic %s, role mark %q", frame.Role(), refused, named, row.Subject, row.Topic, row.Mark)
 			}
 		})
 	}

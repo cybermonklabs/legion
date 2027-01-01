@@ -8,10 +8,11 @@
 import { randomUUID } from "node:crypto";
 
 import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
-import type { Locator, Page, Response } from "@playwright/test";
+import type { Locator, Page, Response, Route } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
+import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
@@ -23,19 +24,29 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
+  changeIssueStatus,
   createComment,
   createIssue,
   createMessage,
   createProject,
+  deleteComment,
+  editArtifact,
+  editComment,
   getAsk,
   getComment,
+  getIssue,
   getMessage,
   listComments,
+  putIssueState,
+  resolveComment,
 } from "./api";
 import { literal } from "./dashboard-support";
+import { documentEditor, expectMark, markSpan } from "./editor";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { afterPress, holdEnter, holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { replyRowId } from "./inbox-threads";
 import {
+  closeDetails,
   contentsPane,
   gotoIssue,
   issuePage,
@@ -61,6 +72,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
@@ -135,6 +147,8 @@ import {
 } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
+import { settingsDrawn } from "./settings-drawn";
+import { settledState } from "./settled";
 import { expect, test } from "./test";
 import {
   type ApiRequest,
@@ -185,7 +199,7 @@ async function viewRowNames(page: Page): Promise<string[]> {
     [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
       const choice = radio.closest("label")?.cloneNode(true);
       if (!(choice instanceof Element)) return "";
-      for (const signal of choice.querySelectorAll("[data-preset-signal]")) signal.remove();
+      for (const signal of choice.querySelectorAll("[data-signal]")) signal.remove();
       return (choice.textContent ?? "").trim();
     })
   );
@@ -1147,7 +1161,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
 test.skip("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read: the selection control in the opened record @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-5706 (R16): its selection control is mounted in the opened record, under its gate THREADS, only once that part is on the base, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the Threads list draws no row for the thread this test writes in.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1219,6 +1233,13 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
     await expect(openedRecord(page).locator(SELECTORS.box)).toHaveCount(1);
   });
 });
+
+// The shell rereads the pending credential requests, and the agent registry the states of the
+// agents that it names, every 15 s, with New thread open or not.
+const SHELL_POLLS: ReadonlySet<string> = new Set([
+  "/api/v1/agents/states",
+  "/api/v1/credential-requests",
+]);
 
 // SLOW(>=2s): the whole seed with two parties, then New thread opened twice, each send read back
 test("New thread sends a message to an agent, and the agent's reply comes back in that thread @phone", async ({
@@ -1303,7 +1324,10 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .filter((sent) => sent.method === "GET")
           .map((sent) => new URL(sent.path, "http://dispatch").pathname)
           .filter(
-            (path) => path !== "/api/v1/agents" && path !== `/api/v1/issues/${key}/collaborators`
+            (path) =>
+              path !== "/api/v1/agents" &&
+              path !== `/api/v1/issues/${key}/collaborators` &&
+              !SHELL_POLLS.has(path)
           ),
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
@@ -1366,7 +1390,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
 test.skip("New thread sends a message to an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-4062: the outline draws a message thread a person wrote in until that part's read is on the base (R10), so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the outline can draw a new thread's message as one of its rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1667,8 +1691,7 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
 
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a message's context row opens its record in Threads @owed", {
   annotation: {
-    description:
-      "Owed on dispatch://INFRA-4062: a message's context row in Conversation, a message under which a node it produced stands, comes with that part's read, so this reading is skipped until it is on the base.",
+    description: "Owed on INFRA-1196: on main the outline draws no context row for a message.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1687,24 +1710,1317 @@ test.skip("/threads, /threads/<id> and the address of a message only Threads dra
   });
 });
 
-test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a comment on text opens by INFRA-5706's rule @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-5706 (R12): a comment on text opens in the view that draws its node, with its margin thread open, only once that part is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// SLOW(>=2s): seeds the thread matrix, opens four comment addresses, and retries a failed position read.
+test("addresses of a comment on Outline text open its thread and focus the named post", async ({
+  browser,
+}) => {
   await phase(browser, seedThreads, async (page, seed) => {
-    const path = buildIssuePath({ id: seed.comments.text, key: seed.key, kind: "comment" });
-    await gotoIssue(page, path);
+    const { text, textReply } = seed.comments;
+    const read = await page.request.get(`/api/v1/comments/${text}`);
+    expect(read.status()).toBe(200);
+    const {
+      comment: { anchor_block: position, ...comment },
+      ...envelope
+    } = await read.json();
+    expect(comment.anchor?.quote).toBe("merges them by last activity");
+    expect(position?.id).toBe(comment.anchor.block_id);
+    expect(position?.id).not.toBe("r1");
+    expect(position?.path.map(({ id }: { id: string }) => id)).toContain("r1");
+    const lead = "The next paragraph gives the order of the list.";
+    await editArtifact(
+      comment.anchor.artifact_id,
+      { ops: [{ before: `block:${position.id}`, markdown: lead, op: "insert" }] },
+      OUTLINE_WRITER
+    );
+
+    const rootPath = `/issues/${seed.key}/comments/${text}`;
+
+    const firstWidth = rowWidths()[0] ?? DESKTOP_WIDTH;
+    for (const [path, named, width] of [
+      [rootPath, text, firstWidth],
+      [`/issues/${seed.key}/conversation?comment=${textReply}`, textReply, PHONE_WIDTH],
+    ] as const) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, path);
+      await expectIssuePageDrawn(page);
+      await expectActivePreset(page, PRESET_NAMES.conversation);
+      await expect(threadsView(page)).toHaveCount(0);
+      const row = nodeRow(page, "spec#b-r1");
+      await expect(
+        row.locator("[data-node-words]").getByText("merges them by last activity", { exact: false })
+      ).toBeVisible();
+      const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+      await expect(card.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+      await expect(
+        card.getByText("Yes, the larger id comes first.", { exact: true })
+      ).toBeVisible();
+      const post = named === text ? card : card.locator(`[data-issue-comment-result="${named}"]`);
+      await expect(post).toBeFocused();
+      await expect(post).toBeInViewport();
+      if (width === DESKTOP_WIDTH) {
+        const prose = row.locator("[data-node-words]");
+        await expect(prose.getByText(lead, { exact: true })).toBeVisible();
+        const paragraph = prose.getByText(COMMENTED_PARAGRAPH, { exact: true });
+        await expect
+          .poll(
+            async () => {
+              const line = await paragraph.evaluate((element) => {
+                const quote = "merges them by last activity";
+                const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                  const start = node.textContent?.indexOf(quote) ?? -1;
+                  if (start < 0) continue;
+                  const range = document.createRange();
+                  range.setStart(node, start);
+                  range.setEnd(node, start + quote.length);
+                  return range.getClientRects()[0]?.top ?? null;
+                }
+                return null;
+              });
+              const words = await prose.boundingBox();
+              const margin = await card.boundingBox();
+              return (
+                line !== null &&
+                words !== null &&
+                margin !== null &&
+                line - words.y >= 12 &&
+                margin.x >= words.x + words.width &&
+                Math.abs(margin.y - line) <= 3
+              );
+            },
+            { message: "the wide comment is not beside the quoted line below the first paragraph" }
+          )
+          .toBe(true);
+      }
+      const composer = card.getByRole("form", { name: "Comment composer" });
+      await expect(composer).toHaveCount(0);
+      const reply = card.getByRole("button", { exact: true, name: "Reply" });
+      await reply.click();
+      const field = composer.getByRole("textbox");
+      await expect(field).toBeFocused();
+      await field.fill("Keep this draft in the margin");
+      await composer.getByRole("button", { name: "Cancel reply" }).click();
+      await expect(composer).toHaveCount(0);
+      await expect(reply).toBeFocused();
+      await expect(post).toBeVisible();
+      await reply.click();
+      await expect(field).toHaveValue("Keep this draft in the margin");
+      await field.clear();
+      await composer.getByRole("button", { name: "Cancel reply" }).click();
+    }
+
+    const readsPosition = (url: URL) => url.pathname === `/api/v1/comments/${text}`;
+    const failPosition = (route: Route) =>
+      route.fulfill({
+        json: {
+          ...envelope,
+          comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+        },
+      });
+    await page.route(readsPosition, failPosition);
+    await untilRoutesSeeRequests(page);
+    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+    await gotoIssue(page, rootPath);
+    await page.addStyleTag({ content: "[data-issue-body] { max-width: 720px; }" });
+    const failure = issuePage(page).locator("[data-issue-body] [data-failed-read]");
+    await expect(failure).toBeVisible();
+    await expect(issuePage(page).locator("[data-text-margin]")).toHaveCount(0);
+    const row = nodeRow(page, "spec#b-r1");
+    const addressed = tree(page).locator(`[data-node-row][data-issue-comment-result="${text}"]`);
+    await expect(tree(page)).toBeVisible();
+    await expect(row.getByText("merges them by last activity", { exact: false })).toBeVisible();
+    await expect(addressed.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    await expect(addressed).toBeFocused();
+    await page.unroute(readsPosition, failPosition);
+    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure).toHaveCount(0);
+    const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+    await expect(card).toBeFocused();
+    await expect(card.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const prose = await row.locator("[data-node-words]").boundingBox();
+        const margin = await card.boundingBox();
+        return prose !== null && margin !== null && margin.y >= prose.y + prose.height;
+      })
+      .toBe(true);
+
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    const replyField = card.getByRole("form", { name: "Comment composer" }).getByRole("textbox");
+    await expect(replyField).toBeFocused();
+    const draft = "A draft held through the position refresh.";
+    await replyField.fill(draft);
+
+    await page.route(readsPosition, failPosition);
+    await untilRoutesSeeRequests(page);
+    const traffic = watchApiRequests(page);
+    const refreshed = page.waitForResponse((response) => readsPosition(new URL(response.url())));
+    const reply = "A new reply while the editor is open.";
+    await createComment(seed.key, { body: reply, reply_to: text });
+    await expectQueriesSettled(page, traffic, async () => {
+      expect(await (await refreshed).json()).toMatchObject({
+        comment: { anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+      });
+    });
+    await expect(card.getByText(reply, { exact: true })).toBeVisible();
+    await expect(replyField).toHaveValue(draft);
+    await replyField.clear();
+    await page.unroute(readsPosition, failPosition);
+
+    await changeIssueStatus(seed.key, { status: "done" });
+    await gotoIssue(page, rootPath);
+    await expect(card).toBeFocused();
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    await expect(replyField).toBeFocused();
+  });
+});
+
+const MARGIN_REFUSAL = "The first send is refused.";
+const KEPT_REPLY = /your reply.*\bis kept\b/i;
+
+function outlineCommentAddress(key: string, id: string): string {
+  return `/issues/${key}/comments/${id}`;
+}
+
+function marginCard(scope: Page | Locator, id: string): Locator {
+  return scope.locator(`[data-margin-item="${id}"]`);
+}
+
+function outlineTextCard(page: Page, root: string): Locator {
+  return marginCard(issuePage(page).getByRole("complementary", { name: "Comments on text" }), root);
+}
+
+function commentForm(card: Locator): Locator {
+  return card.getByRole("form", { name: "Comment composer" });
+}
+
+async function followCommentAddress(page: Page, card: Locator, key: string, id: string) {
+  const address = outlineCommentAddress(key, id);
+  await card
+    .getByRole("link")
+    .and(card.locator(`a[href="${address}"]`))
+    .click();
+  await expect(page).toHaveURL(endsWith(address));
+}
+
+async function pressOutlineReply(page: Page, root: string, target: string): Promise<Locator> {
+  const card = outlineTextCard(page, root);
+  const post = target === root ? card : card.locator(`[data-issue-comment-result="${target}"]`);
+  await expect(post).toBeFocused();
+  await page.keyboard.press("r");
+  const field = commentForm(card).getByRole("textbox");
+  await expect(field).toBeFocused();
+  return field;
+}
+
+async function refuseNextMarginPost(page: Page, path: string): Promise<void> {
+  let refused = false;
+  await page.route(endsWith(path), (route) => {
+    if (route.request().method() !== "POST" || refused) return route.fallback();
+    refused = true;
+    return route.fulfill({
+      json: { code: "UNAVAILABLE", error: MARGIN_REFUSAL },
+      status: 409,
+    });
+  });
+}
+
+async function sendMarginReply(page: Page, form: Locator, path: string): Promise<Response> {
+  const [response] = await Promise.all([
+    answerTo(page, "POST", path),
+    form.getByRole("button", { exact: true, name: SEND }).click(),
+  ]);
+  return response;
+}
+
+async function expectStoredMarginReply(
+  response: Response,
+  root: string,
+  target: string,
+  words: string
+): Promise<string> {
+  expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON()).toMatchObject({ body: words, reply_to: target });
+  const id = await createdId(response);
+  expect((await getComment(id)).comment).toMatchObject({
+    answers: target,
+    body: words,
+    reply_to: root,
+  });
+  return id;
+}
+
+async function expectRefusedMarginReply(form: Locator, words: string): Promise<void> {
+  await expect(form.getByRole("textbox")).toHaveValue(words);
+  await expect(form.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+}
+
+async function seedOutlineReplyAddresses() {
+  const {
+    key,
+    comments: { text: root },
+  } = await seedThreads();
+  const nested = await createComment(
+    key,
+    { body: "A person replies to the comment on the list.", reply_to: root },
+    { login: "bob" }
+  );
+  await createComment(key, {
+    body:
+      `[Read the root comment](dispatch://${key}/comment/${root}) and ` +
+      `[read the nested comment](dispatch://${key}/comment/${nested.id}).`,
+    reply_to: root,
+  });
+  return { key, nested: nested.id, root };
+}
+
+test.describe("Outline reply address changes", () => {
+  // SLOW(>=2s): opens a signed thread, follows its root link, goes Back, sends and reopens the root draft.
+  test("Back from a typed root reply lets r send to the nested post and keeps the root draft", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      const path = `/api/v1/issues/${key}/comments`;
+      const nestedAddress = outlineCommentAddress(key, nested);
+      const card = outlineTextCard(page, root);
+      const form = commentForm(card);
+      const rootWords = "These words stay with the root.";
+      const nestedWords = "These words answer the nested post.";
+      await gotoIssue(page, nestedAddress);
+      await followCommentAddress(page, card, key, root);
+      const rootField = await pressOutlineReply(page, root, root);
+      await page.keyboard.type(rootWords);
+      await expect(rootField).toHaveValue(rootWords);
+
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(nestedAddress));
+      const nestedField = await pressOutlineReply(page, root, nested);
+      await expect(nestedField).toHaveValue("");
+      await page.keyboard.type(nestedWords);
+      await expect(nestedField).toHaveValue(nestedWords);
+      const response = await sendMarginReply(page, form, path);
+      await expectStoredMarginReply(response, root, nested, nestedWords);
+
+      await followCommentAddress(page, card, key, root);
+      await expect(await pressOutlineReply(page, root, root)).toHaveValue(rootWords);
+    });
+  });
+
+  for (const from of ["nested", "root"] as const) {
+    const to = from === "nested" ? "root" : "nested";
+    // SLOW(>=2s): refuses a real browser send, follows two signed addresses and reads back the accepted send.
+    test(`a refused ${from} reply leaves r free to send to the ${to} post`, async ({ browser }) => {
+      await phase(browser, seedOutlineReplyAddresses, async (page, seed) => {
+        const { key, root } = seed;
+        const path = `/api/v1/issues/${key}/comments`;
+        const card = outlineTextCard(page, root);
+        const form = commentForm(card);
+        const refusedWords = `Keep these refused words for the ${from} post.`;
+        const sentWords = `Send these fresh words to the ${to} post.`;
+        await refuseNextMarginPost(page, path);
+        await gotoIssue(page, outlineCommentAddress(key, seed[from]));
+        await pressOutlineReply(page, root, seed[from]);
+        await page.keyboard.type(refusedWords);
+        const refused = await sendMarginReply(page, form, path);
+        expect(refused.status()).toBe(409);
+        expect(refused.request().postDataJSON()).toMatchObject({
+          body: refusedWords,
+          reply_to: seed[from],
+        });
+        await expectRefusedMarginReply(form, refusedWords);
+
+        await followCommentAddress(page, card, key, seed[to]);
+        const fresh = await pressOutlineReply(page, root, seed[to]);
+        await expect(fresh).toHaveValue("");
+        await page.keyboard.type(sentWords);
+        await expect(fresh).toHaveValue(sentWords);
+        const response = await sendMarginReply(page, form, path);
+        await expectStoredMarginReply(response, root, seed[to], sentWords);
+
+        await card.getByRole("button", { name: /^Continue reply\b/ }).click();
+        await expectRefusedMarginReply(form, refusedWords);
+        const [retry] = await Promise.all([
+          answerTo(page, "POST", path),
+          form.getByRole("button", { exact: true, name: "Retry" }).click(),
+        ]);
+        await expectStoredMarginReply(retry, root, seed[from], refusedWords);
+      });
+    });
+  }
+
+  // SLOW(>=2s): opens a signed thread, cancels, follows the root link and sends the restored nested draft.
+  test("a cancelled nested reply is discoverable at the root and still answers the nested post", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      const path = `/api/v1/issues/${key}/comments`;
+      const card = outlineTextCard(page, root);
+      const form = commentForm(card);
+      const words = "Restore these cancelled words to the nested post.";
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      await page.keyboard.type(words);
+      await expect(field).toHaveValue(words);
+      await form.getByRole("button", { name: "Cancel reply" }).click();
+      await expect(form).toHaveCount(0);
+      await expect(card.getByRole("status").filter({ hasText: KEPT_REPLY })).toBeVisible();
+
+      await followCommentAddress(page, card, key, root);
+      const recover = card.getByRole("button", { name: /^Continue reply\b/ });
+      await expect(recover).toBeVisible();
+      await expect(form).toHaveCount(0);
+      await recover.click();
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue(words);
+      await expect(page).toHaveURL(endsWith(outlineCommentAddress(key, root)));
+      await expectStoredMarginReply(await sendMarginReply(page, form, path), root, nested, words);
+    });
+  });
+
+  // SLOW(>=2s): refuses a reply, exercises the focused Retry control and reads back the accepted send.
+  test("r on Retry preserves the refused nested reply", async ({ browser }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      const path = `/api/v1/issues/${key}/comments`;
+      const form = commentForm(outlineTextCard(page, root));
+      const words = "Keep this retry on the nested post.";
+      await refuseNextMarginPost(page, path);
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      await field.fill(words);
+      const refused = await sendMarginReply(page, form, path);
+      expect(refused.status()).toBe(409);
+      expect(refused.request().postDataJSON()).toMatchObject({ body: words, reply_to: nested });
+      await expectRefusedMarginReply(form, words);
+
+      const retry = form.getByRole("button", { exact: true, name: "Retry" });
+      await retry.focus();
+      await expect(retry).toBeFocused();
+      await page.keyboard.press("r");
+      await expectRefusedMarginReply(form, words);
+      await expect(field).toBeFocused();
+
+      const [accepted] = await Promise.all([answerTo(page, "POST", path), retry.click()]);
+      await expectStoredMarginReply(accepted, root, nested, words);
+    });
+  });
+
+  // SLOW(>=2s): types in two boxes of a signed thread and waits for a real edit to arrive.
+  test("an edit that names an agent leaves the reader's focus and both drafts alone", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      const replyWords = "My reply stays in the margin.";
+      await page.keyboard.type(replyWords);
+      await expect(field).toHaveValue(replyWords);
+      const foot = composer(page).getByRole("textbox", { exact: true, name: "Comment" });
+      const first = "These words belong at the foot";
+      const rest = " and this continues them.";
+      await foot.click();
+      await page.keyboard.type(first);
+      await expect(foot).toHaveValue(first);
+
+      const edited = "The planner can answer this too";
+      await editComment(
+        nested,
+        { body: `${edited}: [@Planner (threads)](dispatch://agent/threads-planner).` },
+        { login: "bob" }
+      );
+      expect((await getComment(nested)).comment).toMatchObject({
+        mentions: [expect.objectContaining({ target: "session:threads-planner" })],
+      });
+      await expect(
+        outlineTextCard(page, root).locator(`[data-issue-comment-result="${nested}"]`)
+      ).toContainText(edited);
+      await nextFrames(page);
+      await expect(foot).toBeFocused();
+      await page.keyboard.type(rest);
+      await expect(foot).toHaveValue(first + rest);
+      await expect(field).toHaveValue(replyWords);
+    });
+  });
+
+  // SLOW(>=2s): opens a nested reply and deletes its target through a different reader's session.
+  test("deleting a nested Outline reply target returns focus to the thread card", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      await gotoIssue(page, outlineCommentAddress(key, root));
+      const card = outlineTextCard(page, root);
+      await expect(card).toBeFocused();
+      const copy = card
+        .locator(`[data-issue-comment-result="${nested}"]`)
+        .getByRole("button", { name: /^Copy reference / });
+      await copy.focus();
+      await expect(copy).toBeFocused();
+      await page.keyboard.press("r");
+      const nestedEditor = card.locator(`[data-thread-reply-editor="${nested}"]`);
+      const field = nestedEditor.getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = "These unsent words answer the nested post.";
+      await field.fill(words);
+      await expect(field).toHaveValue(words);
+
+      await deleteComment(nested, { login: "bob" });
+      await expect(nestedEditor).toHaveCount(0);
+      await expect(card).toBeFocused();
+    });
+  });
+});
+
+for (const target of ["root", "reply"] as const) {
+  // SLOW(>=2s): seeds the thread matrix, opens the named post, and reads back the reply sent with r.
+  test(`r at an Outline text ${target} address replies to the named post`, async ({ browser }) => {
+    await phase(browser, target === "reply" ? seedWithParties : seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+      } = seed;
+      const named = target === "root" ? text : textReply;
+      await gotoIssue(page, `/issues/${key}/comments/${named}`);
+      const card = nodeRow(page, "spec#b-r1").locator(
+        `[data-text-margin] [data-margin-item="${text}"]`
+      );
+      const post =
+        target === "root" ? card : card.locator(`[data-issue-comment-result="${named}"]`);
+      await expect(post).toBeFocused();
+
+      await page.keyboard.press("r");
+      const composer = issuePage(page)
+        .locator("form")
+        .filter({ has: page.getByRole("textbox").and(page.locator(":focus")) });
+      const field = composer.getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = `A keyboard reply to the ${target}.`;
+      const prefix =
+        target === "reply" ? "[@Planner (threads)](dispatch://agent/threads-planner) " : "";
+      await expect(field).toHaveValue(prefix);
+      await page.keyboard.type(words);
+      const body = prefix + words;
+      await expect(field).toHaveValue(body);
+      const response = await sendMarginReply(page, composer, `/api/v1/issues/${key}/comments`);
+      const id = await expectStoredMarginReply(response, text, named, body);
+      if (target === "reply") {
+        expect(response.request().postDataJSON()).toMatchObject({ delivery: "steer" });
+        await expect
+          .poll(async () => (await getComment(id)).comment)
+          .toMatchObject({
+            deliveries: expect.arrayContaining([
+              expect.objectContaining({
+                delivery: "steer",
+                state: "sent",
+                target: "session:threads-planner",
+              }),
+            ]),
+            mentions: [
+              expect.objectContaining({ delivery: "steer", target: "session:threads-planner" }),
+            ],
+          });
+      }
+    });
+  });
+}
+
+for (const action of ["draft", "quote"] as const) {
+  // SLOW(>=2s): opens a signed reply address and sends from the composer after reopening or quoting.
+  test(`an Outline text reply preserves its ${action} on the named post`, async ({ browser }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text, textReply } }) => {
+      await gotoIssue(page, `/issues/${key}/comments/${textReply}`);
+      const card = nodeRow(page, "spec#b-r1").locator(
+        `[data-text-margin] [data-margin-item="${text}"]`
+      );
+      const post = card.locator(`[data-issue-comment-result="${textReply}"]`);
+      await expect(post).toBeFocused();
+      const form = card.getByRole("form", { name: "Comment composer" });
+      const field = form.getByRole("textbox");
+      const passage = "Yes, the larger id comes first.";
+      const words = "The reply I want to send.";
+      if (action === "quote") {
+        await post.getByText(passage, { exact: true }).evaluate((text) => {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        });
+        await page.keyboard.press("q");
+        await expect(field).toHaveValue(`> ${passage}\n\n`);
+        await page.keyboard.type(words);
+      } else {
+        await page.keyboard.press("r");
+        await expect(field).toBeFocused();
+        await field.fill(words);
+        await form.getByRole("button", { name: "Cancel reply" }).click();
+        const reopen = card.getByRole("button", { exact: true, name: REPLY });
+        await expect(reopen).toBeFocused();
+        await reopen.click();
+        await expect(field).toHaveValue(words);
+      }
+      const body = action === "quote" ? `> ${passage}\n\n${words}` : words;
+      const response = await sendMarginReply(page, form, `/api/v1/issues/${key}/comments`);
+      await expectStoredMarginReply(response, text, textReply, body);
+    });
+  });
+}
+
+async function specForText(key: string, root: string) {
+  const {
+    comment: { anchor },
+  } = await getComment(root);
+  const artifact = (await getIssue(key)).artifacts?.find(({ id }) => id === anchor?.artifact_id);
+  if (artifact === undefined || !anchor?.block_id)
+    throw new Error("the reply has no Spec paragraph");
+  return {
+    artifact,
+    paragraph: anchor.block_id,
+    path: `/issues/${key}/artifacts/${encodeURIComponent(artifact.slug)}`,
+  };
+}
+
+function detailsButton(page: Page): Locator {
+  return page.getByTestId("issue-details-control");
+}
+
+async function openSpecFromFiles(page: Page, path: string): Promise<void> {
+  const file = page.getByTestId("issue-files").locator(`a[href="${path}"]`);
+  const state = await settledState("the Spec link in Details", [
+    ["open", file],
+    ["closed", detailsButton(page).and(page.locator('[aria-expanded="false"]'))],
+  ]);
+  if (state === "closed") await detailsButton(page).click();
+  await file.click();
+  await expect(page).toHaveURL(endsWith(path));
+  await expect(documentEditor(page)).toHaveCount(0);
+}
+
+async function refuseNestedOutlineReply(
+  page: Page,
+  seed: ThreadsSeed,
+  words: string
+): Promise<void> {
+  const {
+    key,
+    comments: { text, textReply },
+  } = seed;
+  const path = `/api/v1/issues/${key}/comments`;
+  await refuseNextMarginPost(page, path);
+  await gotoIssue(page, outlineCommentAddress(key, textReply));
+  const field = await pressOutlineReply(page, text, textReply);
+  await field.fill(words);
+  const form = commentForm(outlineTextCard(page, text));
+  const refusal = await sendMarginReply(page, form, path);
+  expect(refusal.status()).toBe(409);
+  expect(refusal.request().postDataJSON()).toMatchObject({ body: words, reply_to: textReply });
+  await expect(form.getByText(`Couldn't send — ${MARGIN_REFUSAL}`, { exact: true })).toBeVisible();
+}
+
+const THIRD_REQUIREMENT = "Read the third requirement";
+
+type TextSpec = Awaited<ReturnType<typeof specForText>>;
+
+async function linkThirdRequirement(key: string, { artifact, paragraph }: TextSpec): Promise<void> {
+  await editArtifact(
+    artifact.id,
+    {
+      ops: [
+        {
+          after: `block:${paragraph}`,
+          markdown: `[${THIRD_REQUIREMENT}](dispatch://${key}/artifact/${artifact.slug}#b-r3)`,
+          op: "insert",
+        },
+      ],
+    },
+    OUTLINE_WRITER
+  );
+}
+
+async function followThirdRequirement(page: Page, { artifact, path }: TextSpec): Promise<void> {
+  const link = tree(page).getByRole("link", { exact: true, name: THIRD_REQUIREMENT });
+  const destination = `${path}#b-r3`;
+  await expect(link).toHaveAttribute("href", destination);
+  await link.click();
+  await expect(page).toHaveURL(endsWith(destination));
+  const requirement = nodeRow(page, `${artifact.slug}#b-r3`);
+  await expect(requirement).toHaveText(/A press opens the whole thread/);
+  await expect(requirement).toBeInViewport();
+  await nextFrames(page);
+  await expect(requirement).toBeFocused();
+}
+
+function visibleSpecCards(page: Page): Promise<string[]> {
+  return marginShell(page)
+    .locator("[data-margin-item]:visible")
+    .evaluateAll((cards) =>
+      cards.map((card) => card.getAttribute("data-margin-item") ?? "").sort()
+    );
+}
+
+test.describe("Spec refused reply recovery", () => {
+  // SLOW(>=2s): opens the signed Spec tree and then its actual editor through the two normal paths.
+  test("an ordinary Spec visit shows comment cards only with the editor open", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text } }) => {
+      const { artifact, path } = await specForText(key, text);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await openSpecFromFiles(page, path);
+      await openDetails(page);
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await expect(requirement.getByText(COMMENTED_PARAGRAPH, { exact: true })).toBeVisible();
+      const drawer = marginShell(page);
+      const comment = marginCard(drawer, text);
+      await expect(drawer).toBeVisible();
+      await expect(documentEditor(page)).toHaveCount(0);
+      await expect(comment).toHaveCount(0);
+
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      await expect(comment.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    });
+  });
+
+  for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+    // SLOW(>=2s): follows the Files link and a saved link between requirements of the same Spec.
+    test(`closing Details keeps it closed at another requirement of the same Spec at ${width} px`, async ({
+      browser,
+    }) => {
+      await phase(browser, seedThreads, async (page, seed) => {
+        const {
+          key,
+          comments: { text },
+        } = seed;
+        const spec = await specForText(key, text);
+        const words = "Keep this reply while I read another requirement.";
+        await linkThirdRequirement(key, spec);
+        await page.setViewportSize(viewportAt(width));
+        await refuseNestedOutlineReply(page, seed, words);
+        await openSpecFromFiles(page, spec.path);
+        const thread = page.getByRole("dialog", { exact: true, name: "Thread" });
+        const details = page.getByRole("dialog", { exact: true, name: "Details" });
+        const drawer = width === PHONE_WIDTH ? thread : marginShell(page);
+        await expectRefusedMarginReply(commentForm(marginCard(drawer, text)), words);
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "true");
+
+        if (width === PHONE_WIDTH) {
+          await expect(thread).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(thread).toBeHidden();
+          await expect(details).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(details).toBeHidden();
+          await expect(thread).toBeHidden();
+        } else {
+          await closeDetails(page);
+        }
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+
+        await followThirdRequirement(page, spec);
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+        await expect(drawer).toBeHidden();
+        await expect(details).toBeHidden();
+      });
+    });
+  }
+
+  // SLOW(>=2s): refuses a signed send, loads a card's address and follows a link in the same Spec.
+  test("Details that a card's address opened stays closed at another requirement of its Spec", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text },
+      } = seed;
+      const spec = await specForText(key, text);
+      const words = "Keep this reply after I close its card.";
+      await linkThirdRequirement(key, spec);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await gotoIssue(page, `${spec.path}?mark=${text}`);
+      await expectRefusedMarginReply(commentForm(marginCard(marginShell(page), text)), words);
+      await closeDetails(page);
+
+      await followThirdRequirement(page, spec);
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(marginShell(page)).toBeHidden();
+    });
+  });
+
+  // SLOW(>=2s): refuses a signed send, then follows it from Spec to the Outline and back.
+  test("words added to a refused reply in Spec are in the Outline's box after an immediate Back", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const words = "Keep this refused reply";
+      const added = " and the words I add in Spec";
+      const spec = commentForm(marginCard(marginShell(page), text));
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      await expectRefusedMarginReply(spec, words);
+      const field = spec.getByRole("textbox");
+      await field.click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.insertText(added);
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(outlineCommentAddress(key, textReply)));
+      await expectRefusedMarginReply(commentForm(outlineTextCard(page, text)), words + added);
+      await openSpecFromFiles(page, path);
+      await expectRefusedMarginReply(spec, words + added);
+    });
+  });
+
+  // SLOW(>=2s): refuses a signed send, then holds the Spec's comments until the reader has moved on.
+  test("late comments leave a closed Details closed, with the refused reply in it", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text },
+      } = seed;
+      const spec = await specForText(key, text);
+      const words = "Keep this reply until I open Details.";
+      await linkThirdRequirement(key, spec);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const traffic = watchApiRequests(page);
+      const held = await holdRequests(page, "GET", new RegExp(`${literal(commentsPath)}(?:\\?|$)`));
+      try {
+        await gotoIssue(page, spec.path);
+        await expect.poll(held.count).toBeGreaterThan(0);
+        await openDetails(page);
+        await closeDetails(page);
+        await followThirdRequirement(page, spec);
+
+        await held.release();
+        const card = marginCard(marginShell(page), text);
+        await expectQueriesSettled(page, traffic, async () => {
+          await expect(card).toHaveCount(1);
+        });
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+        await expect(marginShell(page)).toBeHidden();
+        await openDetails(page);
+        await expectRefusedMarginReply(commentForm(card), words);
+      } finally {
+        await held.release();
+      }
+    });
+  });
+
+  // SLOW(>=2s): resolves a thread, refuses a signed send to it and lands the retry while the reader types.
+  test("a retried reply that reopens its thread leaves the reader's other answer alone", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+        asks: { open },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const words = "Send this reply to the resolved thread.";
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await resolveComment(text, { login: "bob" });
+      await refuseNestedOutlineReply(page, seed, words);
+      await expect(
+        outlineTextCard(page, text).getByRole("button", { exact: true, name: "Reopen" })
+      ).toBeVisible();
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const resolved = drawer.getByRole("region", { exact: true, name: "Resolved" });
+      const anchored = drawer.getByRole("region", { exact: true, name: "Anchored comments" });
+      const form = commentForm(marginCard(resolved, text));
+      await expectRefusedMarginReply(form, words);
+
+      const held = await holdRequests(page, "POST", endsWith(commentsPath));
+      try {
+        await form.getByRole("button", { exact: true, name: "Retry" }).click();
+        await expect.poll(held.count, { message: "Retry sent one held POST" }).toBe(1);
+        const answer = marginCard(drawer, open).getByRole("textbox", {
+          exact: true,
+          name: "Your answer",
+        });
+        const first = "I started this answer";
+        const rest = " while the reply reopened its thread.";
+        await answer.click();
+        await page.keyboard.type(first);
+        await expect(answer).toHaveValue(first);
+
+        const sent = answerTo(page, "POST", commentsPath);
+        await held.release();
+        await expectStoredMarginReply(await sent, text, textReply, words);
+        const reopened = marginCard(anchored, text);
+        await expect(reopened.getByText(words, { exact: true })).toBeVisible();
+        await nextFrames(page);
+        await expect(answer).toBeFocused();
+        await page.keyboard.type(rest);
+        await expect(answer).toHaveValue(first + rest);
+        await expect(reopened.locator("[data-thread-reply-editor]")).toHaveAttribute(
+          "data-thread-reply-editor",
+          textReply
+        );
+      } finally {
+        await held.release();
+      }
+    });
+  });
+
+  // SLOW(>=2s): opens the signed Spec editor with Details and waits for a sent reply to move its thread.
+  test("a reply that reopens a resolved thread leaves the reader in its reply box", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text } }) => {
+      const { artifact, path } = await specForText(key, text);
+      await resolveComment(text, { login: "bob" });
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await openSpecFromFiles(page, path);
+      await openDetails(page);
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      const drawer = marginShell(page);
+      await drawer.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
+      const card = marginCard(drawer, text);
+      await card.getByRole("button", { expanded: false }).click();
+      const field = commentForm(card).getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = "The tie needs one more look.";
+      await page.keyboard.type(words);
+      await page.keyboard.press("Control+Enter");
+
+      const anchored = drawer.getByRole("region", { exact: true, name: "Anchored comments" });
+      await expect(marginCard(anchored, text).getByText(words, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue("");
+      await expect(field).toBeEditable();
+      await nextFrames(page);
+      await expect(field).toBeFocused();
+      await page.keyboard.type("next words");
+      await expect(field).toHaveValue("next words");
+    });
+  });
+
+  // SLOW(>=2s): recovers a refused reply through the Files link and selects another card in the real list.
+  test("selecting another Spec thread leaves the Details list open", async ({ browser }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { agentText, text },
+        asks: { open },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const words = "Keep the list when I open the other thread.";
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const card = marginCard(drawer, agentText);
+      await expectRefusedMarginReply(commentForm(marginCard(drawer, text)), words);
+      const select = card.getByRole("button", { name: /This count needs the events read/ });
+      await expect(select).toHaveAttribute("aria-expanded", "false");
+      const before = await visibleSpecCards(page);
+      expect(before).toEqual(expect.arrayContaining([text, agentText, open]));
+
+      await select.click();
+      await expect(card.getByRole("button", { exact: true, name: "Resolve" })).toBeVisible();
+      await expect(drawer).toBeVisible();
+      await expect.poll(() => visibleSpecCards(page)).toEqual(before);
+    });
+  });
+
+  // SLOW(>=2s): opens a signed Spec editor, waits for its real highlight, and clicks it from closed Details.
+  test("clicking the highlight of a refused reply reopens Details in the Spec editor", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const { text } = seed.comments;
+      const { path, artifact } = await specForText(seed.key, text);
+      const mark = (await getComment(text)).comment.anchor?.mark_id;
+      if (!mark) throw new Error("the commented words have no editor highlight");
+      const words = "Keep these words until I click the highlight.";
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const reply = commentForm(marginCard(drawer, text));
+      await expectRefusedMarginReply(reply, words);
+
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      await expectMark(page, mark, "merges them by last activity");
+      await closeDetails(page);
+      await expect(documentEditor(page)).toBeVisible();
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(drawer).toBeHidden();
+      await expect(reply).toBeHidden();
+
+      await markSpan(page, mark).first().click();
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "true");
+      await expect(drawer).toBeVisible();
+      await expectRefusedMarginReply(reply, words);
+      await expect(marginCard(drawer, seed.comments.agentText)).toBeVisible();
+    });
+  });
+});
+
+// SLOW(>=2s): refuses a signed send, then holds the real position read through a reload and typing.
+test("a late Outline position read restores a refused reply without taking focus from the footer", async ({
+  browser,
+}) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    const { text } = seed.comments;
+    const refusedWords = "These refused words belong in the margin.";
+    await refuseNestedOutlineReply(page, seed, refusedWords);
+    const positionPath = `/api/v1/comments/${text}`;
+    const traffic = watchApiRequests(page);
+    const held = await holdRequests(page, "GET", endsWith(positionPath));
+    try {
+      await page.reload();
+      await expect
+        .poll(held.count, { message: "the root comment position GET was held" })
+        .toBeGreaterThan(0);
+      const form = commentForm(outlineTextCard(page, text));
+      await expect(form).toHaveCount(0);
+      const foot = composer(page).getByRole("textbox", { exact: true, name: "Comment" });
+      const first = "These words belong at the foot";
+      const rest = " and this continues the same draft.";
+      await foot.click();
+      await page.keyboard.type(first);
+      await expect(foot).toHaveValue(first);
+      await expect(foot).toBeFocused();
+
+      const response = answerTo(page, "GET", positionPath);
+      await held.release();
+      await expectQueriesSettled(page, traffic, async () => {
+        const read = await response;
+        expect(read.status()).toBe(200);
+        expect(await read.json()).toMatchObject({
+          comment: {
+            id: text,
+            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
+          },
+        });
+        await expectRefusedMarginReply(form, refusedWords);
+      });
+      await expect(foot).toBeFocused();
+      await page.keyboard.type(rest);
+      await expect(foot).toHaveValue(first + rest);
+      await expect(foot).toBeFocused();
+      await expectRefusedMarginReply(form, refusedWords);
+    } finally {
+      await held.release();
+    }
+  });
+});
+
+for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+  // SLOW(>=2s): a refused send is recovered in Spec and Outline, then retried with its named parent.
+  test(`a held nested Outline reply follows its thread across views at ${width} px`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply, agentText },
+        asks: { open },
+      } = seed;
+      const address = outlineCommentAddress(key, textReply);
+      const { path: documentPath } = await specForText(key, text);
+      const path = `/api/v1/issues/${key}/comments`;
+      const phoneThread = page.getByRole("dialog", { exact: true, name: "Thread" });
+      const outline = commentForm(outlineTextCard(page, text));
+      const specCard = marginCard(width === PHONE_WIDTH ? phoneThread : marginShell(page), text);
+      const spec = commentForm(specCard);
+      const words = "Read this refused reply in each view.";
+      await page.setViewportSize(viewportAt(width));
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, documentPath);
+      await expectRefusedMarginReply(spec, words);
+      if (width === PHONE_WIDTH) {
+        await phoneThread
+          .locator(`[data-issue-comment-result="${textReply}"]`)
+          .getByText("Yes, the larger id comes first.", { exact: true })
+          .click();
+      }
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(address));
+      await expect(phoneThread, "the recovered thread stayed open after leaving Spec").toHaveCount(
+        0
+      );
+      await closeDetails(page);
+      await expectRefusedMarginReply(outline, words);
+      await openSpecFromFiles(page, documentPath);
+      await expectRefusedMarginReply(spec, words);
+
+      const retry = spec.getByRole("button", { exact: true, name: "Retry" });
+      if (width === PHONE_WIDTH) {
+        const [sent] = await Promise.all([answerTo(page, "POST", path), retry.click()]);
+        await expectStoredMarginReply(sent, text, textReply, words);
+      } else {
+        await test.step("Retry lands while the reader types another Spec answer", async () => {
+          const traffic = watchApiRequests(page);
+          const held = await holdRequests(page, "POST", endsWith(path));
+          try {
+            const answer = marginCard(marginShell(page), open).getByRole("textbox", {
+              exact: true,
+              name: "Your answer",
+            });
+            await expect(answer).toBeVisible();
+            const before = await visibleSpecCards(page);
+            expect(before).toEqual(expect.arrayContaining([text, open, agentText]));
+            await retry.click();
+            await expect.poll(held.count, { message: "Retry sent one held POST" }).toBe(1);
+            const first = "I started this answer";
+            const rest = " while the reply was being retried.";
+            await answer.click();
+            await page.keyboard.type(first);
+            await expect(answer).toBeFocused();
+            await expect(answer).toHaveValue(first);
+
+            const sent = answerTo(page, "POST", path);
+            await held.release();
+            await expectQueriesSettled(page, traffic, async () => {
+              await expectStoredMarginReply(await sent, text, textReply, words);
+              await expect(
+                specCard.getByRole("list", { name: "Replies" }).getByText(words, { exact: true })
+              ).toBeVisible();
+            });
+            await expect.poll(() => visibleSpecCards(page)).toEqual(before);
+            await expect(answer).toBeFocused();
+            await page.keyboard.type(rest);
+            await expect(answer).toHaveValue(first + rest);
+            await expect(answer).toBeFocused();
+          } finally {
+            await held.release();
+          }
+        });
+      }
+    });
+  });
+}
+
+const COMMENTED_PARAGRAPH = "The list reads three routes and merges them by last activity.";
+const SIBLING_PARAGRAPH = "The sibling paragraph stays under the first requirement.";
+const DESTINATION_PARAGRAPH = "Each row names who is in the thread and counts what is new.";
+const OUTLINE_WRITER = { actor: PLANNER, as: "agent" } as const;
+
+async function seedTextThreadWithSibling() {
+  const {
+    key,
+    comments: { text },
+  } = await seedThreads();
+  const {
+    comment: { anchor },
+  } = await getComment(text);
+  const { artifact_id: spec, block_id: paragraph } = anchor ?? {};
+  if (!spec || !paragraph) throw new Error(`the seeded comment ${text} has no document paragraph`);
+  await editArtifact(
+    spec,
+    { ops: [{ after: `block:${paragraph}`, markdown: SIBLING_PARAGRAPH, op: "insert" }] },
+    OUTLINE_WRITER
+  );
+  return { key, paragraph, spec, text };
+}
+
+// SLOW(>=2s): seeds the thread matrix and waits for a live document deletion with the draft open.
+test("a margin reply stays focused when its commented paragraph is deleted", async ({
+  browser,
+}) => {
+  await phase(browser, seedTextThreadWithSibling, async (page, { key, paragraph, spec, text }) => {
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, `/issues/${key}/comments/${text}`);
+    const row = nodeRow(page, "spec#b-r1");
+    const words = row.locator("[data-node-words]");
+    const deleted = words.getByText(COMMENTED_PARAGRAPH, { exact: true });
+    const sibling = words.getByText(SIBLING_PARAGRAPH, { exact: true });
+    await expect(deleted).toBeVisible();
+    await expect(sibling).toBeVisible();
+    const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+    await card.getByRole("button", { exact: true, name: REPLY }).click();
+    const field = card.getByRole("form", { name: "Comment composer" }).getByRole("textbox");
+    await expect(field).toBeFocused();
+    const first = "Keep this draft";
+    const rest = " after the paragraph is gone.";
+    await page.keyboard.type(first);
+    await expect(field).toHaveValue(first);
+    await field.evaluate((input) => input.setAttribute("data-test-kept-draft", ""));
+
+    await editArtifact(spec, { ops: [{ block: paragraph, op: "delete" }] }, OUTLINE_WRITER);
+    await expectQueriesSettled(page, traffic, async () => {
+      await expect(deleted).toHaveCount(0);
+      await expect(sibling).toBeVisible();
+    });
+    await expect(field).toBeVisible();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute("data-test-kept-draft", "");
+    await page.keyboard.type(rest);
+    await expect(field).toHaveValue(first + rest);
+    await expect(field).toBeFocused();
+
+    const loaded = answerTo(page, "GET", `/api/v1/artifacts/${spec}/blocks`);
+    await editArtifact(spec, { ops: [{ block: "r1", op: "delete" }] }, OUTLINE_WRITER);
+    await expectQueriesSettled(page, traffic, async () => {
+      const response = await loaded;
+      expect(response.status()).toBe(200);
+      const blocks: { id: string }[] = await response.json();
+      expect(blocks.map(({ id }) => id)).toContain("r2");
+      expect(blocks.map(({ id }) => id)).not.toContain("r1");
+    });
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute("data-test-kept-draft", "");
+    await page.keyboard.type(" Still typing.");
+    await expect(field).toHaveValue(`${first}${rest} Still typing.`);
+
+    const { comment: saved } = await getComment(text);
+    expect(saved.anchor_block).toBeUndefined();
+    expect(saved.anchor_block_error).toBeUndefined();
+    await field.clear();
+    await card.getByRole("button", { name: "Cancel reply" }).click();
     await expect(
-      threadsView(page),
-      `${path} opens Threads where a view draws its node`
+      issuePage(page).locator(`[data-text-margin] [data-margin-item="${text}"]`)
     ).toHaveCount(0);
+    const addressed = tree(page).locator(`[data-node-row][data-issue-comment-result="${text}"]`);
+    await expect(addressed.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    await expect(issuePage(page).locator("[data-issue-body] [data-failed-read]")).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): seeds the thread matrix and waits for a live document move and the margin to follow.
+test("an addressed text thread follows its paragraph to another Outline node", async ({
+  browser,
+}) => {
+  await phase(browser, seedTextThreadWithSibling, async (page, { key, paragraph, spec, text }) => {
+    await gotoIssue(page, `/issues/${key}/comments/${text}`);
+    const from = nodeRow(page, "spec#b-r1");
+    const to = nodeRow(page, "spec#b-r2");
+    const original = from.locator("[data-node-words]").getByText(COMMENTED_PARAGRAPH, {
+      exact: true,
+    });
+    const moved = to.locator("[data-node-words]").getByText(COMMENTED_PARAGRAPH, { exact: true });
+    const margin = `[data-text-margin] [data-margin-item="${text}"]`;
+    await expect(original).toBeVisible();
+    await expect(from.locator(margin)).toBeFocused();
+    await focusRow(page, "spec#b-r2");
     await expect(
-      issuePage(page).locator("[data-text-margin]").getByText("Is a tie broken by the id?"),
-      `${path} opens no margin thread of the comment`
+      to.locator("[data-node-words]").getByText(DESTINATION_PARAGRAPH, { exact: true })
     ).toBeVisible();
+    await expect(to.locator(margin)).toHaveCount(0);
+
+    await editArtifact(
+      spec,
+      { ops: [{ after: DESTINATION_PARAGRAPH, block: paragraph, op: "move" }] },
+      OUTLINE_WRITER
+    );
+    await expect(moved).toBeVisible();
+    await expect(original).toHaveCount(0);
+    await expect(to.locator(margin)).toBeVisible();
+    await expect(from.locator(margin)).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): seeds the thread matrix and holds the position read through the reader's zoom.
+test("a late text comment position answer keeps the reader's zoom", async ({ browser }) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    const { text } = seed.comments;
+    await gotoIssue(page, presetPath(seed.key, "conversation"));
+    const path = `/api/v1/comments/${text}`;
+    const traffic = watchApiRequests(page);
+    const held = await holdRequests(page, "GET", endsWith(path));
+
+    try {
+      await gotoIssue(page, `/issues/${seed.key}/comments/${text}`);
+      await expect.poll(held.count).toBeGreaterThan(0);
+      const outside = nodeRow(page, "spec#b-r1");
+      await expect(outside).toBeVisible();
+      const branch = await focusRow(page, "spec#b-r3");
+      await page.keyboard.press(".");
+      await expect(outside).toHaveCount(0);
+      await expect(branch).toBeInViewport();
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const zoomedOffsets = await offsets();
+
+      const answered = answerTo(page, "GET", path);
+      await held.release();
+      await expectQueriesSettled(page, traffic, async () => {
+        const response = await answered;
+        expect(response.status()).toBe(200);
+        expect(await response.json()).toMatchObject({
+          comment: {
+            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
+          },
+        });
+      });
+      await expect(outside).toHaveCount(0);
+      await expect(branch).toBeFocused();
+      await expect(branch).toBeInViewport();
+      expect(await offsets()).toEqual(zoomedOffsets);
+    } finally {
+      await held.release();
+    }
+  });
+});
+
+// SLOW(>=2s): holds the real position response until a choice from Contents zooms the Outline.
+test("a late text comment position answer keeps the Focus branch choice from Contents", async ({
+  browser,
+}) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    await gotoIssue(page, presetPath(seed.key, "conversation"));
+    const path = `/api/v1/comments/${seed.comments.text}`;
+    const traffic = watchApiRequests(page);
+    const held = await holdRequests(page, "GET", endsWith(path));
+    try {
+      await gotoIssue(page, outlineCommentAddress(seed.key, seed.comments.text));
+      await expect.poll(held.count).toBeGreaterThan(0);
+      const outside = nodeRow(page, "spec#b-r1");
+      await expect(outside).toBeVisible();
+      const contents = contentsPane(page);
+      const focusBranch = contents.getByRole("switch", { exact: true, name: "Focus branch" });
+      await expect(focusBranch).toHaveAttribute("aria-checked", "false");
+      await focusBranch.click();
+      await expect(focusBranch).toHaveAttribute("aria-checked", "true");
+      const question = seed.asks.open;
+      const entry = contents
+        .getByRole("treeitem")
+        .and(contents.locator(`[data-contents-entry="${question}"]`));
+      await entry.click();
+      const branch = nodeRow(page, question);
+      await expect(branch).toBeFocused();
+      await expect(outside).toHaveCount(0);
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const zoomedOffsets = await offsets();
+
+      const response = answerTo(page, "GET", path);
+      await held.release();
+      await expectQueriesSettled(page, traffic, async () => {
+        const read = await response;
+        expect(read.status()).toBe(200);
+        expect(await read.json()).toMatchObject({
+          comment: {
+            id: seed.comments.text,
+            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
+          },
+        });
+      });
+      await expect(outside).toHaveCount(0);
+      await expect(branch).toBeFocused();
+      await expect(branch).toBeInViewport();
+      await expect(entry).toHaveAttribute("aria-selected", "true");
+      expect(await offsets()).toEqual(zoomedOffsets);
+    } finally {
+      await held.release();
+    }
   });
 });
 
@@ -2521,6 +3837,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     const second = await alice.newPage();
     await second.setViewportSize({ height: 900, width: 1440 });
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
@@ -2541,6 +3858,146 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     );
   } finally {
     await alice.close();
+  }
+});
+
+async function seedClosings(): Promise<{ key: string; twelfth: string }> {
+  await createProject({ key: "CLOSE", name: "Closed threads" });
+  const { key } = await createIssue({ project: "CLOSE", title: "Threads the reader closes" });
+  const ids: string[] = [];
+  for (let index = 1; index <= 15; index += 1) {
+    ids.push((await createComment(key, { body: `Thread ${index}.` })).id);
+  }
+  return { key, twelfth: ids.at(-12) ?? "" };
+}
+
+// SLOW(>=2s): fifteen threads seeded, then Threads read at two widths.
+test("a thread the reader closes by key gives the focus to its entry in the list", async ({
+  browser,
+}) => {
+  await phase(browser, seedClosings, async (page, { key, twelfth }) => {
+    const entry = threadRow(page, twelfth).getByRole("link");
+    const open = async () => {
+      await gotoIssue(page, threadsPath(key));
+      await entry.click();
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", twelfth);
+    };
+    const expectOnEntry = async (what: string) => {
+      await expect(openedRecord(page), `${what}: the thread closes`).toHaveCount(0);
+      await afterPress(page);
+      await expect(entry, `${what}: the entry of the thread has the focus`).toBeFocused();
+      await expect(entry, `${what}: the entry is whole in the window`).toBeInViewport({ ratio: 1 });
+    };
+    for (const width of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+      await page.setViewportSize(viewportAt(width));
+      if (width === PHONE_WIDTH) {
+        await open();
+        await holdEnter(page, backToList(page));
+        await expectOnEntry("Back to the list");
+        const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+        await newThread.press("Enter");
+        await holdEnter(page, backToList(page));
+        await afterPress(page);
+        await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
+      }
+      await open();
+      await openedRecord(page)
+        .getByRole("button", { exact: true, name: REPLY })
+        .first()
+        .press("Escape");
+      await expectOnEntry(`Escape at ${width} px`);
+    }
+  });
+});
+
+async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void> {
+  const page = timestamp.page();
+  await page.evaluate(() => navigator.clipboard.writeText("pending headline copy"));
+  const selected = await timestamp.evaluate((time) => {
+    const selection = document.getSelection();
+    selection?.selectAllChildren(time);
+    return selection?.toString();
+  });
+  expect(selected).toBe("3/8/2026, 1:30:00 AM EST");
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const plain = await navigator.clipboard.readText();
+        if (!item?.types.includes("text/html")) return { plain, rich: undefined };
+        const html = await (await item.getType("text/html")).text();
+        const time = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain, rich: time?.textContent };
+      })
+    )
+    .toEqual({ plain: utc, rich: utc });
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+}
+
+// SLOW(>=2s): real message and pin writes, then signed-in loads of the record, list and Details
+test("Threads localizes the stored session reply and keeps the human message as written", async ({
+  browser,
+}) => {
+  const utc = "2026-03-08T06:30:00Z";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Deployment window" });
+  const human = await createMessage(issue.key, { body: `The window opens at ${utc}.` });
+  const session = await createMessage(
+    issue.key,
+    { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { actor: PLANNER, as: "agent" }
+  );
+  const sessionRoot = await createMessage(
+    issue.key,
+    { body: `Window ${utc} with \`${utc}\` and [${utc}](https://example.test).` },
+    { actor: PLANNER, as: "agent" }
+  );
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize({ width: DESKTOP_WIDTH, height: 900 });
+    await loadThreads(page, issue.key, human.id);
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", human.id);
+
+    const stamp = `time[datetime="${utc}"]`;
+    const replyBody = recordEntry(page, session.id).locator(".dispatch-markdown");
+    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
+    await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
+    await expect(rootBody.locator(stamp)).toHaveCount(0);
+
+    await loadThreads(page, issue.key);
+    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanLine.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionLine.locator(stamp), utc);
+
+    const pinnedSession = conversationItemId("message", sessionRoot.id);
+    const pinnedHuman = conversationItemId("message", human.id);
+    await putIssueState(issue.key, {
+      dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
+    });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await openDetails(page);
+    const pins = pinsList(page);
+    const sessionPin = pins.locator(`[data-pin="${pinnedSession}"]`).getByRole("link");
+    const humanPin = pins.locator(`[data-pin="${pinnedHuman}"]`).getByRole("link");
+    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanPin.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionPin.locator(stamp), utc);
+  } finally {
+    await context.close();
   }
 });
 

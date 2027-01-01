@@ -1,0 +1,15 @@
+# nats-hub-names-the-charts-configmap-alone: the hub names the ConfigMap of the chart as that of its file, though the file has its own.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareIsToldTheAccountsByTheHub
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -33,9 +33,6 @@
+ )
+ 
+ func (s clusteredHubSettings) fileHolder() string {
+-	if s.fileConfigMap != "" {
+-		return s.fileConfigMap
+-	}
+ 	return hubfile.SharedConfigMapName(s.name)
+ }
+ 

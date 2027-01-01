@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -16,12 +16,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"newest first: one per box key they have not revoked, " +
 			"naming the machine's account, the key's thumbprint, when the person signed in there and " +
 			"when that machine last used it. Nobody lists another person's: Dispatch names the person from its own " +
-			"session. Needs the person scope. " + core.BrokerPageText + ". " + core.BrokerRelayText + ".",
+			"session. Needs the person scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PersonSignInResp]{}, Refusals: core.BrokerRefusalAnswers(brokerSignInsCall)},
-		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerSignInsCall)...),
+		Query:       BrokerListV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
+		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

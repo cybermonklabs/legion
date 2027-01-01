@@ -45,7 +45,7 @@ type MailConfig struct {
 	Names      string
 	Put        func(m Message, settled func(refused string))
 	Refused    func(e listenerwire.Envelope, reason string) bool
-	Reported   func(message string, attempt int, refused string) bool
+	Reported   func(post Errand, refused string) bool
 	Run        func(Errand) bool
 	Reply      func(subject, word string)
 	Pictures   func(text string) []acp.ContentBlock
@@ -249,6 +249,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 }
 
 func (m *Mail) put(d *delivery, message Message) {
+	message.Key = d.envelope.DedupeKey
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
@@ -260,7 +261,7 @@ func (m *Mail) put(d *delivery, message Message) {
 		}
 		switch e := d.envelope; {
 		case d.attempt > 0 && (failed || d.event.toOneSession()):
-			m.tell(d, func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) })
+			m.tell(d, func() bool { return m.cfg.Reported(d.event.errand(), refused) })
 		case failed && fromAgent(e):
 			m.tell(d, func() bool { return m.cfg.Refused(e, refused) })
 		case d.left != nil:

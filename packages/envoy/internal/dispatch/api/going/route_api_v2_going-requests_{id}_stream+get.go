@@ -32,7 +32,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its model is deleted, every read of the stream gives none of the run's frames and only the error %s, "+
 			"under the id of the run's ending, and nothing to a reader that already holds that id. A run the record "+
 			"does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 %s, so "+
-			"an id tells a caller nothing it did not already know.", contracts.GoingEventText, contracts.GoingEventItem,
+			"an id tells a caller nothing it did not already know. While a project is private, a run is also another caller's "+
+			"for each other personal token of the person who asked, and for a caller who does not see the run's project. "+
+			"A run of no project is another caller's then for a credential that lists a private project which it doesn't see, "+
+			"because the answer can hold that project's words.", contracts.GoingEventText, contracts.GoingEventItem,
 			contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventReplace,
 			contracts.GoingEventWait, contracts.GoingEventEnd, contracts.GoingEventError, contracts.GoingEventEnd,
 			contracts.GoingEventError, contracts.GoingEventReplace, contracts.GoingErrorAnswerWithdrawn,
@@ -48,6 +51,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
-		RefusalForm: core.RefusalProblem,
 	}
 })

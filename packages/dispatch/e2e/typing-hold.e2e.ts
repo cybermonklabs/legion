@@ -9,15 +9,20 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 
 import {
   answerAsk,
+  createArtifactComment,
+  createAsk,
   createComment,
   createIssue,
   createNamedVersion,
   createPriority,
   createProject,
+  createProjectDocument,
   editArtifact,
   getArtifact,
   getArtifactText,
+  getAsk,
   getIssue,
+  listArtifactComments,
   listPriorities,
   patchIssue,
   requestApproval,
@@ -39,22 +44,29 @@ import {
   type DocumentTransport,
   documentEditor,
   documentTransport,
+  holdFirstRequest,
   indexedBlockAsk,
   installEditorHandles,
   openSpec,
   placeCaret,
   placeCaretIn,
+  selectEditorQuote,
 } from "./editor";
 import { listTrigger } from "./filters";
+import { serveNextBuild } from "./foot-floats";
 import { nextFrames } from "./frames";
-import { inboxPane, selectedRow } from "./inbox-pane";
+import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
+import { openView, viewRow } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -134,6 +146,21 @@ async function openWithCaret(page: Page, spec = SPEC, line = "Last line."): Prom
   return openIssueWithCaret(page, await createIssue({ project: "CORE", spec, title: TITLE }), line);
 }
 
+async function clickBesideTheDocument(page: Page): Promise<void> {
+  const row = viewRow(page);
+  const [rowBox, viewsBox] = await Promise.all([
+    row.boundingBox(),
+    page.getByRole("group", { exact: true, name: "View" }).boundingBox(),
+  ]);
+  if (rowBox === null || viewsBox === null) throw new Error("the page draws no row of views");
+  await row.click({
+    position: {
+      x: viewsBox.x + viewsBox.width + 4 - rowBox.x,
+      y: viewsBox.y + viewsBox.height / 2 - rowBox.y,
+    },
+  });
+}
+
 async function openIssueWithCaret(
   page: Page,
   issue: { readonly key: string; readonly primary_artifact_id: string },
@@ -166,6 +193,13 @@ async function loseTheEditor(page: Page, transport: DocumentTransport): Promise<
   await expect(documentEditor(page)).toHaveCount(0);
 }
 
+const ISSUE_STATE = /^\/api\/v\d+\/me\/issues\/[^/]+\/state$/u;
+
+function marksTheIssueRead(request: Request): boolean {
+  if (!ISSUE_STATE.test(new URL(request.url()).pathname)) return false;
+  return request.postDataJSON().last_read_seq !== undefined;
+}
+
 const LAYERS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]';
 
 async function changesNothing(page: Page, key: string, act: () => Promise<void>): Promise<void> {
@@ -174,7 +208,10 @@ async function changesNothing(page: Page, key: string, act: () => Promise<void>)
   const note = (request: Request) => {
     if (
       request.method() !== "GET" &&
-      /^\/api\/v\d+\/(?:artifacts|asks|issues|me\/issues)\b/u.test(new URL(request.url()).pathname)
+      /^\/api\/v\d+\/(?:artifacts|asks|issues|me\/issues)\b/u.test(
+        new URL(request.url()).pathname
+      ) &&
+      !marksTheIssueRead(request)
     ) {
       writes.push(request);
     }
@@ -235,7 +272,7 @@ const KEYS_OF_THE_PAGE: readonly { readonly keys: readonly string[]; readonly wo
 ];
 
 // SLOW(>=2s): a post is written, the document's connection closes, and every key is compared.
-test("no key that acts on an issue page acts while the document is gone for ten seconds, and a click brings the text back", async ({
+test("no key that acts on an issue page acts while the document is gone for ten seconds, and then the cursor is back", async ({
   page,
 }) => {
   await page.clock.install();
@@ -247,7 +284,7 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await page.keyboard.type("A post.");
   await page.keyboard.press("Escape");
   await expect.poll(() => postsOf(page, issue.key)).toEqual(["live"]);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   await typeInTheText(page, issue.primary_artifact_id, "Last line.");
 
@@ -266,9 +303,6 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await expectLine(page, lineWords.coming);
 
   await transport.release();
-  await expectLine(page, lineWords.there);
-  await documentEditor(page).getByText("Last line. Typed.").click();
-  await page.keyboard.press("End");
   await typesOnInTheText(page, issue.primary_artifact_id, "Last line. Typed.");
 });
 
@@ -288,7 +322,21 @@ async function admitReadOnly(page: Page, transport: DocumentTransport): Promise<
   await expect(page.getByText("Reload to edit.")).toBeVisible();
 }
 
+async function fallBehind(page: Page, transport: DocumentTransport): Promise<void> {
+  await serveNextBuild(page);
+  await admitReadOnly(page, transport);
+}
+
+async function reloadByTheLine(page: Page): Promise<void> {
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await page.unroute("**/api/v2/dashboard-builds");
+  const loaded = page.waitForEvent("load");
+  await heldLine(page).getByRole("button", { name: "Reload" }).click();
+  await loaded;
+}
+
 const CAUSES: readonly {
+  readonly after?: (page: Page, opened: Opened) => Promise<void>;
   readonly line: string;
   readonly name: string;
   readonly come: (page: Page, opened: Opened) => Promise<void>;
@@ -321,14 +369,11 @@ const CAUSES: readonly {
     name: "it was admitted read-only",
   },
   {
-    come: async (page, { transport }) => {
-      await page.route("**/api/v1/dashboard/builds", (route) =>
-        route.fulfill({
-          json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-        })
-      );
-      await admitReadOnly(page, transport);
+    after: async (page, { artifactId }) => {
+      await reloadByTheLine(page);
+      await typesOnInTheText(page, artifactId, "Last line. Typed.");
     },
+    come: (page, { transport }) => fallBehind(page, transport),
     line: lineWords.retired,
     name: "it was admitted read-only to a build that is behind",
   },
@@ -344,7 +389,7 @@ const CAUSES: readonly {
   },
 ];
 
-for (const { come, line, name } of CAUSES) {
+for (const { after, come, line, name } of CAUSES) {
   // SLOW(>=2s): the document's connection ends, and most causes open a new one.
   test(`a sentence typed on into a document that takes no text, since ${name}, changes nothing`, async ({
     page,
@@ -360,6 +405,7 @@ for (const { come, line, name } of CAUSES) {
     await expect(heldLine(page).getByRole("button", { name: "Reload" })).toHaveCount(
       line === lineWords.retired ? 1 : 0
     );
+    await after?.(page, opened);
   });
 }
 
@@ -374,7 +420,7 @@ async function rebuildTheEditor(page: Page, transport: DocumentTransport): Promi
 }
 
 // SLOW(>=2s): the document's connection closes and the page builds its editor again.
-test("a key in the task in which the editor leaves the page, and a sentence once it is built again, change nothing", async ({
+test("a key in the task in which the editor leaves the page changes nothing, and a sentence once it is built again goes into the text", async ({
   page,
 }) => {
   const { artifactId, key, transport } = await openWithCaret(page);
@@ -389,14 +435,57 @@ test("a key in the task in which the editor leaves the page, and a sentence once
     leaving.observe(document.body, { childList: true, subtree: true });
   });
   await rebuildTheEditor(page, transport);
-  await changesNothing(page, key, async () => {
-    await page.keyboard.type(SENTENCE);
-    await typesAWordThatStandsNowhere(page, artifactId);
-  });
+  await expect(documentEditor(page)).toBeFocused();
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
   expect(await issueValues(key), "the key in the editor's last task").toMatchObject({
     priority: null,
   });
-  await expectLine(page, lineWords.there);
+  await typesOnInTheText(page, artifactId, SENTENCE.split("\n").at(-1) ?? "");
+});
+
+async function reloadByItself(page: Page): Promise<void> {
+  const loaded = page.waitForEvent("load");
+  await page.evaluate(() => window.__dispatchChunkFailed?.());
+  await loaded;
+}
+
+// SLOW(>=2s): the page loads five times, each time with its document.
+test("a reload that the page does by itself keeps the hold until the cursor is back, and none for another issue or a reload by the person", async ({
+  page,
+}) => {
+  const { artifactId, key, transport } = await openWithCaret(page);
+  const other = await createIssue({
+    project: "CORE",
+    spec: "Where the person goes.\n",
+    title: "Another place",
+  });
+  transport.hold();
+  await reloadByItself(page);
+  await expect(page.getByTestId("issue-header")).toBeVisible();
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+  await transport.release();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+
+  transport.hold();
+  await reloadByItself(page);
+  await page.goto(`/issues/${other.key}/spec`);
+  await expect(page.getByTestId("issue-header")).toBeVisible();
+  await nextFrames(page);
+  await page.keyboard.press("2");
+  await expect.poll(() => issueValues(other.key)).toMatchObject({ priority: 2 });
+
+  await transport.release();
+  await expect(documentEditor(page)).toContainText("Where the person goes.");
+  await expect(connectedDot(page)).toHaveText("connected");
+  await placeCaret(page, "after", "Where the person goes.");
+  transport.hold();
+  await reloadByItself(page);
+  await page.reload();
+  await expect(page.getByTestId("issue-header")).toBeVisible();
+  await nextFrames(page);
+  await page.keyboard.press("1");
+  await expect.poll(() => issueValues(other.key)).toMatchObject({ priority: 1 });
 });
 
 async function openRowSpec() {
@@ -502,24 +591,348 @@ test("a sentence typed on after somebody else deleted the cursor's paragraph is 
   await typesOnInTheText(page, artifactId, "First line.");
 });
 
-async function typeInTheAnswerBox(page: Page) {
+async function openTheDecision(page: Page, settle?: (key: string) => Promise<void>) {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({
     project: "CORE",
     spec: 'Intro.\n\n:::ask{#checks urgency="med" multiple="true"}\nWhich checks run?\n\n- Docs\n- Tests\n:::\n',
     title: TITLE,
   });
+  await settle?.(key);
   const transport = await documentTransport(page);
   await openSpec(page, key, "Which checks run?");
-  const card = await expectHosted(
-    documentEditor(page).locator('[data-dispatch-ask-block="checks"]')
-  );
+  const block = documentEditor(page).locator('[data-dispatch-ask-block="checks"]');
+  return { block, key, transport };
+}
+
+async function typeInTheAnswerBox(page: Page) {
+  const { block, key, transport } = await openTheDecision(page);
+  const card = await expectHosted(block);
   await card.getByRole("checkbox", { exact: true, name: "Other" }).check();
   const box = card.locator("[data-ask-answer]");
   await box.click();
   await page.keyboard.type("Both of them");
   return { box, key, transport };
 }
+
+async function typeInTheReplyBox(page: Page) {
+  const { block, key, transport } = await openTheDecision(page, async (issue) => {
+    const { id } = await indexedBlockAsk(issue, "checks");
+    await answerAsk(id, { expected_edited_at: null, selected: ["Docs"] }, { login: "bob" });
+  });
+  await block.getByRole("button", { name: "Write a reply" }).click();
+  const box = block.getByRole("textbox", { exact: true, name: "Reply" });
+  await box.click();
+  await page.keyboard.type("Both of them");
+  return { key, transport };
+}
+
+const REFUSED_WRITE = {
+  json: { code: "INVALID_ARGUMENT", error: "The write was refused." },
+  status: 400,
+};
+
+// SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+test("a sentence typed on after the document of an answer that its form refused is gone changes nothing", async ({
+  page,
+}) => {
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Enter");
+  await expect(box).toBeFocused();
+  await loseTheEditor(page, transport);
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+});
+
+// SLOW(>=2s): an open decision is drawn in the document, and the document's connection closes.
+test("a sentence typed on after an answer went as the connection closed and was refused changes nothing, and the cursor comes back to its box", async ({
+  page,
+}) => {
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  const sent = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/u, { method: "POST" });
+  await page.keyboard.press("Control+Enter");
+  const route = await sent.held;
+  await loseTheEditor(page, transport);
+  const refused = page.waitForResponse((response) => response.request() === route.request());
+  await route.fulfill(REFUSED_WRITE);
+  await refused;
+  await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
+  await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue("Both of them");
+});
+
+// SLOW(>=2s): an answered decision is drawn in the document, and the document's connection closes.
+test("the first key after the person sent a reply and its document has gone acts on the page", async ({
+  page,
+}) => {
+  const { key, transport } = await typeInTheReplyBox(page);
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/v1\/issues\/[^/]+\/comments$/u.test(new URL(response.url()).pathname)
+  );
+  await page.keyboard.press("Control+Enter");
+  expect((await sent).ok()).toBe(true);
+  await loseTheEditor(page, transport);
+  await page.keyboard.press("2");
+  await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
+  await expect(heldLine(page)).toHaveCount(0);
+});
+
+const LEDGER = "The mirror replays the ledger.";
+const DISMISSES_AND_DECLINES = "2 days, enjoy";
+
+async function sendAReplyThatActsAsKeys(page: Page): Promise<void> {
+  await page.keyboard.type(DISMISSES_AND_DECLINES);
+  await page.keyboard.press("Control+Enter");
+}
+
+async function expectUntouched(asks: readonly string[], root?: string): Promise<void> {
+  for (const id of asks) expect((await getAsk(id)).ask.state).toBe("open");
+  if (root === undefined) return;
+  const dismissed = await sql(
+    `select count(*) from user_threads where thread_id = ${sqlLiteral(root)} and dismissed_at is not null`
+  );
+  expect(Number(dismissed), "the people who dismissed the thread").toBe(0);
+}
+
+async function seedAThreadBetweenQuestions() {
+  await createProject({ key: "CORE", name: "Core" });
+  const { artifact } = await createProjectDocument("CORE", {
+    content: `# Runbook\n\n${LEDGER}\n`,
+    name: "runbook.md",
+  });
+  const asks: string[] = [];
+  const question = async (title: string, priority: 0 | 3) => {
+    const { key } = await createIssue({ project: "CORE", title });
+    await patchIssue(key, { priority });
+    const options = [{ label: "Ship" }, { label: "Hold" }, { label: "Wait" }];
+    asks.push((await createAsk(key, { options, question: `${title}?` }, asSession())).id);
+    return key;
+  };
+  const key = await question("Before", 0);
+  const root = await createArtifactComment(artifact.id, {
+    anchor: { artifact: artifact.slug, quote: "replays the ledger" },
+    body: "How far back?",
+  });
+  await createArtifactComment(artifact.id, { body: "One hour.", reply_to: root.id }, asSession());
+  await question("After", 3);
+  return { artifactId: artifact.id, asks, key, root: root.id, thread: replyRowId(root.id) };
+}
+
+async function replyInThePane(page: Page, thread: string): Promise<Locator> {
+  await page.goto("/");
+  await selectRow(page, thread);
+  const box = inboxPane(page)
+    .locator("[data-held-foot]")
+    .getByRole("textbox", { exact: true, name: "Reply" });
+  await box.click();
+  await page.keyboard.type("It is ");
+  return box;
+}
+
+async function actsOnNothingInTheInbox(
+  page: Page,
+  {
+    asks,
+    key,
+    root,
+    thread,
+  }: { asks: readonly string[]; key: string; root: string; thread: string }
+): Promise<void> {
+  await changesNothing(page, key, () => sendAReplyThatActsAsKeys(page));
+  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", thread);
+  await expectUntouched(asks, root);
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+  test(`a reply goes on in its box while its document in the reading pane is gone and after it is back, and is sent as one, ${width} px wide`, async ({
+    browser,
+  }) => {
+    const seeded = await seedAThreadBetweenQuestions();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      const transport = await documentTransport(page);
+      const box = await replyInThePane(page, seeded.thread);
+      const block = inboxPane(page).locator("[data-dispatch-thread-anchor]");
+      await expect(block).toHaveCount(1);
+      transport.hold();
+      await switchTheSchema(transport);
+      await expect(block).toHaveCount(0);
+      await page.keyboard.type(DISMISSES_AND_DECLINES);
+      await expect(box).toHaveValue(`It is ${DISMISSES_AND_DECLINES}`);
+      await transport.release();
+      await expect(block.getByText("One hour.")).toBeVisible();
+      await expect(box).toBeFocused();
+      await page.keyboard.type(" it");
+      await expect(heldLine(page)).toHaveCount(0);
+      await page.keyboard.press("Control+Enter");
+      await expect
+        .poll(async () => (await listArtifactComments(seeded.artifactId)).map(({ body }) => body))
+        .toContain(`It is ${DISMISSES_AND_DECLINES} it`);
+      await expectUntouched(seeded.asks, seeded.root);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and somebody else edits it.
+test("a reply typed on and sent after somebody else deleted its paragraph answers no question of the Inbox, and a click into the box goes on with it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const box = await replyInThePane(page, seeded.thread);
+    const first = await box.elementHandle();
+    await editArtifact(
+      seeded.artifactId,
+      { ops: [{ find: LEDGER, op: "delete" }] },
+      { as: "agent" }
+    );
+    await expect.poll(() => first?.evaluate((element) => element.isConnected)).toBe(false);
+    await actsOnNothingInTheInbox(page, seeded);
+    await expect(heldLine(page)).toHaveCount(1);
+    await box.click();
+    await expect(heldLine(page)).toHaveCount(0);
+    await page.keyboard.press("End");
+    await page.keyboard.type("one hour");
+    await expect(box).toHaveValue("It is one hour");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a thread is drawn in its document in the Inbox's pane, and the connection closes.
+test("a reply in the reading pane that went as the connection closed and was refused stays in its box, and the next keys go into it", async ({
+  browser,
+}) => {
+  const seeded = await seedAThreadBetweenQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const transport = await documentTransport(page);
+    const box = await replyInThePane(page, seeded.thread);
+    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+      method: "POST",
+    });
+    await page.keyboard.press("Control+Enter");
+    const route = await sent.held;
+    transport.hold();
+    await switchTheSchema(transport);
+    await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
+    await route.fulfill(REFUSED_WRITE);
+    await expect(box).toHaveValue(/^It is ?$/u);
+    await expect(box).toBeEditable();
+    await expect(box).toBeFocused();
+    await page.keyboard.type(DISMISSES_AND_DECLINES);
+    await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+    await expectUntouched(seeded.asks, seeded.root);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the Inbox is seeded, and somebody else answers the question that its pane shows.
+test("an answer typed on and sent after somebody else answered the question of the reading pane answers no other question", async ({
+  browser,
+}) => {
+  const { decisionAskId, decisionIssueKey, documentAskId, plainAskId } = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(INBOX);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", decisionAskId);
+    const card = inboxPane(page).locator(`[data-ask-card="${decisionAskId}"]`);
+    await card.getByRole("radio").first().check();
+    const box = card.locator("[data-ask-answer]");
+    await box.click();
+    await page.keyboard.type("It is ");
+    const asked = (await getAsk(decisionAskId)).ask.options;
+    await answerAsk(
+      decisionAskId,
+      { expected_edited_at: null, selected: [asked?.[0]?.label ?? ""] },
+      { login: "bob" }
+    );
+    await expect(box).toHaveCount(0);
+    await changesNothing(page, decisionIssueKey, () => sendAReplyThatActsAsKeys(page));
+    await expectUntouched([documentAskId, plainAskId]);
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+const AGENTS_DECISION =
+  ':::ask{#checks urgency="med" multiple="false" state="open"}\nWhich check runs first?\n\n- Docs\n- Tests\n:::\n';
+
+// SLOW(>=2s): an agent asks in a document, and its question is opened twice in one column.
+test("in one column the keys act after the person's own Back from the answer box, and not after somebody else's answer led the page back", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key, primary_artifact_id } = await createIssue({
+    project: "CORE",
+    spec: SPEC,
+    title: TITLE,
+  });
+  await editArtifact(
+    primary_artifact_id,
+    { ops: [{ after: "end", markdown: AGENTS_DECISION, op: "insert" }] },
+    asSession()
+  );
+  const { id } = await indexedBlockAsk(key, "checks");
+  await seedCommentThread(key, "Is the canary ready?", "The canary is ready.");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
+    await page.goto(INBOX);
+    await expect(inboxList(page)).toBeVisible();
+    const box = inboxPane(page).locator("[data-held-foot] [data-ask-answer]");
+    const create = page.getByRole("dialog", { name: "Create issue" });
+    const openTheBox = async () => {
+      await selectRow(page, id);
+      await expect(inboxPane(page).locator("[data-document-drawn]")).toHaveCount(1);
+      await box.click();
+      await expect(box).toBeFocused();
+    };
+
+    await openTheBox();
+    await page.goBack();
+    await expect(readingView(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expect(create).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(create).toHaveCount(0);
+
+    await openTheBox();
+    await answerAsk(id, { expected_edited_at: null, selected: ["Docs"] }, { login: "bob" });
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(inboxList(page)).toBeVisible();
+    await changesNothing(page, key, async () => {
+      await page.keyboard.press("j");
+      await page.keyboard.press("c");
+    });
+    await expect(heldLine(page)).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): the outline page opens with a row's editor, and somebody else deletes the row's block.
 test("a sentence typed on after somebody else deleted the block of the row changes nothing, and a line at the head of the page says so", async ({
@@ -543,14 +956,45 @@ test("a sentence typed on after somebody else deleted the block of the row chang
   });
 });
 
+// SLOW(>=2s): the outline page loads twice, the first time with a row's editor.
+test("a person who reloads by the line in a row of an issue's page reads why the keys do nothing, and a click lets them act", async ({
+  browser,
+}) => {
+  await phase(browser, openRowSpec, async (page, seeded) => {
+    const transport = await typeInTheRow(page, seeded);
+    await fallBehind(page, transport);
+    await page.keyboard.press("c");
+    await expectLine(page, lineWords.retired);
+    await reloadByTheLine(page);
+    const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
+    await expect(row).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expectLine(page, lineWords.closed);
+    const create = page.getByRole("dialog", { name: "Create issue" });
+    await expect(create).toHaveCount(0);
+    await row.click();
+    await expect(heldLine(page)).toHaveCount(0);
+    await page.keyboard.press("c");
+    await expect(create).toBeVisible();
+  });
+});
+
 // SLOW(>=2s): an open decision is drawn in the document, and the connection closes.
-test("a sentence typed on after the document with the answer box is gone changes nothing", async ({
+test("a sentence typed on after the document with the answer box is gone changes nothing, and then the cursor is back in the box", async ({
   page,
 }) => {
-  const { key, transport } = await typeInTheAnswerBox(page);
+  const { box, key, transport } = await typeInTheAnswerBox(page);
+  await page.keyboard.press("ArrowLeft");
+
   await loseTheEditor(page, transport);
   await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
   await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(box).toBeFocused();
+  await expect(heldLine(page)).toHaveCount(0);
+  await page.keyboard.type("!");
+  await expect(box).toHaveValue("Both of the!m");
 });
 
 // SLOW(>=2s): an open decision is drawn in the document, and somebody else answers it.
@@ -608,7 +1052,7 @@ for (const { key, leaves } of [
 }
 
 // SLOW(>=2s): the document's connection closes while the address box of a link is open.
-test("an address typed on after the document of its link is gone changes nothing", async ({
+test("an address typed on after the document of its link is gone changes nothing, and once it is back the line asks for a click", async ({
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
@@ -622,6 +1066,10 @@ test("an address typed on after the document of its link is gone changes nothing
   await expect(box).toHaveCount(0);
   await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
   await expectLine(page, lineWords.coming);
+  await transport.release();
+  await expect(documentEditor(page)).toContainText("Last line. Typed.");
+  await expectLine(page, lineWords.there);
+  await expect(documentEditor(page)).not.toBeFocused();
 });
 
 // SLOW(>=2s): the document's connection closes while the mouse is down.
@@ -659,7 +1107,7 @@ async function fillIn(page: Page, ...cells: readonly string[]): Promise<void> {
 
 for (const { lose, name, words } of [
   { lose: loseTheEditor, name: "is gone", words: lineWords.coming },
-  { lose: rebuildTheEditor, name: "was built again", words: lineWords.there },
+  { lose: rebuildTheEditor, name: "was built again", words: undefined },
   { lose: admitReadOnly, name: "turned read-only", words: lineWords.closed },
 ]) {
   // SLOW(>=2s): sixty cells are filled in, and the page draws what each one did.
@@ -674,6 +1122,7 @@ for (const { lose, name, words } of [
     await expect(approve.first()).toBeVisible();
     await expect(documentEditor(page)).toBeFocused();
     await lose(page, transport);
+    if (words === undefined) await expect(documentEditor(page)).toBeFocused();
 
     let approved = false;
     page.on("request", (request) => {
@@ -690,16 +1139,24 @@ for (const { lose, name, words } of [
       }
       if (approved) return;
       await fillIn(page, ...ROW_OF_CELLS);
-      await typesAWordThatStandsNowhere(page, artifactId);
+      if (words === undefined) await page.keyboard.type(WORDS);
+      else await typesAWordThatStandsNowhere(page, artifactId);
     });
     expect((await getArtifact(artifactId)).approval?.state).toBe("awaiting");
-    await expectLine(page, words);
+    if (words !== undefined) {
+      await expectLine(page, words);
+      return;
+    }
+    await expect(heldLine(page)).toHaveCount(0);
+    await expect
+      .poll(async () => (await getArtifactText(artifactId)).markdown)
+      .toContain(WORDS.trimStart());
   });
 }
 
 for (const { leave, name } of [
   {
-    leave: (page: Page) => page.getByRole("tab", { name: "Spec" }).click(),
+    leave: clickBesideTheDocument,
     name: "a click beside the document",
   },
   {
@@ -848,27 +1305,100 @@ for (const { lose, name } of [
       for (const pressed of ["s", "d", "2"]) await page.keyboard.press(pressed);
     });
 
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await clickBesideTheDocument(page);
     await page.keyboard.press("2");
     await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
   });
 }
+
+// SLOW(>=2s): the document's connection closes and the page builds its editor again.
+test("a person who rests for an hour after the document was built again types over what was selected", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const { artifactId, key, transport } = await openWithCaret(page);
+  await selectEditorQuote(page, "Typed.");
+  await rebuildTheEditor(page, transport);
+  await expect(documentEditor(page)).toBeFocused();
+  await page.clock.fastForward("01:00:00");
+  await changesNothing(page, key, () => page.keyboard.type("Replaced"));
+  await expect
+    .poll(async () => (await getArtifactText(artifactId)).markdown)
+    .toContain("Last line. Replaced\n");
+});
+
+const LONG_BLOCKS = 200;
+
+function longSpec(cursorAt: number): string {
+  const lines = Array.from({ length: LONG_BLOCKS }, (_, index) =>
+    index === cursorAt ? "Last line." : `Line ${index} of the plan.`
+  );
+  return `${lines.join("\n\n")}\n`;
+}
+
+// SLOW(>=2s): a document of 200 blocks is drawn twice.
+test("the cursor is back, and in view, in a long document before the page has drawn it to its end", async ({
+  page,
+}) => {
+  const { artifactId, transport } = await openWithCaret(page, longSpec(30));
+  await loseTheEditor(page, transport);
+  const drawn = await page.evaluateHandle(() => {
+    const atTheReturn = { blocks: 0 };
+    const focused = ({ target }: FocusEvent) => {
+      if (!(target instanceof HTMLElement) || !target.isContentEditable) return;
+      atTheReturn.blocks = target.childElementCount;
+      window.removeEventListener("focusin", focused, true);
+    };
+    window.addEventListener("focusin", focused, true);
+    return atTheReturn;
+  });
+  await transport.release();
+  await expect(documentEditor(page)).toBeFocused();
+  const blocks = await drawn.evaluate((atTheReturn) => atTheReturn.blocks);
+  expect(blocks, "blocks drawn as the cursor came back").toBeGreaterThan(0);
+  expect(blocks, "blocks drawn as the cursor came back").toBeLessThan(LONG_BLOCKS);
+  await expect(documentEditor(page)).toContainText(`Line ${LONG_BLOCKS - 1} of the plan.`);
+  await expect(documentEditor(page).getByText("Last line. Typed.")).toBeInViewport();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+});
+
+// SLOW(>=2s): a document of 200 blocks is drawn twice.
+test("a document that was opened by the link of a block stays at the cursor that is back", async ({
+  page,
+}) => {
+  const { artifactId, key, transport } = await openWithCaret(page, longSpec(2));
+  const linked = documentEditor(page).getByText("Line 150 of the plan.");
+  const id = await blockId(artifactId, "Line 150 of the plan.");
+  await page.goto(`/issues/${key}/spec#b-${id}`);
+  await expect(linked).toBeInViewport();
+  const line = documentEditor(page).getByText("Last line. Typed.");
+  await line.click();
+  await page.keyboard.press("End");
+  await loseTheEditor(page, transport);
+  await transport.release();
+  await expect(documentEditor(page)).toBeFocused();
+  await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  await nextFrames(page);
+  await expect(line).toBeInViewport();
+  await expect(linked).not.toBeInViewport();
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+});
 
 // SLOW(>=2s): the document's connection closes, and the issue's priority is written after.
 test("the page's keys act while a document in which nobody has the cursor is gone", async ({
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await clickBesideTheDocument(page);
   await loseTheEditor(page, transport);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
 });
 
-// SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
-test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
-  page,
-}) => {
+async function openPictureReadOnly(page: Page): Promise<Opened & { readonly large: Locator }> {
   await createProject({ key: "PICS", name: "Pictures" });
   const { key: holder } = await createIssue({ project: "PICS", title: "The picture's issue" });
   await uploadIssueFile(holder, {
@@ -876,15 +1406,29 @@ test("a picture that a person opens from a document that turned read-only closes
     contentType: "image/png",
     name: "plan.png",
   });
-  const { artifactId, key, transport } = await openWithCaret(
+  const opened = await openWithCaret(
     page,
     `Last line.\n\n![Plan](dispatch://${holder}/artifact/plan-png@v1)\n`
   );
-  await admitReadOnly(page, transport);
-  const before = await issueValues(key);
+  await admitReadOnly(page, opened.transport);
   await documentEditor(page).getByRole("img", { name: "Plan" }).click();
   const large = page.getByRole("dialog", { name: "Plan" });
   await expect(large).toBeVisible();
+  return { ...opened, large };
+}
+
+async function takeTextAgain(page: Page, transport: DocumentTransport): Promise<void> {
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await transport.sever();
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+}
+
+// SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
+test("a picture that a person opens from a document that turned read-only closes with Escape, and the hold goes on after it", async ({
+  page,
+}) => {
+  const { artifactId, key, large } = await openPictureReadOnly(page);
+  const before = await issueValues(key);
   await page.keyboard.press("2");
   await page.keyboard.press("Escape");
   await expect(large).toHaveCount(0);
@@ -896,22 +1440,39 @@ test("a picture that a person opens from a document that turned read-only closes
   await expectLine(page, lineWords.closed);
 });
 
-// SLOW(>=2s): a comment stands beside the text, and the document's connection ends.
-test("the comments sheet that a highlight opens on a narrow screen closes with Escape, and the hold goes on after it", async ({
+// SLOW(>=2s): a picture is uploaded, and the document's connection ends twice.
+test("the cursor is back once the person has closed the picture over a document that takes text again", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 800, width: 900 });
-  const { key, transport } = await openWithCaret(page);
-  await createComment(key, {
+  const { artifactId, large, transport } = await openPictureReadOnly(page);
+  await takeTextAgain(page, transport);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await page.keyboard.press("Escape");
+  await expect(large).toHaveCount(0);
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
+});
+
+async function openCommentedReadOnly(page: Page): Promise<Opened> {
+  const opened = await openWithCaret(page);
+  await createComment(opened.key, {
     anchor: { artifact: "spec", quote: "First line." },
     body: "Is this the first?",
   });
-  await admitReadOnly(page, transport);
+  await admitReadOnly(page, opened.transport);
   const highlight = documentEditor(page)
     .locator("span[data-id]", { hasText: "First line." })
     .first();
   await expect(highlight).toBeVisible();
   await highlight.click();
+  return opened;
+}
+
+// SLOW(>=2s): a comment stands beside the text, and the document's connection ends.
+test("the comments sheet that a highlight opens on a narrow screen closes with Escape, and the hold goes on after it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 900 });
+  const { key } = await openCommentedReadOnly(page);
   const sheet = page.getByRole("dialog", { name: "Review panel" });
   await expect(sheet.getByRole("textbox", { name: "Reply" })).toBeFocused();
   await page.keyboard.press("Escape");
@@ -920,6 +1481,29 @@ test("the comments sheet that a highlight opens on a narrow screen closes with E
   await expect(sheet).toHaveCount(0);
   await changesNothing(page, key, () => page.keyboard.press("2"));
   await expectLine(page, lineWords.closed);
+});
+
+// SLOW(>=2s): a comment stands beside the text, and the document's connection ends twice.
+test("a document that takes text again leaves the cursor in the reply box of the open comments sheet, and has it back once that has closed", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 900 });
+  const { artifactId, transport } = await openCommentedReadOnly(page);
+  const sheet = page.getByRole("dialog", { name: "Review panel" });
+  const reply = sheet.getByRole("textbox", { name: "Reply" });
+  await expect(reply).toBeFocused();
+  await page.keyboard.type("It ");
+  await takeTextAgain(page, transport);
+  await nextFrames(page);
+  await page.keyboard.type("is.");
+  await expect(reply).toHaveValue("It is.");
+  expect((await getArtifactText(artifactId)).markdown).not.toContain("is.");
+
+  await reply.fill("");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await typesOnInTheText(page, artifactId, "Last line. Typed.");
 });
 
 // SLOW(>=2s): the document's connection closes while the server's answer to a status change is out.
@@ -1029,6 +1613,7 @@ test("a person who writes in the reply box beside a document goes on there while
 
 declare global {
   interface Window {
+    __dispatchChunkFailed?: () => void;
     __keysHeard?: { readonly hearer: number; readonly key?: string }[];
     __keysPressed?: KeyboardEvent[];
   }
@@ -1231,9 +1816,7 @@ test("Tab stays in a priority's description, and Control+M and then Tab leads ou
   await page.keyboard.press("Tab");
   await expect(description).not.toBeFocused();
   await expect
-    .poll(
-      async () => (await listPriorities()).priorities?.find((row) => row.id === id)?.description
-    )
+    .poll(async () => (await listPriorities()).find((row) => row.id === id)?.description)
     .toContain(`Some words.${WORDS}`);
 });
 

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A server that stops while it takes a hold on a background job no longer leaves the hold behind.
+  The next server took over only when the hold ran out, up to 15 s later for the search worker.
+time: 2026-12-31T23:45:00Z
+custom:
+    Issue: hold-take-answer

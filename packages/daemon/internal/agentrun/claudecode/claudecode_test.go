@@ -81,6 +81,19 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	text := settings.RoleText
+	settings.RoleText += ".link"
+	if err := os.Symlink(text, settings.RoleText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudecode.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
+		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	}
+}
+
 func TestOpenAsksForTheConversation(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -115,7 +128,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				Servers []any  `json:"mcpServers"`
 				Meta    struct {
 					SystemPrompt struct {
-						Append string `json:"append"`
+						Append   string `json:"append"`
+						Snapshot *bool  `json:"snapshot"`
 					} `json:"systemPrompt"`
 					Claude struct {
 						Options struct {
@@ -136,6 +150,9 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
 				t.Fatalf("the program got %s", requests[1].Params)
+			}
+			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
+				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
 			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {
@@ -500,6 +517,42 @@ func TestEachPlaceOfAPrompt(t *testing.T) {
 	}
 }
 
+func TestOnlyAnAnswerToARequestAfterItReadsAMessage(t *testing.T) {
+	t.Parallel()
+	const message = `{"type":"attachment","uuid":"d3a7c1f0-0000-4000-8000-000000000001","attachment":{"type":"queued_command","prompt":"Use main.","source_uuid":"b87bdde4-0c8a-4d45-bf5c-fef89b10a88b","origin":{"kind":"human"}}}`
+	answer := func(id, more string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","role":"assistant","content":[]}` + more + `}`
+	}
+	for name, tc := range map[string]struct {
+		rows []string
+		want bool
+	}{
+		"nothing after it":                        {[]string{answer("msg_1", ""), message}, false},
+		"an answer after it":                      {[]string{answer("msg_1", ""), message, answer("msg_2", "")}, true},
+		"the rest of an answer from before it":    {[]string{answer("msg_1", ""), message, answer("msg_1", "")}, false},
+		"that rest, and then an answer":           {[]string{answer("msg_1", ""), message, answer("msg_1", ""), answer("msg_2", "")}, true},
+		"the row of a failed request":             {[]string{message, answer("msg_2", `,"isApiErrorMessage":true`)}, false},
+		"a row that Claude Code wrote by itself":  {[]string{message, strings.Replace(answer("msg_2", ""), `"role"`, `"model":"<synthetic>","role"`, 1)}, false},
+		"an answer to a subagent":                 {[]string{message, answer("msg_2", `,"isSidechain":true`)}, false},
+		"a person stopped the request":            {[]string{message, `{"type":"user","uuid":"d3a7c1f0-0000-4000-8000-000000000002","interruptedByCancel":true,"message":{"role":"user","content":"[Request interrupted by user]"}}`}, false},
+		"another message with an answer, then it": {[]string{strings.ReplaceAll(message, "b87bdde4", "c87bdde4"), answer("msg_1", ""), message}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			keep(t, settings, tc.rows...)
+			sought := agentrun.Sought{ID: "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b", Seen: true}
+			if places, err := claude.Shows(conversation, sought); len(places) > 0 != tc.want || err != nil {
+				t.Errorf("read at %+v (%v), want %t", places, err, tc.want)
+			}
+			sought.Seen = false
+			if places, err := claude.Shows(conversation, sought); len(places) != 1 || err != nil {
+				t.Errorf("in the conversation at %+v (%v), want one place", places, err)
+			}
+		})
+	}
+}
+
 func TestPlaceOfAMessage(t *testing.T) {
 	t.Parallel()
 	row := func(id, content string) string {
@@ -742,7 +795,7 @@ func TestTheConversationIsReadThroughNoSymlinkAndNoFifo(t *testing.T) {
 				}
 				return
 			}
-			if len(got.shown) != 0 || got.place != (agentrun.Place{}) {
+			if len(got.shown) > 0 || got.place != (agentrun.Place{}) {
 				t.Errorf("with %s: shown %+v, place %+v, want nothing of the file there", at, got.shown, got.place)
 			}
 			for _, failed := range []error{got.shows, got.found} {
@@ -764,14 +817,14 @@ func TestAnIDThatIsNoSessionIDNamesNoConversation(t *testing.T) {
 	}
 	for _, id := range []string{"", "notes", "../../notes"} {
 		want := fmt.Sprintf("%q is no ID of a Claude Code conversation", id)
-		if shown, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); len(shown) != 0 || err == nil || err.Error() != want {
-			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, shown, err, want)
+		if places, err := claude.Shows(id, agentrun.Sought{ID: "r1"}); len(places) > 0 || err == nil || err.Error() != want {
+			t.Errorf("Shows of the ID %q = %+v, %v, want no prompt and the error %q", id, places, err, want)
 		}
 		if place, err := claude.Place(id, agentrun.Sought{ID: "r1"}); place != (agentrun.Place{}) || err == nil || err.Error() != want {
 			t.Errorf("Place of the ID %q = %+v, %v, want no place and the error %q", id, place, err, want)
 		}
 	}
-	if shown, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); len(shown) != 1 || err != nil {
-		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", shown, err)
+	if places, err := claude.Shows(conversation, agentrun.Sought{ID: "r1"}); len(places) != 1 || err != nil {
+		t.Errorf("Shows of the conversation's own ID = %+v, %v, want the prompt", places, err)
 	}
 }

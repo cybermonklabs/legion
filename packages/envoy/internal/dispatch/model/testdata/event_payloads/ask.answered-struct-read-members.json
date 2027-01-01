@@ -53,9 +53,7 @@
     "answer": {
       "id": "answer-one",
       "user": "alice@example.com",
-      "selected": [
-        "Gradual"
-      ],
+      "selected": ["Gradual"],
       "text": "Use the gradual rollout and notify session:session-review and role:acme-reviewer.",
       "at": "2026-12-01T10:00:00Z",
       "act": {
@@ -63,10 +61,7 @@
         "session_proven": true,
         "token_id": "33333333-3333-4333-8333-333333333333",
         "token_name": "review-agent",
-        "scopes": [
-          "person",
-          "approve"
-        ],
+        "scopes": ["person", "approve"],
         "agent": "command-bar",
         "run": "run-example"
       }
@@ -96,23 +91,15 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "previous_answer": {
       "user": "alice@example.com",
       "selected": [],
       "text": "Wait for the next release.",
       "at": "2026-12-01T09:00:00Z"
     },
-    "named_targets": [
-      "session:session-review",
-      "role:acme-reviewer"
-    ],
-    "thread_logins": [
-      "alice@example.com",
-      "bob@example.com"
-    ],
+    "named_targets": ["session:session-review", "role:acme-reviewer"],
+    "thread_logins": ["alice@example.com", "bob@example.com"],
     "scope_artifact_id": "44444444-4444-4444-8444-444444444444",
     "anchor_block": {
       "id": "details",

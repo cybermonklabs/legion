@@ -4,6 +4,7 @@ go_library(
     name = "deliverytest",
     srcs = [
         "deliverytest.go",
+        "held_write.go",
         "linear.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
@@ -12,6 +13,11 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/linearhistory",
+        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

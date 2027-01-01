@@ -23,12 +23,16 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For      time.Duration
-	Key      string
-	Since    time.Time
-	Receipts bool
-	Receipt  KeptReceipt
-	Origin   string
+	For         time.Duration
+	Key         string
+	Since       time.Time
+	Receipts    bool
+	Keyed       bool
+	Receipt     KeptReceipt
+	Origin      string
+	Copy        *KeptCopyIdentity
+	CopyInvalid bool
+	WriterCopy  *KeptCopyIdentity
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -37,6 +41,7 @@ type Keep struct {
 const (
 	KeptSinceHeader          = "Envoy-Keep-Since"
 	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
+	KeptKeyedHeader          = "Envoy-Keep-Keyed"
 	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
@@ -63,7 +68,13 @@ func ForwardKeep(origin string, keep Keep) Keep {
 }
 
 func KeepOf(subject string, header nats.Header) Keep {
+	if !keepHeadersTrusted(subject) {
+		return Keep{Origin: subject}
+	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+	if _, _, kept := ParseKeptRoleSubject(subject); kept {
+		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -77,7 +88,13 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
+	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
+}
+
+func keepHeadersTrusted(subject string) bool {
+	form, ok := contracts.PerSessionFormOf(subject)
+	return ok && form.Kind == contracts.PerSessionFormDispatch || OriginHeaderTrusted(subject)
 }
 
 // OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
@@ -97,15 +114,18 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 6)
+			header = make(nats.Header, 7)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
 		}
 		if k.Receipts {
 			header.Set(KeptReceiptsHeader, "true")
+		}
+		if k.Keyed {
+			header.Set(KeptKeyedHeader, "true")
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
@@ -256,6 +276,7 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	if !ok {
 		return 1
 	}
+	digits, _, _ = strings.Cut(digits, ":")
 	attempt, err := strconv.Atoi(digits)
 	if err != nil || attempt < 2 {
 		return 1
@@ -290,6 +311,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
+	subject := KeptExpiredSubject(notice.Role)
+	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
 	return err
 }

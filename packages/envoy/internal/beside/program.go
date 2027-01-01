@@ -11,11 +11,12 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -39,7 +40,8 @@ var abilities = []string{"aside", "steer", "acp"}
 // Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
 // an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
 // AgentSocket is where the envoy command of the agent asks, and an empty one offers nothing. Role is the one that
-// Legion gave this agent; without it, the agent can take one itself.
+// Legion gave this agent; without it, the agent can take one itself. Resumed is the start after an end that gave
+// everything back, beside the same agent.
 type Settings struct {
 	Socket      string
 	AgentSocket string
@@ -52,10 +54,26 @@ type Settings struct {
 	StateDir    string
 	Version     string
 	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
+	Resumed     bool
 	Log         *slog.Logger
 }
 
-const firstTurnWait = 30 * time.Second
+var firstTurnWait = 30 * time.Second
+
+// Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
+// back (legionacp.ResumedVariable), so the end of the agent's session has another one.
+func Main(ctx context.Context, s Settings) int {
+	err := Run(ctx, s)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrSessionEnded):
+		s.Log.Info("envoy-agent ends", "reason", err)
+	default:
+		s.Log.Error("envoy-agent ends", "error", err)
+	}
+	return 1
+}
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {
@@ -130,7 +148,7 @@ func Run(ctx context.Context, s Settings) error {
 			s.Log.Error("Dispatch cannot view the agent", "error", err)
 		}
 	}()
-	if s.Role != "" {
+	if s.Role != "" && !s.Resumed {
 		l.early.Store(true)
 		go func() {
 			first, stop := context.WithTimeout(ctx, firstTurnWait)
@@ -143,7 +161,14 @@ func Run(ctx context.Context, s Settings) error {
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
-	err = <-ended
+	leave := make(chan os.Signal, 1)
+	signal.Notify(leave, syscall.SIGTERM)
+	select {
+	case err = <-ended:
+	case <-leave:
+		err = l.giveBack(ctx)
+		stop()
+	}
 	defer time.AfterFunc(lastWords, silence).Stop()
 	<-viewed
 	l.mail.Finish()
@@ -305,16 +330,16 @@ func (l *link) refused(e listenerwire.Envelope, reason string) bool {
 	return told
 }
 
-func (l *link) reported(message string, attempt int, refused string) bool {
+func (l *link) reported(post Errand, refused string) bool {
 	if l.DispatchURL == "" {
 		return true
 	}
-	at := l.DispatchURL + "/api/v2/messages/" + url.PathEscape(message)
+	at := l.DispatchURL + "/api/v2/"
 	var told bool
 	if refused != "" && refused != "taken_back" {
-		told, _ = l.sent(http.MethodPost, at+"/replies", map[string]any{"actor": l.self(), "attempt": attempt, "error": refusedText(refused)})
+		told, _ = l.sent(http.MethodPost, at+post.Reply, map[string]any{"actor": l.self(), "attempt": post.Attempt, "error": refusedText(refused)})
 	} else {
-		told, _ = l.sent(http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": l.self(), "state": "saved"})
+		told, _ = l.sent(http.MethodPut, fmt.Sprintf("%s%s/deliveries/%d/state", at, post.Post, post.Attempt), map[string]any{"actor": l.self(), "state": "saved"})
 	}
 	return told
 }

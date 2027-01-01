@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,14 +119,14 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				if list.Code != http.StatusOK {
 					t.Fatalf("list the issue's documents (%s): status=%d body=%s", path, list.Code, list.Body.String())
 				}
-				for _, listed := range apitest.DecodeBody[[]core.ArtifactRead](t, list) {
+				for _, listed := range apitest.DecodeBody[[]documentkit.ArtifactRead](t, list) {
 					if listed.ID == document.ID {
 						t.Fatalf("%s still holds %s: %s", path, document.ID, list.Body.String())
 					}
 				}
 			}
 			for _, gone := range []struct{ what, path string }{
-				{what: "the read by id", path: "/api/v1/artifacts/" + document.ID},
+				{what: "the read by id", path: "/api/v2/artifacts/" + document.ID},
 				{what: "the read by slug", path: owner + "/artifacts/" + document.Slug},
 			} {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, gone.path, nil, "alice")
@@ -213,7 +214,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1')
 		`, issue.Key, asked.ID)
 		if requested := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+approved.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}); requested.Code != http.StatusCreated {
+			"/api/v2/artifacts/"+approved.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}); requested.Code != http.StatusCreated {
 			t.Fatalf("request approval of the empty document: status=%d body=%s", requested.Code, requested.Body.String())
 		}
 		apitest.SeedExec(t, database, "a review of a document", `
@@ -253,7 +254,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		assertCitedFromAnAskPartAlone(t, database, askCited)
 
 		named := apitest.EmptyDocument(t, handler, issue.Key, "Named notes")
-		if version := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+named.ID+"/versions",
+		if version := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+named.ID+"/versions",
 			map[string]any{"summary": "The notes as they stand"}, "alice"); version.Code != http.StatusCreated {
 			t.Fatalf("name a version of the empty document: status=%d body=%s", version.Code, version.Body.String())
 		}

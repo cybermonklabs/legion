@@ -1,0 +1,16 @@
+# nats-private-projects-public-project-made-private: the database is not asked about a deletion that only another copy gives, so the key of a public project comes back and the next pass makes the project private.
+# package: ./internal/dispatch/privateprojects/
+# must fail: TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain/a_person_made_it_public
+# must fail: TestAPublicProjectsDeletionThatTheLeaderDoesNotGiveIsWrittenAgain/it_never_had_a_switch
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -427,9 +427,6 @@
+ 
+ func (s privateProjectsStanding) named() map[string]int64 {
+ 	named := make(map[string]int64, len(s.keys)+len(s.copied)+len(s.unproven))
+-	for _, project := range slices.Concat(s.copied, s.unproven) {
+-		named[project] = 0
+-	}
+ 	for project, key := range s.keys {
+ 		if key.foreign == "" {
+ 			named[project] = key.revision
