@@ -732,24 +732,24 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // index. The second is that of a statement in another form, which follows. So does the name of an index
 // that one string of the source creates and then drops, since the daemon can stop between the two, that
 // of an index that one string creates on a table in another schema and then moves to public with its
-// table, also where another string first creates an index of that name on another table, or that
-// another string moves, and the name that a string creates after another statement, such as a DROP or a
-// LOCK, and the names in the other forms that a string can take: an upper-case CREATE after white
-// space, a + of constants, a CREATE in public, an ALTER ... RENAME TO, and an ALTER ... SET SCHEMA
-// public. A CREATE INDEX on a table named with no schema refuses with both reasons too, and a statement
-// in another form that gives such a name in public, a CREATE TABLE in public, with the second: on a
-// database where the previous daemon has not run yet, such as a fresh one, the name is free, so the
-// statement succeeds, and the daemon then runs without its index. The controls pass: a hash index of a
-// new name, and one of the name of an index that the previous daemon builds on a temporary table that
-// the migration creates, a table of a new name, one of a name that the source only drops, one of a name
-// that only a test file of the source creates, one of a name that only a Go file under testdata
-// creates, or only a Go file whose own name starts with _ or with a dot, which the go tool ignores, one
-// of the name that the rename takes away, one of a name that a string creates in another schema, as a
-// temporary table or as an index on one, and one of a name in a string that does not parse, which the
-// check cannot read. So does a file that the go tool ignores and that is not Go: one under testdata, or
-// under a directory whose name starts with _ or with a dot. A previous daemon with no Go source, with
-// only a test file, or with only a Go file under testdata, fails the check, which then cannot read
-// these names.
+// table, also after a rename of the table, where another string first creates an index of that name on
+// another table, or that another string moves, and the name that a string creates after another
+// statement, such as a DROP or a LOCK, and the names in the other forms that a string can take: an
+// upper-case CREATE after white space, a + of constants, a CREATE in public, an ALTER ... RENAME TO,
+// and an ALTER ... SET SCHEMA public. A CREATE INDEX on a table named with no schema refuses with both
+// reasons too, and a statement in another form that gives such a name in public, a CREATE TABLE in
+// public, with the second: on a database where the previous daemon has not run yet, such as a fresh
+// one, the name is free, so the statement succeeds, and the daemon then runs without its index. The
+// controls pass: a hash index of a new name, and one of the name of an index that the previous daemon
+// builds on a temporary table that the migration creates, a table of a new name, one of a name that the
+// source only drops, one of a name that only a test file of the source creates, one of a name that only
+// a Go file under testdata creates, or only a Go file whose own name starts with _ or with a dot, which
+// the go tool ignores, one of the name that the rename takes away, one of a name that a string creates
+// in another schema, as a temporary table or as an index on one, and one of a name in a string that
+// does not parse, which the check cannot read. So does a file that the go tool ignores and that is not
+// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A previous
+// daemon with no Go source, with only a test file, or with only a Go file under testdata, fails the
+// check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -809,6 +809,9 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			refuses("claims_cache_token"), "",
 			form("const cacheOld = `create index claims_cache_token on staging.cache_old (token)`",
 				"const cacheNew = `create index claims_cache_token on staging.cache_new (token); alter table staging.cache_new set schema public`")},
+		{"a table of the name of an index that one string creates on a table in another schema, then renames the table and moves it to public", table("claims_rn_idx"), true,
+			refuses("claims_rn_idx"), "",
+			form("const renameMove = `create table staging.claims_rn (id integer); create index claims_rn_idx on staging.claims_rn (id); alter table staging.claims_rn rename to claims_rn2; alter table staging.claims_rn2 set schema public`")},
 		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, createsRunTimeName("claims_locked")}}, "", nil},
 		{"a table in public of the name of an index that the previous daemon builds", inPublic, true, []refusal{{"CREATE", inPublic, takesRunTimeName("claims_architect")}}, "", nil},
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, createsRunTimeName("claims_architect")}}, "", nil},
@@ -874,6 +877,45 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 				}
 			default:
 				assertRefusals(t, out.String(), err, tc.refused)
+			}
+		})
+	}
+}
+
+// TestARenameOrAMoveToANameThePreviousDaemonGivesAtRunTimeRefusesForIt runs check where the previous
+// daemon's Go source builds the index claims_architect at run time, on a migration that renames a table
+// or an index to that name, or moves a table of that name to public with ALTER ... SET SCHEMA public.
+// Each statement refuses for its own reason too, so the test wants its refusal to hold the reason of a
+// name that the previous daemon gives at run time. Their controls, the same statements with a new name,
+// refuse without that reason.
+func TestARenameOrAMoveToANameThePreviousDaemonGivesAtRunTimeRefusesForIt(t *testing.T) {
+	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
+	const source = "package store\n\nconst build = `create index concurrently if not exists claims_architect on claims (token)`\n"
+	for _, tc := range []struct {
+		name, sql string
+		// gives is the name whose reason the refusal holds, or "" for none.
+		gives string
+	}{
+		{"a rename of a table", "create table probe (id integer);\nalter table probe rename to claims_architect;", "claims_architect"},
+		{"control: a rename of a table to a new name", "create table probe (id integer);\nalter table probe rename to probe_renamed;", ""},
+		{"a rename of an index", "create index probe_by_token on claims using hash (token);\nalter index probe_by_token rename to claims_architect;", "claims_architect"},
+		{"control: a rename of an index to a new name", "create index probe_by_token on claims using hash (token);\nalter index probe_by_token rename to probe_renamed;", ""},
+		{"a move of a table to public", "alter table side.claims_architect set schema public;", "claims_architect"},
+		{"control: a move of a table of a new name to public", "alter table side.probe_moved set schema public;", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(claimsReader)
+			before[previous] = "create table claims (token text primary key);\n"
+			before[daemon+"/internal/store/claim_indexes.go"] = source
+			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			switch {
+			case tc.gives != "" && (err == nil || !strings.Contains(err.Error(), takesRunTimeName(tc.gives))):
+				t.Errorf("check = %v with output %q, want a refusal that holds %q", err, out.String(), takesRunTimeName(tc.gives))
+			case tc.gives == "" && err != nil && strings.Contains(err.Error(), "a name that the previous daemon gives at run time"):
+				t.Errorf("check = %v with output %q, want no refusal for a name that the previous daemon gives at run time", err, out.String())
 			}
 		})
 	}
