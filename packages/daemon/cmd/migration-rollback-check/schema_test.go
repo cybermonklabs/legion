@@ -761,31 +761,39 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 }
 
 // TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime runs check on a migration of a new name,
-// where the previous daemon's Go source builds two indexes at run time and where it builds none, and
-// wants the output to list the names that the check read from the source, or none.
+// where the previous daemon's Go source builds two indexes at run time and where it builds none, and on
+// a migration that takes one of those names, which refuses. It wants the output to list the names that
+// the check read from the source, or none, also where the check refuses, which is where a reviewer needs
+// the list.
 func TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const indexes = "package store\n\n" +
 		"const architect = `create index concurrently if not exists claims_architect on claims (tree)`\n\n" +
 		"const stopped = `create index concurrently if not exists claims_release_stopped on claims (project)`\n"
+	two := map[string]string{daemon + "/internal/store/claim_indexes.go": indexes}
+	const read = "Daemon rollback check read 2 names that the previous daemon's Go source gives in public at run time: claims_architect, claims_release_stopped\n"
 	for _, tc := range []struct {
-		name   string
-		source map[string]string
-		want   string
+		name    string
+		source  map[string]string
+		sql     string
+		refuses bool
+		want    string
 	}{
-		{"two indexes", map[string]string{daemon + "/internal/store/claim_indexes.go": indexes},
-			"Daemon rollback check read 2 names that the previous daemon's Go source gives in public at run time: claims_architect, claims_release_stopped\n"},
-		{"none", nil, "Daemon rollback check read 0 names that the previous daemon's Go source gives in public at run time: none\n"},
+		{"two indexes", two, "create table probe_rows (id integer);", false, read},
+		{"none", nil, "create table probe_rows (id integer);", false,
+			"Daemon rollback check read 0 names that the previous daemon's Go source gives in public at run time: none\n"},
+		{"two indexes and a migration that takes one of their names", two, "create table claims_architect (id integer);", true, read},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := map[string]string{previous: "create table claims (token text primary key);\n"}
 			maps.Copy(before, claimsReader)
 			maps.Copy(before, tc.source)
-			gitRepository(t, before, map[string]string{recordedProbe: "create table probe_rows (id integer);\n"})
+			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
 			useRecords(t)
 			var out strings.Builder
-			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
-				t.Fatalf("check = %v with output %q, want no refusal", err, out.String())
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if (err != nil) != tc.refuses {
+				t.Fatalf("check = %v with output %q, want a refusal: %t", err, out.String(), tc.refuses)
 			}
 			if !strings.Contains(out.String(), tc.want) {
 				t.Errorf("output = %q, want it to hold %q", out.String(), tc.want)
