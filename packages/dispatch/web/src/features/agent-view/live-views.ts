@@ -3,7 +3,7 @@ import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
-import { type DraftKind, draftStore } from "../inbox/draft-store";
+import { type DraftKind, draftStore } from "../writes/draft-store";
 import { pageStorage, readEntry, shape } from "../writes/tab-storage";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
 

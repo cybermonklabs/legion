@@ -1,0 +1,14 @@
+ARTIFACT_AGENT_OWNED file of an agent's conversation
+ARTIFACT_LINKED document of an issue
+ASK_ID_INPUT ask id not a full id
+DECISION_BLOCK_IN_BODY decision block in a body
+INVALID_ANCHOR anchor invalid
+INVALID_ATTRIBUTE_VALUE comment visibility invalid
+INVALID_COMMENT comment input invalid
+INVALID_MARKDOWN document's block pointer breaks a rule
+MENTION_INPUT mentions invalid
+NOT_DOCUMENT artifact not a document
+NOT_FOUND document missing
+POST_DELETED post deleted
+TURN_REQUIRES_ASK turn without an ask
+VISIBILITY_NOT_ADMITTED visibility not admitted for the kind

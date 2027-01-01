@@ -238,10 +238,11 @@ func TestTwoWritersCountTheWordsOfOneProjectExactly(t *testing.T) {
 			addSearchItemsComments(t, database, "shared first")
 		}},
 		{"a project that the first writer lists for a recount", func(t *testing.T, database *Store) {
-			addSearchItemsComments(t, database, "shared before")
+			addSearchItemsComments(t, database, "shared walnut")
 			drainSearchItems(t, database)
-			seedSearchItemsExec(t, database, "a count that is missing", `delete from search_word_counts where word = 'befor'`)
-			rewriteSearchItemsComment(t, database, "shared before", "shared first")
+			requireWordCount(t, database, "SRCH", "walnut", 1)
+			seedSearchItemsExec(t, database, "a count that is missing", `delete from search_word_counts where word = 'walnut'`)
+			rewriteSearchItemsComment(t, database, "shared walnut", "shared first")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -434,7 +435,7 @@ const searchWordCountsLockOf = `select pg_advisory_xact_lock(hashtext('dispatch-
 
 func addProjectWithAnIssue(t *testing.T, database *Store, key string) {
 	t.Helper()
-	seedSearchItemsExec(t, database, "the project "+key, `insert into projects (key, name) values ($1, $1)`, key)
+	seedSearchItemsExec(t, database, "the project "+key, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice@d.example')`, key)
 	seedSearchItemsExec(t, database, "its issue", `insert into issues (key, project_key, number, title, created_by, rank) values ($1 || '-1', $1, 1, 'The first issue', $2, '00000001')`, key, searchItemsAlice)
 }
 

@@ -66,7 +66,7 @@ def repeated_moves(base, head):
         rows = size.read_exceptions(git('show', f'{commit}:{size.EXCEPTIONS}'), commit)
         times = slow.read_rows(git('show', f'{commit}:{slow.EXCEPTIONS}').decode(), commit)
         targets = {slow_label(label, rows): label for label in rows}
-        return rows, {targets.get(slow_label(label, rows), label): note
+        return rows, {targets.get(label, label): note
                       for (label, case), (_, note) in times.items() if case == slow.TARGET}
 
     rows, times = snapshot(base)
@@ -127,7 +127,8 @@ def prepare(base, head, directory):
     if not paths:
         return
     rows = size.read_exceptions(git('show', f'{head}:{size.EXCEPTIONS}'), head)
-    moves = {slow_label(label, rows): path[0] for label, path in paths.items()}
+    targets = {slow_label(label, rows): label for label in rows}
+    moves = {label: path[0] for label, path in paths.items()}
     (directory / 'intermediates').write_text(''.join(f'{step}\n' for path in paths.values() for step in path[1:-1]))
     for name in ('test-size-exceptions.tsv', 'slow-tests.tsv'):
         path = Path('bazel') / name
@@ -138,7 +139,7 @@ def prepare(base, head, directory):
         output = []
         for line in original.decode().splitlines(keepends=True):
             fields = line.rstrip('\r\n').split('\t')
-            label = slow_label(fields[0], rows)
+            label = targets.get(fields[0], fields[0])
             if label in moves and (name == 'test-size-exceptions.tsv' or fields[1] == '-'):
                 prefix = '' if name == 'test-size-exceptions.tsv' else 'moved from '
                 line = line.rsplit('\t', 1)[0] + '\t' + prefix + moves[label] + line[len(line.rstrip('\r\n')):]

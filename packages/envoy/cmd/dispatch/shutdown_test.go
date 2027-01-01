@@ -544,15 +544,17 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the event's transaction: %v", err)
 	}
-	if _, err := broker.Append(ctx, tx, model.Event{
+	event, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the event: %v", err)
 	}
+	broker.Publish(event)
 	testwait.Receive(t, "the outbox to send the event", publisher.entered)
 
 	stop()
@@ -1841,8 +1843,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		delete(environment, name)
 	}
 	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
-	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
-		environment[jobOff] = "1"
+	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && !named && !slices.Contains(options.Without, jobOff) {
+		if listed, _ := listsSetting(t, binary, jobOff); listed {
+			environment[jobOff] = "1"
+		}
 	}
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {

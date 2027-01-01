@@ -402,7 +402,7 @@ func (s *Server) readDuplicateCandidates(
 			return equal, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchkit.SearchCustomPlans); err != nil {
+	if _, err := tx.Exec(ctx, core.SearchCustomPlans); err != nil {
 		return nil, err
 	}
 	arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}

@@ -141,7 +141,7 @@ func (w *SearchItemsWriter) lockSearchItems(ctx context.Context, tx pgx.Tx) erro
 }
 
 func shareSearchItems(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.ShareSearchItems().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.TakeOf(&advisorystore.SearchItems, advisorystore.Shared, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("share the search items lock: %w", err)
 	}
 	return nil

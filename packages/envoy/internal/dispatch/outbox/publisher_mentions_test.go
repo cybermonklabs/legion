@@ -151,7 +151,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			route:      new("session:mentioned"),
 			payload:    routeSuppression("00000000-0000-0000-0000-000000000001"),
 			delivery:   "sent",
-			wantTopics: []string{"notifications.dispatch.issue.T-1.comment.created"},
+			wantTopics: []string{"notifications.dispatch.issue.TT.T-1.comment.created"},
 		},
 		{
 			name:     "owner route whose mention failed",
@@ -159,7 +159,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			payload:  routeSuppression("00000000-0000-0000-0000-000000000006"),
 			delivery: "failed",
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.mentioned",
 			},
 		},
@@ -168,7 +168,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			route:      new("session:mentioned"),
 			payload:    routeSuppression("00000000-0000-0000-0000-000000000007"),
 			delivery:   "pending",
-			wantTopics: []string{"notifications.dispatch.issue.T-1.comment.created"},
+			wantTopics: []string{"notifications.dispatch.issue.TT.T-1.comment.created"},
 			wantErr:    errMentionPending,
 		},
 		{
@@ -176,7 +176,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			route:      new("session:someone-else"),
 			payload:    authorSuppression("00000000-0000-0000-0000-000000000002"),
 			delivery:   "sent",
-			wantTopics: []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.agent.someone-else"},
+			wantTopics: []string{"notifications.dispatch.issue.TT.T-1.comment.created", "notifications.agent.someone-else"},
 		},
 		{
 			name:     "author route whose mention failed",
@@ -184,7 +184,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			payload:  authorSuppression("00000000-0000-0000-0000-000000000008"),
 			delivery: "failed",
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.someone-else",
 				"notifications.agent.mentioned",
 			},
@@ -196,7 +196,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 				ID: "00000000-0000-0000-0000-000000000003", ReplyTo: &rootID,
 			}},
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.someone-else",
 				"notifications.agent.mentioned",
 			},
@@ -208,6 +208,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			event := model.Event{
 				ID:        int64(100 + index),
 				IssueKey:  new("T-1"),
+				Project:   "TT",
 				Type:      "comment.created",
 				Actor:     model.Actor{Kind: "user", ID: "alice"},
 				Payload:   tc.payload,
@@ -237,6 +238,7 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 	event := model.Event{
 		ID:        101,
 		IssueKey:  new("T-1"),
+		Project:   "TT",
 		Type:      "comment.created",
 		Actor:     model.Actor{Kind: "user", ID: "alice"},
 		Notify:    true,
@@ -261,7 +263,7 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 		t.Fatalf("publish route-changed comment: %v", err)
 	}
 	if got, want := topicsOf(publisher.all()), []string{
-		"notifications.dispatch.issue.T-1.comment.created",
+		"notifications.dispatch.issue.TT.T-1.comment.created",
 		"notifications.agent.new-holder",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("route-changed publications = %#v, want %#v", got, want)
@@ -276,6 +278,7 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 	event := model.Event{
 		ID:        102,
 		IssueKey:  new("T-1"),
+		Project:   "TT",
 		Type:      "comment.created",
 		Actor:     model.Actor{Kind: "user", ID: "alice"},
 		Notify:    true,
@@ -299,7 +302,7 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 	); err != nil {
 		t.Fatalf("publish role-to-session route change: %v", err)
 	}
-	if got, want := topicsOf(publisher.all()), []string{"notifications.dispatch.issue.T-1.comment.created"}; !reflect.DeepEqual(got, want) {
+	if got, want := topicsOf(publisher.all()), []string{"notifications.dispatch.issue.TT.T-1.comment.created"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("role-to-session publications = %#v, want %#v", got, want)
 	}
 }
@@ -307,7 +310,7 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic  = "notifications.dispatch.issue.T-1.comment.created"
+		issueTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
 		holderTopic = "notifications.agent." + roleHolder
 	)
 	routeTopic := subjectnamestest.RoleTopic("reviewer")
@@ -345,7 +348,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 			publisher := &recordingPublisher{}
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
 			event := model.Event{
-				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, commentID)
@@ -363,7 +366,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
+		issueTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
 	)
 	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
@@ -392,7 +395,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 			seedDelivery(t, database, commentID, "role:reviewer", sessionID, tc.delivery)
 			publisher := &recordingPublisher{}
 			event := model.Event{
-				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}}}, SuppressRoute: true, SuppressedRoute: "role:reviewer"},
 				Notify:  true, CreatedAt: fixtureTime,
 			}
@@ -411,7 +414,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 func nextAttempt(t *testing.T, database *store.Store, eventID int64) (attempts int, due *time.Time) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, next_attempt_at from events where id = $1
+		select attempt_count, next_attempt_at from event_delivery where id = $1
 	`, eventID).Scan(&attempts, &due); err != nil {
 		t.Fatalf("read the event's next attempt: %v", err)
 	}
@@ -425,17 +428,16 @@ func waitsFromScan(due *time.Time, before, after time.Time) bool {
 func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.comment.created"
-		projectTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.comment.created"
 		claimantTopic = "notifications.agent.session-claimant"
 	)
 	for _, tc := range []struct {
 		settled string
 		want    []string
 	}{
-		{settled: "failed", want: []string{issueTopic, projectTopic, claimantTopic}},
-		{settled: "sent", want: []string{issueTopic, projectTopic}},
-		{settled: "queued", want: []string{issueTopic, projectTopic}},
+		{settled: "failed", want: []string{issueTopic, claimantTopic}},
+		{settled: "sent", want: []string{issueTopic}},
+		{settled: "queued", want: []string{issueTopic}},
 	} {
 		t.Run(tc.settled, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -460,8 +462,8 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 			before := databaseNow(t, database)
 			outbox.scan(ctx, unfenced{})
 			after := databaseNow(t, database)
-			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, []string{issueTopic, projectTopic}) {
-				t.Fatalf("topics while the mention is pending = %#v, want the issue subjects alone", got)
+			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, []string{issueTopic}) {
+				t.Fatalf("topics while the mention is pending = %#v, want the issue subject alone", got)
 			}
 			if at := publishedAt(t, database, event.ID); at != nil {
 				t.Fatalf("published_at = %v while the claimant copy waits on the mention", at)
@@ -473,12 +475,12 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 			if !waitsFromScan(due, before, after) {
 				t.Fatalf("next_attempt_at = %v, want mentionPendingDelay = %v from the scan", due, mentionPendingDelay)
 			}
-			if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic}) {
-				t.Fatalf("published_destinations = %#v, want the issue subjects alone", destinations)
+			if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic}) {
+				t.Fatalf("published_destinations = %#v, want the issue subject alone", destinations)
 			}
 
 			settleMentions(t, database, commentID, tc.settled)
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the event due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
@@ -498,9 +500,8 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
-		projectTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
-		authorTopic  = "notifications.agent.writer"
+		issueTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
+		authorTopic = "notifications.agent.writer"
 	)
 	for _, tc := range []struct {
 		name       string
@@ -512,13 +513,13 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 			name:       "a denied role route backs the event off",
 			failTopics: map[string]error{roleTopic: denial(roleTopic)},
 			state:      backedOff,
-			reached:    []string{issueTopic, projectTopic, authorTopic},
+			reached:    []string{issueTopic, authorTopic},
 		},
 		{
 			name:       "an unavailable connection releases the event",
 			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)},
 			state:      released,
-			reached:    []string{issueTopic, projectTopic, roleTopic},
+			reached:    []string{issueTopic, roleTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -548,7 +549,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 				t.Fatalf("scan the attempt's batch: %v", err)
 			}
 			after := databaseNow(t, database)
-			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic, projectTopic}) {
+			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic}) {
 				t.Fatalf("topics sent = %#v, want every destination but the held-back claimant copy", got)
 			}
 			if at := publishedAt(t, database, event.ID); at != nil {
@@ -578,8 +579,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 
 func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	t.Parallel()
-	const issueTopic = "notifications.dispatch.issue.T-1.message.created"
-	const projectTopic = "notifications.dispatch.issue.TT.T-1.message.created"
+	const issueTopic = "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, tc := range []struct {
 		name  string
 		moved model.Actor
@@ -588,12 +588,12 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 		{
 			name:  "the claim moved to another session",
 			moved: model.Actor{Kind: "session", ID: "session-new"},
-			want:  []string{issueTopic, projectTopic, "notifications.agent.session-new"},
+			want:  []string{issueTopic, "notifications.agent.session-new"},
 		},
 		{
 			name:  "the claim moved to a person",
 			moved: model.Actor{Kind: "user", ID: "bob"},
-			want:  []string{issueTopic, projectTopic},
+			want:  []string{issueTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -622,7 +622,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 
 			claimIssue(t, database, "T-1", tc.moved)
 			publisher.setFailTopic("")
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the retry due: %v", err)
 			}
 			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
@@ -641,7 +641,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic     = "notifications.dispatch.issue.T-1.comment.created"
+		issueTopic     = "notifications.dispatch.issue.TT.T-1.comment.created"
 		mentionedTopic = "notifications.agent.mentioned"
 		otherTopic     = "notifications.agent.someone-else"
 		eventKey       = "dispatch-106"
@@ -755,7 +755,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				payload.SuppressedRouteSessionID = new("mentioned")
 			}
 			event := model.Event{
-				ID: 106, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 106, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, tc.commentID)
@@ -798,7 +798,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 		{
 			name: "plain comment reply",
 			event: model.Event{
-				ID: 1, IssueKey: new("T-1"), Type: "comment.answered", CreatedAt: fixtureTime,
+				ID: 1, IssueKey: new("T-1"), Project: "TT", Type: "comment.answered", CreatedAt: fixtureTime,
 				Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new("00000000-0000-0000-0000-000000000010")}},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000010",
@@ -806,7 +806,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 		{
 			name: "ask reply wins over comment parent",
 			event: model.Event{
-				ID: 2, IssueKey: new("T-1"), Type: "comment.created", CreatedAt: fixtureTime,
+				ID: 2, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", CreatedAt: fixtureTime,
 				Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new("00000000-0000-0000-0000-000000000010"), AskID: new("00000000-0000-0000-0000-000000000020")}},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000020",
