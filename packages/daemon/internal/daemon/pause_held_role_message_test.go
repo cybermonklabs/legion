@@ -62,7 +62,7 @@ func TestARoleMessageHeldByPauseReachesTheRoleWhoseProcessDiedDuringIt(t *testin
 	passRowWait(t, r, message)
 	testwait.Eventually(t, "the held message's row to end after the role claims its topic", func() bool { return attempts() == -1 })
 	sent := r.envoy.publishedTo(role.Token)
-	if n := len(slices.DeleteFunc(sent, func(p pauseEnvoyPublish) bool { return p.message != body })); n != 1 {
+	if n := len(slices.DeleteFunc(sent, func(p pauseEnvoyPublish) bool { return p.Message != body })); n != 1 {
 		t.Fatalf("the role received %d copies of %q, want one", n, body)
 	}
 }
@@ -110,7 +110,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	r.settled(worker)
 
 	deliveredOnce := func() string {
-		if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
+		if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].Message != body {
 			return fmt.Sprintf("the role message reached the role %d times (%+v), want once with its body", len(sent), sent)
 		}
 		var launchedAfter int
@@ -169,7 +169,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	var sent []pauseEnvoyPublish
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
 		sent = r.envoy.publishedTo(worker)
-		return len(sent) != 1 || sent[0].message != body
+		return len(sent) != 1 || sent[0].Message != body
 	}) {
 		t.Fatalf("the held role message reached the role %d times once its row ran between the role's ready and its role claim, want once with its body", len(sent))
 	}
@@ -242,7 +242,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	var sent []pauseEnvoyPublish
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
 		sent = r.envoy.publishedTo(worker)
-		return len(sent) != 1 || sent[0].message != body
+		return len(sent) != 1 || sent[0].Message != body
 	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause, want once with its body", len(sent))
 	}
@@ -318,7 +318,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	var sent []pauseEnvoyPublish
 	if testwait.Holds(time.Second, testwait.Poll, func() bool {
 		sent = r.envoy.publishedTo(worker)
-		return len(sent) != 1 || sent[0].message != body
+		return len(sent) != 1 || sent[0].Message != body
 	}) {
 		t.Fatalf("the held role message reached the role %d times across a second pause whose stop its resume cancelled, want once with its body", len(sent))
 	}
