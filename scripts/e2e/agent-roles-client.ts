@@ -123,19 +123,44 @@ const textOf = (content: unknown): string => {
 const metaOf = (notice: Notice, key: string): unknown =>
   notice._meta?.[`${space}/${key}`] ?? notice.update?._meta?.[`${space}/${key}`] ?? null;
 
-const reserved = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"]);
+const reserved = new Set(["then", "elif", "else", "do", "{", "time"]);
+const opens = new Set(["if", "while", "until", "for", "select", "case"]);
+const closes = new Set(["fi", "done", "esac"]);
 const carriers = new Set(["env", "exec", "command", "nohup", "timeout"]);
 const assigns = /^[A-Za-z_]\w*\+?=/;
 
 function commandsIn(script: string): string[] {
   const found: string[] = [];
+  const braces: boolean[] = [];
   let at = 0;
+  let doubt = 0;
+  let named = false;
+
+  const leading = (words: string[]): string[] => {
+    const [first] = words;
+    if (first === undefined) return words;
+    if (first === "function") {
+      named = true;
+      return leading(words.slice(2));
+    }
+    if (opens.has(first)) doubt++;
+    else if (closes.has(first)) doubt--;
+    else if (first === "{") {
+      braces.push(named);
+      if (named) doubt++;
+      named = false;
+    } else if (first === "}") {
+      if (braces.pop()) doubt--;
+    } else if (!reserved.has(first) && !assigns.test(first)) return words;
+    return leading(words.slice(1));
+  };
 
   const add = (words: string[]) => {
-    let rest = words;
+    const head = words[0];
+    let rest = leading(words);
+    if (doubt > 0 || head === "!" || closes.has(head)) return;
     for (;;) {
-      while (rest.length > 0 && (reserved.has(rest[0]) || assigns.test(rest[0])))
-        rest = rest.slice(1);
+      while (rest.length > 0 && assigns.test(rest[0])) rest = rest.slice(1);
       const name = (rest[0] ?? "").replace(/^.*\//, "");
       if (!carriers.has(name)) {
         const flag = rest.findIndex((word, i) => i > 0 && /^-[a-z]*c$/.test(word));
@@ -193,9 +218,18 @@ function commandsIn(script: string): string[] {
   const block = (end: string) => {
     let words: string[] = [];
     let ends: string[] = [];
+    let start = found.length;
+    let joined = false;
+    let either = false;
     const finish = () => {
+      if (words.length > 0) joined = false;
       add(words);
       words = [];
+    };
+    const endList = () => {
+      if (either) doubt--;
+      either = false;
+      start = found.length;
     };
     while (at < script.length) {
       const c = script[at];
@@ -214,6 +248,7 @@ function commandsIn(script: string): string[] {
           }
         }
         ends = [];
+        if (!joined) endList();
       } else if (/\s/.test(c)) at++;
       else if (c === "#") while (at < script.length && script[at] !== "\n") at++;
       else if (c === "<" || c === ">") {
@@ -228,16 +263,33 @@ function commandsIn(script: string): string[] {
         while (script[at] === " ") at++;
         const target = word(end);
         if (sign === "<<" || sign === "<<-") ends.push(target);
-      } else if (c === "(") {
+      } else if (script.startsWith("&>", at)) at++;
+      else if (c === "(") {
         at++;
+        const empty = /^\s*\)/.exec(script.slice(at));
+        if (empty && (words.length === 1 || words[0] === "function")) {
+          at += empty[0].length;
+          words = [];
+          named = true;
+          continue;
+        }
         finish();
         block(")");
       } else if (/[;&|)]/.test(c)) {
-        at++;
+        const sign = /^(&&|\|[|&]?|;[;&]+|.)/.exec(script.slice(at))?.[0] ?? c;
+        at += sign.length;
         finish();
+        if (sign === "||" || sign === "&") found.length = start;
+        if (sign === "||" && !either) {
+          either = true;
+          doubt++;
+        }
+        joined = sign === "&&" || sign.startsWith("|");
+        if (!joined) endList();
       } else words.push(word(end));
     }
     finish();
+    endList();
   };
 
   block("");
@@ -316,9 +368,10 @@ async function call(verb: string, role: string, rest: string[]): Promise<unknown
       const program = await agent.program();
       const { first, last } = await agent.attach(false);
       const lines = linesOf(await agent.history(first, last));
-      const given = lines.filter((line) => line.kind === "user").map((line) => line.text);
-      const runs = lines.flatMap((line) => (line.done ? (line.runs as string[]) : []));
-      roles[each] = { program, session: agent.session, given, runs: [...new Set(runs)] };
+      const seen = lines.flatMap(({ n, kind, text, done, runs }) =>
+        kind === "user" ? [{ n, given: text }] : done ? [{ n, runs }] : []
+      );
+      roles[each] = { program, session: agent.session, lines: seen };
       agent.end();
     }
     return roles;

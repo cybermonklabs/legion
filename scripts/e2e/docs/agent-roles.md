@@ -18,8 +18,10 @@ So the script needs no code for the files of one program.
 A role that the launcher does not run has no such socket, and the script says so.
 
 The client also tells which commands an agent ran.
-It counts only a command that a call of the program's shell ran and that ended without an error.
+It reads the text of each shell call that ended without an error, and counts the commands in it.
 A command in a text, in a comment or in a tool of a plugin does not count.
+A command in an `if`, a loop, a `case` or a function, beside `||`, after `!` or in the background does not count either, because the text does not show that it ran or that it succeeded.
+In a list with `;` or a pipe the text does not show whether an earlier command failed, so the script also judges the effect of each operation where the daemon, Dispatch or another agent recorded it.
 
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
 The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
@@ -44,17 +46,17 @@ When a command gets another name, change it there.
 
 |Case|What the script does|What it judges|
 |---|---|---|
-|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program. The agent whose session sent the report of a task has the task's text in its conversation, and sent the report with `dispatch report`. The pull request is merged, each operation has its effect, and the agent used the command for it|
+|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program. The agent whose session sent the report of a task has the task's text in its conversation, and ran `dispatch report` after that text and before the text of its next task. The pull request is merged, each operation has its effect, and the agent used the command for it|
 |`envoy`|It asks the implementer to find the architect, to write to it, to take a role, to read its inbox and to follow a topic. The architect writes to the role and to the topic|The other agent's conversation has the message, and the implementer has those to its role and its topic|
 |`questions`|It has the agent start a subagent, compacts it, and tries to turn the plan mode on|No model request before the compaction, after it or of the subagent has the question tool, the agent asked in Dispatch, and the launcher refuses the plan mode with the answer that is for that alone|
 |`same-conversation`|It tells the agent a word, stops it and starts it again, and has the controller compact it|The conversation is the same, and the agent gives the word each time without a tool|
-|`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 for each try, the number of tries is the same in the three runs, the architect is told once each time with the error, and both refusals have their reason in the daemon's record|
+|`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 to the same agent for each try, each try names that status as its reason, the number of tries is the same in the three runs, the architect is told once each time with the error, and both refusals have their reason in the daemon's record: 429 from the provider, and the failed authentication from the adapter|
 |`model-and-cost`|It has the implementer end a few turns|Each completed turn of the implementer has the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
-|`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, no file of ours names the program, the report counts, and the live view shows, writes and stops|
+|`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, its configuration names a file with the same content, no file of ours names the program, the report counts, and the live view shows, writes and stops|
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
-The judge reads the error code to see that it was so.
+The judge reads the code and the words of the error to see that it was so.
 
 `whole-issue` stops after its first look when the daemon refuses a role, when the image lacks a command, or when the project does not run each role on the program.
 The project must then be configured before the case can show more.

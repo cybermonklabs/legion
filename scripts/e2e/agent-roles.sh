@@ -70,6 +70,7 @@ def some: type == "array" and length > 0;
 def two: type == "array" and length == 2 and all(.[]; words);
 def need(seen; missing): if (seen) != true then "UNKNOWN \(missing)" else empty end;
 def must(holds; wrong): if (holds) != true then wrong else empty end;
+def says($reason): "\(.code // "") \(.said // "")" | test($reason; "i");
 def rule(seen; holds; missing; wrong):
   if (seen) != true then "UNKNOWN \(missing)" elif (holds) != true then wrong else empty end;
 def is($name): . == ({claude: "@agentclientprotocol/claude-agent-acp", codex: "@agentclientprotocol/codex-acp"}[$name] // $name);
@@ -171,7 +172,8 @@ judge_model_errors() {
       need($r.last == true and ($tries | length) > 1; "the run \($name) did not reach the last of several tries"),
       must(all($tries[]; .said | words); "the daemon has a try without a reason in the run \($name)"),
       need(all($tries | to_entries[]; . as {$key, $value} | (if $key == 0 then $r.since // infinite else $tries[$key - 1].at end) as $from |
-          any($r.given[]?; . > $from and . <= $value.at)); "the gateway has no answer 529 for a try of the run \($name)"),
+          any($r.given[]?; .agent == $value.agent and .at > $from and .at <= $value.at)); "the gateway has no answer 529 to the agent for a try of the run \($name)"),
+      need(all($tries[]; (.said | words | not) or says("529|overload")); "a try of the run \($name) failed for another reason than the status 529"),
       (if $name == "daemon-down" then need(any($tries[]; .at > $r.down[0] and .at < $r.down[1]); "no try came while the daemon was down")
        elif $name == "pod-restart" then need(any($tries[]; .at < $r.moved) and any($tries[]; .at > $r.moved); "the pod did not restart between two tries")
        else empty end),
@@ -184,7 +186,8 @@ judge_model_errors() {
     (("provider", "adapter") as $by | (.refused[$by] // {}) as $f |
       rule(($f.given // 0) > 0 and ($f.record | type) == "object"; $f.record.said | words; "nobody saw a refusal of the \($by)";
         "the record of the daemon has no reason for the refusal of the \($by)")),
-    need(.refused.adapter.record.said == null or (.refused.adapter.record.code // "" | test("^-[0-9]+$")); "the provider and not the adapter refused the second turn")'
+    need(.refused.provider.record.said == null or (.refused.provider.record | says("429|rate.?limit")); "the first turn was refused for another reason than the status 429"),
+    need(.refused.adapter.record.said == null or (.refused.adapter.record | says("^-[0-9]+ |authentication required")); "the provider and not the adapter refused the second turn")'
 }
 
 judge_model_and_cost() {
@@ -220,6 +223,7 @@ judge_fourth_program() {
     one_agent,
     rule((.ours.looked // 0) > 0; .ours.found == []; "nobody looked for the program in our files"; "our file \(.ours.found[0]) names the program"),
     need(.file.without.takes == false; "the daemon does not refuse the program without its configuration file, so the file shows nothing: \(.file.without.said // "nobody tried")"),
+    need(.file.installed == true; "the daemon does not run the program with this configuration file, so the run shows nothing for it"),
     rule(.file.with.takes | type == "boolean"; .file.with.takes; "nobody gave the daemon the configuration file"; "the daemon refuses the program with its configuration file: \(.file.with.said)"),
     rule(.report | words; .report | IN("accepted", "applied"); "nobody saw a report of the task"; "the report of the task is \(.report)"),
     rule(.view.rows | type == "number"; .view.rows > 0; "nobody watched the live view"; "the live view has no row of the agent"),
@@ -256,15 +260,19 @@ work='def last_report($r): [.attempts[]? | select(.definition.role == $r and .re
 def ran($seen; $roles): . as $flow | reduce $roles[] as $r ({};
   ([$flow.attempts[]? | select(.definition.role == $r) | .launches[]?.session // empty | $seen.sessions[.].program // empty] + ($seen.homes[$r] // []) | unique) as $on |
   if $on == [] then . else .[$r] = $on end);
+def first_line: .definition.text // "" | split("\n") | map(select(test("\\S")))[0];
+def gives($task): .given != null and $task != null and (.given | contains($task));
 def work($seen; $roles; $with; $verbs): . as $flow | reduce $roles[] as $r ({};
-  ($flow | last_report($r)) as $a | $seen.sessions[$a.report.session // ""] as $agent |
-  ($a.definition.text // "" | split("\n") | map(select(test("\\S")))[0]) as $task |
+  ($flow | last_report($r)) as $a | $seen.sessions[$a.report.session // ""] as $agent | ($a | first_line) as $task |
+  ([$flow.attempts[]? | first_line | select(. != null and . != $task)] | unique) as $others |
+  ([$agent.lines[]?] | (map(gives($task)) | rindex(true)) as $from | if $from == null then null else .[$from + 1:] end) as $after |
+  ($after // [] | (map(. as $line | any($others[]; . as $other | $line | gives($other))) | index(true)) as $to | .[:$to]) as $own |
   .[$r] = {status: $a.report.status,
-    given: (if $agent and $task then any($agent.given[]; contains($task)) else null end),
-    command: (if $agent then [{done: true, runs: $agent.runs}] | commands($with; $verbs) else null end)});
+    given: (if $agent and $task then $after != null else null end),
+    command: (if $agent then [{done: true, runs: [$own[].runs[]?]}] | commands($with; $verbs) else null end)});
 def saw($homes): reduce ($homes | to_entries[]) as {$key, $value} (.;
   .homes[$key] = ((.homes[$key] // []) + [$value.program] | unique)
-  | .sessions[$value.session] |= {program: $value.program, given: ((.given // []) + $value.given | unique), runs: ((.runs // []) + $value.runs | unique)});'
+  | .sessions[$value.session] |= {program: $value.program, lines: ((.lines // []) + $value.lines | unique_by(.n))});'
 
 commands='def commands($with; $verbs):
   [.[] | select(.done == true) | .runs[]? | select(test("^" + $with + " (" + $verbs + ")( |$)"))] | last // "";'
@@ -389,25 +397,32 @@ records_same_conversation() {
 
 records_model_errors() {
   good='{"program": "claude", "runs_on": "@agentclientprotocol/claude-agent-acp", "plugins": {"looked": 9, "found": []}, "runs": {
-    "plain": {"since": 1, "given": [9, 19], "last": true, "tries": [{"at": 10, "said": "529 overloaded"}, {"at": 20, "said": "529 overloaded"}], "told": ["implementer: 529 overloaded"]},
-    "daemon-down": {"since": 11, "given": [19, 29], "last": true, "down": [25, 35], "tries": [{"at": 20, "said": "529 overloaded"}, {"at": 30, "said": "529 overloaded"}], "told": ["529 overloaded"]},
-    "pod-restart": {"since": 31, "given": [39, 48, 49], "last": true, "moved": 45, "tries": [{"at": 40, "said": "529 overloaded"}, {"at": 50, "said": "529 overloaded"}], "told": ["529 overloaded"]}},
+    "plain": {"since": 1, "given": [{"at": 9, "agent": "a"}, {"at": 19, "agent": "a"}], "last": true, "tries": [{"at": 10, "agent": "a", "said": "529 overloaded"}, {"at": 20, "agent": "a", "said": "529 overloaded"}], "told": ["implementer: 529 overloaded"]},
+    "daemon-down": {"since": 11, "given": [{"at": 19, "agent": "a"}, {"at": 29, "agent": "a"}], "last": true, "down": [25, 35], "tries": [{"at": 20, "agent": "a", "said": "529 overloaded"}, {"at": 30, "agent": "a", "said": "529 overloaded"}], "told": ["529 overloaded"]},
+    "pod-restart": {"since": 31, "given": [{"at": 39, "agent": "a"}, {"at": 48, "agent": "a"}, {"at": 49, "agent": "a"}], "last": true, "moved": 45, "tries": [{"at": 40, "agent": "a", "said": "529 overloaded"}, {"at": 50, "agent": "a", "said": "529 overloaded"}], "told": ["529 overloaded"]}},
     "refused": {"provider": {"given": 1, "record": {"said": "429 rate limit", "code": "rate_limit"}}, "adapter": {"given": 1, "record": {"said": "authentication required", "code": "-32000"}}}}'
   expect 0 '' .
   local each
   for each in plain daemon-down pod-restart; do
     expect 2 "UNKNOWN the run $each did not reach the last of several tries" ".runs[\"$each\"].last = false"
-    expect 2 "UNKNOWN the gateway has no answer 529 for a try of the run $each" ".runs[\"$each\"].given |= .[:1]"
-    expect 2 "UNKNOWN the gateway has no answer 529 for a try of the run $each" "del(.runs[\"$each\"].since)"
+    expect 2 "UNKNOWN the gateway has no answer 529 to the agent for a try of the run $each" ".runs[\"$each\"].given |= .[:1]"
+    expect 2 "UNKNOWN the gateway has no answer 529 to the agent for a try of the run $each" ".runs[\"$each\"].given[].agent = \"b\""
+    expect 2 "UNKNOWN the gateway has no answer 529 to the agent for a try of the run $each" "del(.runs[\"$each\"].since)"
+    expect 2 "UNKNOWN a try of the run $each failed for another reason than the status 529" \
+      ".runs[\"$each\"] |= (.tries[].said = \"permission denied\" | .told = [\"permission denied\"])"
+    expect 0 '' ".runs[\"$each\"] |= (.tries[] |= . + {code: \"529\", said: \"it failed\"} | .told = [\"it failed\"])"
     expect 1 "the daemon has a try without a reason in the run $each" ".runs[\"$each\"].tries[0].said = \"\""
     expect 1 "the architect was told 2 times in the run $each, want once" ".runs[\"$each\"].told += [\"529 overloaded\"]"
     expect 1 "the architect was told 0 times in the run $each, want once" ".runs[\"$each\"].told = []"
     expect 1 "the message to the architect does not give the error in the run $each" ".runs[\"$each\"].told = [\"it failed\"]"
     expect 2 "UNKNOWN nobody read what the architect was told in the run $each" "del(.runs[\"$each\"].told)"
   done
-  expect 2 'UNKNOWN the provider and not the adapter refused the second turn' '.refused.adapter.record.code = "authentication_error"'
-  expect 1 'the run daemon-down has 3 tries, and the plain run 2' '.runs["daemon-down"].tries += [{at: 40, said: "529 overloaded"}] | .runs["daemon-down"].given += [39]'
-  expect 1 'the run pod-restart has 3 tries, and the plain run 2' '.runs["pod-restart"].tries += [{at: 60, said: "529 overloaded"}] | .runs["pod-restart"].given += [59]'
+  expect 2 'UNKNOWN the provider and not the adapter refused the second turn' '.refused.adapter.record = {said: "invalid x-api-key", code: "authentication_error"}'
+  expect 0 '' '.refused.adapter.record.code = "401"'
+  expect 2 'UNKNOWN the first turn was refused for another reason than the status 429' '.refused.provider.record = {said: "the adapter has no writer", code: "-32600"}'
+  expect 0 '' '.refused.provider.record = {said: "Codex turn failed.", code: "429"}'
+  expect 1 'the run daemon-down has 3 tries, and the plain run 2' '.runs["daemon-down"].tries += [{at: 40, agent: "a", said: "529 overloaded"}] | .runs["daemon-down"].given += [{at: 39, agent: "a"}]'
+  expect 1 'the run pod-restart has 3 tries, and the plain run 2' '.runs["pod-restart"].tries += [{at: 60, agent: "a", said: "529 overloaded"}] | .runs["pod-restart"].given += [{at: 59, agent: "a"}]'
   expect 2 'UNKNOWN no try came while the daemon was down' '.runs["daemon-down"].down = [31, 35]'
   expect 2 'UNKNOWN the pod did not restart between two tries' '.runs["pod-restart"].moved = 55'
   expect 2 'UNKNOWN the pod did not restart between two tries' '.runs["pod-restart"].moved = 35'
@@ -451,7 +466,7 @@ records_missing_capability() {
 
 records_fourth_program() {
   good='{"program": "goose", "name": "goose-acp", "runs_on": "goose-acp", "plugins": {"looked": 9, "found": []}, "ours": {"looked": 40, "found": []},
-    "file": {"with": {"takes": true, "said": ""}, "without": {"takes": false, "said": "no program goose"}}, "report": "applied",
+    "file": {"with": {"takes": true, "said": ""}, "without": {"takes": false, "said": "no program goose"}, "installed": true}, "report": "applied",
     "view": {"rows": 3, "said": true, "stopped": "cancelled"}}'
   expect 0 '' .
   expect 1 'our file /opt/legion/bin/legion names the program' '.ours.found = ["/opt/legion/bin/legion"]'
@@ -459,6 +474,7 @@ records_fourth_program() {
   expect 0 '' 'del(.name) | .runs_on = "goose"'
   expect 1 'the daemon refuses the program with its configuration file: no such key' '.file.with = {takes: false, said: "no such key"}'
   expect 2 'UNKNOWN nobody gave the daemon the configuration file' '.file.with = null'
+  expect 2 'UNKNOWN the daemon does not run the program with this configuration file, so the run shows nothing for it' '.file.installed = false'
   expect 2 'UNKNOWN the daemon does not refuse the program without its configuration file, so the file shows nothing: ' '.file.without = {takes: true, said: ""}'
   expect 2 'UNKNOWN the daemon does not refuse the program without its configuration file, so the file shows nothing: nobody tried' 'del(.file.without)'
   expect 1 'the report of the task is refused' '.report = "refused"'
@@ -515,6 +531,20 @@ a comment||{"name": "Bash", "rawInput": {"command": "true # ; envoy session list
 the body of a here-document||{"name": "Bash", "rawInput": {"command": "cat <<'X'\nenvoy session list\nX\ntrue"}}
 another program with that ending||{"name": "Bash", "rawInput": {"command": "pi-envoy session list"}}
 a longer word||{"name": "Bash", "rawInput": {"command": "envoy session list-all"}}
+a branch of an if||{"name": "Bash", "rawInput": {"command": "if false; then envoy session list; fi"}}
+the condition of an if||{"name": "Bash", "rawInput": {"command": "if envoy session list; then true; fi"}}
+a command after an if|envoy session list|{"name": "Bash", "rawInput": {"command": "if a; then b; else c; fi; envoy session list"}}
+a loop||{"name": "Bash", "rawInput": {"command": "for x in 1; do envoy session list; done"}}
+a case||{"name": "Bash", "rawInput": {"command": "case x in y) envoy session list;; esac"}}
+a function||{"name": "Bash", "rawInput": {"command": "f() { envoy session list; }; true"}}
+a command after a function|envoy session list|{"name": "Bash", "rawInput": {"command": "f() { true; }; envoy session list"}}
+a command whose failure is allowed||{"name": "Bash", "rawInput": {"command": "envoy session list \u007c\u007c true"}}
+a command that runs after a failure||{"name": "Bash", "rawInput": {"command": "true \u007c\u007c envoy session list"}}
+a command after such a list|envoy session list|{"name": "Bash", "rawInput": {"command": "true \u007c\u007c false; envoy session list"}}
+a command whose failure is wanted||{"name": "Bash", "rawInput": {"command": "! envoy session list"}}
+a command in the background||{"name": "Bash", "rawInput": {"command": "envoy session list & true"}}
+a command with its output in a file|envoy session list|{"name": "Bash", "rawInput": {"command": "envoy session list &> /tmp/x"}}
+a command in a pipe|envoy session list|{"name": "Bash", "rawInput": {"command": "envoy session list \u007c cat"}}
 a command that failed||{"name": "Bash", "status": "failed", "rawInput": {"command": "envoy session list"}}
 a command that ended with an error||{"name": "exec_command", "rawInput": {"command": "envoy session list"}, "_meta": {"terminal_exit": {"exit_code": 1}}}
 a command that still runs||{"name": "Bash", "status": "in_progress", "rawInput": {"command": "envoy session list"}}
@@ -560,13 +590,16 @@ EOF
   test_work() {
     local flow='{"attempts": [{"definition": {"role": "tester", "text": "\nCheck the line.\nAll of it."}, "launches": [{"session": "s1"}, {"session": "s2"}],
       "report": {"session": "s2", "status": "applied"}}, {"definition": {"role": "tester", "text": "Later."}, "launches": []}]}' seen
-    seen=$(jq -c "$commands$work"'saw({tester: {program: "a", session: "s2", given: ["Work. Check the line."], runs: ["dispatch read"]}})
-      | saw({tester: {program: "a", session: "s2", given: [], runs: ["dispatch report --body x"]}})
-      | saw({other: {program: "b", session: "s1", given: ["No."], runs: []}})' <<<'{"homes": {}, "sessions": {}}')
+    seen=$(jq -c "$commands$work"'saw({tester: {program: "a", session: "s2", lines: [{n: 3, given: "Work. Check the line."}, {n: 4, runs: ["dispatch read"]}]}})
+      | saw({tester: {program: "a", session: "s2", lines: [{n: 4, runs: ["dispatch read"]}, {n: 5, runs: ["dispatch report --body x"]}]}})
+      | saw({other: {program: "b", session: "s1", lines: [{n: 1, given: "No."}]}})' <<<'{"homes": {}, "sessions": {}}')
     of_role() {
       gives "$1" "($2) as \$seen | $flow | $3 | [ran(\$seen; [\"tester\"]), work(\$seen; [\"tester\"]; \"dispatch\"; \"report\").tester]" "$seen" "$4"
     }
     of_role 'the report of an agent' . . '[{"tester":["a","b"]},{"status":"applied","given":true,"command":"dispatch report --body x"}]'
+    of_role 'a report before the task' '.sessions.s2.lines[2].n = 2 | .sessions.s2.lines |= sort_by(.n)' . '[{"tester":["a","b"]},{"status":"applied","given":true,"command":""}]'
+    of_role 'a report of the next task' '.sessions.s2.lines[2] = {n: 5, given: "Later."} | .sessions.s2.lines += [{n: 6, runs: ["dispatch report --body y"]}]' . \
+      '[{"tester":["a","b"]},{"status":"applied","given":true,"command":""}]'
     of_role 'the report of another agent of the role' . '.attempts[0].report.session = "s1"' '[{"tester":["a","b"]},{"status":"applied","given":false,"command":""}]'
     of_role 'the report of an agent that nobody saw' . '.attempts[0].report.session = "s3"' '[{"tester":["a","b"]},{"status":"applied","given":null,"command":null}]'
     of_role 'a task without a report' . 'del(.attempts[0].report)' '[{"tester":["a","b"]},{"status":null,"given":null,"command":null}]'
@@ -1017,7 +1050,7 @@ run_errors() {
   esac
   within 10800 "the last try of the run $name failed" gave_up "$since" || true
   keep ".runs[\"$name\"].since" "$since"
-  given=$(model requests "$issue" | jq -c --argjson since "$since" '[.[] | select(.at >= $since and .status == 529) | .at]') && keep ".runs[\"$name\"].given" "$given"
+  given=$(model requests "$issue" | jq -c --argjson since "$since" '[.[] | select(.at >= $since and .status == 529) | {at, agent}]') && keep ".runs[\"$name\"].given" "$given"
   keep ".runs[\"$name\"].tries" "$failed" && keep ".runs[\"$name\"].last" "$(jq 'any(.[]; .last)' <<<"$failed")"
   sleep 120
   read_of architect 2>>"$at/errors" && keep ".runs[\"$name\"].told" "$(of architect -c --argjson since "$since" --arg said "$(jq -r '.[-1].said // ""' <<<"$failed")" --arg agent "$(jq -r '.[-1].agent' <<<"$failed")" \
@@ -1033,7 +1066,8 @@ refusal() {
   write_to implementer "Answer with OK." || return 1
   within 1800 "the $1 refused a turn" failed_since "$since" || failed='[]'
   turn_ends || lack "nobody can read the daemon's record" || return 1
-  given=$(model requests "$issue" | jq --argjson since "$since" --argjson status "$2" '[.[] | select(.at >= $since and .status == $status)] | length') || given=0
+  given=$(model requests "$issue" | jq --argjson since "$since" --argjson status "$2" --argjson failed "$failed" \
+    '($failed[-1] // {}) as $turn | [.[] | select(.at >= $since and .status == $status and .agent == $turn.agent and .at <= $turn.at)] | length') || given=0
   keep ".refused[\"$1\"]" "$(jq -c --argjson given "$given" '{given: $given, record: (.[-1] // {})}' <<<"$failed")"
   model_again
 }
@@ -1074,6 +1108,11 @@ program_file() {
   [ -n "${AGENT_ROLES_FILE:-}" ] || lack "AGENT_ROLES_FILE is not set" || return 1
   file=$(daemon cat "$AGENT_ROLES_FILE" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))') || lack "the daemon cannot read $AGENT_ROLES_FILE"
 }
+installed_file() {
+  local path
+  path=$(jq -r --arg files "$(setting program)" --arg program "$program" '.[$files][$program] // "" | strings' <<<"$config")
+  { [ -n "$path" ] && daemon cat "$path" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))'; } || echo null
+}
 drive_missing_capability() {
   local file entry less entries='.capabilities | if type == "array" then map(tostring) else keys end'
   program_file || return 0
@@ -1092,8 +1131,9 @@ turn_runs() { read_of implementer && of implementer -e --argjson sent "$sent" "$
 drive_fourth_program() {
   local file session word=word-$RANDOM$RANDOM rows
   program_file || return 0
-  keep .file "$(jq -nc --argjson with "$(with_role implementer with | takes "$file")" --argjson without "$(with_role implementer without | takes)" '$ARGS.named')"
-  jq -e '.file.with.takes' "$at/evidence.json" >/dev/null || return 0
+  keep .file "$(jq -nc --argjson with "$(with_role implementer with | takes "$file")" --argjson without "$(with_role implementer without | takes)" \
+    --argjson installed "$(installed_file | jq --argjson file "$file" '. == $file')" '$ARGS.named')"
+  jq -e '.file | .with.takes and .installed' "$at/evidence.json" >/dev/null || return 0
   begin talk || return 0
   keep .ours "$(in_pod "$pod" sh -c 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' sh "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"
   join_agent || return 0
