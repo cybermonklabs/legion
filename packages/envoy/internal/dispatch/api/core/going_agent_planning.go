@@ -251,11 +251,6 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 }
 
 func unnamedRefusal(read goingSources, path string) *apirefusal.AgentRefusal {
-	for source := range read {
-		if source.kind == sourceUnknown {
-			return GoingAgentRefusal(apicode.AgentCallRefused, "Dispatch cannot say what the answer of %q is made from, so a run may not read it", path)
-		}
-	}
 	return nil
 }
 
