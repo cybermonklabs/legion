@@ -3882,6 +3882,65 @@ test("IssuePage opens a document at its current name when its slug kept an earli
   }
 });
 
+test("the ways back to the issue's artifacts, from a document and from one that is not there, keep ?conversation=tree", async () => {
+  const user = userEvent.setup();
+  const notes = {
+    created_at: "2026-09-09T01:00:00Z",
+    created_by: { id: "alice", kind: "user" as const },
+    id: "artifact-notes",
+    issue_key: "CORE-1",
+    project: "CORE",
+    kind: "doc" as const,
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes-md",
+    session_id: null,
+    slug: "notes-md",
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T01:00:00Z",
+        mime: "text/markdown",
+        named: false,
+        number: 1,
+        sha256: "notes-sha",
+        size: 10,
+        summary: null,
+      },
+    ],
+  };
+  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, notes] });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Notes",
+    token: "sha256:notes",
+    unsettled: false,
+    version: 1,
+  });
+  const followed: string[] = [];
+  try {
+    for (const [slug, name] of [
+      ["notes-md", "All artifacts"],
+      ["gone-md", "View artifacts"],
+    ]) {
+      for (const search of ["?conversation=tree", ""]) {
+        const view = renderIssuePage(`/issues/CORE-1/artifacts/${slug}${search}`);
+        await user.click(await screen.findByRole("link", { name }));
+        followed.push(screen.getByTestId("current-route").textContent ?? "");
+        view.unmount();
+      }
+    }
+    expect(followed).toEqual([
+      "/issues/CORE-1/artifacts?conversation=tree",
+      "/issues/CORE-1/artifacts",
+      "/issues/CORE-1/artifacts?conversation=tree",
+      "/issues/CORE-1/artifacts",
+    ]);
+  } finally {
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
 test("IssuePage hides the Artifacts panel after switching to the Spec view", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);

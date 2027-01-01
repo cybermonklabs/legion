@@ -994,7 +994,6 @@ function answerInboxAndSettings(): void {
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
   api.getPushPublicKey = async () => ({ public_key: null });
   api.getSignIns = async () => [];
