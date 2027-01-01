@@ -157,11 +157,6 @@ export function PlanFilterBody({
   );
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
-  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
-  // this page instead of taking it away, and draws it again where the reader comes back to it.
-  // The browser drops the focus of the row the chart landed on, so the landing belongs to each
-  // drawing of the page: React makes the layout effects again as it draws the page, which is how
-  // the chart knows to land again.
   const drawnBefore = useRef(false);
   useLayoutEffect(() => {
     if (!drawnBefore.current) {
@@ -263,11 +258,6 @@ export function PlanFilterBody({
           />
         </div>
       ))}
-      {/* The one control: the chart of time, or the ordered steps. A plan with no row has
-          nothing to switch between. The box is 24 px under the view row, and 12 px at 760 px
-          and below: the issue's column already stands 12 px under the row (`pt-3` of
-          `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
-          below. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
@@ -373,8 +363,6 @@ function blocksOf(
   return answers.map((answer) => answer.data);
 }
 
-/** The estimate a step's row draws in its body under Steps, which the chart draws in the row's
- *  facts: its size in words (`estimateWords`), or "No estimate" where it holds none. */
 function estimateFact(minutes: number | undefined): NodeFact {
   return minutes === undefined
     ? { draw: "word", name: "size", value: PLAN_WORDS.no_estimate }

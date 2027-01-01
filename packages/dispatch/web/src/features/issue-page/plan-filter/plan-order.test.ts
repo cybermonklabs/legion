@@ -6,12 +6,12 @@ import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { planTaskRows } from "./gantt-rows";
-import { type GanttEntry, planOrder, writtenOrder } from "./plan-order";
+import { type PlanOrderEntry, planOrder, writtenOrder } from "./plan-order";
 
 const KEY = "CORE-1";
 const PLAN = "plan-md";
 /** Task nodes go through the same adapter as the view. */
-function taskOrder(tasks: readonly TreeNode[]): readonly GanttEntry[] {
+function taskOrder(tasks: readonly TreeNode[]): readonly PlanOrderEntry[] {
   const plan = artifact("artifact-plan", PLAN);
   return planOrder(
     planTaskRows({
@@ -66,7 +66,7 @@ function task(
   };
 }
 
-function drawn(entries: readonly GanttEntry[]): string[] {
+function drawn(entries: readonly PlanOrderEntry[]): string[] {
   return entries.map((entry) =>
     entry.kind === "row"
       ? blockOf(entry.row.key)
@@ -290,7 +290,7 @@ test("dependencies place each row after what it needs and group a cycle, and dup
 });
 
 test("each task depends on the tasks it needs, each once", () => {
-  const dependsOn = (entries: readonly GanttEntry[]) =>
+  const dependsOn = (entries: readonly PlanOrderEntry[]) =>
     entries.map((entry) =>
       entry.kind === "row" ? entry.row.dependsOn.map((key) => blockOf(key)) : []
     );

@@ -2,7 +2,7 @@ import type { Artifact } from "../../../api/types";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 
-export interface GanttRow {
+export interface PlanTaskRow {
   readonly key: string;
   readonly label: string;
   readonly estimate?: number;
@@ -10,12 +10,12 @@ export interface GanttRow {
   readonly dependsOn: readonly string[];
 }
 
-export interface GanttCycle {
+export interface PlanCycle {
   readonly kind: "cycle";
-  readonly rows: readonly GanttRow[];
+  readonly rows: readonly PlanTaskRow[];
 }
 
-export type GanttEntry = GanttCycle | { readonly kind: "row"; readonly row: GanttRow };
+export type PlanOrderEntry = PlanCycle | { readonly kind: "row"; readonly row: PlanTaskRow };
 
 export function neededIds(task: TreeNode): readonly string[] {
   if (task.type !== "plan_task") return [];
@@ -68,9 +68,7 @@ export function writtenOrder(
     .map((held) => held.task);
 }
 
-/** Rows in the chart's order, each once at its first place. A dependency on a key no row has
- *  gives no edge. */
-export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
+export function planOrder(drawn: readonly PlanTaskRow[]): readonly PlanOrderEntry[] {
   const seen = new Set<string>();
   const nodes = drawn.filter((node) => {
     if (seen.has(node.key)) return false;
@@ -121,7 +119,7 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
       waitedOn.add(before);
     }
   });
-  const entries: GanttEntry[] = [];
+  const entries: PlanOrderEntry[] = [];
   const placed = new Set<number>();
   const place = (group: number): void => {
     if (placed.has(group)) return;

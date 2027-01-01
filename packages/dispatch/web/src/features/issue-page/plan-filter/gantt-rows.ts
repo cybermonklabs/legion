@@ -5,7 +5,7 @@ import type { ArtifactBlock, BlockAttributeValue, IssueDetails } from "../../../
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
-import { type GanttRow, neededIds } from "./plan-order";
+import { neededIds, type PlanTaskRow } from "./plan-order";
 
 /**
  * A `size` item's value as the blocks read gives a `minutes` item, a JSON number of minutes
@@ -40,12 +40,12 @@ export interface PlanTaskReads {
   readonly tasks: readonly TreeNode[];
 }
 
-export function planTaskRows({ issue, blocks, tasks }: PlanTaskReads): readonly GanttRow[] {
+export function planTaskRows({ issue, blocks, tasks }: PlanTaskReads): readonly PlanTaskRow[] {
   const plan = roleDocument(issue, "plan");
   const bySlug = artifactsBySlug(issue);
   const byBlock = new Map((blocks ?? []).map((block) => [block.id, block]));
   const notTasks = new Set(tasks.flatMap((task) => (task.type === "plan_task" ? [] : [task.id])));
-  return tasks.map((task): GanttRow => {
+  return tasks.map((task): PlanTaskRow => {
     const held = documentOfNode(task.id, bySlug);
     const block = task.type === "plan_task" && held?.artifact.id === plan?.id ? held : undefined;
     const estimate = estimateMinutes(

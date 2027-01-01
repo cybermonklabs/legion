@@ -120,8 +120,6 @@ test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m
   expect(rows.map((row) => row.estimate)).toEqual([45, 120, 90, undefined]);
 });
 
-// The server stores sizes of 0 and above 10,000 minutes, up to the largest safe integer, which the
-// chart draws as no estimate.
 test("plan task blocks whose size item reads 0, 10001 and 9007199254740991", () => {
   const rows = planTaskRows({
     blocks: blocks({ a: 0, b: 10_001, c: Number.MAX_SAFE_INTEGER }),
