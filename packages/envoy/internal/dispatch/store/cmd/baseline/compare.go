@@ -6,7 +6,6 @@ import (
 	"io"
 	"math"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -161,13 +160,9 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 	cells, kinds := varyingAndKinds(ctx, log, fresh1, fresh2, head)
 	steps := append([]step{
 		{"plan", func() ([]finding, error) {
-			recorded := map[int]bool{}
-			for _, version := range c0.versions {
-				v, err := strconv.Atoi(version)
-				if err != nil {
-					return []finding{{"plan", fmt.Sprintf("C0 records the version %q, which is no number", version)}}, nil
-				}
-				recorded[v] = true
+			recorded, err := c0.recorded()
+			if err != nil {
+				return []finding{{"plan", err.Error()}}, nil
 			}
 			if plan := pgmigrate.PlanRun(head, recorded, pgmigrate.Through(math.MaxInt)); plan.Baseline != nil {
 				return []finding{{"plan", fmt.Sprintf("the plan of this set over C0's %d versions runs the baseline %s", len(recorded), plan.Baseline.Name)}}, nil

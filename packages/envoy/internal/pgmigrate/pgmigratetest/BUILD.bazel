@@ -24,7 +24,10 @@ go_library(
 go_test(
     name = "pgmigratetest_test",
     size = "small",
-    srcs = ["covered_test.go"],
+    srcs = [
+        "covered_test.go",
+        "pgmigratetest_test.go",
+    ],
     embed = [":pgmigratetest"],
     deps = ["//packages/envoy/internal/pgmigrate"],
 )

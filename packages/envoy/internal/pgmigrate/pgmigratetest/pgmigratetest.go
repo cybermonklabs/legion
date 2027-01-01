@@ -2,10 +2,10 @@ package pgmigratetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
-	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -114,8 +114,12 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	for _, table := range outside {
 		known[table] = true
 	}
-	if newest, ok := pgmigrate.NewestBaseline(migrations); ok && len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
-		for _, match := range createTable.FindAllStringSubmatch(newest.SQL, -1) {
+	lacksFiles := len(pgmigrate.CoveredWithoutFile(migrations)) > 0
+	for _, migration := range migrations {
+		if migration.Baseline == nil || !lacksFiles {
+			continue
+		}
+		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
 		}
 	}
@@ -138,14 +142,27 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	return nil
 }
 
-// Through selects the versions of migrations up to target, and with them the newest baseline where
-// migrations holds no file of what it covers: an empty database can start from nothing else.
+// Through selects the versions of migrations up to target. Where migrations lacks a file that its
+// newest baseline covers, it also selects each baseline that covers no held file above target: an
+// empty database can start from nothing else, and the runner starts from a baseline only beside
+// every version that it covers and every older baseline.
 func Through(migrations []pgmigrate.Migration, target int) func(version int) bool {
-	start := target
-	if newest, ok := pgmigrate.NewestBaseline(migrations); ok && len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
-		start = newest.Version
+	if len(pgmigrate.CoveredWithoutFile(migrations)) == 0 {
+		return pgmigrate.Through(target)
 	}
-	return func(version int) bool { return version <= target || version == start }
+	var above, starts []int
+	for _, m := range migrations {
+		if m.Baseline == nil && m.Version > target {
+			above = append(above, m.Version)
+		}
+	}
+	late := pgmigrate.BaselinesCovering(migrations, above...)
+	for _, m := range migrations {
+		if m.Baseline != nil && !slices.Contains(late, m.Name) {
+			starts = append(starts, m.Version)
+		}
+	}
+	return func(version int) bool { return version <= target || slices.Contains(starts, version) }
 }
 
 var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
@@ -162,7 +179,10 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 		return fmt.Errorf("create the replay's migration history: %w", err)
 	}
 	if len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
-		plan := pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt))
+		plan := pgmigrate.PlanRun(migrations, nil, Through(migrations, 0))
+		if plan.Baseline == nil {
+			return errors.New("the set lacks files that its newest baseline covers, and no baseline covers missing files alone, so the replay has no start")
+		}
 		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 			if err := (pgmigrate.Locking{}).ExecBaseline(ctx, tx, *plan.Baseline, nil); err != nil {
 				return err

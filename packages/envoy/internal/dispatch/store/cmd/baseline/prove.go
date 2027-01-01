@@ -267,6 +267,16 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	return o.findings, err
 }
 
+func readC0(ctx context.Context, databaseURL string) (c0 versionRows, recorded map[int]bool, err error) {
+	if c0, err = readVersionRows(ctx, databaseURL, nil); err == nil {
+		recorded, err = c0.recorded()
+	}
+	if err != nil {
+		return c0, nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
+	}
+	return c0, recorded, nil
+}
+
 func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]finding, error) {
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
@@ -283,22 +293,22 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err := p.drive(ctx, driver, c, "C, by the runner of "+release); err != nil {
 		return nil, err
 	}
-	c0, err := readVersionRows(ctx, c.URL(), nil)
-	if err == nil && slices.ContainsFunc(newest.Baseline.Covers, func(covered pgmigrate.Covered) bool {
-		return !holdsVersion(p.head.migrations, covered.Version) && !slices.Contains(c0.versions, strconv.Itoa(covered.Version))
-	}) {
+	c0, recorded, err := readC0(ctx, c.URL())
+	if err != nil {
+		return nil, err
+	}
+	if len(pgmigrate.MissingCovers(p.head.migrations, recorded)) > 0 {
 		from := newest.Baseline.From
-		_, _, built, failed := p.readSourceSet(ctx, from, filepath.Join(dir, "source"))
-		if failed != nil {
-			return nil, failed
+		_, _, built, err := p.readSourceSet(ctx, from, filepath.Join(dir, "source"))
+		if err != nil {
+			return nil, err
 		}
 		if err := p.drive(ctx, built.driver, c, "C, by the runner of "+from+", because this set lacks a file that the release did not run"); err != nil {
 			return nil, err
 		}
-		c0, err = readVersionRows(ctx, c.URL(), nil)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
+		if c0, _, err = readC0(ctx, c.URL()); err != nil {
+			return nil, err
+		}
 	}
 	_, _ = fmt.Fprintf(p.log, "prove: C0 records %d versions\n", len(c0.versions))
 	cMigrated, err := p.migrate(ctx, c, "C, by this binary's runner", p.head.migrate)

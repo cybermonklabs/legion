@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// MigrateThrough applies the newest baseline and the other embedded migrations up to version, and refuses a version that
-// none of them carries.
+// MigrateThrough applies the embedded migrations up to version, from the newest baseline that covers
+// no file above it where the set lacks a covered file, and refuses a version that none of them carries.
 func MigrateThrough(ctx context.Context, database *store.Store, version int) error {
 	if err := embedded(version); err != nil {
 		return err

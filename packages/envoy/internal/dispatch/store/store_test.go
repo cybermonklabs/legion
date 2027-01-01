@@ -645,6 +645,28 @@ func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	}
 }
 
+// A new baseline covers files that the set still holds, and the first-lock check reads those too: it starts from the
+// baseline that covers the missing files alone.
+func TestTheFirstLockCheckReadsAFileThatANewerBaselineCovers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	const first, things, others = "migrations/0001_first.up.sql", "create table things (id integer);\n", "create table others (id integer);\n"
+	set := fstest.MapFS{first: {Data: []byte(things)}, "migrations/0002_second.up.sql": {Data: []byte(others + "reindex table things;\n")}}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	delete(set, first)
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers[:1], things))}
+	set["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, things+others))}
+	err = pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
+	if want := "migration 0002_second.up.sql locks things in "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("CheckFirstLocksAgainstLocks = %v, want an error that starts with %q", err, want)
+	}
+}
+
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
 // and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
