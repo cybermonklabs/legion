@@ -187,7 +187,7 @@ func deliveryWritePhysical(t *testing.T, history int) ([]deliveryWriteStatement,
 	deliveryWriteAnalyze(t, database)
 	broker := events.NewBroker()
 	var written []model.Event
-	deliveryWriteMeasure(t, database, history, "broker_append_and_insert_bridge", func() {
+	deliveryWriteMeasure(t, database, history, "broker_append_and_insert_trigger", func() {
 		trace.during("append", func() {
 			for index := range 40 {
 				issue := fmt.Sprintf("T-%d", index%20+1)
