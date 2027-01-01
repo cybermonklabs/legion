@@ -55,7 +55,7 @@ jobs:
         env: *checkout-stall
         # The root's commit is the fetch's have, so GitHub sends only what the merge changes.
         run: |
-          for i in 1 2 3; do git fetch --no-tags --depth=1 --negotiation-tip=HEAD origin "$GITHUB_SHA" && break; sleep 15; done
+          for i in 1 2 3; do git fetch --no-tags --depth=1 --negotiation-tip=HEAD origin "$GITHUB_SHA" && break; ((i < 3)) || exit 1; sleep 15; done
           helper=$(git show "$GITHUB_SHA:.github/scripts/ci-merge-checkout.sh")
           bash -c "$helper"
 

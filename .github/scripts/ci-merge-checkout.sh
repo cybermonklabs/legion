@@ -10,16 +10,25 @@
 # (refs/pull/<number>/merge).
 set -euo pipefail
 
+# Each path is read and checked before anything is made. A failed lookup inside a command's
+# argument does not stop the script, and an empty objects path would make cp link from /.
+url=$(git remote get-url origin)
+objects=$(git rev-parse --git-path objects)
+shallow=$(git rev-parse --git-path shallow)
+[[ -n $url && -d $objects && -f $shallow ]]
+
 # The reservation fails if the root's commit tracks .worktrees or links it elsewhere.
 mkdir -- .worktrees
 source=.worktrees/source
 git -c init.defaultBranch=main init --quiet -- "$source"
-git -C "$source" remote add origin "$(git remote get-url origin)"
+git -C "$source" remote add origin "$url"
 git -C "$source" config --local gc.auto 0
 # Hard links: Git changes no object file in place, and neither repository runs gc.
-cp -al -- "$(git rev-parse --git-path objects)/." "$source/.git/objects/"
-# The merge and the root's commit are shallow: their parents are not here.
-cp -- "$(git rev-parse --git-path shallow)" "$source/.git/shallow"
+cp -al -- "$objects/." "$source/.git/objects/"
+# The shallow file lists the root's commit and the merge, whose parents are not here. A depth-1
+# checkout of the merge listed only the merge. The history fetch of "Find the comparison base"
+# removes both.
+cp -- "$shallow" "$source/.git/shallow"
 # A partial root lacks blobs of its commit, and so the fetch sent none of them. With the root's
 # promisor settings, the checkout fetches those blobs.
 for key in remote.origin.promisor remote.origin.partialclonefilter; do
