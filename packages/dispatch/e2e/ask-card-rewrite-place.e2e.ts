@@ -33,6 +33,7 @@ import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
 import { settledValue } from "./settled";
+import { holdReads } from "./single-reads";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
 
@@ -1819,7 +1820,16 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     const other = await openPlace(secondPage, "document page", seeded);
     await placeBeforePress(secondPage, other, "document page");
     const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
+    // Each ask event also has the page read the ask itself again (["ask-thread", id]), alone or
+    // inside /reference-reads, and that read carries the later receipt as well: both wait, so the
+    // slot can learn it from neither.
+    const askPath = new RegExp(`^/api/v[12]/asks/${seeded.askId}$`);
     const reads = await holdRequests(page, "GET", asksUrl);
+    const askReads = await holdReads(page, (read) => askPath.test(read.pathname));
+    let askRead = false;
+    void askReads.requested.then(() => {
+      askRead = true;
+    });
     let second: string;
     let settledRead: Promise<Response>;
     room.hold();
@@ -1827,6 +1837,9 @@ test("a mounted decision draws the later settled Rewrite while its room update i
       second = await pressRewrite(secondPage, seeded.askId);
       expect(second).not.toBe(first);
       await expect.poll(reads.count).toBeGreaterThan(0);
+      await expect
+        .poll(() => askRead, { message: "the page reads the ask while it is held" })
+        .toBe(true);
       await expect
         .poll(async () => (await askNow(seeded.askId)).rewrite?.block_receipt?.run_at)
         .toBe(second);
@@ -1840,6 +1853,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
       );
     } finally {
       await reads.release();
+      askReads.release();
     }
 
     const read = (await (await settledRead).json()) as Ask[] | { threads?: Ask[] };
