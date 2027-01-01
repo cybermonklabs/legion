@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
@@ -71,12 +70,16 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
+const (
+	deployProgramKey    = `hashtextextended('deploy:' || $1 || ':' || $2, 0)`
+	deployRepositoryKey = `hashtextextended('deploy-program-set:' || $1, 0)`
+)
+
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(ctx, tx); err != nil {
+	if err := store.LockAdvisoryShared(ctx, tx, store.AdvisoryLock{Key: deployRepositoryKey, Arg: repo}); err != nil {
 		return err
 	}
-	_, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Exclusive).Exec(ctx, tx)
-	return err
+	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: deployProgramKey, Arg: repo, Second: program})
 }
 
 // LockCheckedDeploys excludes writers before the close compares current rows.
@@ -84,11 +87,11 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 // An empty program list means selection depends on the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
 	if len(programs) == 0 {
-		_, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx)
-		return err
+		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: deployRepositoryKey, Arg: repo})
 	}
 	for _, program := range programs {
-		if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
+		lock := store.AdvisoryLock{Key: deployProgramKey, Arg: repo, Second: program}
+		if err := store.LockAdvisoryShared(ctx, tx, lock); err != nil {
 			return err
 		}
 	}
