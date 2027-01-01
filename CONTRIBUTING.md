@@ -143,6 +143,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.
 
 - New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
+  Where the work of a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip such tests, which run as `delivery_window_reads_test` and `delivery_window_census_test`.
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
