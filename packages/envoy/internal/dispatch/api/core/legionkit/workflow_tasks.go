@@ -114,14 +114,16 @@ func TaskWriteError(err error) error {
 // check that failed while a merger held the work, or at the head of a released task's kept result,
 // starts its fix (workflowstore.TaskWorkflow.SettleHeldCI). It reads the workflow as
 // callerProject's dependencies show it, and it returns the event, by actor, of each task whose fix
-// started, except announced: the task whose change the caller's write announces itself.
+// started, except announced: the task whose change the caller's write announces itself. It also
+// returns the notices that tell the running dependents of that work which fix is active.
 func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
 	if err != nil {
 		return nil, err
 	}
+	basis := workflow.TaskNoticeBasis()
 	tasks, err := workflow.SettleHeldCI(ctx, tx)
-	if err != nil {
+	if err != nil || len(tasks) == 0 {
 		return nil, err
 	}
 	events := make([]model.Event, 0, len(tasks))
@@ -135,7 +137,11 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 		}
 		events = append(events, event)
 	}
-	return events, nil
+	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, basis)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, notices...), nil
 }
 
 func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, teamIssue string) error {

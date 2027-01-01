@@ -36,6 +36,10 @@
     "fix_check": {
       "type": "string"
     },
+    "held_work": {
+      "description": "For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt.",
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },

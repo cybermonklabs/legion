@@ -93,6 +93,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_KEYWORD_MEAN": func(t *testing.T) {
+		for value, live := range map[string]bool{"": false, "index": false, "live": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchLiveMean != live || options.SearchLiveMean != live {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_MEAN=%q: SearchLiveMean = %v, and the router is handed %v, want %v", value, boot.SearchLiveMean, options.SearchLiveMean, live)
+			}
+		}
+		for _, value := range []string{"Live", " live", "on", "one"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value}, `DISPATCH_SEARCH_KEYWORD_MEAN="`+value+`" (expected index or live)`)
+		}
+	},
 })
 
 func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {

@@ -54,7 +54,7 @@ func TestAnExplicitPostMergeWorkersReportAndCheckPermitOneVerifiedClose(t *testi
 		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
 	})
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the explicit worker's result at its merge",
-		f.Call(t, http.MethodPost, "/results", worker, apitest.ResultBody("k1", "pass", merge, map[string]any{"role": ""})), http.StatusCreated)).Result
+		f.Call(t, http.MethodPost, "/results", worker, apitest.ResultBody("k1", "pass", merge, nil)), http.StatusCreated)).Result
 	if result.ID == "" || result.Session != worker.Token || result.CommitSHA != merge {
 		t.Fatalf("the check result lost the explicit worker or merge: %+v", result)
 	}

@@ -619,7 +619,10 @@ tool_harness_test(
     ],
     data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep

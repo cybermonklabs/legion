@@ -98,9 +98,13 @@ type SendOutcome struct {
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
-	if outcome.destination != "" {
-		fence.Delivered(outcome.destination)
-		fence.Acknowledged(outcome.roundTrip)
+	if outcome.destination == "" {
+		return
+	}
+	fence.Delivered(outcome.destination)
+	fence.Acknowledged(outcome.roundTrip)
+	if outcome.takenByRoleService() {
+		fence.TakenByRoleService()
 	}
 }
 

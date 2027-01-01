@@ -59,8 +59,9 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	before := now.Add(-25 * time.Hour)
-	old, inside := now.Add(-48*time.Hour), now.Add(-time.Hour)
+	longAgo, old, inside := now.Add(-98*time.Hour), now.Add(-96*time.Hour), now.Add(-time.Hour)
 	const (
+		keptOver       = "an agent's event published before the window and the role service's keep"
 		personsOld     = "a person's event published before the window"
 		agentsOld      = "an agent's event published before the window"
 		unpublished    = "an agent's event still unpublished, created before the window"
@@ -76,6 +77,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		name, kind, actor, payload string
 		createdAt, publishedAt     time.Time
 	}{
+		{keptOver, "issue.updated", recipientsAgent, `{}`, longAgo, longAgo},
 		{personsOld, "ask.answered", recipientsPerson, `{}`, old, old},
 		{agentsOld, "issue.updated", recipientsAgent, `{}`, old, old},
 		{unpublished, "issue.updated", recipientsAgent, `{}`, old, time.Time{}},
@@ -92,6 +94,8 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		ids[id], events[event.name] = event.name, id
 	}
 	written := []deletionRow{
+		{keptOver, "role", "reviewer"},
+		{keptOver, "session", "session-reader"},
 		{personsOld, "role", "reviewer"},
 		{personsOld, "session", "session-reader"},
 		{agentsOld, "role", "reviewer"},
@@ -155,7 +159,9 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	t.Logf("the deletion pass answered %d rows deleted", deleted)
 
 	want := map[deletionRow]bool{
+		{personsOld, "role", "reviewer"}:              true,
 		{personsOld, "session", "session-reader"}:     true,
+		{agentsOld, "role", "reviewer"}:               true,
 		{late, "role", "reviewer"}:                    true,
 		{unpublished, "role", "reviewer"}:             true,
 		{unpublished, "session", "session-reader"}:    true,
@@ -210,7 +216,7 @@ func compareDeletionRows(a, b deletionRow) int {
 
 func appendAgentsComments(t *testing.T, store *Store, count int) {
 	t.Helper()
-	execFixture(t, t.Context(), store, fmt.Sprintf("write %d comments of agents, each to four sessions", count), `
+	execFixture(t, t.Context(), store, fmt.Sprintf("write %d comments of agents, each to three sessions and a role", count), `
 		with appended as (
 			insert into events (type, actor, payload, notify, created_at, seq)
 			select 'comment.created', $2::jsonb, jsonb_build_object('id', gen_random_uuid()), false, now() - interval '2 days', 0
@@ -219,7 +225,7 @@ func appendAgentsComments(t *testing.T, store *Store, count int) {
 			insert into event_delivery_state (id, published_at) select id, created_at from appended
 		)
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-		select a.id, 'session', 'session-' || n, 'route', n, false, true, a.created_at
+		select a.id, case n when 4 then 'role' else 'session' end, 'reader-' || n, 'route', n, false, true, a.created_at
 		from appended a cross join generate_series(1, 4) n
 	`, count, recipientsAgent)
 	for _, table := range []string{"events", "event_recipients"} {
@@ -230,9 +236,13 @@ func appendAgentsComments(t *testing.T, store *Store, count int) {
 func TestTheDeletionPassReadsNoRowThatStays(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
-	plan := func(settings ...string) json.RawMessage {
+	deletions := []struct{ name, statement string }{
+		{"the rows of sessions", deleteUnlistedRowsSQL},
+		{"the rows of roles", deleteRoleRowsSQL},
+	}
+	plan := func(t *testing.T, statement string, settings ...string) json.RawMessage {
 		t.Helper()
-		return explaintest.AnalyzedGenericPlan(t, t.Context(), store.Pool, "deletion", deleteUnlistedRowsSQL,
+		return explaintest.AnalyzedGenericPlan(t, t.Context(), store.Pool, "deletion", statement,
 			[]string{"timestamptz", "bigint"}, []string{"now() - interval '25 hours'", "1000"}, settings...)
 	}
 	rowsRead := func(t testing.TB, plan json.RawMessage) map[string]float64 {
@@ -245,29 +255,37 @@ func TestTheDeletionPassReadsNoRowThatStays(t *testing.T) {
 	}
 
 	appendAgentsComments(t, store, 5_000)
-	fewer := rowsRead(t, plan())
+	fewer := map[string]map[string]float64{}
+	for _, deletion := range deletions {
+		fewer[deletion.name] = rowsRead(t, plan(t, deletion.statement))
+	}
 	appendAgentsComments(t, store, 15_000)
-	requireNoMore := func(t testing.TB, plan json.RawMessage) {
-		t.Helper()
-		read := rowsRead(t, plan)
-		if rows := read["event_recipients"]; rows != 0 {
-			t.Errorf("beside 80,000 rows that stay the deletion read %.0f rows of event_recipients, want none:\n%s", rows, plan)
-		}
-		if rows := read["event_delivery_state"]; rows != 0 {
-			t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of event_delivery_state, want none:\n%s", rows, plan)
-		}
-		if rows := read["events"]; rows != fewer["events"] {
-			t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of events, want the %.0f it read beside 5,000:\n%s", rows, fewer["events"], plan)
-		}
-	}
-	if rows := fewer["event_recipients"]; rows != 0 {
-		t.Errorf("beside 20,000 rows that stay the deletion read %.0f rows of event_recipients, want none", rows)
-	}
-	full := plan()
-	explaintest.LogPlan(t, "the deletion beside 80,000 rows that stay", full)
-	requireNoMore(t, full)
+	for _, deletion := range deletions {
+		t.Run(deletion.name, func(t *testing.T) {
+			fewer := fewer[deletion.name]
+			requireNoMore := func(t testing.TB, plan json.RawMessage) {
+				t.Helper()
+				read := rowsRead(t, plan)
+				if rows := read["event_recipients"]; rows != 0 {
+					t.Errorf("beside 80,000 rows that stay the deletion read %.0f rows of event_recipients, want none:\n%s", rows, plan)
+				}
+				if rows := read["event_delivery_state"]; rows != 0 {
+					t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of event_delivery_state, want none:\n%s", rows, plan)
+				}
+				if rows := read["events"]; rows != fewer["events"] {
+					t.Errorf("beside 20,000 events of comments the deletion read %.0f rows of events, want the %.0f it read beside 5,000:\n%s", rows, fewer["events"], plan)
+				}
+			}
+			if rows := fewer["event_recipients"]; rows != 0 {
+				t.Errorf("beside 20,000 rows that stay the deletion read %.0f rows of event_recipients, want none", rows)
+			}
+			full := plan(t, deletion.statement)
+			explaintest.LogPlan(t, "the deletion beside 80,000 rows that stay", full)
+			requireNoMore(t, full)
 
-	unindexed := plan(`drop index if exists event_recipients_deletable`)
-	explaintest.RequireControlFails(t, "the deletion without event_recipients_deletable", "which reads each row that stays",
-		"a read of the rows that stay", unindexed, func(t testing.TB) { requireNoMore(t, unindexed) })
+			unindexed := plan(t, deletion.statement, `drop index if exists event_recipients_deletable`)
+			explaintest.RequireControlFails(t, "the deletion without event_recipients_deletable", "which reads each row that stays",
+				"a read of the rows that stay", unindexed, func(t testing.TB) { requireNoMore(t, unindexed) })
+		})
+	}
 }

@@ -19,8 +19,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAPublishedWriteIsCountedOnceAndFannedOutInOrder(t *testing.T) {
+	t.Parallel()
+	registry, broker := metrics.New(), NewBroker()
+	t.Cleanup(broker.Count(registry, nil))
+	stream, cancel := broker.Subscribe()
+	defer cancel()
+
+	broker.Publish(model.Event{ID: 1, Type: "comment.created"}, model.Event{ID: 2, Type: "comment.edited"}, model.Event{ID: 3, Type: "comment.created"})
+
+	for want := int64(1); want <= 3; want++ {
+		if got := testwait.Receive(t, "the next event of the write", stream); got.ID != want {
+			t.Fatalf("the subscriber got event %d, want %d", got.ID, want)
+		}
+	}
+	text := string(registry.Text(CommittedMetric))
+	for _, sample := range []string{`{type="comment.created"} 2`, `{type="comment.edited"} 1`} {
+		if !strings.Contains(text, CommittedMetric+sample) {
+			t.Errorf("the count of committed events lacks %s:\n%s", sample, text)
+		}
+	}
+}
 
 func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	t.Parallel()

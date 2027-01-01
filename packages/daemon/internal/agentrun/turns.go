@@ -37,6 +37,7 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
+	busy         bool
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -131,9 +132,10 @@ func (r *runner) tryAgain(ctx context.Context) {
 		if !retry.Due.IsZero() {
 			wait, held := time.Until(retry.Due), false
 			if wait <= 0 {
-				message, blocks := r.another(last, failed)
+				message, blocks, anew := r.another(last, failed)
 				r.mu.Lock()
 				var err error
+				r.anew = r.anew || anew
 				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
 					err = r.begin(journal.KindWork, message, blocks)
 				}
@@ -173,12 +175,13 @@ func (r *runner) triesAgain() bool {
 	return !retry.Due.IsZero()
 }
 
-func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
+func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock, anew bool) {
 	here := failed != nil && failed.id == last.Turn
 	if here && failed.message != "" && r.absent(failed.message) {
-		return failed.message, failed.blocks
+		return failed.message, failed.blocks, false
 	}
-	return "", failedPrompt(last.Error, !here && r.hasTask())
+	anew = !here && r.hasTask()
+	return "", failedPrompt(last.Error, anew), anew
 }
 
 func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcherwire.TurnAnswer, bool) {

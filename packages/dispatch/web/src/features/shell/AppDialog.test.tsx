@@ -106,6 +106,31 @@ function ArrowKeys({ onMove }: { onMove: (key: string) => void }) {
   return <button type="button">Row</button>;
 }
 
+function Sheet() {
+  const [open, setOpen] = useState(false);
+  return (
+    <KeymapProvider>
+      {["Open the sheet", "Open it from here"].map((name) => (
+        <button key={name} onClick={() => setOpen(true)} type="button">
+          {name}
+        </button>
+      ))}
+      <AppDialog
+        keepMounted
+        label="Sheet"
+        onClose={() => setOpen(false)}
+        open={open}
+        placement="full"
+      >
+        <button type="button">Back</button>
+        <input aria-label="Reply" />
+      </AppDialog>
+    </KeymapProvider>
+  );
+}
+
+const sheet = () => screen.queryByRole("dialog", { name: "Sheet" });
+
 function RenameByKey() {
   const [open, setOpen] = useState(false);
   useKeymap(DIALOG_SCOPE, [
@@ -590,6 +615,28 @@ for (const [which, before] of DIALOGS) {
     await waitFor(() => expect(screen.getByRole("button", { name: "Row" })).toHaveFocus());
     await user.keyboard("{ArrowDown}{Home}");
     expect(moves).toEqual(["ArrowDown", "Home"]);
+  });
+
+  test(`${which} that stays in the page keeps its typed text while it is closed, and gives the focus back to each opener in turn`, async () => {
+    await before();
+    const user = userEvent.setup();
+    render(<Sheet />);
+    expect(sheet()).toBeNull();
+    for (const [name, words] of [
+      ["Open the sheet", ""],
+      ["Open it from here", "On it"],
+    ] as const) {
+      const opener = screen.getByRole("button", { name });
+      await user.click(opener);
+      const reply = await screen.findByRole("textbox", { name: "Reply" });
+      expect(reply).toHaveValue(words);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Back" })).toHaveFocus());
+      if (words === "") await user.type(reply, "On it");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(sheet()).toBeNull());
+      expect(dialogOpen()).toBe(false);
+      await waitFor(() => expect(opener).toHaveFocus());
+    }
   });
 
   test(`${which}, opened from a control of a dialog that has gone, gives the focus into that dialog`, async () => {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -92,9 +93,12 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 	stagedFile := incidentFailedTargets()
 	baseZip, stagedZip := incidentArtifact(t, baseFile), incidentArtifact(t, stagedFile)
 	const repoPath = "/repos/cybermonklabs/legion"
+	const actions = `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`
 	stagingRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentRun)
 	baseRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentBaseRun)
-	branch := "automation/merge-bot/" + incidentStaging + "/1"
+	// A second operator's staging prefix: the command reads the bot's own tail, the staging and
+	// the push number, and never the prefix the operator gave the bot.
+	branch := "operator/verify/" + incidentStaging + "/1"
 	var origin string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -149,12 +153,19 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 	t.Setenv("GH_TOKEN", "replay-test-token")
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("DISPATCH_TOKEN", "replay-test-token")
+	record := filepath.Join(t.TempDir(), "cause.json")
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", server.URL,
-		"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
+		"--actions-config", writeAuditActions(t, actions), "--run", fmt.Sprint(incidentRun), "--members", "12269@" + member, "--record", record}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "//:gazelle_test") ||
 		!strings.Contains(stdout.String(), "51269423827 attempt 1") || !strings.Contains(stdout.String(), "verdict: lands") {
 		t.Fatalf("replay exit %d; want Gazelle omitted using base %d attempt 1, lands\nstdout: %s\nstderr: %s", code, incidentBaseRun, &stdout, &stderr)
+	}
+	want := stdout.String()
+	stdout.Reset()
+	stderr.Reset()
+	if replay := run(t.Context(), []string{"cause", "--from-file", record}, &stdout, &stderr); replay != 0 || stdout.String() != want {
+		t.Fatalf("replay exit %d, %s%s; want the verdict %q", replay, &stdout, &stderr, want)
 	}
 	t.Run("one-job archive names a different staging base", func(t *testing.T) {
 		var archive bytes.Buffer
@@ -205,6 +216,7 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 		t.Setenv("DISPATCH_URL", auditURL)
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", auditURL,
+			"--actions-config", writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","singleJob":"ci","failedTargetsStep":"Judge this leg","buildStep":"Build and test"}`),
 			"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
 		if code == 0 || !strings.Contains(stdout.String(), "//tools/tagged-tests:ci_acceptance_failure") ||
 			!strings.Contains(stdout.String()+stderr.String(), "different comparison bases") {
@@ -320,8 +332,9 @@ func goalLandedFileRead(t *testing.T, repo string, e runEvidence, file *mergebot
 		case runPath, runPath + "/attempts/1":
 			_ = json.NewEncoder(w).Encode(e.Run)
 		case runPath + "/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"id": leg.ID, "name": leg.Name,
-				"status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID)}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{map[string]any{"id": leg.ID, "name": leg.Name,
+				"status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID)},
+				map[string]any{"id": leg.ID + 1000, "name": "ci-ok", "status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID+1000)}}})
 		case runPath + "/artifacts":
 			fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":%d,"name":"%s%d"}]}`, leg.ID, mergebot.FailedTargetsArtifactPrefix, leg.ID)
 		case fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, leg.ID):
@@ -333,7 +346,7 @@ func goalLandedFileRead(t *testing.T, repo string, e runEvidence, file *mergebot
 	}))
 	defer server.Close()
 	c := apiClient{http: server.Client(), github: server.URL}
-	read, err := c.evidence(t.Context(), repo, e.Run.ID, stagingRead{})
+	read, err := c.evidence(t.Context(), repo, e.Run.ID, *fixtureActions(t), "main", "", "", stagingRead{})
 	key := strconv.FormatInt(leg.ID, 10)
 	if err != nil || read.FailedTargets[key] == nil {
 		t.Fatalf("evidence %+v, error %v; want leg %d's failed-target file", read, err, leg.ID)

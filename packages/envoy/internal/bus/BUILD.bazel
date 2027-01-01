@@ -425,6 +425,7 @@ go_test(
         "request_state_table_test.go",
         "request_state_watch_test.go",
         "request_test.go",
+        "request_unanswered_test.go",
         "request_while_down_test.go",
         "resend_denied_test.go",
         "resend_order_test.go",

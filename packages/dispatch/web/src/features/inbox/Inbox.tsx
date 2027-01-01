@@ -38,18 +38,18 @@ import {
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import {
-  BAR_STEPS_LIST_WIDTH,
   type ListAddress,
   ListPane,
   type ListPaneState,
   type OwnSendHold,
-  PHONE_READING_STRIP,
   type PlacedRow,
   type Placement,
-  pickEntry,
-  ROW_OWNER_SELECTOR,
   type RowFacts,
-} from "../../components/list-pane";
+} from "../../components/list-pane/ListPane";
+import { pickEntry } from "../../components/list-pane/pane-selection";
+import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
+import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
+import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
 import type { ListMarks } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";

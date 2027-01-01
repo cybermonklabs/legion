@@ -334,7 +334,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	}
 	corpus.broadcast = apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
 
-	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	priority := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"title": "Local testing is one command",
 	}, "alice")
 	if priority.Code != http.StatusCreated && priority.Code != http.StatusOK {

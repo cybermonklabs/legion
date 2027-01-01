@@ -288,7 +288,8 @@ func (r *seedRun) ownerTopic(owner eventOwner, eventType string) string {
 		document := r.plan.documents[owner.document]
 		return contracts.DispatchDocumentSubject(r.plan.projects[document.Project].Key, document.Slug, eventType)
 	}
-	return contracts.LegacyDispatchIssueSubject(r.plan.issues[owner.issue].Key, eventType)
+	issue := r.plan.issues[owner.issue]
+	return contracts.DispatchIssueSubject(r.plan.projects[issue.Project].Key, issue.Key, eventType)
 }
 
 func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map[eventOwner]int, error) {

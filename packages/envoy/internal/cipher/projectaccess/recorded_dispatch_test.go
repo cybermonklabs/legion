@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-func TestTheProjectReadsOfTheBrokerAnswerAsTheOldRoutesDid(t *testing.T) {
+func TestTheBrokerReadsAPersonsPlaceInAProjectAsDispatchAnswersIt(t *testing.T) {
 	t.Parallel()
 	access := projectaccess.New(dispatchreadtest.Recorded(t, "dispatch-answers.json"), projectaccesstest.StaticAccount("fixture-access-token"), nil)
 	const public, private, owner = "BRK", "PRIV", "alice"
