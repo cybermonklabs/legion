@@ -1,7 +1,3 @@
-/** A live socket client for the fake's tests, sending the `Origin` a page would. */
-
-// Bun's WebSocket takes headers (`Bun.WebSocketOptions`); the DOM type this package compiles
-// against declares no such constructor.
 const SocketWithHeaders = WebSocket as unknown as new (
   url: string,
   options: Bun.WebSocketOptions
@@ -11,7 +7,6 @@ export interface LiveClient {
   readonly frames: readonly Record<string, unknown>[];
   readonly opened: Promise<void>;
   send(frame: Record<string, unknown>): void;
-  /** Resolves once `count` frames have arrived. */
   next(count: number): Promise<void>;
   close(): void;
 }
