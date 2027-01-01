@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -87,11 +87,9 @@ async function serveFixture(mode: "pool" | "inline", config: FixtureConfig) {
   };
 }
 
-async function timed(url: URL) {
-  const begun = performance.now();
+async function fetchJson(url: URL) {
   const response = await fetch(url, { headers });
-  const body = await response.json();
-  return { ms: performance.now() - begun, status: response.status, body };
+  return { status: response.status, body: await response.json() };
 }
 
 // The slow read blocks its worker's event loop until the probe writes `release`. The probe records
@@ -159,11 +157,11 @@ processRow(
     try {
       const calls = [];
       for (let call = 0; call < 4; call++)
-        calls.push((await timed(new URL("/api/fixture/main", server.url))).body);
+        calls.push((await fetchJson(new URL("/api/fixture/main", server.url))).body);
       expect(calls).toEqual([1, 2, 3, 4].map((count) => ({ pid: server.pid, calls: count })));
-      const worker = await timed(new URL("/api/fixture/fast", server.url));
+      const worker = await fetchJson(new URL("/api/fixture/fast", server.url));
       expect(worker.body.pid).not.toBe(server.pid);
-      const openApi = await timed(new URL(apiRoutes.openapi, server.url));
+      const openApi = await fetchJson(new URL(apiRoutes.openapi, server.url));
       expect(Object.keys(openApi.body.paths)).toContain("/api/fixture/main");
     } finally {
       await server.stop();
