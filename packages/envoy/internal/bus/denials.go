@@ -772,9 +772,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 		}
 		return a.value, a.err
 	}
-	if owner != nil {
-		owner.beforeDefiniteSelectForTest(ctx, func() bool { return len(answered) > 0 })
-	}
 	for {
 		if publishRefused && owner != nil {
 			owner.beforeDefiniteRefusedSelectForTest(ctx, func() bool { return len(flushed) > 0 })
