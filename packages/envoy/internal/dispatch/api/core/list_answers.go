@@ -1,79 +1,17 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"hash"
-	"io"
-	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
-
-const listAnswerEntryBytes = 256
-
-type ListAnswerKey struct {
-	route string
-	owner string
-	Etag  string `json:"-" dispatch:"private"`
-	Sight string `json:"-" dispatch:"private"`
-	// Begun is that of the basis which the answer is made from.
-	Begun ListReadBegun `json:"-" dispatch:"private"`
-	Gzip  bool          `json:"-" dispatch:"private"`
-}
-
-type ListAnswerBytes []byte
-
-type ListAnswerCache struct {
-	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-
-	hooks listAnswersTestHooks
-}
-
-func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
-	if c == nil {
-		return false
-	}
-	kept, held := c.Get(key)
-	if !held {
-		return false
-	}
-	writeListAnswerBytes(w, key.Gzip, kept)
-	c.hooks.afterKeptAnswer()
-	return true
-}
-
-func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
-	if c == nil {
-		return
-	}
-	key.owner = strings.Clone(key.owner)
-	c.PutSize(key, body, listAnswerEntrySize(key, body))
-}
-
-func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
-	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.Etag)+len(key.Sight)) + listAnswerEntryBytes
-}
-
-func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {
-	w.Header().Set("Content-Type", "application/json")
-	if gzipped {
-		w.Header().Set("Content-Encoding", CompressedEncoding)
-	}
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(body); err != nil {
-		slog.Warn("dispatch: write list answer failed", "error", err)
-	}
-}
 
 // WriteListAnswer answers r with list, and keeps the answer under key where ownerHeld allows it.
 func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key ListAnswerKey, list any, ownerHeld bool) {
@@ -87,7 +25,7 @@ func (s *Server) WriteListAnswer(w http.ResponseWriter, r *http.Request, key Lis
 
 func (s *Server) WriteKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, body ListAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.Gzip {
-		s.Hooks.AroundListKeep(key.Begun, func() { s.ListAnswers.keep(key, body) })
+		s.Hooks.AroundListKeep(key.Begun, func() { s.ListAnswers.Keep(key, body) })
 	}
 	writeListAnswerBytes(w, gzipped, body)
 }
@@ -108,48 +46,14 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-func encodeListAnswer(list any, compress bool) (body ListAnswerBytes, gzipped bool, err error) {
-	var encoded bytes.Buffer
-	if !compress {
-		if err := json.NewEncoder(&encoded).Encode(list); err != nil {
-			return nil, false, fmt.Errorf("encode the list answer: %w", err)
-		}
-		return encoded.Bytes(), false, nil
-	}
-	writer := AcquireGzip(&encoded)
-	defer ReleaseGzip(writer)
-	plain := countedWriter{out: writer}
-	if err := encodeJSONLine(&plain, list); err != nil {
-		return nil, false, fmt.Errorf("encode the compressed list answer: %w", err)
-	}
-	if plain.count < CompressibleMinimum {
-		return encodeListAnswer(list, false)
-	}
-	if err := writer.Close(); err != nil {
-		return nil, false, fmt.Errorf("close the compressed list answer: %w", err)
-	}
-	return bytes.Clone(encoded.Bytes()), true, nil
-}
-
-type countedWriter struct {
-	out   io.Writer
-	count int
-}
-
-func (w *countedWriter) Write(body []byte) (int, error) {
-	written, err := w.out.Write(body)
-	w.count += written
-	return written, err
-}
-
 // ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
 func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
 	sight := ListAnswerSight(r.Context())
 	return ListAnswerKey{
-		route: route,
-		owner: owner,
+		Route: route,
+		Owner: owner,
 		Etag:  etag,
 		Sight: sight,
 		Gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
