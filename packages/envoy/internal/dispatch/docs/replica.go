@@ -520,11 +520,11 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 	if rendered == nil || rendered.layout == nil || rendered.offsets == nil {
 		return takenPublish{}, false
 	}
-	if mark.cursor == nil || mark.cursor != r.cursor || !mark.noPendingDeletes {
+	if mark.cursor == nil || !mark.noPendingDeletes {
 		return takenPublish{}, false
 	}
 	before := r.seq - 1
-	if before != mark.seq && r.lastTaken != (takenRendering{mark: mark, seq: before}) {
+	if mark.cursor == r.cursor && before != mark.seq && r.lastTaken != (takenRendering{mark: mark, seq: before}) {
 		return takenPublish{}, false
 	}
 	if !maps.Equal(view.StateVector(), rendering.forkVector) {
