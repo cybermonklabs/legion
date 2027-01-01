@@ -206,9 +206,12 @@ func (goneClient) Write([]byte) (int, error) {
 	return 0, errors.New("the client closed its connection")
 }
 
-func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig {
+func startUnansweredCreate(t *testing.T, sessionID string, prepares ...func(*sessionConsumerRig)) *unansweredCreateRig {
 	t.Helper()
 	r := newUnansweredCreateRig(t, sessionID)
+	for _, prepare := range prepares {
+		prepare(r.sessionConsumerRig)
+	}
 	r.relays.setOwned(endlessTerm())
 	r.answer = decodeSubscribed(t, "the registration whose create is slow", r.registerUnanswered(testwait.Context(t), t, consumerRegistration(sessionID, "epoch-1")))
 	return r

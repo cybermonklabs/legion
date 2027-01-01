@@ -216,7 +216,8 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 			return c.Side == SideNative && (!open || t.Delete || !isOwn(c))
 		})
 	}
-	if t.Delete && (t.Change == nil || t.Change.Side != SideNative || !isOwn(t.Change)) {
+	changedToNative := t.Change != nil && t.Change.Side == SideNative && isOwn(t.Change)
+	if t.Delete && !changedToNative {
 		r.fail("delete without this move's own change to native")
 	}
 	if t.Delete && t.To != SideNative {
@@ -227,6 +228,9 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 	}
 	if open {
 		t.Step = oneOf(r, "step", transferSteps)
+		if (t.Step == TransferStepLogins || t.Step == TransferStepRead) && !changedToNative {
+			r.fail("the step %s without this move's own change to native", t.Step)
+		}
 		t.StepSince = r.time("step_since")
 		if r.has("request") {
 			request := r.object("request", r.fields["request"])
