@@ -154,7 +154,7 @@ func BlockWordsDigest(block string) (string, bool) {
 	return digest(body, fields), true
 }
 
-// boundSQL is, for the check node n of a select, the seq of the last tuple of its accepted version
+// boundSQL is, for the check node n of a select (as accept finds it), the seq of the last tuple of its accepted version
 // where that version is not its current one: for a proposed node that was settled before (an
 // agent's change waits), the newest tuple of the write of its newest state = settled tuple (the
 // tuples of one write share its time and writer); null otherwise.
@@ -168,93 +168,80 @@ var boundSQL = `case when n.state = '` + graphstore.StateProposed + `' then (
 		       end`
 
 // servingSQL counts, for each requirement of $1, the proposed and settled check nodes whose
-// accepted version a person settled (it is settled, or it has a bound) and serves it. It reads only
-// what the count needs, so the coverage read does not pay for the whole node that acceptedSQL reads.
+// accepted version a person settled (it is settled, or it has a bound) and serves it. It reads the
+// serves tuples to the requirements once and sorts them once, not for each node. It states the rule
+// of accept in SQL for the serves alone: the coverage read took about three times as long as main's
+// when ServingCounts read and folded every node that serves one of the requirements.
 var servingSQL = `
-	with node as (
+	with serve as (
+		select t.from_id, t.to_id, t.asserted, t.seq
+		from graph_tuples t
+		where t.to_kind = '` + graphstore.KindRequirement + `' and t.to_id = any($1::text[])
+		  and t.kind = '` + graphstore.TupleServes + `' and t.from_kind = '` + graphstore.KindCheck + `'
+	),
+	node as (
 		select n.id, n.state, ` + boundSQL + ` as bound
 		from graph_nodes n
 		where n.kind = '` + graphstore.KindCheck + `'
 		  and n.state in ('` + graphstore.StateProposed + `', '` + graphstore.StateSettled + `')
-		  and n.id in (select t.from_id from graph_tuples t
-		               where t.from_kind = '` + graphstore.KindCheck + `' and t.kind = '` + graphstore.TupleServes + `'
-		                 and t.to_kind = '` + graphstore.KindRequirement + `' and t.to_id = any($1::text[]))
+		  and n.id in (select serve.from_id from serve)
 	)
 	select served.to_id, count(*)
-	from node
-	cross join lateral (
-		select distinct on (t.to_id) t.to_id, t.asserted from graph_tuples t
-		where t.from_kind = '` + graphstore.KindCheck + `' and t.from_id = node.id
-		  and t.kind = '` + graphstore.TupleServes + `' and t.to_kind = '` + graphstore.KindRequirement + `'
-		  and (node.bound is null or t.seq <= node.bound)
-		order by t.to_id, t.seq desc) served
-	where served.asserted and served.to_id = any($1::text[])
-	  and (node.state = '` + graphstore.StateSettled + `' or node.bound is not null)
+	from (
+		select distinct on (serve.from_id, serve.to_id) serve.to_id, serve.asserted
+		from serve
+		join node on node.id = serve.from_id
+		where (node.state = '` + graphstore.StateSettled + `' or node.bound is not null)
+		  and (node.bound is null or serve.seq <= node.bound)
+		order by serve.from_id, serve.to_id, serve.seq desc) served
+	where served.asserted
 	group by served.to_id`
 
-// acceptedSQL reads the nodes $1 picks ($1 ids, with $2 the proposed and settled check nodes of the
-// issue $2, and with $3 the check nodes that ever served one of the requirements $3) in their
-// accepted version. A settled node's accepted version is what it holds now; a
-// proposed node a person settled before holds, while a change waits for a person, the version the
-// write of its newest settle left (every tuple from it up to the last that write appended: the
-// tuples of one write share its time and writer); a node never settled is what it holds now, as a check
-// block only in a draft of its document takes results against its live words.
-// It and servingSQL are the two places the accepted version of a check node is read, both through
-// boundSQL: a change of that rule changes boundSQL and the serves these two read after it.
-var acceptedSQL = `
-	with picked as (
-		select ids.id from unnest($1::text[]) ids(id)
-		union
-		select o.from_id from graph_tuples o
-		where $2::text is not null and o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $2
-		  and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind = '` + graphstore.KindCheck + `'
-		union
-		select t.from_id from graph_tuples t
-		where t.from_kind = '` + graphstore.KindCheck + `' and t.kind = '` + graphstore.TupleServes + `'
-		  and t.to_kind = '` + graphstore.KindRequirement + `' and t.to_id = any($3::text[])
-	),
-	node as (
-		select n.id, n.state, n.project_key, n.made_at,
-		       (select o.to_id from graph_tuples o
-		        where o.from_kind = n.kind and o.from_id = n.id and o.kind = '` + graphstore.TupleOfIssue + `'
-		          and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
-		        order by o.seq desc limit 1) as issue,
-		       ` + boundSQL + ` as bound
-		from picked
-		join graph_nodes n on n.kind = '` + graphstore.KindCheck + `' and n.id = picked.id
-		where $2::text is null or n.state in ('` + graphstore.StateProposed + `', '` + graphstore.StateSettled + `')
-	)
-	select node.id, node.state, node.state = '` + graphstore.StateSettled + `' or node.bound is not null,
-	       coalesce(node.project_key, ''), coalesce(node.issue, ''), node.made_at,
-	       coalesce((select max(r.seq) from graph_tuples r
-	                 where r.from_kind = '` + graphstore.KindCheck + `' and r.from_id = node.id
-	                   and (node.bound is null or r.seq <= node.bound)), 0),
-	       coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
-	                   select distinct on (t.kind) t.kind, t.to_id, t.asserted from graph_tuples t
-	                   where t.from_kind = '` + graphstore.KindCheck + `' and t.from_id = node.id
-	                     and t.to_kind = '` + graphstore.KindValue + `' and (node.bound is null or t.seq <= node.bound)
-	                   order by t.kind, t.seq desc) v
-	                 where v.asserted), '{}'::jsonb),
-	       coalesce((select array_agg(s.to_id order by s.to_id) from (
-	                   select distinct on (t.to_id) t.to_id, t.asserted from graph_tuples t
-	                   where t.from_kind = '` + graphstore.KindCheck + `' and t.from_id = node.id
-	                     and t.kind = '` + graphstore.TupleServes + `' and t.to_kind = '` + graphstore.KindRequirement + `'
-	                     and (node.bound is null or t.seq <= node.bound)
-	                   order by t.to_id, t.seq desc) s
-	                 where s.asserted), '{}'::text[]),
+// acceptedSQL is a statement that reads the check nodes whose ids picked selects and that where
+// (a condition on the node n, or "") takes: each node's row, every graph tuple from it in no order,
+// and the blocks of documents moved to it, read only for a node some block was moved to. One
+// statement reads them all, so they come from one snapshot, and accept folds each node's tuples into
+// its accepted version. A tuple's writer is its jsonb who in its canonical text, so two writers are
+// the same when their texts are. Each read has a statement of its own, with no argument another read
+// leaves null, so PostgreSQL plans it once for any argument after its first runs, and not again at
+// each run, which took about 2 ms.
+func acceptedSQL(picked, where string) string {
+	return `
+	select n.id, n.state, coalesce(n.project_key, ''), n.made_at,
+	       own.seqs, own.kinds, own.to_kinds, own.to_ids, own.asserted, own.ats, own.whos,
 	       coalesce(block.addresses, '{}'::text[]), coalesce(block.artifacts, '{}'::text[]),
 	       coalesce(block.ids, '{}'::text[]), coalesce(block.issues, '{}'::text[]), coalesce(block.slugs, '{}'::text[])
-	from node
+	from graph_nodes n
+	cross join lateral (
+		select array_agg(t.seq) as seqs, array_agg(t.kind) as kinds, array_agg(t.to_kind) as to_kinds,
+		       array_agg(t.to_id) as to_ids, array_agg(t.asserted) as asserted, array_agg(t.at) as ats,
+		       array_agg(t.who::text) as whos
+		from graph_tuples t
+		where t.from_kind = '` + graphstore.KindCheck + `' and t.from_id = n.id
+	) own
 	left join lateral (
 		select array_agg(moved.address order by moved.address) as addresses,
 		       array_agg(moved.artifact order by moved.address) as artifacts,
 		       array_agg(moved.block order by moved.address) as ids,
 		       array_agg(moved.issue order by moved.address) as issues,
 		       array_agg(moved.slug order by moved.address) as slugs
-		from (` + MovedFromSQL(`'`+graphstore.KindCheck+`'::text`, `node.id`) + `) moved
+		from (` + MovedFromSQL(`'`+graphstore.KindCheck+`'::text`, `n.id`) + `) moved
+		where exists (select from graph_tuples m
+		              where m.to_kind = '` + graphstore.KindCheck + `' and m.to_id = n.id and m.kind = '` + graphstore.TupleMovedTo + `')
 	) block on true
-	where $2::text is null or node.issue = $2
-	order by node.made_at, node.id`
+	where n.kind = '` + graphstore.KindCheck + `' and n.id in (` + picked + `)` + where + `
+	order by n.made_at, n.id`
+}
+
+var (
+	// idsSQL reads the check nodes of the ids $1, in any state.
+	idsSQL = acceptedSQL(`select unnest($1::text[])`, "")
+	// ofIssueSQL reads the proposed and settled check nodes that were ever of the issue $1.
+	ofIssueSQL = acceptedSQL(`select o.from_id from graph_tuples o
+		where o.to_kind = '`+graphstore.KindIssue+`' and o.to_id = $1
+		  and o.kind = '`+graphstore.TupleOfIssue+`' and o.from_kind = '`+graphstore.KindCheck+`'`,
+		` and n.state in ('`+graphstore.StateProposed+`', '`+graphstore.StateSettled+`')`)
+)
 
 // MovedFromSQL is a query of the blocks of documents the conversion moved to the node kind and id
 // (SQL expressions of the outer query, a requirement or a check): each block whose moved_to chain,
@@ -309,32 +296,21 @@ func movedTargetSQL(from string) string {
 		limit 1)`
 }
 
-func read(ctx context.Context, q store.Queryer, ids []string, issue *string, serving []string) ([]Node, error) {
-	if ids == nil {
-		ids = []string{}
-	}
-	if serving == nil {
-		serving = []string{}
-	}
-	rows, err := q.Query(ctx, acceptedSQL, ids, issue, serving)
+func read(ctx context.Context, q store.Queryer, statement string, arg any) ([]Node, error) {
+	rows, err := q.Query(ctx, statement, arg)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) {
 		var node Node
-		var values map[string]string
+		var own tuples
 		var addresses, artifacts, blocks, issues, slugs []string
-		if err := row.Scan(&node.ID, &node.State, &node.Settled, &node.Project, &node.Issue, &node.MadeAt, &node.Revision,
-			&values, &node.Serves, &addresses, &artifacts, &blocks, &issues, &slugs); err != nil {
+		if err := row.Scan(&node.ID, &node.State, &node.Project, &node.MadeAt,
+			&own.seqs, &own.kinds, &own.toKinds, &own.toIDs, &own.asserted, &own.ats, &own.whos,
+			&addresses, &artifacts, &blocks, &issues, &slugs); err != nil {
 			return Node{}, err
 		}
-		node.Text = values[graphstore.AttributeText]
-		node.Fields = map[string]string{}
-		for name, value := range values {
-			if !slices.Contains(nodeLeftOut, name) {
-				node.Fields[name] = value
-			}
-		}
+		node.accept(own)
 		for index := range addresses {
 			node.MovedFrom = append(node.MovedFrom, MovedBlock{
 				Address: addresses[index], ArtifactID: artifacts[index], BlockID: blocks[index],
@@ -345,10 +321,103 @@ func read(ctx context.Context, q store.Queryer, ids []string, issue *string, ser
 	})
 }
 
+// tuples are the graph tuples from one check node, as an acceptedSQL statement reads them: the same index of each
+// slice is one tuple, in no order.
+type tuples struct {
+	seqs     []int64
+	kinds    []string
+	toKinds  []string
+	toIDs    []string
+	asserted []bool
+	ats      []time.Time
+	whos     []string
+}
+
+// newest is the index of the tuple of greatest seq that keep takes, and -1 where it takes none.
+func (t tuples) newest(keep func(int) bool) int {
+	found := -1
+	for index, seq := range t.seqs {
+		if keep(index) && (found < 0 || seq > t.seqs[found]) {
+			found = index
+		}
+	}
+	return found
+}
+
+// accept sets the node's Issue, Settled, and its Revision, Text, Fields and Serves in its accepted
+// version from own, the tuples from it. The issue is the far end of its newest asserted of_issue
+// tuple. A settled node's accepted version is what it holds now; a proposed node a person settled
+// before holds, while a change waits for a person, the version the write of its newest settle left
+// (every tuple from it up to the last that write appended: the tuples of one write share its time
+// and writer); a node never settled is what it holds now, as a check block only in a draft of its
+// document takes results against its live words. In a version, the Revision is its newest tuple's
+// seq, each value is the newest tuple of its kind where that tuple is asserted, and a requirement is
+// served where the newest serves tuple to it is asserted. It is the one place the accepted version
+// of a check node is read, beside servingSQL, which counts the serves by the same rule in SQL: a
+// change of that rule changes the two.
+func (node *Node) accept(own tuples) {
+	if index := own.newest(func(index int) bool {
+		return own.kinds[index] == graphstore.TupleOfIssue && own.toKinds[index] == graphstore.KindIssue && own.asserted[index]
+	}); index >= 0 {
+		node.Issue = own.toIDs[index]
+	}
+	bound, bounded := int64(0), false
+	if node.State == graphstore.StateProposed {
+		if settle := own.newest(func(index int) bool {
+			return own.kinds[index] == graphstore.AttributeState && own.toKinds[index] == graphstore.KindValue &&
+				own.toIDs[index] == graphstore.StateSettled && own.asserted[index]
+		}); settle >= 0 {
+			bound, bounded = own.seqs[settle], true
+			for index, seq := range own.seqs {
+				if own.ats[index].Equal(own.ats[settle]) && own.whos[index] == own.whos[settle] {
+					bound = max(bound, seq)
+				}
+			}
+		}
+	}
+	node.Settled = node.State == graphstore.StateSettled || bounded
+	values, served := map[string]int{}, map[string]int{}
+	for index, seq := range own.seqs {
+		if bounded && seq > bound {
+			continue
+		}
+		node.Revision = max(node.Revision, seq)
+		if own.toKinds[index] == graphstore.KindValue {
+			if newest, held := values[own.kinds[index]]; !held || seq > own.seqs[newest] {
+				values[own.kinds[index]] = index
+			}
+		}
+		if own.kinds[index] == graphstore.TupleServes && own.toKinds[index] == graphstore.KindRequirement {
+			if newest, held := served[own.toIDs[index]]; !held || seq > own.seqs[newest] {
+				served[own.toIDs[index]] = index
+			}
+		}
+	}
+	node.Fields = map[string]string{}
+	for name, index := range values {
+		if !own.asserted[index] {
+			continue
+		}
+		if name == graphstore.AttributeText {
+			node.Text = own.toIDs[index]
+		}
+		if !slices.Contains(nodeLeftOut, name) {
+			node.Fields[name] = own.toIDs[index]
+		}
+	}
+	node.Serves = []string{}
+	for requirement, index := range served {
+		if own.asserted[index] {
+			node.Serves = append(node.Serves, requirement)
+		}
+	}
+	slices.Sort(node.Serves)
+}
+
 // Read reads the check nodes ids name in their accepted version, in any state, by id; an id the
 // store holds no check of is left out.
 func Read(ctx context.Context, q store.Queryer, ids []string) (map[string]Node, error) {
-	nodes, err := read(ctx, q, ids, nil, nil)
+	nodes, err := read(ctx, q, idsSQL, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the check nodes %v: %w", ids, err)
 	}
@@ -362,7 +431,7 @@ func Read(ctx context.Context, q store.Queryer, ids []string) (map[string]Node, 
 // OfIssue reads the proposed and settled check nodes of issue in their accepted version, in the
 // order they were made.
 func OfIssue(ctx context.Context, q store.Queryer, issue string) ([]Node, error) {
-	nodes, err := read(ctx, q, nil, &issue, nil)
+	nodes, err := read(ctx, q, ofIssueSQL, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the check nodes of %s: %w", issue, err)
 	}
