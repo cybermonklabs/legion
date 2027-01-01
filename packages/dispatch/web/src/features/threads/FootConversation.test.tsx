@@ -803,6 +803,24 @@ for (const [role, name] of [
   });
 }
 
+test("Escape on a reply's link folds the conversation, and a listener on the document, as a document's side panel has, hears nothing of it", async () => {
+  const heard: string[] = [];
+  const hear = (event: Event) => {
+    if (event instanceof KeyboardEvent) heard.push(event.key);
+  };
+  document.addEventListener("keydown", hear);
+  const view = render(withReplyControls());
+  try {
+    act(() => screen.getByRole("link", { name: "The lease window" }).focus());
+    await userEvent.setup().keyboard("{Escape}");
+    expect(form(view)).toBe("line");
+    expect(heard).toEqual([]);
+  } finally {
+    document.removeEventListener("keydown", hear);
+    view.unmount();
+  }
+});
+
 test("a pane that gets too short for the conversation puts the focus of a reply's control on the line", () => {
   const view = render(withReplyControls());
   try {

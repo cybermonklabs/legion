@@ -224,16 +224,14 @@ export function FootConversation({
   useRepliesPlace(area, { count, mine, open, order, sent, unread });
   useEffect(() => {
     if (root === null || !open) return;
-    const page = root.ownerDocument;
     const heard = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
-      if (!(event.target instanceof Node) || !root.contains(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       choose(false);
     };
-    page.addEventListener("keydown", heard);
-    return () => page.removeEventListener("keydown", heard);
+    root.addEventListener("keydown", heard);
+    return () => root.removeEventListener("keydown", heard);
   }, [choose, open, root]);
   return (
     <div data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"} ref={setRoot}>
