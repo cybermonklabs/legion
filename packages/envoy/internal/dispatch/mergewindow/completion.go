@@ -104,6 +104,7 @@ func (w *window) indexCompletions() completionIndex {
 		viable: make([]bool, len(w.prs)), firstSeats: make([]bool, len(w.prs)),
 	}
 	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
+	replayPeers := make([]bool, len(w.prs))
 	var places int
 	for i, p := range w.prs {
 		if w.mayLandOnDefault(i) && !p.Draft && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
@@ -121,9 +122,12 @@ func (w *window) indexCompletions() completionIndex {
 		if w.unplacedQueue(i) {
 			x.unplaced = append(x.unplaced, i)
 		}
-		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) || w.stackFact(i) && mayJudge(i) && !w.settledDraft(i)) {
+		unreadStack := w.stackFact(i)
+		replayPeers[i] = (w.peer[i] || w.unreadLayer[i].Unread != "" || unreadStack) && !w.botRulesOut(i)
+		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) ||
+			unreadStack && replayPeers[i] && mayJudge(i) && !w.settledDraft(i)) {
 			run := w.stackRun(i)
-			if w.stackFact(i) {
+			if unreadStack {
 				run = w.chain[i]
 			}
 			for _, lower := range run[:max(0, len(run)-1)] {
@@ -136,7 +140,13 @@ func (w *window) indexCompletions() completionIndex {
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
 		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
+		if w.botRulesOut(i) {
+			continue
+		}
 		stacksMove = stacksMove || w.stackFact(i)
+		if !w.mayLand(i) {
+			continue
+		}
 		for _, layer := range w.chain[i] {
 			if layer != i {
 				stackedOn[layer] = append(stackedOn[layer], i)
@@ -158,6 +168,7 @@ func (w *window) indexCompletions() completionIndex {
 			seen[peerQuestion{q.key, q.q}] = true
 		}
 		moves := slices.ContainsFunc(w.chain[i], func(layer int) bool { return mutable[layer] })
+		runsMove := stacksMove || w.stackFact(i)
 		below := ""
 		for _, layer := range w.chain[i] {
 			for q, p := range w.prs {
@@ -165,10 +176,10 @@ func (w *window) indexCompletions() completionIndex {
 					w.inFlight(i) && !w.inFlight(q) || p.Draft && !slices.Contains(p.Unread, UnreadState) {
 					continue
 				}
-				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
+				if !replayPeers[q] {
 					continue
 				}
-				if !stacksMove && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
+				if !runsMove && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q]) {
 					continue
 				}
 				key := ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[layer].Head, Protected: p.Head}
@@ -278,14 +289,30 @@ func (c *factCollector) addPR(i int) {
 	if w.stackFact(i) {
 		c.add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 	}
-	offer := w.botUnread(i)
+	offer := ""
+	if w.botUnread(i) != "" {
+		offer = w.s.Bot.Takes[p.Number].Unread
+	}
 	if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
-		if take, read := w.botTake(i); !read || take.Unread != "" {
+		if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 			offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 		}
 	}
 	if offer != "" {
 		c.add(replayKey{kind: replayOffer, name: offer}, "", i)
+	}
+	if take, _ := w.botTake(i); take.Unread == "" {
+		return
+	}
+	for _, k := range slices.Sorted(maps.Keys(w.reach[i])) {
+		if k == i {
+			continue
+		}
+		if take, answered := w.s.Bot.Takes[w.prs[k].Number]; take.Unread != "" {
+			c.add(replayKey{kind: replayOffer, name: take.Unread}, "", k)
+		} else if !answered && w.unreadLayer[k].Unread != "" {
+			c.addPR(k)
+		}
 	}
 }
 
@@ -719,6 +746,15 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 		}
 		for _, i := range f.members {
 			changed[i] = true
+		}
+	}
+	lower := slices.Clone(changed)
+	for u := range w.prs {
+		for k := range w.reach[u] {
+			if k != u && lower[k] {
+				changed[u] = true
+				break
+			}
 		}
 	}
 	touched := func(i int) bool {

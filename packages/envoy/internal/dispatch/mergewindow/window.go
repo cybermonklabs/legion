@@ -695,8 +695,9 @@ func (w *window) unread(i int) bool {
 		return false
 	}
 	maybe := !p.Draft
-	return maybe && (w.readiness[i].Unread != "" ||
+	own := maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != "" || w.draftUnread(i)
+	return own && !w.ruledOut(i)
 }
 
 func (w *window) draftUnread(i int) bool {
@@ -724,6 +725,22 @@ func (w *window) ruledOut(i int) bool {
 		return false
 	}
 	return w.refusedOutsideQueue(i)
+}
+
+func (w *window) botRulesOut(i int) bool {
+	return w.ruledOut(i) && w.botLeavesOut(i)
+}
+
+func (w *window) mayLand(i int) bool {
+	if !w.ruledOut(i) {
+		return true
+	}
+	for u := range w.prs {
+		if u != i && w.reach[u][i] && !w.ruledOut(u) {
+			return true
+		}
+	}
+	return false
 }
 
 // refusedOutsideQueue is whether a refusal no read can clear keeps pull request i out of every
@@ -762,13 +779,34 @@ func (w *window) botTake(i int) (BotTake, bool) {
 	if w.s.Bot == nil {
 		return BotTake{}, false
 	}
-	excluded := func(k int) bool {
-		return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: w.prs[k].Number, Head: w.prs[k].Head})
+	excluded := func(p *PullRequest) bool {
+		return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
 	}
-	if excluded(i) || slices.ContainsFunc(w.chain[i], excluded) {
+	if excluded(&w.prs[i]) {
 		return BotTake{}, true
 	}
+	lowerUnread, lowerNumber := "", 0
+	for layer := range w.reach[i] {
+		if layer == i {
+			continue
+		}
+		p := &w.prs[layer]
+		take, answered := w.s.Bot.Takes[p.Number]
+		if !answered && !p.Queued && !queuePlaceUnread(p) && !w.flying[layer] && !w.running[layer].ok &&
+			w.readiness[layer].Unread != "" && w.unreadLayer[layer].Unread != "" {
+			take.Unread = w.unreadLayer[layer].Unread
+		}
+		if excluded(p) || BotRefuses(*p) != "" || answered && !take.Take && !take.Running && take.Unread == "" {
+			return BotTake{}, true
+		}
+		if take.Unread != "" && (lowerUnread == "" || p.Number < lowerNumber) {
+			lowerUnread, lowerNumber = take.Unread, p.Number
+		}
+	}
 	take, answered := w.s.Bot.Takes[w.prs[i].Number]
+	if lowerUnread != "" && (take.Take || take.Running) {
+		return BotTake{Unread: lowerUnread}, true
+	}
 	return take, answered
 }
 
@@ -1234,7 +1272,7 @@ func (w *window) canDeferPeerRead(i int) bool {
 	if w.s.Bot == nil {
 		return true
 	}
-	take, answered := w.s.Bot.Takes[p.Number]
+	take, answered := w.botTake(i)
 	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
 	return o != nil && o.Conflict == MergeableYes && (!answered || take.Take)
 }
@@ -1414,7 +1452,7 @@ func (w *window) holdStands(i int) bool {
 		return false
 	}
 	for u := range w.prs {
-		if !slices.ContainsFunc(w.chain[i], func(layer int) bool { return u == layer || w.reach[u][layer] }) {
+		if !slices.ContainsFunc(w.chain[i], func(layer int) bool { return u == layer || w.reach[u][layer] && w.mayLand(u) }) {
 			continue
 		}
 		if w.readiness[u].Unread != "" || !w.trunkKnown[u] || w.stackUnread(u) || w.unstable(u) {
