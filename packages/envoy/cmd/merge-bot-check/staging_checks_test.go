@@ -479,14 +479,8 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 	}
 }
 
-// windowRepushUnread is the UNKNOWN line of push 1 of the window fixture's staging S2, which push 2
-// followed: the journal does not record how push 1 ended, so why the bot tested the commit again
-// is unread.
-var windowRepushUnread = "UNKNOWN: the journal does not record how push 1 of staging " + windowS2 +
-	" ended (its cancel and its completion), so why and when the bot tested its commit again is unread"
-
-// windowRepushLine says whether an output line is the UNKNOWN of a push that another push of its
-// staging followed, as windowRepushUnread is for S2's push 1.
+// windowRepushLine says whether an output line is the UNKNOWN that a window gave, before it judged
+// how a push ended, for each push that another push of its staging followed.
 func windowRepushLine(line string) bool {
 	return strings.HasPrefix(line, "UNKNOWN: the journal does not record how push ") &&
 		strings.HasSuffix(line, " ended (its cancel and its completion), so why and when the bot tested its commit again is unread")
@@ -536,24 +530,6 @@ func checkWindowResult(t *testing.T, tc fixtureCase, code int, text string) {
 	}
 	if tc.fault != "" && !strings.HasPrefix(tc.fault, "PASS") && !strings.Contains(text, tc.fault) {
 		t.Errorf("output does not name %q: %s", tc.fault, text)
-	}
-}
-
-// TestStagingWindowRepushIsUnread: where the bot pushed a staging again, the journal does not yet
-// record how the earlier push ended: its cancel, with the lost work and its time, and its run's
-// completion. So whether the bot tested the commit again only once its wait for the listed checks
-// had ended, or for a cause that needs none, is unread: one UNKNOWN for each push another
-// followed, naming the staging and the push. The window fixture's staging S2 has push 1 and push 2;
-// S1 has one push, which gives no such line.
-func TestStagingWindowRepushIsUnread(t *testing.T) {
-	t.Parallel()
-	path := writeWindowChecksRecord(t, nil)
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
-	fails, unknowns, repushes := windowFindings(text)
-	if code != 3 || len(fails)+len(unknowns) > 0 || !slices.Equal(repushes, []string{windowRepushUnread}) {
-		t.Fatalf("exit %d, FAIL %q, UNKNOWN %q, re-pushed %q: %s; want exit 3 with the one UNKNOWN %q", code, fails, unknowns, repushes, text, windowRepushUnread)
 	}
 }
 
