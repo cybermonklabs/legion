@@ -984,8 +984,9 @@ request that is merged already, and the bot then applies the same rule. The jour
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
 A squash can count without Train trailers when the journal names the tested heads, records the
 parent before the success post, and holds no unresolved direct attempt or recorded direct reply
-for that head in this staging. A refusal of a squash returned by the direct merge call stays in
-the journal through recovery.
+for that head in this staging. It also counts without them where the staging's push passed with no
+Actions run: that push lands with no Train trailers, so its squash has none to carry. A refusal of
+a squash returned by the direct merge call stays in the journal through recovery.
 If a squash found done carries any `Train-*` trailer, it must carry exactly the expected Train
 run and ordered members. The same rule applies when the bot settles the journal after a restart.
 If only the lowest layers merged at their tested heads on that commit chain, they count as the
@@ -1007,9 +1008,10 @@ in a later group, before which no success stands on its head.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
-success (spec R21). The list leaves out the window's checks and `Dispatch verification`, and leaves
-out `merge-bot` unless the rules also take it from an App other than the bot's own: Dispatch posts
-these on pull request heads alone. Every other check keeps each App the rules name. Where a check is
+success (spec R21). The list leaves out the checks Dispatch and Legion post on pull request heads
+alone (`merge-window`, `Legion merge order`, `Dispatch verification`, `Legion verification` and
+`legion-verdict`), and leaves out `merge-bot` unless the rules also take it from an App other than
+the bot's own. Every other check keeps each App the rules name. Where a check is
 missing, still running or pending, failed or cancelled, or none ended with success, the landing
 stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes

@@ -8,8 +8,8 @@ body: |-
   run is bound it reads only runs on the push's ref, and after that only the bound run, so an
   unreadable first attempt of another of the bot's runs at the same commit no longer stops the
   staging. A pass that binds the run lists the runs once. A staging tested on GitHub whose push
-  run stays unfound, because the run listing cannot be read, now ends as stalled 30 minutes after
-  the push was sent.
+  run stays unfound, because the run listing cannot be read, now ends as stalled 40 minutes after
+  the push was sent, after the bot tested the same commit again.
 time: 2027-01-01T05:33:59Z
 custom:
     Issue: INFRA-3663

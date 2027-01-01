@@ -13,9 +13,10 @@ body: |-
   the job's `check_run_url`, and reads its failed tests there. A list that cannot be read, or an
   empty one, starts no GitHub-tested group. Where the bot cannot see the push's Actions run, the
   checks decide on any push once they all ended, and the landing squashes with no Train trailer and
-  confirms its own squash without one. A push whose run stays unbound has no result once the start
-  grace and both check waits end, and the commit is tested again; the staging stalls only 40
-  minutes after the send, 30 minutes past the start grace.
+  confirms its own squash without one. A push whose run stays unbound has no result, and the commit
+  is tested again: once the start grace ends where GitHub lists no run of the push's ref and no
+  listed check runs, else once the start grace and both check waits end. The staging stalls only
+  40 minutes after the send, 30 minutes past the start grace.
 time: 2027-01-01T08:59:26Z
 custom:
     Issue: INFRA-7964
