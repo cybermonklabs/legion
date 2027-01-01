@@ -142,7 +142,7 @@ func (run *upkeepRemovalBuilds) startHead(t *testing.T, env map[string]string) {
 
 func newUpkeepRemovalBuilds(t *testing.T, title string) *upkeepRemovalBuilds {
 	t.Helper()
-	previous := openRollbackFloorBuild(t)
+	previous := openPreviousBuild(t)
 	database := storetest.OpenFrom(t, "upkeep removal beside "+previous.dir, func(url string) error {
 		migration := startLaneMigrate(t, previous.executable(), url, previous.path("web"), nil)
 		finishLaneMigrate(t, migration, 0)

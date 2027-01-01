@@ -2300,7 +2300,7 @@ _UPKEEP_RESERVATIONS = [
         name = "dispatch_upkeep_%s_test" % name,
         size = "small",
         builds = {
-            "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+            "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         },
         data = _CURRENT_DATA,
         deadline = 60,
