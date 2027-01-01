@@ -27,6 +27,7 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
+  controlBehind,
   focusableIn,
   focusOnHeldControlLanding,
   holdHandOff,
@@ -36,6 +37,7 @@ import {
   pressMadeIn,
   pressOfWrite,
   pressWriteOut,
+  registerDialogOpener,
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
@@ -2604,4 +2606,28 @@ test("a cover at the bottom edge scrolls the window, or a box it stands over, th
     "cut by a cover with no box": { bottom: 608, box: [], window: [] },
     "wholly above it": { bottom: 513, box: [], window: [] },
   });
+});
+
+test("a control in a dialog counts as being where the dialog was opened, through a second dialog too", () => {
+  document.body.innerHTML = `
+    <main><button id="opener"></button></main>
+    <div id="first"><button id="in-first"></button></div>
+    <div id="second"><button id="in-second"></button></div>
+    <div id="third"><button id="in-third"></button></div>`;
+  const at = (id: string): Element => {
+    const element = document.getElementById(id);
+    if (element === null) throw new Error(`no #${id}`);
+    return element;
+  };
+  const page = at("opener").parentElement;
+  if (page === null) throw new Error("the opener stands in no page");
+  registerDialogOpener(at("first"), () => at("opener"));
+  registerDialogOpener(at("second"), () => at("in-first"));
+  registerDialogOpener(at("third"), () => at("in-third"));
+
+  expect(controlBehind(page, at("opener"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-first"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-second"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-third"))).toBe(at("in-third"));
+  document.body.innerHTML = "";
 });

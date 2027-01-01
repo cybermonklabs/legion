@@ -523,6 +523,8 @@
           "(^|/)node_modules/@types/react-dom/",
           "^packages/dispatch/web/src/(components|theme)/",
           "^packages/dispatch/web/src/ui/",
+          "^@legion/design/ui(/|$)",
+          "^packages/design/src/ui/",
           "^packages/dispatch/web/src/.*/ui/",
           "Page\\.tsx?$"
         ]
@@ -554,6 +556,21 @@
           "^packages/dispatch/web/src/api/(paths|types)\\.ts$",
           "^packages/dispatch/web/src/features/writes/(LandedWithoutAnswer|StopTrying)\\.tsx$"
         ]
+      }
+    },
+    {
+      "name": "editor-stack-in-widget",
+      "comment": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them. check:modules tests this rule against the name an import writes too, so an alias that resolves elsewhere is refused.",
+      "severity": "error",
+      "from": {
+        "path": "^packages/dispatch/web/src/",
+        "pathNot": [
+          "(\\.test\\.|\\.spec\\.|\\.e2e\\.|fixture|\\.coverage\\.)[^/]*$|/(__tests__|fixtures|__fixtures__|testdata)/",
+          "^packages/dispatch/web/src/features/doc/editor\\.ts$"
+        ]
+      },
+      "to": {
+        "path": "(^|(^|/)node_modules/)(prosemirror-[^/]+|yjs|y-prosemirror|y-protocols|@milkdown/[^/]+|@hocuspocus/[^/]+)(/|$)"
       }
     },
     {

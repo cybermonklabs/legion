@@ -6,13 +6,12 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
+import { credentialPendingQuery } from "../../api/credential-pending";
 import {
   type SettingsSectionContribution,
   useSettingsSectionPending,
 } from "../../contributions/settings";
 import { GrantsSection } from "./GrantsSection";
-import { credentialPendingQuery } from "./pending";
 import { SignInsSection } from "./SignInsSection";
 
 function LiveGrants(): ReactNode {
