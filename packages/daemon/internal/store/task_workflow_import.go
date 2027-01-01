@@ -1509,7 +1509,7 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		case CapturedProcessHeld:
 			held, locator := *p, row.locator
 			if row.generation != p.Generation {
-				held.Generation, locator = 0, nil
+				held.Generation = 0
 			}
 			err = bindImportedTaskProcess(ctx, tx, held, locator, nil)
 		default:
