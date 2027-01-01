@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Dispatch publishes `issue.eligibility_changed` with `key`, `eligible`, and `unmet_blockers`
-  on the issues waiting for a blocker when it reaches or leaves done, changes its selected plan,
-  or receives a protected pull request finalization.
-time: 2026-12-27T02:56:57Z
-custom:
-  Issue: INFRA-3570

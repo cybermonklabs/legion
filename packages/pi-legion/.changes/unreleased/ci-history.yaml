@@ -1,3 +1,0 @@
-kind: Changed
-body: Task agents use `legion ci-history` for bulk Actions surveys when the command and its store client are available.
-time: 2026-12-29T22:54:51Z

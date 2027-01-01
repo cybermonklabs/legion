@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The merge window's conflict worker reads `MERGE_WINDOW_SUB_BATCHES`: the most sub-batches a request's conflict questions split into, one per comparison slot when unset. Fewer, larger sub-batches start fewer git processes per question. For a request with no deadline, the worker also compares a sub-batch's clean step-3 merges with one `git diff-tree --stdin` and one `git cat-file --batch` instead of both per question; a request with a deadline compares each question alone, as before.
-time: 2027-01-01T00:34:54Z
-custom:
-  Issue: INFRA-6759

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Reads of `events.stage_visits` and `events.issue_intervals` take ClickHouse less time to plan, so a
-  read by Dispatch's login no longer reaches its 5 s limit while ClickHouse plans it. Migration
-  `20261230200058_stage_visit_lists` makes both views again, with the same columns, types and rows,
-  over the new view `events.stage_visit_lists`.
-time: 2026-12-30T04:51:20Z
-custom:
-  Issue: INFRA-9347

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `baseline cut` makes the next migration baseline of Dispatch from a PostgreSQL server and the `schema_migrations` rows of each deployed database. Each run first fetches `main` and the release tags from `origin`. It then finds the source commit, the release and both versions itself, proves the baseline before a file of the checkout changes, and prints each step that is left. The flags `--from`, `--release`, `--cut`, `--version` and `--out` are gone. The bound of `coldmigration_test` comes from a recorded calibration that names its baseline, so a new baseline with no calibration of its own fails that test, and also `store_calibration_test`, which the required check runs.
-time: 2026-12-30T14:00:00Z
-custom:
-  Issue: INFRA-10147

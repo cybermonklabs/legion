@@ -1,2 +1,0 @@
-v2 problem v2 SERVICE_LOGS_IN_WITH_TOKEN 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_logs_in_with_token","title":"Bad Request","status":400,"detail":"m","code":"SERVICE_LOGS_IN_WITH_TOKEN","error":"m"}
-v2 v2 SERVICE_LOGS_IN_WITH_TOKEN 400, v1 none	400	application/json	{}	{"code":"SERVICE_LOGS_IN_WITH_TOKEN","error":"m"}

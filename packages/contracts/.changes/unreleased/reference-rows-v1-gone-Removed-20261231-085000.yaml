@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  The Dispatch OpenAPI document of `/api/v1` no longer has `GET /api/v1/reference-rows` and `GET /api/v1/reference-row-count`, which answer `410 API_V1_ENDED`, nor the schemas `ReferencedByRowsV2`, `ReferencedByCountV2` and `ReferencedBySourceRead`. The `/api/v2` document has the three schemas, with `GET /api/v2/reference-rows` and `GET /api/v2/reference-row-count`, the two reads to call instead.
-time: 2026-12-31T08:50:00Z
-custom:
-  Issue: INFRA-10465

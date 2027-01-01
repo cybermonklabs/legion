@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's CI intake no longer records a gap for a message that it applied shortly before the message reached its stream's maximum age. Such a gap made commit statuses of open pull requests read as unread, though nothing was lost. It now records the gap of a message that it had handed back for a later delivery and that expired while newer messages were applied. Before, that loss was not recorded, and the intake counted the message as open until its next restart.
-time: 2027-01-01T00:35:00Z
-custom:
-  Issue: INFRA-7308

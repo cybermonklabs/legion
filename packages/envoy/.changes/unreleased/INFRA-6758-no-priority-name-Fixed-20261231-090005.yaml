@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In a compact card head, the priority button keeps the name No priority when an item has none.
-time: 2026-12-31T09:00:05Z
-custom:
-  Issue: INFRA-6758

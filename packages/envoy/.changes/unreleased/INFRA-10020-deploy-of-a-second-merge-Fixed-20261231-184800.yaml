@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A pull request that is opened again and merged at another commit no longer gets or keeps the deploy of its first merge. That could happen when the second merge was stored while Dispatch asked GitHub which deploy holds the first one, or when it was stored before the reopen. In the second case its issue now also gets the event of the second deploy. A pull request that shows the wrong deploy already keeps it until Dispatch stores that pull request again.
-time: 2026-12-31T18:48:00Z
-custom:
-  Issue: INFRA-10020

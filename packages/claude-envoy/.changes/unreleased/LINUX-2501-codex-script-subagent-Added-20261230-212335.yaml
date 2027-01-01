@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  In the live view of a Codex session, a subagent that a code-mode script started has a row of its
-  own where Codex recorded the start, named by its task. Before, the start had no row, and only the
-  pinned list named the subagent.
-time: 2026-12-30T21:23:35Z
-custom:
-  Issue: LINUX-2501

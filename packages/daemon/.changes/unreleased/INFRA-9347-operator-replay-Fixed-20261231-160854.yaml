@@ -1,5 +1,0 @@
-kind: Fixed
-body: Operator replay of a Dispatch issue event now uses the issue worker that handles live delivery. Replaying a current Backlog move stops the issue's running work. If the worker fails, the give-up stays open for retry.
-time: 2026-12-31T16:08:54.698602871Z
-custom:
-    Issue: INFRA-9347-operator-replay

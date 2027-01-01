@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch no longer counts an event as delivered to a role when the only copy kept for the role's next holder has ended or is gone. This could happen when the answer to the first keep was lost and Dispatch tried again more than an hour later: the event reached nobody, and no comment said so. Dispatch now keeps the event again, and it does so too when the old copy is near the end of its hour. Where a comment mentions a role and a session leaves that role before it reads the comment, the copy that Envoy moves to the role's next holder is now Dispatch's again: when nobody takes the role, Dispatch keeps the event up to three times and then writes one comment on the issue, and the agent that wrote the event gets no dead letter for it. A message to a role that may already have reached a session that has since left the role is now answered `503` with code `maybe_stored`, where it was kept or handed to the role's daemon; the sender sends it again under the same key, and it is then kept or handed over.
-time: 2027-01-01T06:00:00Z
-custom:
-  Issue: INFRA-9354

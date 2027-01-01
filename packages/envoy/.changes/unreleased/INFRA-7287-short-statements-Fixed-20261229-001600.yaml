@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A client that leaves during a short statement no longer costs Dispatch a pooled connection. The server keeps the connection once the statement has ended, on the server's cancel or with its own result, and the database has closed the cancel's own connection, both within the abort bound (3 s). Before, it kept the connection only where the statement ended on the cancel. Where the cancel's connection is refused, reset before the database closed it, or still open at the bound, the statement's connection closes, as before. Where the Cloud SQL Auth Proxy loses its own link to the database after it has passed a cancel on, that cancel can end one later statement or batch on the kept connection with SQLSTATE 57014, which rolls back its transaction; `dispatch_db_foreign_cancels_total` counts it.
-  A document's load, or a write, whose last statement before its commit ended with its own result as the client left rolls back and keeps its connection too.
-
-  A failed or cancelled statement no longer costs the next request its connection. Its prepared copy stays on the server, and it was removed on the next request's time; a client that left meanwhile lost a healthy connection at `BEGIN`. The connection's release removes it now, and so does a transaction just before its `COMMIT`.
-time: 2026-12-29T00:16:00Z
-custom:
-  Issue: INFRA-7287

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch-seed --no-migrate` refuses at once a database that has no table `embedding_queue`, before it writes a row. Before, it wrote its issues and documents first and failed at its embeddings.
-time: 2026-12-31T22:55:00Z
-custom:
-  Issue: INFRA-7301

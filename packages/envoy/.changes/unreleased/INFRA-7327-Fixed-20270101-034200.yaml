@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In Settings, closing a token's dialog puts the focus on that token's Edit, also when the token
-  list changed between its table and its cards while the dialog was open. Where the token has no Edit
-  any more, because it was revoked or expired meanwhile, the focus goes to New token.
-time: 2027-01-01T03:42:00Z
-custom:
-  Issue: INFRA-7327

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The live view's turn state of a Claude Code session now says when the plugin knows that the
-  session is idle. A session whose turn the plugin cannot see, for example after a lost
-  connection, no longer reads the same as an idle one.
-time: 2026-12-30T11:36:52Z
-custom:
-  Issue: LINUX-2501

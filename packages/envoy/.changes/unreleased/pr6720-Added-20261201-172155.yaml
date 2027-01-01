@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `spec_check_run_reads` retains historical CI-results receipts by repository, run and attempt.
-  Existing results from those reads still carry session `dispatch:ci-results-read`, the workflow
-  principal and the receipt identity in `recorder.read`.
-time: 2026-12-01T17:21:55Z
-custom:
-    Issue: pr6720

@@ -1,3 +1,0 @@
-v1 v2 DOCUMENT_LOADS 409, v1 DOCUMENT_LOADS 409	409	application/json	{}	{"code":"DOCUMENT_LOADS","error":"m"}
-v2 problem v2 DOCUMENT_LOADS 409, v1 DOCUMENT_LOADS 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#document_loads","title":"Conflict","status":409,"detail":"m","code":"DOCUMENT_LOADS","error":"m"}
-v2 v2 DOCUMENT_LOADS 409, v1 DOCUMENT_LOADS 409	409	application/json	{}	{"code":"DOCUMENT_LOADS","error":"m"}

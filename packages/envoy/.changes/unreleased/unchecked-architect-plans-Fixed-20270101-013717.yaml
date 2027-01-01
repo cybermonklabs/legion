@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Dispatch refuses a new plan version selected under a held plan task when no other task names
-  unfinished local implementation or joining work in attests. The refusal names the work that needs a check.
-  Cancelling a running check of unchanged work remains possible, and the merge still needs a qualifying pass.
-time: 2027-01-01T01:37:17Z
-custom:
-  Issue: INFRA-3570

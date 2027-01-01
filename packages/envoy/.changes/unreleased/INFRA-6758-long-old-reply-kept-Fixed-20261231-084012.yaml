@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An unsent reply from an open approval's old reply box moves into the approval's box only when the note and the reply together fit in the length one kept draft may have. Before, a reply and a note too long together were both lost on a reload. Now the reply stays kept in its own box and moves in once the note leaves room.
-time: 2026-12-31T08:40:12Z
-custom:
-  Issue: INFRA-6758

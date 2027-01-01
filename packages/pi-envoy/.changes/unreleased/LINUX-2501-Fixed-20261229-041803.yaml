@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  When Oh My Pi cannot finish a switch to another session and goes back to the one it left, a
-  subagent that then starts there no longer shows in Dispatch's live view of the other session.
-  Before, it did until the plugin's next heartbeat, and longer when that session was resumed before
-  then.
-time: 2026-12-29T04:18:03Z
-custom:
-  Issue: LINUX-2501

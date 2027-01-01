@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The package `legionacp` names the key under which the launcher gives an agent program the ID of a message, and under which the program says that it keeps the ID.
-time: 2026-12-31T10:03:21Z
-custom:
-    Issue: INFRA-8609

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Under Dispatch's row policies, a message to an agent that its writer may not see is read by that agent, by the readers
-  of the agent's project and, where the agent has no project, by its one user. What the writer learns stays the same. No
-  request runs under the policies yet, so no answer changes.
-time: 2027-01-01T01:00:00Z
-custom:
-  Issue: INFRA-10019

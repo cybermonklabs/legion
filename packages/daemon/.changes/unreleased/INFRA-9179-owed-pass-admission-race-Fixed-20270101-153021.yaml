@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A child with no legion label and no task that names it, whose Dispatch workflow is already newer than the listing or read that lists it back at todo, now owes admission another read of the issue. Before, a comment that landed between the read of the issue and the read of its workflow left the child done, with nothing owed.
-  A retained listing whose issue row another transaction changed after the owed pass read its copy now runs the owed pass's transaction again at once, as other writes do. Before, it counted as one of the six failures in a row that drop the listing.
-time: 2027-01-01T15:30:21Z
-custom:
-    Issue: INFRA-9179

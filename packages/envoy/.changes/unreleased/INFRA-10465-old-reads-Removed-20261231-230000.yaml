@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  `GET /api/v1/projects/{key}/related` is gone and answers 410 `API_V1_ENDED`. Use
-  `POST /api/v2/projects/{key}/related-searches` with the fields in a JSON body.
-time: 2026-12-31T23:00:00Z
-custom:
-  Issue: INFRA-10465

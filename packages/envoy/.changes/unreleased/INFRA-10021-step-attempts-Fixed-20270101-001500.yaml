@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  While a project is private, the `attempt` of a run in a `step.recorded` event and in the answer to a write of a step counts only the runs that the reader sees.
-  A listener leaves `attempt` out of the event's frame then, and an edge listener always does.
-time: 2027-01-01T00:15:00Z
-custom:
-  Issue: INFRA-10021

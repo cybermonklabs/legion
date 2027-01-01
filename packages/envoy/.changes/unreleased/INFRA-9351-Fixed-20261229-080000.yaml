@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window worker and intake receiver images build again, so Envoy releases can be made.
-time: 2026-12-29T08:00:00Z
-custom:
-    Issue: INFRA-9351

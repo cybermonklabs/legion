@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A question is opened for, or handed to, only a person who can read its project. Opening a question, or handing one on, answers `400 ASSIGNEE_NOT_ALLOWED` and writes nothing where the person in `asked_of` can't read the project, or where nobody is named and the person whom the question would wait on can't. The answer says to name somebody who can. An approval request is refused in the same way, and its answer says to assign the issue to somebody who can. A question that a person puts to agents is not affected.
-time: 2027-01-01T17:15:00Z
-custom:
-  Issue: INFRA-10019

@@ -1,3 +1,0 @@
-v1 v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/json	{}	{"code":"ARTIFACT_PRIMARY","error":"m"}
-v2 problem v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#artifact_primary","title":"Bad Request","status":400,"detail":"m","code":"ARTIFACT_PRIMARY","error":"m"}
-v2 v2 ARTIFACT_PRIMARY 400, v1 ARTIFACT_PRIMARY 400	400	application/json	{}	{"code":"ARTIFACT_PRIMARY","error":"m"}

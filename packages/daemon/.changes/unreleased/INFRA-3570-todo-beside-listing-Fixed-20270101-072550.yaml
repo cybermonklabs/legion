@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  An issue set to todo while the daemon still owes a full listing of Dispatch's issues is no longer
-  forgotten. The daemon now reads the listing and that issue in the same pass.
-time: 2027-01-01T07:25:50Z
-custom:
-    Issue: INFRA-3570

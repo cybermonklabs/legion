@@ -1,5 +1,0 @@
-kind: Fixed
-body: A role start wakes as soon as its sandbox launcher reports ready, so it can proceed before the start deadline.
-time: 2027-01-01T02:53:27Z
-custom:
-  Issue: role-launcher-report-wake

@@ -1,5 +1,0 @@
-kind: Changed
-body: |-
-  Migrations add the columns that keep the projects of each row about a pull request, a CI run, a deploy, the merge window, the merge bot and the reference graph, and four indexes that find such rows.
-  Nothing writes or reads the columns, so no answer changes. No column has a default, so each table is locked for a moment and no row is rewritten.
-time: 2026-12-28T18:15:00Z

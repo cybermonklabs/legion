@@ -1,7 +1,0 @@
-{
-  "type": "access_group.changed",
-  "payload": {
-    "name": "reviewers",
-    "change": "created"
-  }
-}

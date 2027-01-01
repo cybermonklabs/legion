@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  When a program edits a person's comment or message with that person's login, the agent that gets the
-  post hears that a program wrote the words. Before, Dispatch named the person alone.
-time: 2026-12-31T06:30:25Z
-custom:
-  Issue: INFRA-8609

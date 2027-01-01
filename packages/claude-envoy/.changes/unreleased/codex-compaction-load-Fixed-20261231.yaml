@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  With a shared Codex app server, a message that a hook was about to show during a compaction no
-  longer shows twice. The compaction counted as a new load of the thread, and it no longer does.
-time: 2026-12-31T05:10:00Z
-custom:
-  Issue: INFRA-8612

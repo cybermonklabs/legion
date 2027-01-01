@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    Dispatch no longer keeps showing a merged pull request as open when GitHub's event of the merge is lost and an edit from before the merge is handled after the push that merged it. Dispatch now reads such a pull request from GitHub once more.
-time: 2026-12-28T23:50:00Z
-custom:
-    Issue: INFRA-7369

@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  One write of `POST /api/v2/issues/{key}/node-operations` can propose a requirement and the check
-  that serves it. In `serves` and `under` of a create, `op:N` names the node that op N of the same
-  write made, counting from 1. An `op:N` that names this op, a later one, an op that made no node or a
-  node of the wrong kind is refused with 400 `NODE_OPERATION_INPUT`, and the write stores nothing.
-time: 2026-12-30T04:49:14Z
-custom:
-  Issue: INFRA-1253

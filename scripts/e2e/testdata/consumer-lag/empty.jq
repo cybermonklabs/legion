@@ -1,2 +1,0 @@
-# The sampler wrote nothing.
-[]

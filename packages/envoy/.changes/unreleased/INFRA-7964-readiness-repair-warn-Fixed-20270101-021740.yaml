@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window's readiness repair no longer logs an ERROR for a read whose answer did not establish that a pull request's readiness facts are whole, as where GitHub has not computed mergeability yet, a check rollup changed during the read or a page of reviews answered a newer head. A later repair or the readiness sweep reads such a pull request again, so the line is a WARN now. A read of one pull request that fails still makes the line an ERROR, whether or not the pull request is covered, and the line names the pull request and the read: GitHub refusing the read of a pull request or its stack, or a failed request for rules, a ruleset, a check page, a review page or a review. For these, the line gives the HTTP status where GitHub answered one, and never the text of GitHub's answer. Until the window stores a repository's default branch, the repair defers that repository's pull requests: each process warns at most once a minute that it waits for the window's first read, and schedules a retry a minute later when no earlier work is due.
-time: 2027-01-01T02:17:40Z
-custom:
-  Issue: INFRA-7964

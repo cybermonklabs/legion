@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A request that fails because the sign-in issuer cannot confirm the person's sign-in for the moment is answered `503 SIGNIN_UNAVAILABLE`, not `500 INTERNAL`, and Dispatch no longer logs it as a failed handler."
-time: 2026-12-29T02:51:24Z
-custom:
-  Issue: INFRA-1588

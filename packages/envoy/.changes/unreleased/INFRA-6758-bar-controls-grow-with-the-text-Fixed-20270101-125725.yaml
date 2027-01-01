@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  In Dispatch, the search field and the buttons of the Inbox's bar and of the other lists' bars
-  grow with the browser's text size. Before, they stayed 28 px high, so large text was squashed.
-time: 2027-01-01T12:57:25Z
-custom:
-  Issue: INFRA-6758

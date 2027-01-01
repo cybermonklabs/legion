@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The issue page and the dashboard read a check from before the merge as Failed where it failed at the head of an open pull request, also where a later result passed at another head. A later fail at the head of a merged pull request no longer hides the pass where the server says that the check passed. Both used to follow the newest result alone. Where an open and a merged pull request have the same head commit, a result at that commit now names the open one. The Verification view also draws the result that decides while the earlier results are folded.
-time: 2026-12-31T16:05:00Z
-custom:
-  Issue: INFRA-7332

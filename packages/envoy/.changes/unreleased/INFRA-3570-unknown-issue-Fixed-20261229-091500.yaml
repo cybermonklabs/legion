@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch now refuses a fold into an issue that does not exist or that the caller cannot see, a task taken for a team issue that does not exist, and a task release closed or opened on an issue that does not exist, without waiting for the lock of that issue. Before, each waited for it.
-  A workflow import whose task needs an issue that does not exist now answers `400 PLAN_INPUT` instead of 500. An import that binds a task to an issue that does not exist, that the daemon cannot see or that is not a child of the imported issue, that binds one child to two tasks, or that holds a dependency result of a missing or hidden issue, is now refused with the same code. Before, Dispatch stored it.
-  An issue that was cancelled, or closed as folded, and then reopened can start work again. Before, Dispatch granted the attempt and then refused its launch, because it still counted the close as the latest stop. After a direct reopen to `testing`, an attempt granted before the cancelled close still cannot start.
-time: 2026-12-29T09:15:00Z
-custom:
-  Issue: INFRA-3570

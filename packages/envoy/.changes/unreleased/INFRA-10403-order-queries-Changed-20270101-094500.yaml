@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch reads a project's delivery order with less work. Each change of an issue's status reads the
-  order twice while it holds the project's lock. The read now finds each issue of the order by its key,
-  where PostgreSQL could look for it in every project. And it no longer goes over all issues of the order
-  again for each issue that waits for another one. The order, its revisions and its refusals stay the same.
-time: 2027-01-01T09:45:00Z
-custom:
-  Issue: INFRA-10403

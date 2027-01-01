@@ -1,7 +1,0 @@
-{
-  "type": "user_agent_state.updated",
-  "payload": {
-    "login": "alice@example.com",
-    "session_id": "session-example"
-  }
-}

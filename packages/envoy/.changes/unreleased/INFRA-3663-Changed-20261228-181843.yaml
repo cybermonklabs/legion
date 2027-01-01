@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The CI repair's commit status query asks GitHub for its own cost (`rateLimit { cost }`), so
-  the query's receipt is priced from the cost GitHub names in its answer, in points against the
-  GraphQL window. An answer that names no valid cost leaves the receipt unpriced, as every status
-  query's receipt was before.
-time: 2026-12-28T18:18:43Z
-custom:
-  Issue: INFRA-3663

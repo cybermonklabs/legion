@@ -1,5 +1,0 @@
-kind: Fixed
-body: Dispatch's OpenAPI descriptions of `GET /api/v1/related-checks` and `GET /api/v2/related-check-stats` say that every count takes in only the projects the caller sees.
-time: 2026-12-31T02:53:00Z
-custom:
-  Issue: INFRA-7181

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a server stops during the daily recount of search coverage, PostgreSQL now ends every statement of that recount within about a second. Before, the transactions that repair the issues' states and the windows' ages did not end with their server, and each could run on for up to 30 minutes.
-time: 2026-12-31T21:52:00Z
-custom:
-  Issue: INFRA-7301

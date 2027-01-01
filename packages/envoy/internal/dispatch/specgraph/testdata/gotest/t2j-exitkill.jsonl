@@ -1,5 +1,0 @@
-{"Time":"2026-12-31T03:16:18.934644035Z","Action":"start","Package":"example.com/acme/gotest/exitkill"}
-{"Time":"2026-12-31T03:16:18.940657115Z","Action":"run","Package":"example.com/acme/gotest/exitkill","Test":"TestPrintsTheKillLineThenExits"}
-{"Time":"2026-12-31T03:16:18.940748525Z","Action":"output","Package":"example.com/acme/gotest/exitkill","Test":"TestPrintsTheKillLineThenExits","Output":"=== RUN   TestPrintsTheKillLineThenExits\n","OutputType":"frame"}
-{"Time":"2026-12-31T03:16:18.940819895Z","Action":"output","Package":"example.com/acme/gotest/exitkill","Test":"TestPrintsTheKillLineThenExits","Output":"panic: test timed out after 1s\n"}
-{"Time":"2026-12-31T03:16:18.941463745Z","Action":"fail","Package":"example.com/acme/gotest/exitkill","Test":"TestPrintsTheKillLineThenExits","Elapsed":0.007}

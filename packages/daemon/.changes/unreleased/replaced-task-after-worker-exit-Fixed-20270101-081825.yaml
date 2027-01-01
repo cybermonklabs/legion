@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A replacement task attempt can start when the daemon has recorded the old worker's exit and the worker still holds the old task's delivery.
-time: 2027-01-01T08:18:25Z
-custom:
-    Issue: INFRA-3570

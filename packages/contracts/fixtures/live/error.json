@@ -1,6 +1,0 @@
-{
-  "type": "error",
-  "sub": "legion-1",
-  "code": "LEGION_NOT_CONFIGURED",
-  "message": "this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon"
-}

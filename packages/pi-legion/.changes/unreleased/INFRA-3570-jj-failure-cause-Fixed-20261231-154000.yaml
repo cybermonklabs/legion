@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A `handoff_complete` or `ready_for_update` whose `jj` call fails without printing an error says
-  why: that `jj` could not start, its exit code, or the signal that ended it. Where the working copy
-  of the task's branch was never made, the refusal names its directory and the
-  `legion working-copy` command that makes it. Before, the message ended after `failed:`.
-time: 2026-12-31T15:40:00Z
-custom:
-  Issue: INFRA-3570

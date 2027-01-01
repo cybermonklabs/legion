@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  After a pause of search upkeep, the server that catches up no longer loads the text of each waiting issue into its own memory. One batch takes up to 500 issues with every edit that waits for them, so a few hundred long specs could use up the memory of the process, which then ended at the same batch at each start. The worker now reads only a hash of each text, and the database writes the text into the queue itself.
-time: 2026-12-31T21:50:00Z
-custom:
-  Issue: INFRA-7301

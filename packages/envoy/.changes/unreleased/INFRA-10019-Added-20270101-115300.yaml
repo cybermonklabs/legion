@@ -1,5 +1,0 @@
-kind: Added
-body: '**An event says which project each check result and each ask on a document belongs to.** The event of a check''s state names the project and the role of each of its results once a project is private or a person is limited. An event that names an ask on a document names the document''s project.'
-time: 2027-01-01T11:53:00.000000Z
-custom:
-  Issue: INFRA-10019

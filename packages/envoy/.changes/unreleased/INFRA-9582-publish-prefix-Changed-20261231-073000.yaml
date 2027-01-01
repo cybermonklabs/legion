@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The listener's `POST /v1/messages/publish` refuses every topic under `notifications.envoy.` with
-  `400` naming `topic`. The refusal's text names that prefix.
-time: 2026-12-31T07:30:00Z
-custom:
-  Issue: INFRA-9582

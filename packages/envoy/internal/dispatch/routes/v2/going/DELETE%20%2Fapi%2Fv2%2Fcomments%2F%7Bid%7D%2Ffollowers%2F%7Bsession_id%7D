@@ -1,1 +1,0 @@
-PUT /api/v2/follows/{follower}/{node}

@@ -1,1 +1,0 @@
-DELETE /api/v2/projects/{key}/people/{email}

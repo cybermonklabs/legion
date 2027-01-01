@@ -1,9 +1,0 @@
-{"Time":"2026-12-31T03:17:16.074038663Z","Action":"start","Package":"example.com/acme/probe/slow"}
-{"Time":"2026-12-31T03:17:16.074195052Z","Action":"run","Package":"example.com/acme/probe/slow","Test":"TestTheQuickReadEnds"}
-{"Time":"2026-12-31T03:17:16.074204923Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheQuickReadEnds","Output":"=== RUN   TestTheQuickReadEnds\n","OutputType":"frame"}
-{"Time":"2026-12-31T03:17:16.074236363Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheQuickReadEnds","Output":"    slow_test.go:9: the read ended in 1 ms\n"}
-{"Time":"2026-12-31T03:17:16.074247603Z","Action":"output","Package":"example.com/acme/probe/slow","Test":"TestTheQuickReadEnds","Output":"--- PASS: TestTheQuickReadEnds (0.00s)\n","OutputType":"frame"}
-{"Time":"2026-12-31T03:17:16.074255572Z","Action":"pass","Package":"example.com/acme/probe/slow","Test":"TestTheQuickReadEnds","Elapsed":0}
-{"Time":"2026-12-31T03:17:16.074270992Z","Action":"output","Package":"example.com/acme/probe/slow","Output":"PASS\n","OutputType":"frame"}
-{"Time":"2026-12-31T03:17:16.074278283Z","Action":"output","Package":"example.com/acme/probe/slow","Output":"ok  \texample.com/acme/probe/slow\t(cached)\n"}
-{"Time":"2026-12-31T03:17:16.074287532Z","Action":"pass","Package":"example.com/acme/probe/slow","Elapsed":0}

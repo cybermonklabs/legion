@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The switch-on of the background embedding queue no longer waits for a moment when no save holds any item of a page.
-  It took a page of up to 500 items only when no save held any of them, so many saves could delay it, with no limit, and no new text got its vector until it ended.
-  It now does the items that are free, keeps the held ones, and tries those again until each one is done.
-time: 2026-12-30T19:05:00Z
-custom:
-  Issue: INFRA-7301

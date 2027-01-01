@@ -1,2 +1,0 @@
-v2 problem v2 NO_TASK_READY 404, v1 none	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_task_ready","title":"Not Found","status":404,"detail":"m","code":"NO_TASK_READY","error":"m"}
-v2 v2 NO_TASK_READY 404, v1 none	404	application/json	{}	{"code":"NO_TASK_READY","error":"m"}

@@ -1,5 +1,0 @@
-kind: Fixed
-body: In the Inbox, a reply that arrives while you read the middle of an approval request's document no longer moves the paragraph you read.
-time: 2027-01-01T02:55:23Z
-custom:
-  Issue: INFRA-9221

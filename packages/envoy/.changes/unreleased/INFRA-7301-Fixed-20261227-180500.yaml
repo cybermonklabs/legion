@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A short Inbox row's checkbox takes a press across its full 44 pixel square beside the reading pane.
-time: 2026-12-27T18:05:00Z
-custom:
-  Issue: INFRA-7301

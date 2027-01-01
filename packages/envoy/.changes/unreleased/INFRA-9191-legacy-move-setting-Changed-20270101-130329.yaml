@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The broker reads the legacy session-move account from `BROKER_LEGACY_SESSION_MOVE_ACCOUNT`, with the same value as before. It ignores `BROKER_SESSION_MOVE_LEGACY_ACCOUNT` and logs `broker: a removed setting is set, and the broker ignores it`. A release that reads the old name moves the name but leaves the legacy account's tokens live. With the new name, a broker rolled back to such a release sees no setting and moves nothing, so the destination is refused and the legacy binding stays. To keep legacy moves on, set the new name when you deploy this release. Until you set it, no legacy session name moves.
-time: 2027-01-01T13:03:29Z
-custom:
-  Issue: INFRA-9191

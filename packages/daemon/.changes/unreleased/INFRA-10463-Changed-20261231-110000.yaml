@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The daemon writes its records of steps, commits, ratings, experiments, plans and attestations
-  under `/api/v2`, in place of `/api/v1`, with the bodies Dispatch exports. It needs a Dispatch that
-  serves these routes. A write that Dispatch refuses with `404 STEP_NOT_FOUND` ends with a warning,
-  as one of an issue Dispatch does not have does.
-time: 2026-12-31T11:00:00Z
-custom:
-  Issue: INFRA-10463

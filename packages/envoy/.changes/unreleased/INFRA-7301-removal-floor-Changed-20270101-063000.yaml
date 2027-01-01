@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch's rollback floor rises to legion-envoy-v90.0.0 (175e90fbc9c3). A build before legion-envoy-v80.1.0 reads and writes the tables and columns of the older search upkeep, which this release removes once the database has switched. The two-build tests run this floor beside this tree, and `build-dispatch-build.sh` builds no earlier release.
-time: 2027-01-01T06:30:00Z
-custom:
-  Issue: INFRA-7301

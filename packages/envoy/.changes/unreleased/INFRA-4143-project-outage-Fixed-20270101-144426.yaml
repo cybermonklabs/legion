@@ -1,7 +1,0 @@
-kind: Fixed
-body: |
-  During a Dispatch outage, the broker can release a project-tagged secret on a public project answer it saved less than an hour ago.
-  Releases that check channel restrictions still require Dispatch to answer.
-time: 2027-01-01T14:44:26Z
-custom:
-  Issue: INFRA-4143

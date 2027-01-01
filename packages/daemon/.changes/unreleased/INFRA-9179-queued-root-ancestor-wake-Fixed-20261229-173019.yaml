@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Detaching a parked ancestor from a running tree now lets Legion reconsider its queued
-  descendants for a free slot. Previously a descendant could stay idle until another update
-  arrived for it.
-time: 2026-12-29T17:30:19Z
-custom:
-  Issue: INFRA-9179

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In the Inbox drawer, after you approve an approval from the keyboard, the focus stays on its Answer button until the approval leaves the list, and then goes to the next card. Before, when Dispatch read the approved document before it read the Inbox again, the Answer button disappeared from the card, and the focus went to the drawer itself. In the Inbox's reading pane, the approval's Approve button also stays, with the focus on it, until Dispatch answers the approval. Before, it could disappear first and put the focus on the Inbox.
-time: 2027-01-01T06:11:36Z
-custom:
-  Issue: INFRA-6758

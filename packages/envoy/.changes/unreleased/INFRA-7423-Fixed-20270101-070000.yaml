@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The background steps that settle failed deliveries, send edit notices, tell architects of
-  waiting tester reports and repair the asks of an issue keep an issue locked for at most
-  5 seconds. A step that needs longer stores nothing and runs again.
-time: 2027-01-01T07:00:00Z
-custom:
-  Issue: INFRA-7423

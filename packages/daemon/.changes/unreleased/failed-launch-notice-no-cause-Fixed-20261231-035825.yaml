@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  The failure of a task launch of a claim that names no failure cause (a claim a daemon failed before the claims kept
-  a failure sentence) now reaches the architect as a worker-died notice that names no failure. Before, the notice was
-  refused at every reconcile.
-time: 2026-12-31T03:58:25Z
-custom:
-  Issue: INFRA-9179

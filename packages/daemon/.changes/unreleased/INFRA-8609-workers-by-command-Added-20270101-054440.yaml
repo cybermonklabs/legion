@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `acp_roles` also takes `planner`, `tester`, `reviewer` and `merger`.
-  Such a worker reads its task and reports it with `dispatch` commands, as the implementer already could. Its role text names no operation of the `legion` tool.
-  The end of its task says what its own report holds: a verdict and the commit of its task for a check, the merge commit for a merge, and the IDs of the tasks that a check of several can fail.
-  A merger gets the rules for the merge queue, the merge bot and a stack in that text.
-time: 2027-01-01T05:44:40Z
-custom:
-  Issue: INFRA-8609

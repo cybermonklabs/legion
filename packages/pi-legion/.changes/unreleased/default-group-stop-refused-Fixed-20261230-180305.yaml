@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  The `register_plan` text tells the owner of a `default` or `owner-alone` issue to change only
-  the text of its work task, `implementer` (or `default` in a plan moved into Dispatch from an
-  earlier daemon's record), and that Legion answers any other change with `PLAN_REFUSED`. It
-  named the task `default` alone and the code `PLAN_NOT_TAKEN`.
-time: 2026-12-30T18:03:05Z
-custom:
-    Issue: default-group-stop-refused

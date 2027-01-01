@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The description of `PUT /api/v2/issues/{key}/plans/{id}` says that an imported positional plan's source `default` is the default steps of an issue whose owner gave no plan or whose experiment's group is `default`. It said the group was one that takes no plan from its owner, but that group takes a change of its work task's text.
-time: 2026-12-31T05:09:05Z
-custom:
-  Issue: INFRA-10246

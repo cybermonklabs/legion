@@ -1,5 +1,0 @@
-kind: Added
-body: "Dispatch turns a command-bar request that starts with `line` `do` (`POST /api/v2/going-runs`) into a plan of issue changes, waits for the person to approve it, carries out the approved rows and reverses them on request. It runs where both the command-bar model and the decision model are configured, and `GET /api/v1/going/capability` says so in `can_change`. A plan's read adds the titles of the issues it names, the issue each new row made (`created`) and why a row did not land (`reason`). An approved row that meets a refusal that passes by itself (`DOC_NEWER_CONTENT`, `PARENT_CONTENDED`, `RANK_CONTENDED`, `CLAIM_CONTENDED`, `ROUTE_CHANGED`, `EDIT_QUEUE_FULL`, or a sign-in the issuer cannot confirm for the moment) stays approved and is written once that has passed. A refusal of that kind other than the sign-in, or a fault of the server, that lasts to the run's last try becomes the row's `reason`, the row is `failed`, and the later rows still run. Any other refusal becomes the row's `reason` at once; when that answer is too long to read, the `reason` is `Dispatch refused this change.`"
-time: 2026-12-28T20:27:27Z
-custom:
-  Issue: INFRA-1588

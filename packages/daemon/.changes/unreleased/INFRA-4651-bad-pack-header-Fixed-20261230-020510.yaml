@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    A fetch from GitHub, an issue pod's or the repository cache's, retries when git stops with
-    `fatal: protocol error: bad pack header`, which git prints when the stream it receives has no
-    valid pack header, as when GitHub ends its answer before the pack. Before, an issue pod's
-    workspace-init exited and the whole provision ran again.
-time: 2026-12-30T02:05:10Z
-custom:
-    Issue: INFRA-4651

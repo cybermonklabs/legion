@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `DISPATCH_MERGE_BOT_PROFILES` takes a prefix by the secrets broker's rule for names: capital letters and digits in words joined by single underscores, from a letter. It refuses a prefix with two underscores in a row, such as `GITHUB__X`, at startup and in `config check`, naming the setting and the entry; before, it took such a prefix and startup failed later, when the broker refused the profile. It no longer sets a length of 2 to 64 characters, which the broker does not set: a one-letter prefix and a longer one are taken.
-time: 2027-01-01T13:26:31Z
-custom:
-  Issue: INFRA-7964

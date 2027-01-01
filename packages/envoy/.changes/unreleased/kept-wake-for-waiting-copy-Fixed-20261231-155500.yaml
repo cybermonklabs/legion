@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The listener no longer wakes a role for a kept message that a listener had begun to end with a dead
-  letter or an expiry notice before it stopped: nobody gets such a message. Before, it could start the
-  role's agent with nothing to read, mostly in the five minutes after the NATS stream changed its
-  leader. A message that still waits for the role's next holder wakes the role as before. The check
-  for wakes also no longer logs and counts a kept message whose topic is refused: the pass that ends
-  the message does so, once.
-time: 2026-12-31T15:55:00Z

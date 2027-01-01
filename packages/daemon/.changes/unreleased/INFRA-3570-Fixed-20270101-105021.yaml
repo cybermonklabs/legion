@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The merger follows Dispatch's classification when carrying attestations and acceptance across
-  a base merge, including a hand-resolved conflict. It waits on an ordinary pull request into
-  another issue's recorded branch and reports incidental defects for new work.
-time: 2027-01-01T10:50:21Z
-custom:
-  Issue: INFRA-3570

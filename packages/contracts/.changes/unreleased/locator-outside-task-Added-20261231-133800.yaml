@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `src/legion-api.ts` reads `outsideTask` on both members of a locator, optional and a boolean:
-  `true` on the locator of a worker launched for a task of another issue, which the daemon writes
-  from contract entry 20261231133701 (`locator-outside-task`).
-time: 2026-12-31T13:38:00Z
-custom:
-  Issue: locator-outside-task

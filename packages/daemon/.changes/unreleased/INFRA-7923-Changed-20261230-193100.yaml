@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Oh My Pi 19.9 moves a Bash command or a Python cell to the background once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role, the controller included. It runs on there to that limit, and its late output wakes the agent. A Python cell that names no limit has 30 seconds. It has no setting for this: `async.enabled`, `bash.autoBackground` and `eval.autoBackground` in an operator's files do nothing.
-time: 2026-12-30T19:31:00Z
-custom:
-  Issue: INFRA-7923

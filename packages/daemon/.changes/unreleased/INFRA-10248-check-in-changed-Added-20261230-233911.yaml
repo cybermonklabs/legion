@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-    The answer loop wakes no agent for a `check_in.changed` event, which asks the agent nothing.
-time: 2026-12-30T23:39:11Z
-custom:
-    Issue: INFRA-10248

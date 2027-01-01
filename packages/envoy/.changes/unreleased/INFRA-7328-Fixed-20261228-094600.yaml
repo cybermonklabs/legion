@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A webhook's note onto a stored CI record that the NATS server lists and cannot read was dropped with a
-  `200`. The delivery is now answered `503`, so the redelivery sweep asks GitHub for it again. The note
-  of a re-run job goes past a record that does not decode, and a WARN names its key.
-time: 2026-12-28T09:46:00Z
-custom:
-  Issue: INFRA-7328

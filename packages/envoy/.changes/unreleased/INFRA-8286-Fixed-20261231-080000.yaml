@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch writes its `envoy.jetstream_api_error` line also when it deletes the job consumer of an
-  older build (`delivery-jobs`) and NATS has none, at each reconcile pass: family `CONSUMER.DELETE`,
-  code 10014. The warning about a state message that the database refuses for good no longer says that
-  the project is read whole, since Dispatch gives up a message whose read is refused too.
-time: 2026-12-31T08:00:00Z
-custom:
-  Issue: INFRA-8286

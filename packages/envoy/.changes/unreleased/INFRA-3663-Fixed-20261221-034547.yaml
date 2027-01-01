@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The GitHub listener sends the force flag when GitHub supplies it. The merge window records each force push, deletion or creation of a base branch in `merge_window_base_force_pushes`, which an earlier release that reads changed-file lists heeds after a roll back. Deploy the listener first, and keep the listener and its durable subscription in place.
-time: 2026-12-21T03:45:47Z
-custom:
-  Issue: INFRA-3663

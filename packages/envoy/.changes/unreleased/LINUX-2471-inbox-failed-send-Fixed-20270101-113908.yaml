@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A direct conversation in the Inbox now says why a message to an agent failed also when the agent's
-  session never accepted it, in the same words as the live agent view. A message that was sent to another
-  session as well no longer shows that other session's result.
-time: 2027-01-01T11:39:08Z
-custom:
-  Issue: LINUX-2471

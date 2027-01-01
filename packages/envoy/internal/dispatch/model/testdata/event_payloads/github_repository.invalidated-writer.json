@@ -1,7 +1,0 @@
-{
-  "type": "github_repository.invalidated",
-  "payload": {
-    "repository_ids": ["123456"],
-    "every_repository": false
-  }
-}

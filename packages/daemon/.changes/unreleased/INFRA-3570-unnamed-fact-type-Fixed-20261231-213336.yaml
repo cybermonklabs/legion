@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An event of a fact type that the workflow does not name now leaves one ERROR line in the
-  daemon's log, with its type, its issue, its source and its ID. The workflow still answers it
-  as before, so what another handler does with the event does not change.
-time: 2026-12-31T21:33:36Z
-custom:
-  Issue: INFRA-3570

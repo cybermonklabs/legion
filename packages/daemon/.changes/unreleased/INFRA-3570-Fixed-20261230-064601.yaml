@@ -1,5 +1,0 @@
-kind: Fixed
-body: Legion applies Dispatch events and recovers missed stops while worker model statistics are pending. Delayed model counts stay with the launch that answered.
-time: 2026-12-30T06:46:01.603780935Z
-custom:
-    Issue: INFRA-3570

@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  The daemon retries an interrupted read of a stopped child's move to Todo. It
-  checks the child's committed history before applying an older move, so a
-  later stop prevents that older move from restarting the child.
-time: 2026-12-31T04:03:15Z
-custom:
-    Issue: INFRA-3570

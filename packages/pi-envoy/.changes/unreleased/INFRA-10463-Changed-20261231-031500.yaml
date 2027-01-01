@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch api` sends a request of any route under `/api/v2` as well as `/api/v1`.
-  Before, `POST /api/v2/session-moves` was the only `/api/v2` request it sent.
-  It still refuses every other request under `/api/v2/session-moves`.
-  `dispatch api --path /api/v2` lists the routes.
-time: 2026-12-31T03:15:00Z
-custom:
-  Issue: INFRA-10463

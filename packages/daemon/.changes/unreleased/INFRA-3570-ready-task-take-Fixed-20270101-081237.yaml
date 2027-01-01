@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  If Dispatch refuses an unanswered task take and the daemon's current read already shows the
-  task ready at a newer revision, that same pass asks for the newer take.
-time: 2027-01-01T08:12:37Z
-custom:
-  Issue: INFRA-3570

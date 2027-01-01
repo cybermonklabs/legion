@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The daemon and `legion tree-waits` read what an issue needs from the `needs` of Dispatch's
-  answer, and from its `blocked_by` where the answer holds no `needs`. An event and a workflow's
-  admission are read as before.
-time: 2027-01-01T05:45:01Z
-custom:
-  Issue: INFRA-10503

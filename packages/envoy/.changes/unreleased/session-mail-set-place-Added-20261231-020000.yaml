@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `envoy-admin session set-place` asks the read service to repair a session's record whose place lies
-  above every copy of its mailbox. It prints how the place stands, and ends with an error where the
-  store has lost a copy or no answer comes. It takes the arguments of `session report`.
-time: 2026-12-31T02:00:00Z
-custom:
-  Issue: INFRA-8632

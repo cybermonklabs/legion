@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An agent that asked a question outside any project does not get its answer again once its token has
-  lost a private project that its person does not see. The rule now reads the projects that the
-  token was issued for, where the auth service's answer names them, and not only those that are left.
-time: 2026-12-31T22:05:00Z
-custom:
-    Issue: INFRA-9351

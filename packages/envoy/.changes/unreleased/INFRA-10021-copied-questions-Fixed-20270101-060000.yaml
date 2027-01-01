@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, and for a limited member at any time, a question block that was copied from a question that its reader may not see reads as a copy of no question. This holds for the questions of a document, for `GET /api/v2/asks?source=`, and for the refusal of a state on such a block. In both cases the questions of a document with copied blocks are always sent whole, without `304 Not Modified`.
-time: 2027-01-01T06:00:00Z
-custom:
-  Issue: INFRA-10021

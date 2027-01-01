@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The `worker-died` notice says whether the daemon started the acceptance owner again
-  or already queued its start. If the failure persists across starts, the managing
-  architect can move an active child to Backlog in Dispatch to stop its local team.
-  The root's notice asks the controller whether to park the root.
-time: 2026-11-30T15:29:18Z
-custom:
-    Issue: INFRA-4382

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A push notification that Dispatch sends as an ask stops waiting no longer counts for the ask's next
-  wait, whose own notification then came late or not at all. When a sign-in ends, the devices of a
-  sign-in made since keep their notifications.
-time: 2026-12-28T18:49:00Z
-custom:
-  Issue: INFRA-7369

@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A request's access line gains `horizon_wait_ms`, how long the request's reads waited for a safe
-  horizon of the event log, added together. The `dispatch: event horizon lag behind the head` line
-  gains `acquire_max_ms`, `observe_max_ms` and `persist_max_ms`, the longest wait for a connection,
-  the longest observation and the longest write of the horizon since the line before.
-time: 2026-12-29T12:10:00Z
-custom:
-  Issue: INFRA-7292

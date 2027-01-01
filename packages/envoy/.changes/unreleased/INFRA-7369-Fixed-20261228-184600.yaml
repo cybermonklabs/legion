@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A server that lost the lease of the reference excerpts' upkeep no longer replaces or deletes the
-  retry time that its successor set for a document it could not read. The document then waited for
-  the next edit or restart instead of its retry. A document whose retry time cannot be stored is
-  now tried again after the shortest wait.
-time: 2026-12-28T18:46:00Z
-custom:
-  Issue: INFRA-7369

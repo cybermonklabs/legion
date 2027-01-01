@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When Dispatch stops, the last log lines of its jobs go to an empty queue, not to the one that
-  earlier lines can have filled behind a blocked log pipe. This includes a stop before the
-  server opens its routes.
-time: 2026-12-30T12:20:00Z
-custom:
-  Issue: INFRA-7297

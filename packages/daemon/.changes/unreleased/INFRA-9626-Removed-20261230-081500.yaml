@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The daemon no longer subscribes to a listener's reports of role messages that were not delivered (`notifications.envoy.exceptions.notifications.role.>`). Such a report carries the message's text, and each daemon heard the reports of every project. The answer to the daemon's own publish decides whether a notice goes again, waits or ends.
-
-  The log lines `role-lane exception not re-held` and `outbox notice not re-held: the listener refused its publish, and its row retries on its own` are gone.
-time: 2026-12-30T08:15:00Z
-custom:
-  Issue: INFRA-9626

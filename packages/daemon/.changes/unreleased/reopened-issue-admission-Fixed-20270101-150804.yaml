@@ -1,5 +1,0 @@
-kind: Fixed
-body: >-
-  A reopened issue can take its admission slot even while the daemon keeps recovering issue state from Dispatch.
-  Recovery passes that leave the issue's tree work outstanding no longer delay the pass that can finish it.
-time: 2027-01-01T15:08:04Z

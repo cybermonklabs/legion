@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The description of `dispatch_token_transition_file` in `legion config reference` says which launches still wait in a pod made before `dispatch_token_broker`, and when that wait opens an update round.
-time: 2026-12-27T23:15:00Z
-custom:
-  Issue: INFRA-8862

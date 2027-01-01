@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The kubeconfig that `gcp:Dispatch` renders, and the one that `gcp:ClusteredNatsHub` renders from `gkeCluster`, put the cluster's name in double quotes, so a cluster named `yes`, `on`, `true`, `null` or another YAML word gives a kubeconfig that client-go loads with that name. Dispatch's `kubeconfig` output and its Kubernetes provider's kubeconfig change by those quotes alone, which the provider takes as an update of itself and no replacement of an object.
-
-  `gcp:ClusteredNatsHub` refuses a `gkeCluster.clusterCaCertificate` in which a space or a tab stands before a block's `BEGIN` line, since Go's PEM reader, and so the Kubernetes provider, skips that block.
-time: 2026-12-31T11:20:13Z
-custom:
-  Issue: INFRA-9366

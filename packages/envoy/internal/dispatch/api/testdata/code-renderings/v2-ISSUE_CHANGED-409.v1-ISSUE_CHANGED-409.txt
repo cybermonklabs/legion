@@ -1,3 +1,0 @@
-v1 v2 ISSUE_CHANGED 409, v1 ISSUE_CHANGED 409	409	application/json	{}	{"code":"ISSUE_CHANGED","error":"m"}
-v2 problem v2 ISSUE_CHANGED 409, v1 ISSUE_CHANGED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_changed","title":"Conflict","status":409,"detail":"m","code":"ISSUE_CHANGED","error":"m"}
-v2 v2 ISSUE_CHANGED 409, v1 ISSUE_CHANGED 409	409	application/json	{}	{"code":"ISSUE_CHANGED","error":"m"}

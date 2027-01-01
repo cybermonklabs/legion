@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Indexing an ask reads the issues that its options and its answer name by their key in one
-  statement. Until now each option that named an issue not read before sent one: about 3,000 for an
-  ask with 3,000 such options.
-time: 2027-01-01T00:50:00Z
-custom:
-  Issue: INFRA-7170

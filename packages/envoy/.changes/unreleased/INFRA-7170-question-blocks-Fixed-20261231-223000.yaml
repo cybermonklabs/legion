@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The server no longer keeps the questions of every document version it has read in memory until it
-  restarts. It keeps those of the versions read last, 32 MiB of them at most, and reads an older
-  version again when it is needed.
-time: 2026-12-31T22:30:00Z
-custom:
-  Issue: INFRA-7170

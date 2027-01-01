@@ -1,6 +1,0 @@
-kind: Added
-body: >-
-  A daemon with `role_service: true` logs at its start `role service: it said who holds the controller's role`, once the role service has answered that question.
-time: 2026-12-31T13:30:00Z
-custom:
-    Issue: INFRA-8526

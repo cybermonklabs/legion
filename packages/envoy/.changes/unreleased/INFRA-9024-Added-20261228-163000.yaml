@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `natsgrant.NativeSession` is the NATS grant of a session on the path `native` whose program can run
-  that path: the role calls and their answers, the session's own heartbeat to the read service, the live
-  view in Dispatch, and the session's own end of the ACP relay. It leaves out the deliver subject of the
-  path `legacy`.
-time: 2026-12-28T16:30:00Z
-custom:
-  Issue: INFRA-9024

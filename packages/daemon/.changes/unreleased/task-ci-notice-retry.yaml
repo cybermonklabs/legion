@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  Task CI failure notices follow the selected task's current session, including when its launch or attempt changes during a send.
-  The daemon skips a queued notice when its pull request head changes or the check passes. A still-failing head can be reported if it returns.
-  Older queued notices can be replayed after startup under the same key for each recipient, including after a lost reply.
-  Repairs inherit their source pull request until they name their own, and a failed holder lookup leaves other checks free to report.
-time: 2026-12-31T17:13:44Z

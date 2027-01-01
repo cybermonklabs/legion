@@ -1,5 +1,0 @@
-kind: Fixed
-body: '`TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt` and `TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch` now run a listener test build of their own, which sets the session consumers'' ack wait, the session pull''s stall, the relay''s receipt wait and the store request wait to 2h0m0s (`main.sessionAckWaitBuild`, `main.sessionPullStallBuild`, `main.relayReceiptWaitBuild` and `main.storeRequestWaitBuild`), in place of the `store_wait` build.'
-time: 2026-12-28T08:24:47Z
-custom:
-    Issue: INFRA-8446

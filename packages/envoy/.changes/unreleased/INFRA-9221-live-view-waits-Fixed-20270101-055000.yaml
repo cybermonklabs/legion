@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The live view of an agent says that it waits for the session until the session sends its conversation. Before, a session that was slow to answer, or that was still reading a long transcript, showed "Nothing yet. This session's next turn appears here as it happens.", as if it had no turns. That sentence now shows only when the session has answered and has no turns.
-time: 2027-01-01T05:50:00Z
-custom:
-  Issue: INFRA-9221

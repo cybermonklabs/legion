@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An agent that has read "Envoy inbound restored" no longer reads "Envoy inbound unavailable" and
-  "Envoy inbound restored" once more because the next save of its message records was refused at that
-  moment. Records that stay silent after that are told a minute later.
-time: 2026-12-30T22:10:00Z
-custom:
-  Issue: INFRA-8612

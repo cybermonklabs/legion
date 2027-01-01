@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A session's sign-in at the NATS hub no longer fails when the secrets broker cannot read who holds the session's name.
-time: 2027-01-01T12:30:00.000000000Z
-custom:
-    Issue: INFRA-9351

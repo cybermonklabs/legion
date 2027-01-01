@@ -1,5 +1,0 @@
-kind: Changed
-body: |-
-  A pull request's `ci` now runs `textcheck_test`, which was built but not run there. It is a `small` test without its former 900-second deadline.
-custom:
-  Issue: textcheck-runs-in-ci

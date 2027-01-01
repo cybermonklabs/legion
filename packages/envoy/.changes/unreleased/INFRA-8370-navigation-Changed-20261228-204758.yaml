@@ -1,5 +1,0 @@
-kind: Changed
-body: The navigation column draws every link as the same kind of row with its count at the right, folds its pinned agents, pinned issues and projects and remembers which are folded, and has an account menu at its top.
-time: 2026-12-28T20:47:58Z
-custom:
-  Issue: INFRA-8370

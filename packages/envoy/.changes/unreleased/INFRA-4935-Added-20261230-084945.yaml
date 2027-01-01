@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Put a `dispatch://issues?...` query on its own line in a Dispatch document to show a live, filterable issue list. Each reader sees only the issues they can access.
-time: 2026-12-30T08:49:45Z
-custom:
-  Issue: INFRA-4935

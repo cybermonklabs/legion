@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An open Dispatch page no longer keeps a project that its reader stops seeing. When a person is taken off a private project, or a project is made private, the page reads again what it holds, also when the change came while the page was away or when the database's notice of it got lost. The event of that change no longer names the project to people who do not see it.
-time: 2026-12-30T07:30:00Z
-custom:
-  Issue: INFRA-10021

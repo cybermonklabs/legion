@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A Dispatch database restored into a PostgreSQL server that has no role `dispatch_reader` migrates again where the migration login may make roles. Before it applies a migration, the migration runner makes the role where the database records `20261224052013`, which made it, so the later grants to the role no longer stop the run with "role does not exist". A login that may not make roles now stops at that step, before it applies a migration, with the error that says the deployment must make the role first. Running Dispatch says how to restore a dump: make the role first, let only the database's own logins connect, and give Dispatch's login back its 30-second statement timeout.
-time: 2026-12-29T08:45:52Z
-custom:
-  Issue: INFRA-7964

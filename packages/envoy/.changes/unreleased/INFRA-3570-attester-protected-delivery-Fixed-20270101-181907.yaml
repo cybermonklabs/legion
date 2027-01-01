@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch credits the protected merge of a task's own reported pull request when the task checks an input and has merge duty. A verified delivery releases tasks that need that output and counts toward verified close. Dispatch keeps the tester's evidence when it prunes the delivered pull request's check set and reads required checks for waiting reviews after the pull request merges.
-time: 2027-01-01T18:19:07Z
-custom:
-  Issue: INFRA-3570

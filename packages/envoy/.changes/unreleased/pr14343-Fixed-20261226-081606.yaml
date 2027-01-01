@@ -1,8 +1,0 @@
-kind: Fixed
-body: |
-  The project daemon can post queued notices through POST /api/v2/issues/{key}/notice-comments. Dispatch checks the original request before adding party-address escapes and a bounded artifact-refusal sentence, then stores the complete comment without delivering quoted mentions. The stored comment can exceed the ordinary block limits. Malformed metadata and every caller but the daemon of the issue's project are refused before claiming an idempotency key. The author of an enlarged comment can shorten or delete it within the ordinary edit limits. During rollout or rollback, a daemon retains notices until a compatible receiver serves them.
-  A private issue that the caller may not see is refused as a missing one is, and decision-block checks preserve both source and reader interpretations of a leading byte order mark.
-  Search snippet ranking bounds per-block text-search vectors to the block's first 65,536 characters so a stored block above the ordinary unit limit cannot fail a search page, and block-ID alignment skips reword matching past 32,768 live blocks while reading only live blocks.
-time: 2026-12-26T08:16:06Z
-custom:
-  Issue: pr14343

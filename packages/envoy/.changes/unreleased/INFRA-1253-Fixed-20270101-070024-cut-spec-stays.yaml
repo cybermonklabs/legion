@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A Spec or Verification whose words are all taken out stays on the page after the empty text is saved,
-  with its Undo and its earlier versions. It went away before, and the words with it.
-time: 2027-01-01T07:00:24Z
-custom:
-    Issue: INFRA-1253

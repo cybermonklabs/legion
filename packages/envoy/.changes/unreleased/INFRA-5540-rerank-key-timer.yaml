@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The second read of a reranked search's keys, which the search sends where the first read found a key whose project the caller cannot read, now counts in the request's access time too.
-time: 2027-01-01T07:53:06Z
-custom:
-  Issue: INFRA-5540

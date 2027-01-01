@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A Retry of a refused answer or request for changes keeps the words the reader changed in the box after the refusal. Once the Retry lands, the card shows those words under the recorded answer, to copy, and says that the answer was recorded with the words sent and that the changed words were not sent. The card says the same when an answer recorded in the reader's own name elsewhere, such as in another tab, closes the question while words wait in the box. Before, the Retry emptied the box, so the changed words were lost.
-time: 2026-12-31T08:13:26Z
-custom:
-  Issue: INFRA-6758

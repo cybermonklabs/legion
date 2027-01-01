@@ -1,6 +1,0 @@
-kind: Added
-body: >-
-  Dispatch's task pull schema preserves the optional base_commit alongside github_readiness.
-time: 2026-12-27T18:48:06Z
-custom:
-  Issue: INFRA-3570

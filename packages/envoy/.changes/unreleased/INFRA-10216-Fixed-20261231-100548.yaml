@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A push to the default branch no longer makes the `merge-window` check owe far more conflict questions than the conflict worker can answer. GitHub drops its `mergeable` answer for many pull requests at each push, and each of those was then compared with every open pull request, so checks could say "Not judged" for a long time after a run of merges.
-  A pull request that its checks, its own CI, its design gate or the results of its Dispatch issue already keep out is now left out also while GitHub's answer is missing, and a missing fact adds a comparison only where one of the two pull requests could rank above the other, or where the merge queue or a merge in progress may land it whatever its rank. In a repository with a queue cap, a pull request whose stack is not read still brings the wider set.
-time: 2026-12-31T10:05:48Z
-custom:
-  Issue: INFRA-10216

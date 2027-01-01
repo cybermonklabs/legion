@@ -1,5 +1,0 @@
-kind: Fixed
-body: Importing a GitHub reference that Dispatch already holds now records its skipped related-item check in the request's transaction. A failed commit leaves no audit row, and a repeat under the same Idempotency-Key cannot record the successful import twice if its response is lost.
-time: 2026-12-29T20:51:05Z
-custom:
-  Issue: keyed-existing-import

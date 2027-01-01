@@ -1,3 +1,0 @@
-v1 v2 STALE_EPOCH 409, v1 STALE_EPOCH 409	409	application/json	{}	{"code":"STALE_EPOCH","error":"m"}
-v2 problem v2 STALE_EPOCH 409, v1 STALE_EPOCH 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#stale_epoch","title":"Conflict","status":409,"detail":"m","code":"STALE_EPOCH","error":"m"}
-v2 v2 STALE_EPOCH 409, v1 STALE_EPOCH 409	409	application/json	{}	{"code":"STALE_EPOCH","error":"m"}

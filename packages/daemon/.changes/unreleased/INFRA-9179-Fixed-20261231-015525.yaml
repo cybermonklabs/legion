@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  When Codex refuses a call the Codex bridge makes while it starts a worker, the bridge's error now
-  shows at most 4 KiB of Codex's own message: its start and its end, with the number of bytes cut
-  between them. Before, the error held the whole message, whatever its length. The bridge removes the
-  credentials of each URL before it cuts, so a cut never splits a URL's credential.
-time: 2026-12-31T01:55:25Z
-custom:
-  Issue: INFRA-9179

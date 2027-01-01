@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Where Dispatch refuses the word that a command's result is not known, the agent in Oh My Pi is told so
-  also when the person made the message a command by an edit.
-time: 2026-12-31T01:10:00Z
-custom:
-  Issue: INFRA-8612

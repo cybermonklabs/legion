@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `internal/roles` declares the record that says who serves a group of roles, the listener or the role
-  service, with `EncodeGroup` and `DecodeGroup`, and `internal/bus` its bucket `envoy_role_groups`
-  (`RoleGroupsBucket`) with its two keys (`RoleGroupSmall`, `RoleGroupRest`) and their filter
-  (`RoleGroupKeys`).
-time: 2026-12-27T17:30:01Z
-custom:
-  Issue: INFRA-8535

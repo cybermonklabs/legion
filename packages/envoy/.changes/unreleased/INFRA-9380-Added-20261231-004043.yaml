@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `AGENT_SECRETS_MACHINE_IDENTITY=oidc` trades a JWT that one of the broker's configured OIDC issuers signs, such as an Agent Substrate actor's token. The token is read from the file `AGENT_SECRETS_MACHINE_TOKEN_FILE` names, again at every trade, and presented as `urn:ietf:params:oauth:token-type:jwt`. With `AGENT_SECRETS_KEY_DIR` set, the trade proves the role's own `key.pem` there, as a `kubernetes` role does. The Go client and the TypeScript client of the plugins both take the kind. `agent-secrets` refuses it (exit 2), as it refuses `kubernetes`, since the broker mints no launcher credential for it. The `kubernetes` and `pool` kinds are unchanged.
-time: 2026-12-31T00:40:43Z
-custom:
-  Issue: INFRA-9380
