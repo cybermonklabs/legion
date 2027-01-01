@@ -233,7 +233,8 @@ export interface CutGuard {
    * Checks the hosts of these keys that no earlier call checked, before the first statement that
    * reads them, and keeps the keys for `after`. `waitEndsAt` ends this check's waits earlier than
    * the guard's own end, never later: a read that may start its statements only until some time
-   * names it here. An end that is not a finite number is refused.
+   * names it here. An end of +Infinity is no end, the same as naming none; NaN and -Infinity are
+   * refused.
    */
   before(
     keys: readonly SessionKey[],
@@ -276,8 +277,8 @@ export interface CutGuard {
  * every wait by `waitEndsAt` (on `wait.now`'s clock) as well: a read with a budget names there the
  * time by which its waits must end, so that a wait never takes the time its later work needs. A
  * wait sends a poll only where one as long as the longest host statement of this guard so far would
- * end by then, so a wait does not end a poll past its end. An end that is not a finite number is
- * refused: a read with no end names none.
+ * end by then, so a wait does not end a poll past its end. An end of +Infinity is no end, the same
+ * as naming none; NaN and -Infinity are refused. Each poll of a wait first stops at `signal`.
  */
 export function cutGuard(
   read: StoreReader,
@@ -285,7 +286,7 @@ export function cutGuard(
 ): CutGuard {
   const { observedAt, depends, wait: openWait, waitEndsAt = Number.POSITIVE_INFINITY } = cut;
   if (!Number.isSafeInteger(observedAt)) throw new RangeError("Use an integer cut observation.");
-  refuseEndless(cut.waitEndsAt);
+  refuseUnusableEnd(cut.waitEndsAt);
   const checked = new Map<string, HostState>();
   const keys = new Map<string, SessionKey>();
   const refused: HostRefusal[] = [];
@@ -329,6 +330,7 @@ export function cutGuard(
       .join(", ")}`;
     waits += 1;
     for (;;) {
+      signal.throwIfAborted();
       // The time left to sleep before a poll that ends by the deadline.
       const left = deadline - openWait.now() - longestHostMs;
       if (left <= 0) {
@@ -382,7 +384,7 @@ export function cutGuard(
   };
   return {
     async before(given, signal, options) {
-      refuseEndless(options?.waitEndsAt);
+      refuseUnusableEnd(options?.waitEndsAt);
       for (const { host, sessionId } of given)
         keys.set(`${host}\u0000${sessionId}`, { host, sessionId });
       return checkHosts(
@@ -425,10 +427,13 @@ export function cutGuard(
   };
 }
 
-/** Refuses a wait end that is given and is not a finite number (NaN would poll with no sleep). */
-function refuseEndless(endsAt: number | undefined) {
-  if (endsAt !== undefined && !Number.isFinite(endsAt))
-    throw new RangeError("Use a finite wait end, or name none.");
+/**
+ * Refuses a wait end of NaN, which would poll with no sleep, or of -Infinity. +Infinity is no end,
+ * the same as naming none.
+ */
+function refuseUnusableEnd(endsAt: number | undefined) {
+  if (endsAt !== undefined && (Number.isNaN(endsAt) || endsAt === Number.NEGATIVE_INFINITY))
+    throw new RangeError("Use a wait end that is a time, or +Infinity or none for no end.");
 }
 
 /**

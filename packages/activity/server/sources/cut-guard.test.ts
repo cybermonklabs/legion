@@ -26,10 +26,14 @@ type HostRow = {
 };
 type SessionRow = { host: string; sessionId: string; reason: string };
 
+// A store that answers the host rows given in turn (the last one repeats). It refuses a statement
+// past the thousandth, far more than any test here needs, so a guard that polls without end fails
+// its test and does not run until memory runs out.
 function fakeStore(hosts: HostRow[][], sessions: SessionRow[] = []) {
   const calls: { sql: string; params: Params }[] = [];
   let hostReads = 0;
   const read: StoreReader = <T>(sql: string, params: Params, decode: (raw: unknown) => T) => {
+    if (calls.length >= 1_000) throw new Error("The guard sent more than 1,000 statements.");
     calls.push({ sql, params });
     const requested = params.hosts as readonly string[];
     let rows: unknown[];
@@ -292,6 +296,7 @@ function waitClock(start = observedAt + 60_000) {
     now: () => now,
     sleep: async (ms, sleepSignal) => {
       sleepSignal.throwIfAborted();
+      if (!(ms >= 0)) throw new RangeError(`The guard asked to sleep ${ms} ms.`);
       now += ms;
     },
     log: (line) => lines.push(line),
@@ -547,7 +552,8 @@ function timedStore(
 }
 
 // Fails if a wait bounds its polls by its own check's first statement and its own polls alone: the
-// second wait of one check would send a 0.7 s poll at 5.7 s that ends 0.7 s past the 6 s end.
+// second wait of one check would sleep the 0.3 s left and send a 0.7 s poll at 6 s that ends 0.7 s
+// past the end.
 test("a second wait of one check bounds its polls by the guard's longest host statement so far", async () => {
   const clock = waitClock();
   const start = clock.now();
@@ -654,30 +660,223 @@ test("an after-check with less time left than its own host statement refuses at 
   expect(clock.lines).toEqual([]);
 });
 
-// Fails if an end that is not a finite number reaches a wait: NaN sleeps 0 ms and polls until the
-// signal stops it. With committed hosts the plant answers proven where the test wants a refusal.
-test("a wait end that is not a finite number is refused at the guard and at a check", async () => {
-  for (const end of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+// Fails if a later check forgets an earlier check's slower host statement: a second `before` of
+// 10 ms, or a `before` of 0.1 s after a `hosts` check of 2 s, would bound its polls by its own
+// statement and end its last poll 0.69 s or 1.1 s past the end.
+test("a later check bounds its polls by an earlier check's longer host statement", async () => {
+  // A `before` of host a takes 0.7 s. A `before` of host b takes 10 ms and finds b's load open,
+  // and its polls take 0.7 s.
+  const clock = waitClock();
+  const start = clock.now();
+  const store = timedStore(
+    clock,
+    [[committed("a", 3), committed("b", 3), open("b", 4)]],
+    [700, 10, 700]
+  );
+  const waitEndsAt = start + 700 + 10 + 4_800;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await guard.before([key("b", "s2")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "b", status: "open_load" }],
+    sessions: [],
+    waitedMs: 4_800,
+  });
+  // The second check ends at 0.71 s; it sleeps 4.1 s and its 0.7 s poll ends at the end exactly.
+  expect(store.calls.length).toBe(3);
+  expect(clock.now()).toBe(waitEndsAt);
+  // A `hosts` check of host b takes 2 s. A `before` of host a takes 0.1 s and finds a's load open,
+  // and its polls take 2 s.
+  const later = waitClock();
+  const from = later.now();
+  const hostsFirst = timedStore(
+    later,
+    [[committed("a", 3), open("a", 4), committed("b", 3)]],
+    [2_000, 100, 2_000]
+  );
+  const endsAt = from + 8_000;
+  const hostsGuard = cutGuard(hostsFirst.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: later.wait,
+    waitEndsAt: endsAt,
+  });
+  expect(await hostsGuard.hosts(["b"], signal)).toEqual({ proven: true });
+  expect(await hostsGuard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 5_900,
+  });
+  // The `before` ends at 2.1 s; it sleeps 3.9 s and its 2 s poll ends at the end exactly.
+  expect(hostsFirst.calls.length).toBe(3);
+  expect(later.now()).toBe(endsAt);
+});
+
+// Fails if the polls of a later wait are not timed: the third wait would bound its poll by the
+// first wait's 0.1 s poll, not the second wait's 1.5 s one, and end it 1.4 s past the end.
+test("a slow poll of one wait bounds the polls of the waits after it", async () => {
+  const clock = waitClock();
+  const start = clock.now();
+  // The check takes no time and finds load 4 open. The first wait's poll (0.1 s) finds load 5
+  // open; the second wait's poll (1.5 s) finds load 6 open, and so does the third's.
+  const store = timedStore(
+    clock,
+    [
+      [committed("a", 3), open("a", 4)],
+      [committed("a", 3), open("a", 5)],
+      [committed("a", 3), open("a", 6)],
+    ],
+    [0, 100, 1_500]
+  );
+  const waitEndsAt = start + 14_000;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 14_000,
+  });
+  // The first two waits' polls end at 5.1 s and 11.6 s. The third wait sleeps the 0.9 s that
+  // leaves its poll 1.5 s, so the poll ends at the end exactly.
+  expect(store.calls.length).toBe(4);
+  expect(clock.now()).toBe(waitEndsAt);
+  expect(clock.lines).toEqual([
+    "Activity waited 5 s at the cut for the load of a (batch 4) to commit (wait 1 of 3).",
+    "Activity waited 7 s at the cut for the load of a (batch 5) to commit (wait 2 of 3).",
+    "Activity stopped waiting at the cut for the load of a (batch 6) to commit after 2 s: the read has no time left to wait.",
+  ]);
+});
+
+// Fails if a wait polls again when the time left is zero or less. With polls that take no time,
+// the last poll leaves 0 ms, and a wait that then sleeps 0 ms and polls again never ends: the
+// store refuses its statement past the thousandth. With polls of 0.7 s, the last poll leaves
+// -0.7 s, and the clock refuses a sleep of less than 0 ms.
+test("a wait ends when the time left before a poll is zero or less", async () => {
+  for (const pollMs of [0, 700]) {
+    const clock = waitClock();
+    const start = clock.now();
+    const store = timedStore(clock, [[committed("a", 3), open("a", 4)]], [0, pollMs]);
+    const waitEndsAt = start + 7_000;
+    const guard = cutGuard(store.read, {
+      observedAt,
+      depends: { messages: true },
+      wait: clock.wait,
+      waitEndsAt,
+    });
+    expect(await guard.before([key("a", "s1")], signal)).toEqual({
+      proven: false,
+      hosts: [{ host: "a", status: "open_load" }],
+      sessions: [],
+      waitedMs: 7_000,
+    });
+    // A poll after 5 s, and the last one after the time left that lets it end by the end.
+    expect(store.calls.length).toBe(3);
+    expect(clock.now()).toBe(waitEndsAt);
+  }
+});
+
+// Fails if the wait goes on after its signal aborts when its sleep and its store ignore the
+// signal: it would poll until the cut is 30 minutes old and answer a refusal.
+test("a wait stops at its signal before each poll, though its sleep and its store ignore it", async () => {
+  const clock = waitClock();
+  const controller = new AbortController();
+  const store = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const read: StoreReader = (...args) => {
+    // The first poll: the reader is cancelled while it runs.
+    if (store.calls.length === 1) controller.abort(new Error("refresh ended"));
+    return store.read(...args);
+  };
+  const guard = cutGuard(read, {
+    observedAt,
+    depends: { messages: true },
+    wait: {
+      ...clock.wait,
+      sleep: async (ms) => {
+        clock.advance(ms);
+      },
+    },
+  });
+  await expect(guard.before([key("a", "s1")], controller.signal)).rejects.toThrow("refresh ended");
+  expect(store.calls.length).toBe(2);
+});
+
+// Fails if NaN or -Infinity reaches a wait: NaN sleeps 0 ms and polls until the signal stops it.
+// With committed hosts the plant answers proven where the test wants a refusal.
+test("a wait end of NaN or -Infinity is refused at the guard and at a check", async () => {
+  for (const end of [Number.NaN, Number.NEGATIVE_INFINITY]) {
     const clock = waitClock();
     const store = fakeStore([[committed("a", 3)]]);
-    expect(() =>
-      cutGuard(store.read, {
-        observedAt,
-        depends: { messages: true },
-        wait: clock.wait,
-        waitEndsAt: end,
-      })
-    ).toThrow(RangeError);
+    const atGuard = (() => {
+      try {
+        cutGuard(store.read, {
+          observedAt,
+          depends: { messages: true },
+          wait: clock.wait,
+          waitEndsAt: end,
+        });
+      } catch (cause) {
+        return cause;
+      }
+    })();
     const guard = cutGuard(store.read, {
       observedAt,
       depends: { messages: true },
       wait: clock.wait,
     });
-    await expect(guard.before([key("a", "s1")], signal, { waitEndsAt: end })).rejects.toThrow(
-      RangeError
+    const atCheck = await guard.before([key("a", "s1")], signal, { waitEndsAt: end }).then(
+      () => undefined,
+      (cause: unknown) => cause
     );
+    for (const refusal of [atGuard, atCheck]) {
+      expect(refusal).toBeInstanceOf(RangeError);
+      expect((refusal as RangeError).message).toBe(
+        "Use a wait end that is a time, or +Infinity or none for no end."
+      );
+    }
     expect(store.calls.length).toBe(0);
   }
+});
+
+// Fails if +Infinity is refused or read as an end: the load stays open, so a wait with no end polls
+// until the cut is 30 minutes old, as one that names none does.
+test("a wait end of +Infinity is no end, the same as naming none", async () => {
+  const run = async (guardEnd?: number, checkEnd?: number) => {
+    const clock = waitClock(observedAt + 29 * 60_000);
+    const store = fakeStore([[committed("a", 3), open("a", 4)]]);
+    const guard = cutGuard(store.read, {
+      observedAt,
+      depends: { messages: true },
+      wait: clock.wait,
+      ...(guardEnd === undefined ? {} : { waitEndsAt: guardEnd }),
+    });
+    const verdict = await guard.before(
+      [key("a", "s1")],
+      signal,
+      checkEnd === undefined ? undefined : { waitEndsAt: checkEnd }
+    );
+    return { verdict, calls: store.calls.length, now: clock.now(), lines: clock.lines };
+  };
+  const none = await run();
+  expect(none.verdict).toMatchObject({ proven: false, waitedMs: 60_000 });
+  expect(none.now).toBe(observedAt + 30 * 60_000);
+  const endless = Number.POSITIVE_INFINITY;
+  for (const [guardEnd, checkEnd] of [
+    [endless, undefined],
+    [undefined, endless],
+    [endless, endless],
+  ])
+    expect(await run(guardEnd, checkEnd)).toEqual(none);
 });
 
 // Fails if a check's own end does not end its waits, or lets them pass the guard's end.

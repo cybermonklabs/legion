@@ -95,7 +95,11 @@ export interface SurfaceStepContext {
   pullCredits?: Promise<readonly MergedPullCredit[]>;
   /** Supplies the prepared merged credits from the Pulls step. */
   preparePullCredits?(credits: readonly MergedPullCredit[]): void;
-  /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
+  /**
+   * When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write.
+   * `Number.POSITIVE_INFINITY` is a budget with no end: a step then stops only at its signal, and
+   * its store reads name no end for their waits.
+   */
   budgetEndsAt: number;
 }
 
