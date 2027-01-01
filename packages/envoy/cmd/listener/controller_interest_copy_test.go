@@ -28,7 +28,7 @@ const (
 	interestProject          = "ALPHA"
 	interestIssueFollow      = "notifications.dispatch.issue.ALPHA.>"
 	interestIssueCopy        = "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
-	interestControllerLane   = "notifications.legion.ALPHA.controller"
+	interestControllerLane   = "notifications.legion.alpha.controller"
 	interestTeam             = "notifications.team.deploys.all"
 	interestMergeState       = "merge_state"
 )
@@ -91,14 +91,14 @@ func (a *interestAuthority) requireNoRead(t *testing.T, sessionID string) {
 	}
 }
 
-type interestSession struct {
+type followingSession struct {
 	rig       *relayRig
 	authority *interestAuthority
 	id        string
 	standIn   *sessionStandIn
 }
 
-func startInterestSession(t *testing.T, gate, controller bool, follows ...string) interestSession {
+func startFollowingSession(t *testing.T, gate, controller bool, follows ...string) followingSession {
 	t.Helper()
 	var authority *interestAuthority
 	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
@@ -125,10 +125,10 @@ func startInterestSession(t *testing.T, gate, controller bool, follows ...string
 		return answerDone(frame)
 	})
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", follows...))
-	return interestSession{rig: rig, authority: authority, id: sessionID, standIn: standIn}
+	return followingSession{rig: rig, authority: authority, id: sessionID, standIn: standIn}
 }
 
-func (s interestSession) store(t *testing.T, subject string, item contracts.Envelope) uint64 {
+func (s followingSession) store(t *testing.T, subject string, item contracts.Envelope) uint64 {
 	t.Helper()
 	message := natsgo.NewMsg(subject)
 	message.Data = marshalListenerEnvelope(t, item)
@@ -142,7 +142,7 @@ func (s interestSession) store(t *testing.T, subject string, item contracts.Enve
 	return ack.Sequence
 }
 
-func (s interestSession) requireDropped(t *testing.T, subject string, seq uint64) {
+func (s followingSession) requireDropped(t *testing.T, subject string, seq uint64) {
 	t.Helper()
 	testwait.Eventually(t, "the listener's line that it withheld the copy on "+subject, func() bool {
 		return len(s.rig.logLines(t, interestCopyWithheldLine, s.id)) > 0
@@ -155,7 +155,7 @@ func (s interestSession) requireDropped(t *testing.T, subject string, seq uint64
 	s.rig.noneThroughMarker(t, s.standIn, s.id)
 }
 
-func (s interestSession) requireDelivered(t *testing.T, items []contracts.Envelope, seqs []uint64) {
+func (s followingSession) requireDelivered(t *testing.T, items []contracts.Envelope, seqs []uint64) {
 	t.Helper()
 	requireFrames(t, s.standIn.receive(t, len(items)), items...)
 	for _, seq := range seqs {
@@ -178,7 +178,7 @@ func followedCopy(t *testing.T, subject, source, sender string) contracts.Envelo
 	return item
 }
 
-func daemonNotice(topic, summary string) contracts.Envelope {
+func daemonRoleNotice(topic, summary string) contracts.Envelope {
 	item := listenerTestEnvelope(topic, "legion-daemon-"+id.New())
 	item.Source, item.SourceSession, item.PayloadSummary = "agent", contracts.LegionDaemonSessionPrefix+interestProject, summary
 	return item
@@ -232,7 +232,7 @@ func TestAControllerIsSentNoCopyOfWhatItFollows(t *testing.T) {
 			if row.follow != "" {
 				follows = append(follows, row.follow)
 			}
-			s := startInterestSession(t, row.gate, row.controller, follows...)
+			s := startFollowingSession(t, row.gate, row.controller, follows...)
 			subject := row.subject
 			if subject == interestMergeState {
 				subject = laneSubject(t, func() (string, error) { return native.MergeStateSubject("acme", "widgets", "7", s.id) })
@@ -285,13 +285,13 @@ func TestAControllerGetsWhatIsSentToItAndToItsRoles(t *testing.T) {
 		}},
 		{"a task the daemon sends it", "", func(t *testing.T, sessionID string) []interestFrame {
 			agent := contracts.LegacyAgentSubject(sessionID)
-			return []interestFrame{{agent, daemonNotice(agent, "A task of ALPHA-8 waits for you")}}
+			return []interestFrame{{agent, daemonRoleNotice(agent, "A task of ALPHA-8 waits for you")}}
 		}},
 		{"the daemon's hourly wake to the controller role it holds", "", func(t *testing.T, sessionID string) []interestFrame {
-			return []interestFrame{{contracts.LegacyAgentSubject(sessionID), daemonNotice(contracts.RoleTopicPrefix+role, "Hourly wake for ALPHA")}}
+			return []interestFrame{{contracts.LegacyAgentSubject(sessionID), daemonRoleNotice(contracts.RoleTopicPrefix+role, "Hourly wake for ALPHA")}}
 		}},
 		{"a notice on its project's legacy controller lane", interestControllerLane, func(t *testing.T, sessionID string) []interestFrame {
-			return []interestFrame{{interestControllerLane, daemonNotice(interestControllerLane, "ALPHA-8 is paused")}}
+			return []interestFrame{{interestControllerLane, daemonRoleNotice(interestControllerLane, "ALPHA-8 is paused")}}
 		}},
 		{"a secret request's wake", "", func(t *testing.T, sessionID string) []interestFrame {
 			agent := contracts.LegacyAgentSubject(sessionID)
@@ -319,7 +319,7 @@ func TestAControllerGetsWhatIsSentToItAndToItsRoles(t *testing.T) {
 			if row.follow != "" {
 				follows = append(follows, row.follow)
 			}
-			s := startInterestSession(t, true, true, follows...)
+			s := startFollowingSession(t, true, true, follows...)
 			var items []contracts.Envelope
 			var seqs []uint64
 			for _, frame := range row.frames(t, s.id) {
@@ -335,7 +335,7 @@ func TestAnInterestCopyWaitsWhileTheRoleViewCannotAnswer(t *testing.T) {
 	t.Parallel()
 	t.Run("control B: the role claim view cannot be served", func(t *testing.T) {
 		t.Parallel()
-		s := startInterestSession(t, true, false, interestIssueFollow)
+		s := startFollowingSession(t, true, false, interestIssueFollow)
 		restore := refuseRoleClaimView(t, s.rig.harness.registry)
 		item := followedCopy(t, interestIssueCopy, "dispatch", "")
 		seq := s.store(t, interestIssueCopy, item)
