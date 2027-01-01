@@ -5,6 +5,7 @@ import {
   answers,
   type Endpoint,
   getEndpoint,
+  named,
   respond,
   UnmodelledQuery,
 } from "./endpoint";
@@ -75,5 +76,30 @@ test("respond passes an endpoint's refusal status through", () => {
   expect(respond([refused, write], world(), ask("PATCH", "/api/v1/issues/CORE-1"))).toEqual({
     body: { code: "FORBIDDEN", message: "not yours" },
     status: 403,
+  });
+});
+
+test("a literal segment takes its escaped form, and an escaped slash stays inside its segment, as in Go's router", () => {
+  const seen: Record<string, string>[] = [];
+  const endpoints: Endpoint[] = [
+    {
+      answer: (_world, asked) => {
+        seen.push({ path: asked.path });
+        return { body: [], status: 200 };
+      },
+      method: "GET",
+      path: "/api/v1/issues/{key}/handoffs",
+    },
+  ];
+
+  const escaped = respond(shellEndpoints, world(), ask("GET", "/api/v1/%70rojects"));
+  const slash = respond(endpoints, world(), ask("GET", "/api/v1/issues/CORE%2F1/handoffs"));
+  const split = respond(endpoints, world(), ask("GET", "/api/v1/issues/CORE/1/handoffs"));
+
+  expect("status" in escaped && escaped.status).toBe(200);
+  expect("status" in slash && slash.status).toBe(200);
+  expect(split).toEqual({ unanswered: "no endpoint takes this request" });
+  expect(named(endpoints[0] as Endpoint, ask("GET", "/api/v1/issues/CORE%2F1/handoffs"))).toEqual({
+    key: "CORE/1",
   });
 });

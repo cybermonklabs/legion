@@ -18,14 +18,15 @@
  * route's schema. `GET /__fake/report` returns both lists.
  */
 
+import { STATUS_CODES } from "node:http";
 import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
 import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
 import { type Ask, type Endpoint, respond } from "./endpoint";
+import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
-import { FAKE_TOKEN_HEADER } from "./ready";
 import { person, type World } from "./world";
 
 export interface FakeOptions {
@@ -60,6 +61,37 @@ const CHECKED_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST:
 
 function refusal(code: string, error: string, status: number): Response {
   return Response.json({ code, error }, { status });
+}
+
+/** An answer before it is written: its status, its body as the fake holds it, and its headers. */
+interface Sending {
+  readonly status: number;
+  readonly body?: unknown;
+  readonly headers?: HeadersInit;
+}
+
+/** The roots whose refusals Dispatch writes as RFC 9457 problems (`routeRefusalForm`). */
+const PROBLEM_ROOTS = ["/api/v2", "/api/internal"];
+const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
+
+/** A refusal of a request for `path` in the form Dispatch writes it (`apirefusal.Write`): `code`
+ *  and `error` as JSON, or under an /api/v2 root a problem whose title is the status's text. */
+function refusalFor(path: string, code: string, error: string, status: number): Sending {
+  if (!PROBLEM_ROOTS.some((root) => path === root || path.startsWith(`${root}/`))) {
+    return { body: { code, error }, status };
+  }
+  return {
+    body: {
+      type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
+      title: STATUS_CODES[status] ?? "",
+      status,
+      detail: error,
+      code,
+      error,
+    },
+    headers: { "content-type": "application/problem+json" },
+    status,
+  };
 }
 
 function signedInLogin(request: Request): string | undefined {
@@ -314,14 +346,51 @@ export function startFake(options: FakeOptions): Fake {
     log(`fake: ${label} ${name}`);
   }
 
+  /** `sending` as the response the page gets, and the body the page reads from it: a JSON body
+   *  is serialized once, and the check reads the JSON it parses back, so it reads what is sent. */
+  function written(sending: Sending): { response: Response; read: unknown } {
+    const bodyless = sending.body === undefined || sending.status === 204 || sending.status === 304;
+    const headers = new Headers(sending.headers);
+    if (!bodyless && !headers.has("content-type")) headers.set("content-type", "application/json");
+    const json = isJsonMediaType(mediaTypeOf(headers.get("content-type") ?? ""));
+    let payload: BodyInit | null = null;
+    let read: unknown;
+    if (!bodyless && !json && typeof sending.body === "string") {
+      payload = sending.body;
+      read = sending.body;
+    } else if (!bodyless && !json && sending.body instanceof Uint8Array) {
+      payload = sending.body.slice();
+      read = sending.body;
+    } else if (!bodyless) {
+      const text = JSON.stringify(sending.body);
+      payload = text ?? null;
+      read = text === undefined ? undefined : JSON.parse(text);
+    }
+    return { read, response: new Response(payload, { headers, status: sending.status }) };
+  }
+
+  /** `sending` as written, after the check of what the page reads against the contract. */
+  function send(request: Request, path: string, sending: Sending): Response {
+    const { read, response } = written(sending);
+    if (coveredByContract(path)) {
+      checked += 1;
+      const contentType = response.headers.get("content-type") ?? undefined;
+      const off = offContract(request.method, path, sending.status, read, contentType);
+      if (off !== undefined) note(offContractAnswers, "off contract", off);
+    }
+    return response;
+  }
+
   const server: Server<undefined> = Bun.serve<undefined>({
     async fetch(request, serving) {
       const url = new URL(request.url);
       const host = `${hostname}:${serving.port}`;
       const origin = `http://${host}`;
       const given = request.headers.get("host") ?? "";
+      const path = url.pathname;
       if (given.toLowerCase() !== host.toLowerCase()) {
-        return refusal("HOST_MISMATCH", `request Host ${given} is not ${host}`, 421);
+        const error = `request Host ${given} is not ${host}`;
+        return send(request, path, refusalFor(path, "HOST_MISMATCH", error, 421));
       }
       if (url.pathname === "/ws/live") {
         if ((url.searchParams.get("web_build") ?? "") === "") {
@@ -335,8 +404,12 @@ export function startFake(options: FakeOptions): Fake {
         if (refused !== undefined) return refused;
         return serving.upgrade(request) ? undefined : upgraderRefusal(500, "Internal Server Error");
       }
-      if (!originAdmitted(request, url.pathname, origin)) {
-        return refusal("ORIGIN_REFUSED", "invalid request origin", 403);
+      if (!originAdmitted(request, path, origin)) {
+        return send(
+          request,
+          path,
+          refusalFor(path, "ORIGIN_REFUSED", "invalid request origin", 403)
+        );
       }
       if (request.method === "GET" && url.pathname === "/__fake/report") {
         const headers =
@@ -348,12 +421,13 @@ export function startFake(options: FakeOptions): Fake {
       }
       if (request.method === "GET" && url.pathname === "/api/v2/dashboard-builds") {
         const entry = request.headers.get(DISPATCH_WEB_BUILD_HEADER) ?? "";
-        return Response.json({
+        const builds: PageOfDashboardBuildV2 = {
           items: [{ entry, serving: true }],
           limit: 50,
           offset: 0,
           total: 1,
-        } satisfies PageOfDashboardBuildV2);
+        };
+        return send(request, path, { body: builds, status: 200 });
       }
       const body = Object.hasOwn(SAFE_METHODS, request.method)
         ? null
@@ -368,24 +442,11 @@ export function startFake(options: FakeOptions): Fake {
       if ("unanswered" in answer) {
         const name = `${requestName(request.method, url)}: ${answer.unanswered}`;
         note(unanswered, "unanswered", name);
-        return refusal("FAKE_UNANSWERED", name, 501);
+        // The fake's own answer, not Dispatch's: the report lists it as unanswered, not as
+        // checked against the contract.
+        return written(refusalFor(path, "FAKE_UNANSWERED", name, 501)).response;
       }
-      const bodyless = answer.body === undefined || answer.status === 204 || answer.status === 304;
-      const headers = new Headers(answer.headers);
-      if (!bodyless && !headers.has("content-type"))
-        headers.set("content-type", "application/json");
-      const sent = bodyless ? undefined : answer.body;
-      const contentType = headers.get("content-type") ?? undefined;
-      if (coveredByContract(url.pathname)) checked += 1;
-      const off = offContract(request.method, url.pathname, answer.status, sent, contentType);
-      if (off !== undefined) note(offContractAnswers, "off contract", off);
-      let payload: BodyInit | null = null;
-      if (!bodyless && !isJsonMediaType(mediaTypeOf(contentType ?? ""))) {
-        if (typeof answer.body === "string") payload = answer.body;
-        else if (answer.body instanceof Uint8Array) payload = answer.body.slice();
-      }
-      if (!bodyless && payload === null) payload = JSON.stringify(answer.body);
-      return new Response(payload, { headers, status: answer.status });
+      return send(request, path, answer);
     },
     hostname,
     port: options.port ?? 0,

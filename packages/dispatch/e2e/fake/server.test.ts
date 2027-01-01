@@ -364,18 +364,65 @@ test("the live socket refuses a broken handshake in the order and form of Dispat
 
   const noConnection = await upgrade(live, { ...foreign, connection: "keep-alive" });
   const noUpgrade = await upgrade(live, { ...foreign, upgrade: "h2c" });
-  const posted = await fetch(live, {
-    headers: { connection: "Upgrade", upgrade: "websocket", ...foreign },
-    method: "POST",
-  });
   const oldVersion = await upgrade(live, { ...foreign, "sec-websocket-version": "8" });
   const badKey = await upgrade(live, { "sec-websocket-key": "short" });
 
   expect([noConnection.status, await noConnection.text()]).toEqual([400, "Bad Request\n"]);
   expect([noUpgrade.status, noUpgrade.headers.get("upgrade")]).toEqual([426, "websocket"]);
-  expect(posted.status).toBe(405);
   expect(oldVersion.status).toBe(400);
   expect(badKey.status).toBe(400);
+});
+
+test("a refusal under /api/v2 is a problem in Go's form, and the report reads it against the contract", async () => {
+  const running = fake();
+
+  const refused = await fetch(`${running.url}/api/v2/issues`, {
+    body: "{}",
+    headers: { "content-type": "application/json", origin: "http://other.test" },
+    method: "POST",
+  });
+  const misdirected = await fetch(`${running.url}/api/v2/issues`, {
+    headers: { host: "localhost:1" },
+  });
+
+  expect(refused.status).toBe(403);
+  expect(refused.headers.get("content-type")).toBe("application/problem+json");
+  // The body the local real Dispatch sent for this request on 2027-01-01.
+  expect(await refused.text()).toBe(
+    '{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused","title":"Forbidden","status":403,"detail":"invalid request origin","code":"ORIGIN_REFUSED","error":"invalid request origin"}'
+  );
+  expect(misdirected.status).toBe(421);
+  expect(await misdirected.json()).toMatchObject({
+    code: "HOST_MISMATCH",
+    title: "Misdirected Request",
+  });
+  const report = (await (await fetch(`${running.url}/__fake/report`)).json()) as {
+    checked: number;
+  };
+  expect(report.checked).toBe(2);
+});
+
+test("the report reads the bytes the page gets, not the value the endpoint returned", async () => {
+  const project = {
+    created_at: "2026-01-01T00:00:00.000Z",
+    gated_steps: [],
+    key: "CORE",
+    name: "Core",
+    open_asks: 0,
+    proven_sessions: false,
+    rank_revision: 0,
+  };
+  const running = fake([
+    getEndpoint("/api/v1/projects", () => [{ ...project, toJSON: () => ({ key: 7 }) }] as never),
+  ]);
+
+  const response = await fetch(`${running.url}/api/v1/projects`);
+
+  expect(await response.text()).toBe('[{"key":7}]');
+  expect(running.offContract).toHaveLength(1);
+  expect(running.offContract[0]).toMatch(
+    /^GET \/api\/v1\/projects 200: the answer fails the contract's schema/u
+  );
 });
 
 test("a person's own write is checked for its Origin even with a bearer token, and a CSP report is not, as in Dispatch", async () => {

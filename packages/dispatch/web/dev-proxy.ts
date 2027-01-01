@@ -63,7 +63,9 @@ export function loopbackPeer(address: string | undefined): boolean {
   return address !== undefined && /^(127\.|::1$|::ffff:127\.)/u.test(address);
 }
 
-const ANY_PAGE = "http://vite.invalid";
+/** Two different origins a path is resolved against: a path that keeps each one's origin names no
+ *  host of its own, so it stays on whatever page it is sent to. */
+const PAGES = ["http://one.invalid", "http://two.invalid"];
 
 /** The path on the Vite origin that a redirect to the service's `location` names, or undefined
  *  where it names another origin, or a path a browser resolves to another origin (such as
@@ -71,8 +73,11 @@ const ANY_PAGE = "http://vite.invalid";
 export function pathOnThePage(location: string | undefined, origin: string): string | undefined {
   if (location !== origin && location?.startsWith(`${origin}/`) !== true) return undefined;
   const path = location.slice(origin.length) || "/";
-  if (!path.startsWith("/") || !URL.canParse(path, ANY_PAGE)) return undefined;
-  return new URL(path, ANY_PAGE).origin === ANY_PAGE ? path : undefined;
+  if (!path.startsWith("/")) return undefined;
+  const stays = PAGES.every(
+    (page) => URL.canParse(path, page) && new URL(path, page).origin === page
+  );
+  return stays ? path : undefined;
 }
 
 /** The headers the proxy sets on a request to the service at `origin`. */

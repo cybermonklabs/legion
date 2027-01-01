@@ -222,6 +222,8 @@ test("a redirect to the service becomes a path on the Vite page, and never one t
   expect(pathOnThePage(`${service}//evil.test/path`, service)).toBeUndefined();
   expect(pathOnThePage(`${service}/\\evil.test`, service)).toBeUndefined();
   expect(pathOnThePage(`${service}/\t/evil.test/path`, service)).toBeUndefined();
+  expect(pathOnThePage(`${service}//vite.invalid/path`, service)).toBeUndefined();
+  expect(pathOnThePage(`${service}//one.invalid/path`, service)).toBeUndefined();
   expect(pathOnThePage(`${service}/\n/evil.test`, service)).toBeUndefined();
   expect(pathOnThePage(`${service}/%2F/evil.test`, service)).toBe("/%2F/evil.test");
   expect(pathOnThePage("http://127.0.0.1:87669/x", service)).toBeUndefined();

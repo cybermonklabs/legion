@@ -8,8 +8,9 @@
  * `bun --watch` on a free port, and runs Vite in this process with `DISPATCH_API` naming the
  * fake. It prints the ready line only when both are its own: Vite's `listen` resolved on the
  * port asked for (`strictPort`, so a port another program took fails the start), and the fake
- * answered its report with the token this launch gave it (`ready.ts`), each try within 2 s. When
- * the fake ends or cannot start, or on Ctrl-C, it closes Vite, stops the fake and waits for it.
+ * answered its report with the token this launch gave it (`launch.ts`), each try within 2 s. When
+ * the fake ends or cannot start, on Ctrl-C, SIGTERM or SIGHUP, or on an error, it closes Vite,
+ * stops the fake and waits for it; the fake also ends if this process is killed.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -18,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createServer, type ViteDevServer } from "vite";
 
-import { awaitToken, FAKE_TOKEN_ENV } from "./ready";
+import { awaitToken, FAKE_TOKEN_ENV, withoutExitHandlers } from "./launch";
 import { DEFAULT_SCENARIO, scenarios } from "./scenarios";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
@@ -83,24 +84,37 @@ if (generated.error !== undefined) fail(`could not run gen-api.ts: ${generated.e
 if (generated.status !== 0) fail(`gen-api.ts exited ${generated.status ?? generated.signal}`, 1);
 const typesAt = seconds(began);
 
+// This process is the one owner of what it starts: it starts Vite and the fake, it alone handles
+// the signals and failures that end the command, and `stop` closes Vite, ends the fake and waits
+// for it before the command exits. The fake also ends when its standard input, a pipe from this
+// process, closes, so it cannot outlive this process even after a SIGKILL.
 const fakeUrl = `http://127.0.0.1:${freePort()}`;
 const token = randomUUID();
 const fake = spawn(
   "bun",
-  ["--watch", "e2e/fake/serve.ts", "--scenario", values.scenario, "--port", new URL(fakeUrl).port],
-  { env: { ...process.env, [FAKE_TOKEN_ENV]: token }, stdio: "inherit" }
+  [
+    "--watch",
+    "e2e/fake/serve.ts",
+    "--exit-with-stdin",
+    "--scenario",
+    values.scenario,
+    "--port",
+    new URL(fakeUrl).port,
+  ],
+  { env: { ...process.env, [FAKE_TOKEN_ENV]: token }, stdio: ["pipe", "inherit", "inherit"] }
 );
 
 let vite: ViteDevServer | undefined;
 let stopping = false;
 
-/** Closes Vite, stops the fake (killing it after 5 s), waits for it, and exits. */
+/** Closes Vite, ends the fake (killing it after 5 s), waits for it, and exits with `code`. */
 async function stop(code: number): Promise<never> {
   if (!stopping) {
     stopping = true;
     await vite?.close().catch(() => undefined);
-    if (fake.pid !== undefined && fake.exitCode === null && fake.signalCode === null) {
+    if (fake.exitCode === null && fake.signalCode === null) {
       const ended = new Promise((resolve) => fake.once("exit", resolve));
+      fake.stdin?.end();
       fake.kill("SIGTERM");
       const timer = setTimeout(() => fake.kill("SIGKILL"), STOP_WITHIN_MS);
       await ended;
@@ -112,6 +126,14 @@ async function stop(code: number): Promise<never> {
 }
 process.on("SIGINT", () => void stop(130));
 process.on("SIGTERM", () => void stop(143));
+process.on("SIGHUP", () => void stop(129));
+for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+  process.on(event, (error: unknown) => {
+    process.stderr.write(`ui: ${error instanceof Error ? error.message : String(error)}\n`);
+    void stop(1);
+  });
+}
+fake.stdin?.on("error", () => undefined);
 fake.on("error", (error) => {
   process.stderr.write(`ui: the fake could not start: ${error.message}\n`);
   void stop(1);
@@ -125,10 +147,13 @@ let pageUrl = "";
 try {
   process.env.DISPATCH_API = fakeUrl;
   const port = given ?? freePort();
-  vite = await createServer({
-    configFile: "web/vite.config.ts",
-    server: { host: "127.0.0.1", port, strictPort: true },
-  });
+  // Vite's own exit handlers would exit before the fake is stopped.
+  vite = await withoutExitHandlers(() =>
+    createServer({
+      configFile: "web/vite.config.ts",
+      server: { host: "127.0.0.1", port, strictPort: true },
+    })
+  );
   await vite.listen();
   const address = vite.httpServer?.address();
   if (address === null || typeof address !== "object" || address?.port !== port) {

@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "vite";
 
 import { shellEndpoints } from "./endpoints/shell";
-import { answersWithToken, awaitToken, FAKE_TOKEN_HEADER } from "./ready";
+import { answersWithToken, awaitToken, FAKE_TOKEN_HEADER, withoutExitHandlers } from "./launch";
 import { type Fake, startFake } from "./server";
 import { person, world } from "./world";
 
@@ -77,4 +82,53 @@ test("a port nobody listens on is a no, and the wait ends at its limit", async (
   expect(await answersWithToken(url, "launch-a", 500)).toBe(false);
   expect(await awaitToken(url, "launch-a", { attemptMs: 200, withinMs: 600 })).toBe(false);
   expect(performance.now() - started).toBeLessThan(2500);
+});
+
+test("Vite's own exit handlers are taken off, and every other handler stays", async () => {
+  const root = mkdtempSync(join(tmpdir(), "launch-"));
+  stops.push(() => rmSync(root, { force: true, recursive: true }));
+  const mine = () => undefined;
+  process.on("SIGTERM", mine);
+  stops.push(() => void process.off("SIGTERM", mine));
+  const start = () =>
+    createServer({
+      configFile: false,
+      logLevel: "silent",
+      root,
+      server: { hmr: false, watch: null },
+    });
+  const before = process.listeners("SIGTERM").length;
+
+  const plain = await start();
+  const addedByVite = process.listeners("SIGTERM").length - before;
+  await plain.close();
+  const owned = await withoutExitHandlers(start);
+  stops.push(() => owned.close());
+
+  expect(addedByVite).toBe(1);
+  expect(process.listeners("SIGTERM")).toHaveLength(before);
+  expect(process.listeners("SIGTERM")).toContain(mine);
+});
+
+function child(tie: boolean) {
+  const launch = join(import.meta.dir, "launch.ts");
+  const script = `${tie ? `import { exitWhenStdinCloses } from ${JSON.stringify(launch)}; exitWhenStdinCloses(0);` : ""} setInterval(() => {}, 1000);`;
+  const started = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "ignore", "ignore"] });
+  stops.push(() => void started.kill("SIGKILL"));
+  const ended = new Promise<number | null>((resolve) => started.once("exit", resolve));
+  return { ended, started };
+}
+
+test("a process tied to its standard input ends when the pipe closes, and an untied one does not", async () => {
+  const tied = child(true);
+  const untied = child(false);
+  await Bun.sleep(500);
+
+  tied.started.stdin?.end();
+  untied.started.stdin?.end();
+  const outcome = await Promise.race([tied.ended, Bun.sleep(3000).then(() => "running")]);
+  const control = await Promise.race([untied.ended, Bun.sleep(1500).then(() => "running")]);
+
+  expect(outcome).toBe(0);
+  expect(control).toBe("running");
 });

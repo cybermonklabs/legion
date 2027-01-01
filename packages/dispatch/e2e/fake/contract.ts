@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020";
 
+import { segmentOf } from "./endpoint";
+
 export interface OpenApiOperation {
   requestBody?: unknown;
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
@@ -41,16 +43,6 @@ export function routeTable(document: OpenApiDocument): RouteTable["routes"] {
     route,
     segments: route.split("/"),
   }));
-}
-
-/** A path segment as Go's router compares it with a literal segment: percent-decoded after the
- *  path is split, so `%6fpen` is `open` and `%2F` stays inside its segment. */
-function segmentOf(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
 }
 
 /** The templated route `path` is an instance of, or undefined where none is. A `{name}` segment

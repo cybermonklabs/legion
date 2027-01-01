@@ -47,10 +47,25 @@ function parameter(segment: string): string | undefined {
   return /^\{([^{}]+)\}$/u.exec(segment)?.[1];
 }
 
+/** A path segment as Go's router reads it: percent-decoded after the path is split, so `%70`
+ *  is `p` and `%2F` stays inside its segment. A segment with a malformed escape stays as sent. */
+export function segmentOf(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** The segments of a request path as Go's router reads them (`segmentOf`). */
+export function segmentsOf(path: string): string[] {
+  return path.split("/").map(segmentOf);
+}
+
 export function taken(endpoint: Endpoint, ask: Ask): boolean {
   if (endpoint.method !== ask.method) return false;
   const wanted = endpoint.path.split("/");
-  const given = ask.path.split("/");
+  const given = segmentsOf(ask.path);
   return (
     wanted.length === given.length &&
     wanted.every((part, index) => {
@@ -61,7 +76,7 @@ export function taken(endpoint: Endpoint, ask: Ask): boolean {
 }
 
 export function named(endpoint: Endpoint, ask: Ask): Record<string, string> {
-  const given = ask.path.split("/");
+  const given = segmentsOf(ask.path);
   const found: Record<string, string> = {};
   for (const [index, part] of endpoint.path.split("/").entries()) {
     const name = parameter(part);
