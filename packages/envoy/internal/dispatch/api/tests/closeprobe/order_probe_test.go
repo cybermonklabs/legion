@@ -230,6 +230,10 @@ func TestOrderProbe(t *testing.T) {
 	_ = lag(targets)
 	start = published()
 	time.Sleep(time.Second)
+	opened, already := time.Now(), 0
+	mu.Lock()
+	already = len(moved)
+	mu.Unlock()
 	took = nil
 	for _, key := range targets {
 		closing.Go(func() {
@@ -240,12 +244,15 @@ func TestOrderProbe(t *testing.T) {
 		})
 		time.Sleep(time.Duration(1000/others) * time.Millisecond)
 	}
+	offered := time.Since(opened)
 	closing.Wait()
+	answered := time.Since(opened)
 	close(stop)
 	wait.Wait()
 	fmt.Printf("BESIDE %s rate=%.1f/s closes %s\n", name, others, spread(took))
 	fmt.Printf("BESIDE %s rate=%.1f/s others %s\n", name, others, spread(moved))
 	fmt.Printf("BESIDE %s rate=%.1f/s rank-order reads %s\n", name, others, spread(reads))
+	fmt.Printf("BESIDE %s closes started in %.1f s, the last answered after %.1f s, other saves before them %d\n", name, offered.Seconds(), answered.Seconds(), already)
 	lagged = lag(targets)
 	fmt.Printf("BESIDE %s lag %s events=%d saves=%d\n", name, lagged, published()-start, len(took)+len(moved))
 }
