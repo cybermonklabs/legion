@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
@@ -297,6 +299,7 @@ func TestANoteThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing.T) 
 		wantHeld(t, r)
 		v.wantStates("job:One", "saved")
 		v.wantStates("job:call_1", "saved")
+		wantPrompts(t, r, "Do it.", "Go on.")
 	})
 }
 
@@ -609,6 +612,44 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The runner calls Opened with its lock, so the message waits for that lock before the runner looks for the result.
+func TestAResultThatADeadLauncherSteeredIsNotSentBeforeTheLookForIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering = true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Show()
+				return turn.Hold()
+			}
+			return turn.Reply("BGW7A3F")
+		}
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		r.jobEnds("job:call_1", result)
+		pass(10 * time.Minute)
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		next := launcherwire.TurnRequest{ID: uuid.NewString(), Conversation: r.opened, Message: "m-2", Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}}
+		r.daemon.set(func(d *daemon) {
+			d.onOpen = func() {
+				go send(r, next, launcherwire.DecodeTurnAnswer)
+				for range 10_000 {
+					runtime.Gosched()
+				}
+			}
+		})
+		r.dies()
+		pass(time.Hour)
+		if got, want := r.prompts(), []string{"Do it.", "Go on."}; !slices.Equal(got, want) {
+			t.Fatalf("the prompts are %q, want %q", got, want)
+		}
+		wantShown(t, r, result, 1)
+		wantHeld(t, r)
+		wantMarks(t, r)
+	})
 }
 
 func TestAResultThatAStoppedTurnDroppedGoesIntoTheNextOneOnce(t *testing.T) {
