@@ -35,6 +35,21 @@ func mergeBotModeProfiles(mode string) []string {
 	return nil
 }
 
+// mergeBotRerunProfile is the profile whose grant reruns the failed jobs of a GitHub Actions run of
+// a repository in mode (POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs, a
+// GitHub-tested group's second run): the stage profile in stage mode and the land profile in land
+// and drain mode, one of the profiles the mode asks the broker for (mergeBotModeProfiles), and ""
+// in a mode that writes nothing. Both hold Actions write, which the rerun needs.
+func mergeBotRerunProfile(mode string) string {
+	switch mode {
+	case mergebot.ModeStage:
+		return brokertokens.GITHUB_MERGE_BOT_STAGE
+	case mergebot.ModeLand, mergebot.ModeDrain:
+		return brokertokens.GITHUB_MERGE_BOT_LAND
+	}
+	return ""
+}
+
 const mergeBotProfilesSetting = "DISPATCH_MERGE_BOT_PROFILES"
 
 // mergeBotProfilePrefix is the shape of a prefix of profile names: capital letters, digits and

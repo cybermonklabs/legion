@@ -306,6 +306,19 @@ func (c *Client) WorkflowRunAttemptJSON(ctx context.Context, token, owner, repo 
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt), responseLimit)
 }
 
+// RerunFailedJobs asks GitHub to run the failed jobs of run runID once more, with the jobs that
+// depend on them, as the run's next attempt
+// (`POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs`), with token, which must
+// hold Actions write. GitHub's 201 alone is success; any other status is a *StatusError.
+func (c *Client) RerunFailedJobs(ctx context.Context, token, owner, repo string, runID int64) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/rerun-failed-jobs",
+		http.StatusCreated, struct{}{})
+	return err
+}
+
 // WorkflowJobJSON reads one job by its job ID, not the jobs of its workflow run.
 func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string, jobID int64) ([]byte, int, error) {
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/jobs/"+strconv.FormatInt(jobID, 10), responseLimit)

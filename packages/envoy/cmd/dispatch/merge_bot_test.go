@@ -78,6 +78,35 @@ func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
 	}
 }
 
+// The boot's merge bot reruns the failed jobs of a GitHub-tested group's failed checks only with
+// DISPATCH_MERGE_BOT_SECOND_RUN on and the App's client to read the runs with; otherwise it has no
+// reruns, and judges a failed GitHub run at once.
+func TestTheBootsMergeBotRerunsFailedJobsOnlyWithSecondRunsOn(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.boot", PEM: pem}, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := resolveBootConfig(bootEnvironment(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_MERGE_BOT_SECOND_RUN": "on"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bot := newMergeBot(off, nil, client, core.Deps{}, nil, mergeBotWriter{}, nil); bot.Reruns != nil {
+		t.Fatalf("the boot's merge bot reruns failed jobs with %T though DISPATCH_MERGE_BOT_SECOND_RUN is unset", bot.Reruns)
+	}
+	if bot := newMergeBot(on, nil, nil, core.Deps{}, nil, mergeBotWriter{}, nil); bot.Reruns != nil {
+		t.Fatalf("the boot's merge bot reruns failed jobs with %T though it has no App client to read the runs with", bot.Reruns)
+	}
+	if bot := newMergeBot(on, nil, client, core.Deps{}, nil, mergeBotWriter{}, nil); bot.Reruns == nil {
+		t.Fatal("the boot's merge bot reruns no failed jobs with DISPATCH_MERGE_BOT_SECOND_RUN on and the App's client")
+	}
+}
+
 func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"

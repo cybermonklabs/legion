@@ -108,6 +108,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		teller = teller.WithPullRequestComments(mergebotgithub.NewPullRequestComments(gitHub))
 	}
 	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
+	writes := mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles)
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
@@ -124,7 +125,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer, profiles: boot.MergeBotProfiles},
 		Teller:        teller,
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles),
+		Writes:        writes,
 		Rules:         rules,
 	}
 	if worker != nil {
@@ -133,6 +134,11 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	withBuildTester(bot, boot, records)
 	if gitHub != nil {
 		bot.OwnCI = reads.OwnCI
+		// A GitHub-tested group's failed checks get their second run only with
+		// DISPATCH_MERGE_BOT_SECOND_RUN on; otherwise Reruns stays nil and the bot judges at once.
+		if boot.MergeBotSecondRun {
+			bot.Reruns = mergebotgithub.NewReruns(reads, writes, func(repo string) string { return mergeBotRerunProfile(boot.MergeBotModes.Of(repo)) })
+		}
 	}
 	return bot
 }

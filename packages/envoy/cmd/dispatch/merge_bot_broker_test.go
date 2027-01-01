@@ -100,6 +100,8 @@ func (g *brokerGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer = fmt.Sprintf(`{"sha":"%040d","merged":true}`, 70)
 	case r.Method == http.MethodPut && r.URL.Path == repo+"/pulls/8/merge-async":
 		status, answer = http.StatusAccepted, `{"status":"pending","uuid":"request-1"}`
+	case r.Method == http.MethodPost && r.URL.Path == repo+"/actions/runs/701/rerun-failed-jobs":
+		status, answer = http.StatusCreated, `{}`
 	case r.Method != http.MethodGet || r.URL.Path != repo:
 		http.NotFound(w, r)
 		return
@@ -198,6 +200,67 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	for _, profile := range mergeBotLandProfiles {
 		if !asked[profile] {
 			t.Fatalf("the broker took no request of %s: %+v", profile, requests)
+		}
+	}
+}
+
+// The merge bot reruns the failed jobs of a GitHub Actions run with the write profile of its
+// repository's mode: the stage profile in stage mode and the land profile in land mode. A rerun of a
+// run the stand-in GitHub does not route stays refused.
+func TestMergeBotRerunsFailedJobsWithTheProfileOfItsMode(t *testing.T) {
+	_, pem := githubtest.Key(t)
+	reads, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-bot-reads", PEM: pem}, "http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ mode, profile string }{
+		{mergebot.ModeStage, brokertokens.GITHUB_MERGE_BOT_STAGE},
+		{mergebot.ModeLand, brokertokens.GITHUB_MERGE_BOT_LAND},
+	} {
+		t.Run(row.mode, func(t *testing.T) {
+			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+			github := newBrokerGitHub(rig)
+			boot := brokerBoot(rig, row.mode)
+			boot.MergeBotSecondRun = true
+			writer, err := openMergeBotWriter(t.Context(), clock.Real(), boot, brokerApp(t), []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("open the merge bot's writer in %s mode: %v", row.mode, err)
+			}
+			bot := newMergeBot(boot, nil, reads, core.Deps{}, nil, writer, nil)
+			if bot.Reruns == nil {
+				t.Fatalf("the merge bot in %s mode with second runs on reruns nothing", row.mode)
+			}
+			if err := bot.Reruns.RerunFailedJobs(t.Context(), brokerBotRepo, 701); err != nil {
+				t.Fatalf("rerun the failed jobs of run 701 in %s mode: %v", row.mode, err)
+			}
+			want := brokerCall{what: "POST /repos/" + brokerBotRepo + "/actions/runs/701/rerun-failed-jobs", profile: row.profile}
+			if call := github.last(); call != want {
+				t.Fatalf("the rerun in %s mode reached GitHub as %+v; want %+v", row.mode, call, want)
+			}
+			if err := bot.Reruns.RerunFailedJobs(t.Context(), brokerBotRepo, 702); err == nil || !strings.Contains(err.Error(), "status 404") {
+				t.Fatalf("a rerun of run 702, which the stand-in GitHub does not route, = %v; want its 404", err)
+			}
+			if call := github.last(); call != want {
+				t.Fatalf("the refused rerun of run 702 in %s mode was taken as %+v", row.mode, call)
+			}
+		})
+	}
+}
+
+// Each mode that writes reruns with one of the profiles that it asks the broker for at startup:
+// the stage profile in stage mode, and the land profile in land and drain mode. A mode that writes
+// nothing has no rerun profile.
+func TestMergeBotRerunProfileIsOneOfItsModesProfiles(t *testing.T) {
+	for mode, want := range map[string]string{
+		mergebot.ModeOff:   "",
+		mergebot.ModePrint: "",
+		mergebot.ModeStage: brokertokens.GITHUB_MERGE_BOT_STAGE,
+		mergebot.ModeLand:  brokertokens.GITHUB_MERGE_BOT_LAND,
+		mergebot.ModeDrain: brokertokens.GITHUB_MERGE_BOT_LAND,
+	} {
+		got := mergeBotRerunProfile(mode)
+		if got != want || got != "" && !slices.Contains(mergeBotModeProfiles(mode), got) {
+			t.Fatalf("the rerun profile of %s mode = %q; want %q, one of %v", mode, got, want, mergeBotModeProfiles(mode))
 		}
 	}
 }
