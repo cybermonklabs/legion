@@ -67,6 +67,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"check_states_owe_verification_approval":               {},
 	"check_states_rekey_former_heads":                      {},
 	"ci_check_map_heads_owe":                               {},
+	"ci_receipt_debts_settle":                              {},
 	"comment_list_mark":                                    {},
 	"comment_list_mark_below":                              {},
 	"comment_list_mark_document":                           {},
