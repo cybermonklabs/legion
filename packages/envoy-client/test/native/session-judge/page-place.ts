@@ -17,17 +17,24 @@ function isUnreadable(
 }
 
 /** @internal A page that ends below the number that its read asked for, without a word on what follows, counts like one that says
- * `more`. */
+ * `more`, but for a live copy: no word of the service holds that back (`isShort`). */
+export interface HeardPage extends SessionMailPage {
+  readonly isShort?: true;
+}
+
 export function heardAs(answer: SessionAnswer, { verb, request }: SessionRequest): SessionAnswer {
   if (verb !== "mail" || !("result" in answer) || !("copies" in answer.result)) return answer;
   const { result, request_id } = answer;
   const through = result.through.get(SESSION)?.seq;
   const isShort =
+    !result.more &&
     result.gaps_full !== true &&
     result.retry_after_ms === undefined &&
     through !== undefined &&
     through < (request.reach ?? 0n);
-  return isShort ? { request_id, result: { ...result, more: true } } : answer;
+  if (!isShort) return answer;
+  const page: HeardPage = { ...result, more: true, isShort: true };
+  return { request_id, result: page };
 }
 
 /** @internal A page of another mailbox than its read names, `other_mailbox` to a call that names none or that very mailbox, and a

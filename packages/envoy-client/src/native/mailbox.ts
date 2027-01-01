@@ -15,6 +15,8 @@ export type Spot = SessionPlace;
 /** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
 export type Passed = (SessionCopyId | (Spot & { readonly message_id?: undefined })) & {
   readonly isEarlier?: true;
+  /** @internal It came live in line once so many reads had gone out. The page of none of them says whose its number is. */
+  readonly since?: number;
 };
 
 interface Dropped {
@@ -23,7 +25,12 @@ interface Dropped {
   readonly seq: bigint;
   readonly since: number;
   readonly isAway?: true;
+  /** @internal A gap that a dropped page has named holds its number, and no read goes for it alone. */
+  readonly isGap?: true;
+  /** @internal Fan-out's own entry for a gap, which came live. */
+  readonly isEntry?: true;
   readonly pagedAt?: number;
+  readonly isGoneOver?: true;
 }
 
 interface PageWait {
@@ -31,6 +38,7 @@ interface PageWait {
   readonly until: number;
   readonly read: number;
   readonly page: number;
+  readonly saysMore: boolean;
 }
 
 export interface Mailbox {
@@ -104,6 +112,10 @@ export interface Unfinished {
   readonly spot: Spot;
 }
 
+interface InRow extends Unfinished {
+  readonly id: string;
+}
+
 export const TRY_MS = 120_000;
 const higher = (a: bigint, b = 0n): bigint => (a > b ? a : b);
 const isOnItsWay = (at: number, now: number): boolean => now - at < TRY_MS;
@@ -137,7 +149,8 @@ export function newMailbox(session: string): Mailbox {
 const lastCopy = ({ passed }: Mailbox): bigint | undefined =>
   passed.filter(({ message_id }) => message_id !== undefined).at(-1)?.seq;
 
-export function cut(state: Mailbox): Mailbox {
+/** @internal A place whose receipt has had no answer counts as not sent on the next connection. */
+export function cut({ sentPlace, ...state }: Mailbox): Mailbox {
   return {
     ...state,
     reading: "none",
@@ -225,7 +238,14 @@ function move(state: Mailbox, store: string): Mailbox {
 export const pageWait = ({ waits }: Mailbox): number | undefined =>
   waits.length === 0 ? undefined : Math.max(...waits.map(({ until }) => until));
 
-const isWaiting = (state: Mailbox, now: number): boolean => now < (pageWait(state) ?? now);
+export const isWaiting = (state: Mailbox, now: number): boolean => now < (pageWait(state) ?? now);
+
+/** @internal A page that names a wait leaves a read to do in any case. This says whether that read has anything to bring. */
+export const hasMoreToRead = (state: Mailbox): boolean =>
+  state.waits.some(({ saysMore }) => saysMore) ||
+  state.isReadOwed === true ||
+  passedOver(state).length > 0 ||
+  reachOf(state) > (state.passed.at(-1)?.seq ?? 0n);
 
 export function hearReach(state: Mailbox, store: string, seq: bigint): Mailbox {
   return state.store === store && seq > state.reach && seq > state.number.seq
@@ -242,8 +262,7 @@ export function isNext(
   readonly kind: "give" | "known" | "read" | "mailbox";
 } {
   const { copy, mailbox_id: store } = live;
-  const isGap = "kind" in copy && copy.kind === "gap";
-  const observed = isGap ? state : drop(state, store, [copy]);
+  const observed = drop(state, store, [copy]);
   if (state.store === undefined)
     return { state: hearReach(otherMailbox(observed, store), store, copy.seq), kind: "read" };
   if (state.store !== store) {
@@ -266,15 +285,37 @@ export function isNext(
     !gate.isFree
   )
     return { state: heard, kind: "read" };
+  const next = {
+    ...heard,
+    dropped: heard.dropped.filter(({ id, seq }) => id !== copy.message_id || seq !== copy.seq),
+    reach: heard.reach > copy.seq ? heard.reach : 0n,
+    number: spotOf(copy),
+    passed: pass(state, state.passed, [copy], copy, state.reads),
+  };
   return {
     kind: gate.isKnown || isComplete(state, copy.message_id) ? "known" : "give",
-    state: {
-      ...heard,
-      reach: heard.reach > copy.seq ? heard.reach : 0n,
-      number: spotOf(copy),
-      passed: pass(state.passed, [copy], copy),
-    },
+    state: goesOverOther(state, store, copy)
+      ? { ...drop(next, store, [{ seq: copy.seq }]), readsFrom: state.reads }
+      : next,
   };
+}
+
+const isOfGap = ({ isEntry, isGap }: Dropped): boolean => isEntry === true || isGap === true;
+
+/** @internal The mailbox has gone back: this copy goes over a number under which another message is known, or a copy that could not be read.
+ * Only a read that goes out after the copy can show whose number it is. */
+function goesOverOther(
+  { dropped, identities, number, passed }: Mailbox,
+  store: string,
+  { message_id: id, seq }: Pick<SessionCopyId, "message_id" | "seq">
+): boolean {
+  const isOver = (other: string | undefined, at = 0n): boolean =>
+    other !== id && number.seq < at && at <= seq;
+  return (
+    dropped.some((one) => one.store === store && !isOfGap(one) && isOver(one.id, one.seq)) ||
+    passed.some((one) => one.message_id !== undefined && isOver(one.message_id, one.seq)) ||
+    [...identities].some(([other, { numbers }]) => isOver(other, numbers.get(store)))
+  );
 }
 
 function hear(
@@ -296,13 +337,21 @@ function hear(
 function drop(
   state: Mailbox,
   store: string,
-  copies: readonly { readonly message_id?: string; readonly seq: bigint }[]
+  copies: readonly {
+    readonly message_id?: string;
+    readonly kind?: string;
+    readonly seq: bigint;
+    readonly isGap?: true;
+  }[]
 ): Mailbox {
   const isAway = state.store !== undefined && state.store !== store;
+  const isDone = (id: string | undefined): boolean => id !== undefined && isComplete(state, id);
   const words = copies
-    .filter(({ message_id: id }) => id === undefined || !isComplete(state, id))
-    .map(({ message_id: id, seq }) => ({
-      ...(id === undefined ? {} : { id }),
+    .filter(({ message_id: id, seq }) => !isDone(id) || isOverOpen(state, store, id, seq))
+    .map(({ message_id: id, kind, seq, isGap }) => ({
+      ...(id === undefined || isDone(id) ? {} : { id }),
+      ...(isGap === undefined ? {} : { isGap }),
+      ...(kind === "gap" ? { isEntry: true as const } : {}),
       store,
       seq,
       since: state.reads,
@@ -332,20 +381,35 @@ function goOver(
   open: ReadonlySet<string>
 ): Mailbox {
   const through = page.through.get(state.session)?.seq ?? -1n;
+  const from = read.after.get(state.session) ?? -1n;
+  const isGoneOver = ({ store, seq, since }: Dropped): boolean =>
+    store === page.mailbox_id && since < read.moment && from < seq && seq <= through;
   const isOver = ({ id, store, seq, since }: Dropped): boolean =>
     store === page.mailbox_id &&
     !(id !== undefined && open.has(id) && isPassed(state, id)) &&
     (page.copies.some(({ message_id }) => message_id === id) ||
       (since < read.moment && seq <= through));
-  const isAnswered = ({ store, since, isAway }: Dropped): boolean =>
-    isAway === true && store === page.mailbox_id && since < read.moment;
+  const isAnswered = ({ store, since, isAway, isGap }: Dropped): boolean =>
+    (isAway ?? isGap) === true && store === page.mailbox_id && since < read.moment;
   return {
     ...state,
     dropped: state.dropped
       .filter((one) => !isOver(one))
-      .map((one) => (isAnswered(one) ? { ...one, pagedAt: state.pages } : one)),
+      .map((one) => (isAnswered(one) ? { ...one, pagedAt: state.pages } : one))
+      .map((one) => (isGoneOver(one) ? { ...one, isGoneOver: true } : one)),
   };
 }
+
+/** @internal A refused message holds no number that a page has gone over since: what that page has shown there counts. */
+export const leavePassedNumbers = (
+  state: Mailbox,
+  isRefused: (id: string) => boolean
+): Mailbox => ({
+  ...state,
+  dropped: state.dropped.filter(
+    ({ id, isGoneOver }) => !(isGoneOver && id !== undefined && isRefused(id))
+  ),
+});
 
 function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
   return dropped
@@ -366,7 +430,7 @@ const passedOver = (state: Mailbox): readonly Dropped[] =>
 
 const reachOf = (state: Mailbox): bigint =>
   passedOver(state).reduce(
-    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
+    (highest, { seq, isAway, isGap }) => (isAway || isGap ? highest : higher(seq, highest)),
     state.reach
   );
 
@@ -376,6 +440,17 @@ export function lacksDropped(state: Mailbox, pages: number): boolean {
       store === state.store && pages < pagedAt && !(isPassed(state, id) && seq <= state.number.seq)
   );
 }
+
+/** @internal More is known than the present reading has shown, or the service has said so. */
+export const isReadingBehind = (state: Mailbox): boolean =>
+  state.hasMore || reachOf(state) > state.number.seq || passedOver(state).length > 0;
+
+/** @internal The present reading has not come to the number of a message that is finished. */
+export const isFinishedAhead = ({ identities, number, store = "" }: Mailbox): boolean =>
+  [...identities.values()].some(
+    ({ completed, numbers }) =>
+      completed !== undefined && (numbers.get(store) ?? 0n) > number.seq
+  );
 
 function reasonToStartOver(state: Mailbox): ReadReason | undefined {
   if (state.reading !== "stands") return "from-place";
@@ -389,7 +464,9 @@ function reasonToReadOn(state: Mailbox, gaps = false): ReadReason | undefined {
   if (state.hasMore) return "page";
   const isAhead =
     state.hasNumberAhead &&
-    state.dropped.some(({ store, seq }) => store === state.store && seq > state.number.seq);
+    state.dropped.some(
+      ({ store, seq, isGap }) => store === state.store && seq > state.number.seq && !isGap
+    );
   return isAhead || state.reach > state.number.seq ? "reach" : undefined;
 }
 
@@ -508,7 +585,17 @@ export function takePage(
   const isOther = state.store !== undefined && state.store !== page.mailbox_id;
   const isLate = after.moment <= state.readsFrom || (isOther && after.isFirst === true);
   if (isLate) {
-    let next = drop(lowerAnswered(ended, after, page), page.mailbox_id, page.copies);
+    const lost = newGaps(renewGaps(ended, page), page).flatMap(
+      ({ session, gap_id, mailbox_id, last_lost: seq }) =>
+        session === state.session &&
+        !keep.has(gap_id) &&
+        mailbox_id === page.mailbox_id &&
+        seq !== undefined &&
+        !isBelowRead(after, { session, seq })
+          ? [{ seq, isGap: true as const }]
+          : []
+    );
+    let next = drop(lowerAnswered(ended, after, page), page.mailbox_id, [...page.copies, ...lost]);
     if (isOther && !state.leftStores.has(page.mailbox_id)) next = hearOther(next, page.mailbox_id);
     const top = page.copies.reduce((highest, { seq }) => higher(seq, highest), through?.seq ?? 0n);
     next = hearReach(next, page.mailbox_id, top);
@@ -524,7 +611,7 @@ export function takePage(
   else if (through !== undefined) current = otherMailbox(ended, page.mailbox_id);
   if (current.store !== state.store) current = { ...current, storeFrom: after.moment };
   current = heldBack(renewGaps(current, page), after, page, now, random);
-  const hasMore = goesOn || isFull || page.retry_after_ms !== undefined;
+  const hasMore = page.more || isFull || page.retry_after_ms !== undefined;
   if (through === undefined) {
     return {
       kind: "page",
@@ -563,6 +650,7 @@ export function takePage(
     reading: "stands",
     reach: number.seq >= reach ? 0n : reach,
     passed: pass(
+      current,
       from === undefined
         ? current.passed.flatMap((one) => {
             if (!isUnfinished(current, one)) return [one];
@@ -576,15 +664,22 @@ export function takePage(
     hasMore,
     ...(isAhead ? { hasNumberAhead: true } : {}),
   };
+  const shared = page.copies.flatMap(({ message_id: id, seq }) =>
+    current.passed.some(
+      (one) => one.seq === seq && one.message_id !== id && (one.since ?? -1) >= after.moment
+    )
+      ? [{ seq }]
+      : []
+  );
   return {
     kind: "page",
-    state: retire(next, now),
+    state: retire(drop(next, page.mailbox_id, shared), now),
     copies: fresh,
     gaps: newGaps(current, page),
     isPastGaps:
       page.copies.some(({ session }) => session === state.session) ||
       (from !== undefined && through.seq > from) ||
-      !hasMore,
+      !(hasMore || isShort),
   };
 }
 
@@ -601,14 +696,21 @@ function lowerAnswered(state: Mailbox, read: ReadCall, page: SessionMailPage): M
   return rest;
 }
 
+/** @internal A message that is not finished keeps its number and its place in the log until a page shows another message there. */
 function pass(
+  state: Mailbox,
   before: readonly Passed[],
   copies: readonly SessionMailCopy[],
-  through: Spot
+  through: Spot,
+  since?: number
 ): readonly Passed[] {
   const passed = new Map(before.map((one) => [one.seq, one]));
-  passed.set(through.seq, { ...passed.get(through.seq), ...spotOf(through) });
-  for (const copy of copies) passed.set(copy.seq, identity(copy));
+  const there = passed.get(through.seq);
+  if (there?.log_id !== through.log_id || there.log_seq === through.log_seq)
+    passed.set(through.seq, { ...there, ...spotOf(through) });
+  else if (!isUnfinished(state, there)) passed.set(through.seq, spotOf(through));
+  for (const copy of copies)
+    passed.set(copy.seq, { ...identity(copy), ...(since === undefined ? {} : { since }) });
   return [...passed.values()].sort((a, b) => (a.seq < b.seq ? -1 : 1));
 }
 
@@ -638,7 +740,8 @@ function heldBack(
   if (ms === undefined) return isOfStore ? next : { ...next, waits: [] };
   const { until } = pause(ms, now, random);
   const longer = isOfStore ? next.waits.filter((wait) => wait.until > until) : [];
-  const wait = { store, until, read: read.moment, page: state.pages };
+  const saysMore = page.more || page.gaps_full === true;
+  const wait = { store, until, read: read.moment, page: state.pages, saysMore };
   return { ...next, waits: [...longer, wait] };
 }
 
@@ -648,7 +751,26 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
     numbers: state.identities.get(id)?.numbers ?? new Map(),
     completed: byHost ? "host" : "library",
   });
-  return { ...state, identities, dropped: state.dropped.filter((one) => one.id !== id) };
+  const next = { ...state, identities };
+  const dropped = state.dropped.flatMap((one) => {
+    const { id: of, ...mark } = one;
+    if (of !== id) return [one];
+    return isOverOpen(next, mark.store, id, mark.seq) ? [mark] : [];
+  });
+  return { ...next, dropped };
+}
+
+/** @internal Another message that is not finished is known under this number, so a word on a finished one holds the number all the same. */
+const isOverOpen = (state: Mailbox, store: string, id: string | undefined, seq: bigint): boolean =>
+  state.store === store &&
+  state.passed.some(
+    (one) => one.seq === seq && one.message_id !== id && isUnfinished(state, one)
+  );
+
+/** @internal A receipt names the message that the host has handled last, also where another one has its number by then. */
+export function completeByHost(state: Mailbox, copy: SessionCopyId): Mailbox {
+  const next = complete(state, copy.message_id, true);
+  return { ...next, lastHandled: newestHandled(next, [identity(copy)]) };
 }
 
 export function bring(state: Mailbox, ids: readonly string[]): Mailbox {
@@ -686,6 +808,10 @@ export function shownAt({ number, passed }: Mailbox, id: string): Spot | undefin
   return shown === undefined ? undefined : spotOf(shown);
 }
 
+/** @internal Something else has come under this number of the present mailbox, and no page of a later read has gone over it. */
+export const isOfAnother = ({ dropped, store }: Mailbox, id: string, seq: bigint): boolean =>
+  dropped.some((one) => one.store === store && one.seq === seq && one.id !== id && !isOfGap(one));
+
 const isUnfinished = (state: Mailbox, { message_id }: Passed): boolean =>
   message_id !== undefined && !isComplete(state, message_id);
 
@@ -721,9 +847,12 @@ export function handled(state: Mailbox, log = ""): SessionCopyId | null {
   return newest.get(log) ?? [...newest.values()].at(-1) ?? null;
 }
 
-function newestHandled(state: Mailbox): ReadonlyMap<string, SessionCopyId> {
+function newestHandled(
+  state: Mailbox,
+  copies: readonly Passed[] = [...[...state.leftStores.values()].flat(), ...state.passed]
+): ReadonlyMap<string, SessionCopyId> {
   const newest = new Map(state.lastHandled);
-  for (const copy of [...[...state.leftStores.values()].flat(), ...state.passed])
+  for (const copy of copies)
     if (
       copy.message_id !== undefined &&
       state.identities.get(copy.message_id)?.completed === "host" &&
@@ -733,9 +862,16 @@ function newestHandled(state: Mailbox): ReadonlyMap<string, SessionCopyId> {
   return newest;
 }
 
+/** @internal The mailbox has gone back since the host got this message, and has another one at its number. */
+const isReplaced = ({ passed }: Mailbox, { id, spot }: InRow): boolean =>
+  passed.some(
+    ({ isEarlier, message_id, seq }) =>
+      seq === spot.seq && isEarlier !== true && message_id !== undefined && message_id !== id
+  );
+
 export function isSafe(
   state: Mailbox,
-  row: readonly Unfinished[],
+  row: readonly InRow[],
   refusals: ReadonlyMap<string, Unfinished>,
   candidate: Spot | undefined
 ): boolean {
@@ -748,8 +884,9 @@ export function isSafe(
   if (reaches(candidate.seq, lowestDropped(state))) return false;
   if (state.passed.some((one) => one.seq <= candidate.seq && isUnfinished(state, one)))
     return false;
-  for (const unfinished of row)
-    if (unfinished.store === state.store && unfinished.spot.seq <= candidate.seq) return false;
+  for (const open of row)
+    if (open.store === state.store && open.spot.seq <= candidate.seq && !isReplaced(state, open))
+      return false;
   for (const unfinished of refusals.values())
     if (unfinished.store === state.store && unfinished.spot.seq <= candidate.seq) return false;
   return true;

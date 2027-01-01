@@ -1,4 +1,4 @@
-import { saysAgain } from "./confirming";
+import { repeatUntil, saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
 import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
 import { isUnread } from "./mailbox";
@@ -94,6 +94,7 @@ export function textOf(
       again: [...asked.again].sort(),
       call: names.get(call),
       link: asked.link === facts.link,
+      rights: asked.rights === facts.rights,
     })),
     waits: [...facts.waits]
       .filter(([, wait]) => waitUntil(wait) > now)
@@ -125,6 +126,7 @@ export function textOf(
         newerThan(last),
       ]),
     bad: [...facts.bad].sort(byName).map(([key, call]) => [key, newerThan(call)]),
+    isListMalformed: facts.isListMalformed,
     freed: [...facts.freed].sort(),
     answeredCalls: [...facts.answeredCalls]
       .filter(([key]) => openKeys.has(key))
@@ -262,6 +264,14 @@ export function textOf(
       at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),
       link: facts.confirming.link === facts.link,
       isForeign: facts.confirming.isForeign,
+      hasChanged: facts.confirming.hasChanged,
+      isFree: facts.confirming.isFree,
+      repeats: [...facts.confirming.repeats]
+        .flatMap(([topic, { tries }]) => {
+          const until = repeatUntil(facts, topic);
+          return until > now ? [[topic, { tries: Math.min(tries, 4), until }] as const] : [];
+        })
+        .sort(byName),
       newer: [...facts.removals.words].flatMap(([topic, { savedAt }]) =>
         savedAt > facts.confirming.through ? [topic] : []
       ),
@@ -273,7 +283,15 @@ export function textOf(
       saved: [...facts.lacking.saved].sort(),
       due: facts.lacking.due,
     },
-    burst: facts.burst.at === now ? facts.burst.calls : 0,
+    burst:
+      facts.burst.at === now
+        ? {
+            calls: facts.burst.calls,
+            lists: facts.burst.causes === facts.causes ? facts.burst.lists : 0,
+            carried: [...facts.burst.carried].sort(),
+            parts: [...facts.burst.parts].sort(),
+          }
+        : 0,
   };
 }
 

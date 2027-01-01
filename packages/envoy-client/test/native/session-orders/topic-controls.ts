@@ -44,8 +44,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        "    saved: new Map([...state.saved].filter(([topic, notice]) => isOwed(topic, notice))),\n",
-        "    saved: new Map([\n      ...[...state.saved].filter(([topic, notice]) => isOwed(topic, notice)),\n      ...removals.map(({ topic }) => [topic, removal.notice] as const),\n    ]),\n",
+        "      ...namedAgain.map(([topic, { notice }]) => [topic, notice] as const),\n",
+        "      ...namedAgain.map(([topic, { notice }]) => [topic, notice] as const),\n      ...removals.map(({ topic }) => [topic, removal.notice] as const),\n",
       ],
     ],
     expects: /^removals: a list calls a topic saved/,
