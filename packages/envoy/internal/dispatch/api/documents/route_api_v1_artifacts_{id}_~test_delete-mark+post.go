@@ -18,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"announcing the removal to every process and closing this process's room of it; {action: clear} clears the mark " +
 		"and keeps the count. Answers 204. A mark of a marked document, and a clear of a live one, write nothing. An " +
 		"artifact that is no document of an issue or a project is 400 ARTIFACT_KIND_MISMATCH.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).writeDeleteMarkHook(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).writeDeleteMarkHook(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeProjectForAPI,

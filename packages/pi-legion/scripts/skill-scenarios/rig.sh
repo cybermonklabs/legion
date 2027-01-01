@@ -568,8 +568,7 @@
 # per checkout (load_label), outside it; a label without the entry is refused by name. The
 # run gets its own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh
 # (an owner's or a phase worker's, as the label's daemon composes it), the daemon and pod stand-ins,
-# and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has no productionCheck,
-# so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
+# and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). A turn ends when it has
 # ended, no turn runs, and no background work or reminder is pending; at its bound
 # (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
 # held.txt says what held the run. owner-walk's

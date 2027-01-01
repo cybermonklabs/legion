@@ -59,6 +59,7 @@ function decorate(doc: Node, configuration: Configuration, previous: LineHostSta
       const element = document.createElement("div");
       element.contentEditable = "false";
       element.dataset.lineHost = "";
+      element.dataset.quoteSkip = "";
       host = blockId === null ? { element, source } : { blockId, element, source };
     }
     lines.set(slot, { host, position: offset });

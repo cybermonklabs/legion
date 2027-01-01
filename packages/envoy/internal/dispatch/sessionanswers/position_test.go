@@ -22,10 +22,24 @@ func privateProjectFixture(t *testing.T) *answersFixture {
 	return f
 }
 
+// openProject adds the public project OP and returns a reader who sees it and not the private AN.
+func (f *answersFixture) openProject() model.Viewer {
+	f.exec(`insert into projects (key, name, default_assignee) values ('OP', 'Open', 'alice')`)
+	reader := privateProjectNonmember
+	reader.Sees = []string{"OP"}
+	return reader
+}
+
+func (f *answersFixture) hiddenSession() string {
+	const session = "session-placed-in-an"
+	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, session)
+	return session
+}
+
 // hiddenSessionFile is a file of the conversation of a session that works in the private project AN.
 func (f *answersFixture) hiddenSessionFile() eventOwner {
-	const session, fileID = "session-placed-in-an", "3f1c7a52-6d0e-4b9a-8c55-91e2d7a4b680"
-	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, session)
+	const fileID = "3f1c7a52-6d0e-4b9a-8c55-91e2d7a4b680"
+	session := f.hiddenSession()
 	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, $2, 'plan-png', 'plan.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`, fileID, session)
 	return eventOwner{artifactID: new(fileID), key: fileID}
@@ -45,19 +59,24 @@ func (f *answersFixture) positionFor(t *testing.T, viewer model.Viewer) Position
 // a session that works in the project (OutOfSight), that the outbox has not published, one
 // published past the catch-up cursor, and one published with no catch-up cursor, a reader who does
 // not see the project gets the event in the cursor's first two numbers alone, and a reader who sees
-// it gets the event's created_at as the cursor's Unsettled too.
+// it gets the event's created_at as the cursor's Unsettled too. Of a direct message to that session,
+// which has no owner, neither gets more.
 func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []string{"unpublished", "published past the catch-up cursor", "published with no catch-up cursor"} {
-		for _, on := range []string{"an issue", "a session's file"} {
+		for _, on := range []string{"an issue", "a session's file", "a hidden agent's direct message"} {
 			t.Run(arm+" on "+on, func(t *testing.T) {
 				t.Parallel()
 				f := privateProjectFixture(t)
-				owner := issueOwner("AN-1")
-				if on == "a session's file" {
-					owner = f.hiddenSessionFile()
-				}
 				at := f.now.Add(-10 * time.Minute)
+				owner, eventType, id, settles := issueOwner("AN-1"), "comment.created", uuid.NewString(), at
+				switch on {
+				case "a session's file":
+					owner = f.hiddenSessionFile()
+				case "a hidden agent's direct message":
+					owner, eventType, settles = eventOwner{}, "message.created", time.Time{}
+					id = f.message(fixtureMessage{author: alice, body: "Which queue is next?", target: new("session:" + f.hiddenSession()), at: at}).ID
+				}
 				var publishedAt *time.Time
 				if arm != "unpublished" {
 					publishedAt = new(at.Add(time.Second))
@@ -65,8 +84,8 @@ func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 				if arm == "published past the catch-up cursor" {
 					f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, at.Add(-time.Hour))
 				}
-				f.writeEvent(recipientsEvent{owner: owner, eventType: "comment.created", actor: alice,
-					payload: map[string]any{"id": uuid.NewString()}, at: at, publishedAt: publishedAt})
+				f.writeEvent(recipientsEvent{owner: owner, eventType: eventType, actor: alice,
+					payload: map[string]any{"id": id}, at: at, publishedAt: publishedAt})
 				f.send()
 				outside, inside := f.positionFor(t, privateProjectNonmember), f.positionFor(t, privateProjectMember)
 				if outside.ID == 0 || outside.ID != inside.ID || !outside.CreatedAt.Equal(inside.CreatedAt) {
@@ -75,8 +94,8 @@ func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 				if !outside.Unsettled.IsZero() {
 					t.Errorf("a reader who does not see the project gets cursor %s, want no Unsettled from the private event", outside.Cursor())
 				}
-				if !inside.Unsettled.Equal(at) {
-					t.Errorf("a reader who sees the project gets Unsettled %v, want the event's created_at %v", inside.Unsettled, at)
+				if !inside.Unsettled.Equal(settles) {
+					t.Errorf("a reader who sees the project gets Unsettled %v, want %v", inside.Unsettled, settles)
 				}
 			})
 		}

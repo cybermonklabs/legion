@@ -3,7 +3,6 @@
 ["TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject"]	300
 ["TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward"]	300
 ["TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle"]	300
-["TestACloseSweepThatWaitedOutAReopenWritesNothing"]	300
 ["TestAClosedIssueTakesItsRoleHolders"]	300
 ["TestAClosesEventCarriesTheRowsFinalClosedAt"]	300
 ["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300

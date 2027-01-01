@@ -22,8 +22,8 @@ import (
 // display trees; the snippet of an ask hit,
 // SearchFields), the route's status reason of an ask's reach (RouteReachFields), each reply of an
 // ask's thread (CommentFields), the documents of an approval request in the inbox (AskFields), the
-// content hash of a document's latest review and its source where the fill at boot pinned the
-// review with no event (DocumentFields), the place of an anchored block, and of the blocks that
+// content hash of a document's latest review and its source where the review took the hash after
+// its insert with no event (DocumentFields), the place of an anchored block, and of the blocks that
 // the text route gives, the anchored counts and the ids of a table's rows and cells, which the
 // block routes leave out too (BlockFields), whether a result counts where that depends on the
 // current deploy or workflow (not_counted, ReasonResultQualification), the repository that a
@@ -44,7 +44,9 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	ReasonNoEvent    = "No event records this field."
+	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
+	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
+	ReasonNoEvent       = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
@@ -61,8 +63,8 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
-	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
@@ -84,7 +86,7 @@ const (
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
+	reasonReviewHashFill = "A fill in an earlier release pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.
 	ReasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
@@ -232,7 +234,8 @@ func RouteReachFields(prefix string) []AbsentField {
 
 // DocumentFields are the fields of a document at prefix: the documents of the approval request
 // that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives.
+// which a review whose source is backfill took after its insert with no event and no record of
+// the time.
 func DocumentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},

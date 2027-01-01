@@ -30,7 +30,7 @@ const AUTHORIZATION = `authorization { users: [
 { user: "${FALLBACK}", password: "${FALLBACK}" }
 ] }
 no_auth_user: "${FALLBACK}"`;
-const HURRY = 4;
+const HURRY = 20;
 const HURRIED: NativeClock = {
   now: () => systemClock.now() * HURRY,
   setTimer: (ms, run) => systemClock.setTimer(ms / HURRY, run),
@@ -247,6 +247,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
           }),
           log: (_level, line) => logged.push(line),
           presence: () => HUB_PRESENCE,
+          clock: HURRIED,
         });
         const mail = new NativeMail({
           session: SESSION,
@@ -402,7 +403,9 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
     );
     const { shown, told } = session;
     const turns = () => shown.filter((token, at) => at > 0 && token !== shown[at - 1]).length;
-    const isDecided = () => shown.slice(-3).every((token) => token === "token-2") || turns() > 5;
+    const oneChangeAndTwoReturns = 1 + 2 * 2;
+    const isDecided = () =>
+      shown.slice(-3).every((token) => token === "token-2") || turns() > oneChangeAndTwoReturns;
     try {
       session.first.renewsAt = 0;
       session.renewal.resolve();
@@ -416,7 +419,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a server with a fallback user",
       await session.shows(before + 3);
       expect(shown.slice(before)).toContain("token-1");
       await until("the new token to be shown three times, or the two to take turns", isDecided);
-      expect(turns()).toBeLessThanOrEqual(5);
+      expect(turns()).toBeLessThanOrEqual(oneChangeAndTwoReturns);
 
       session.admits.add("token-2");
       await until("the session to stand under the new list", () => told.at(-1) === "rights");

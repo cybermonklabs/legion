@@ -168,6 +168,7 @@ go_library(
 )
 
 FENCE_READ_TESTS = [
+    "TestEachActorOwnerMethodRunsInTheFactsTransaction",
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
 ]
 
@@ -252,6 +253,7 @@ go_test(
         "joined_review_plan_test.go",
         "judged_tables_test.go",
         "key_names_test.go",
+        "late_counts_mixed_reader_test.go",
         "late_counts_test.go",
         "launches_test.go",
         "live_issues_test.go",
@@ -271,6 +273,7 @@ go_test(
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
         "outbox_first_publish_test.go",
+        "outbox_first_reading_test.go",
         "outbox_key_fixture_test.go",
         "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",
@@ -360,6 +363,7 @@ go_test(
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
+        "task_tree_gate_test.go",
         "tick_slots_notice_test.go",
         "tree_generation_test.go",
         "tree_stalled_notice_test.go",
@@ -418,6 +422,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workerevent",
+        "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/lockwaittest",

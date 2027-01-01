@@ -252,7 +252,10 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER", ProjectOwner("OTHER")); err != nil {
+		if err := LockOwner(t.Context(), tx, ProjectOwner("OTHER")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER"); err != nil {
 			t.Fatal(err)
 		}
 		p.heldTurns(t)

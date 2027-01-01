@@ -46,6 +46,7 @@ const (
 var quick = Timing{
 	Minute: time.Second, UserLife: 15 * time.Minute, RenewBefore: 3 * time.Second,
 	Retry: 500 * time.Millisecond, Settle: 300 * time.Millisecond, Ping: 500 * time.Millisecond,
+	Ask: 400 * time.Millisecond,
 }
 
 type hub struct {
@@ -169,7 +170,7 @@ func (h hub) read(t *testing.T, replica string, timing Timing, servers []string,
 	})
 }
 
-func (h hub) start(t *testing.T, replica string, timing Timing, servers []string, token func(path string) error) *running {
+func (h hub) start(t *testing.T, replica string, timing Timing, servers []string, token func(path string) error, extra ...string) *running {
 	t.Helper()
 	r := &running{token: filepath.Join(t.TempDir(), "token")}
 	require.NoError(t, os.WriteFile(r.token, []byte("not read"), 0o600))
@@ -179,10 +180,10 @@ func (h hub) start(t *testing.T, replica string, timing Timing, servers []string
 	ctx, cancel := context.WithCancel(t.Context())
 	exited := make(chan int, 1)
 	go func() {
-		exited <- command.Run(ctx, []string{
+		exited <- command.Run(ctx, append([]string{
 			"--servers", strings.Join(servers, ","), "--service-token-file", r.token, "--replica", replica, "--listen", "127.0.0.1:0",
 			"--maker", maker, "--maker", drillMaker,
-		})
+		}, extra...))
 	}()
 	r.stop = sync.OnceFunc(func() {
 		cancel()
@@ -1013,6 +1014,77 @@ func TestTheTestHubRefusesUnsupportedSessionsAndKeepsServing(t *testing.T) {
 
 func TestTheReaderIsReadyOnlyWhileItReads(t *testing.T) {
 	t.Parallel()
+	t.Run("live renewal and recovery", func(t *testing.T) {
+		h := startHub(t, func(s *audithub.Settings) { s.LameDuck, s.LameDuckGrace = 4*time.Second, 3*time.Second })
+		service, _ := h.Service(config.NATSAuditRead)
+		h.Refuse(service.Name())
+		out := &gate{}
+		reader := h.reader(t, out, h.URLs(0), eventBuffer)
+		ready := func() error {
+			ctx, cancel := context.WithTimeout(h.ctx, time.Second)
+			defer cancel()
+			return reader.Ready(ctx)
+		}
+		becomes := func(when string, from time.Time) {
+			t.Helper()
+			testwait.Until(t, "the reader to be ready "+when, func() (error, bool) {
+				err := ready()
+				return err, err == nil
+			})
+			whole := from.Truncate(quick.Minute).Add(2 * quick.Minute)
+			require.False(t, time.Now().Before(whole), "%s, the reader is ready at %s, before it read a whole minute since %s", when, time.Now(), from)
+		}
+
+		testwait.Until(t, "a refusal", func() (int, bool) { return h.Refusals(), h.Refusals() > 0 })
+		require.ErrorContains(t, ready(), "not reading", "the hub refuses the reader")
+		h.Refuse("")
+		testwait.Until(t, "the reader's connection", func() ([]string, bool) {
+			on := h.ClientsOf("envoy-audit-reader reader-0")
+			return on, len(on) == 1
+		})
+		connected := time.Now()
+		testwait.Until(t, "two minutes of a subscription with no event", func() (error, bool) {
+			err := ready()
+			require.ErrorContains(t, err, "not reading", "the hub publishes no audit event")
+			return err, time.Since(connected) > 2*quick.Minute
+		})
+
+		began := time.Now()
+		h.flow(t)
+		becomes("after its first event", began)
+		first := out.lines(t, "heartbeat")[0]
+		require.False(t, first.Start.Before(began), "the first heartbeat's minute starts at %s, before the first event after %s", first.Start, began)
+
+		server := slices.Index([]string{"n1", "n2", "n3"}, h.ClientsOf("envoy-audit-reader reader-0")[0])
+		lost := time.Now()
+		h.StopServers(server)
+		require.NoError(t, h.StartServers(h.ctx, server))
+		testwait.Until(t, "the gap", func() (string, bool) { return out.String(), len(out.lines(t, "gap")) > 0 })
+		becomes("after a gap", lost)
+
+		server = slices.Index([]string{"n1", "n2", "n3"}, h.ClientsOf("envoy-audit-reader reader-0")[0])
+		retired := make(chan struct{})
+		go func() {
+			defer close(retired)
+			h.RetireServer(server)
+		}()
+		testwait.Until(t, "the renewal", func() ([]string, bool) {
+			require.NoError(t, ready(), "a renewal")
+			on := h.ClientsOf("envoy-audit-reader reader-0")
+			return on, len(on) == 1 && on[0] != audithub.Name(server)
+		})
+		testwait.Receive(t, "the server's end", retired)
+		require.NoError(t, ready())
+		require.Len(t, out.gaps(t), 1)
+
+		out.shut.Lock()
+		testwait.Until(t, "the reader to be unready while its output takes no line", func() (error, bool) {
+			err := ready()
+			return err, err != nil
+		})
+		out.shut.Unlock()
+		becomes("once its output takes lines", time.Time{})
+	})
 	t.Run("replacement confirmation does not block healthy midminute readiness", func(t *testing.T) {
 		for _, delayed := range []bool{false, true} {
 			t.Run(fmt.Sprint(delayed), func(t *testing.T) {
@@ -1136,77 +1208,6 @@ func TestTheReaderIsReadyOnlyWhileItReads(t *testing.T) {
 				}
 			})
 		}
-	})
-	t.Run("live renewal and recovery", func(t *testing.T) {
-		h := startHub(t, func(s *audithub.Settings) { s.LameDuck, s.LameDuckGrace = 4*time.Second, 3*time.Second })
-		service, _ := h.Service(config.NATSAuditRead)
-		h.Refuse(service.Name())
-		out := &gate{}
-		reader := h.reader(t, out, h.URLs(0), eventBuffer)
-		ready := func() error {
-			ctx, cancel := context.WithTimeout(h.ctx, time.Second)
-			defer cancel()
-			return reader.Ready(ctx)
-		}
-		becomes := func(when string, from time.Time) {
-			t.Helper()
-			testwait.Until(t, "the reader to be ready "+when, func() (error, bool) {
-				err := ready()
-				return err, err == nil
-			})
-			whole := from.Truncate(quick.Minute).Add(2 * quick.Minute)
-			require.False(t, time.Now().Before(whole), "%s, the reader is ready at %s, before it read a whole minute since %s", when, time.Now(), from)
-		}
-
-		testwait.Until(t, "a refusal", func() (int, bool) { return h.Refusals(), h.Refusals() > 0 })
-		require.ErrorContains(t, ready(), "not reading", "the hub refuses the reader")
-		h.Refuse("")
-		testwait.Until(t, "the reader's connection", func() ([]string, bool) {
-			on := h.ClientsOf("envoy-audit-reader reader-0")
-			return on, len(on) == 1
-		})
-		connected := time.Now()
-		testwait.Until(t, "two minutes of a subscription with no event", func() (error, bool) {
-			err := ready()
-			require.ErrorContains(t, err, "not reading", "the hub publishes no audit event")
-			return err, time.Since(connected) > 2*quick.Minute
-		})
-
-		began := time.Now()
-		h.flow(t)
-		becomes("after its first event", began)
-		first := out.lines(t, "heartbeat")[0]
-		require.False(t, first.Start.Before(began), "the first heartbeat's minute starts at %s, before the first event after %s", first.Start, began)
-
-		server := slices.Index([]string{"n1", "n2", "n3"}, h.ClientsOf("envoy-audit-reader reader-0")[0])
-		lost := time.Now()
-		h.StopServers(server)
-		require.NoError(t, h.StartServers(h.ctx, server))
-		testwait.Until(t, "the gap", func() (string, bool) { return out.String(), len(out.lines(t, "gap")) > 0 })
-		becomes("after a gap", lost)
-
-		server = slices.Index([]string{"n1", "n2", "n3"}, h.ClientsOf("envoy-audit-reader reader-0")[0])
-		retired := make(chan struct{})
-		go func() {
-			defer close(retired)
-			h.RetireServer(server)
-		}()
-		testwait.Until(t, "the renewal", func() ([]string, bool) {
-			require.NoError(t, ready(), "a renewal")
-			on := h.ClientsOf("envoy-audit-reader reader-0")
-			return on, len(on) == 1 && on[0] != audithub.Name(server)
-		})
-		testwait.Receive(t, "the server's end", retired)
-		require.NoError(t, ready())
-		require.Len(t, out.gaps(t), 1)
-
-		out.shut.Lock()
-		testwait.Until(t, "the reader to be unready while its output takes no line", func() (error, bool) {
-			err := ready()
-			return err, err != nil
-		})
-		out.shut.Unlock()
-		becomes("once its output takes lines", time.Time{})
 	})
 }
 

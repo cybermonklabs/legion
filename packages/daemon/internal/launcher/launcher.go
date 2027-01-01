@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -42,6 +43,18 @@ import (
 
 const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
+// Config is how Run serves `legion launcher`. With Actor, the launcher is PID 1 of an Agent
+// Substrate actor (`legion launcher --actor`): it reads the actor's name and UID from the SystemInfo
+// files in ActorMetadata in place of a sandbox and a pod UID, says hello on its actor link and for
+// each role with the actor token that ActorTokenURL's token route answers, over TLS that trusts
+// ActorTokenCAFile where it is set, takes its workspace and roles from the daemon's adoption, and
+// takes SIGTERM as a drain it reports on the actor link rather than a stop. It keeps an actor token
+// until two thirds of its life, from its iat to its exp, have passed by the wall clock, so a clock
+// that stood still while the actor was suspended keeps no token past its renewal, and each
+// reconnect fetches a fresh one; each fetch reads ActorTokenCAFile again and follows no redirect.
+// Terms carries the SIGTERMs that the caller caught from the process's start, before Run could,
+// which an actor's launcher reports as drains in place of catching SIGTERM itself; a Go program
+// that has not yet caught SIGTERM dies of it, even as PID 1.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
 	StreamCAFile                                      string
@@ -61,12 +74,24 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
+	Actor                                             bool
+	ActorMetadata, ActorTokenURL, ActorTokenCAFile    string
+	Terms                                             <-chan os.Signal
+	actorTokens                                       *actorTokenSource
+	actorSignals                                      func(chan<- os.Signal) func()
 	selfPID                                           int
 
 	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
 	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
 	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
+
+	// PaneDispatch gives Dispatch with the login of the tmux pane that the launcher runs in. The agent's own
+	// commands have the same one, and it lasts longer than a run. It is nil in a pod.
+	PaneDispatch func() (*dispatch.HTTPClient, error)
+
+	// DispatchContract is the version of the daemon's contract that each request to Dispatch names.
+	DispatchContract int
 
 	containerInit                                        func() bool
 	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
@@ -86,7 +111,7 @@ type Config struct {
 	forgetCodegraphBuild                                 func(dir, run string) error
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
-	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
+	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
 	redialClock                                          redialClock
@@ -107,6 +132,13 @@ func (c Config) cover() RoleCover {
 		cover.AdminDir = vwsAdminDir
 	}
 	return cover
+}
+
+func (c Config) roleStateHomes() string {
+	if c.StateHome != "" {
+		return c.StateHome
+	}
+	return RoleStateHomeRoot
 }
 
 const (
@@ -136,6 +168,18 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.StopGrace < 0 {
 		return errors.New("launcher: stop grace must be positive")
 	}
+	var terms <-chan os.Signal
+	if cfg.Actor {
+		var stopTerms func()
+		terms, stopTerms = cfg.notifyTerm()
+		defer stopTerms()
+		if err := cfg.validateActor(); err != nil {
+			return err
+		}
+		if err := cfg.readActor(); err != nil {
+			return err
+		}
+	}
 	if err := cfg.validate(); err != nil {
 		return err
 	}
@@ -164,27 +208,48 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
 	// it serves the pool connection first, and builds its managers from the tokens the adoption
-	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
+	// wrote, once the adoption's workspace provision has succeeded (serveUntilReady). The pool connection
 	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
 	// refreshes; it is stopped and waited for when Run returns.
-	if cfg.Pool {
+	var drain *drainer
+	if cfg.Pool || cfg.Actor {
+		var link *poolLink
+		if cfg.Actor {
+			link = newActorLink(cfg, pids)
+		} else if link, err = newPoolLink(cfg, pids); err != nil {
+			return err
+		}
 		poolCtx, stopPool := context.WithCancel(ctx)
-		workspace, served, err := servePool(poolCtx, cfg, address, dial, pids)
+		var drained <-chan struct{}
+		if cfg.Actor {
+			drain = &drainer{link: link, logf: link.logf}
+			drained = drain.serve(poolCtx, terms)
+		}
+		workspace, served, err := link.serveUntilReady(poolCtx, address, dial)
 		defer func() {
 			stopPool()
 			if served != nil {
 				<-served
+			}
+			if drained != nil {
+				<-drained
 			}
 		}()
 		if err != nil {
 			return err
 		}
 		cfg.Workspace = workspace
+		if cfg.Actor {
+			cfg.Roles = link.adoptedRoles()
+		}
 	}
 	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
+	}
+	if drain != nil {
+		drain.setManagers(managers)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -301,28 +366,56 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
 	managers := make([]*manager, 0, len(cfg.Roles))
 	for _, role := range cfg.Roles {
-		file := filepath.Join(cfg.RolesDir, role, RoleLauncherDir, LauncherTokenFile)
-		token, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("launcher: role %s launcher token: %v", role, err)
-		}
-		if strings.TrimSpace(string(token)) == "" {
-			return nil, fmt.Errorf("launcher: role %s launcher token %s is empty", role, file)
+		token := ""
+		if !cfg.Actor {
+			var err error
+			if token, err = roleLauncherToken(cfg.RolesDir, role); err != nil {
+				return nil, err
+			}
 		}
 		_, own := log.writers(role)
-		managers = append(managers, &manager{
-			cfg: cfg, role: role, token: strings.TrimSpace(string(token)), namespaced: true,
+		m := &manager{
+			cfg: cfg, role: role, token: token, namespaced: true,
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
 			clock:        cfg.redialClock,
-		})
+		}
+		if cfg.Actor {
+			m.tokens = cfg.actorTokens.get
+		}
+		managers = append(managers, m)
 	}
 	return managers, nil
 }
 
+func roleLauncherToken(rolesDir, role string) (string, error) {
+	file := filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile)
+	token, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("launcher: role %s launcher token: %v", role, err)
+	}
+	if strings.TrimSpace(string(token)) == "" {
+		return "", fmt.Errorf("launcher: role %s launcher token %s is empty", role, file)
+	}
+	return strings.TrimSpace(string(token)), nil
+}
+
+func (m *manager) helloToken(ctx context.Context) (string, error) {
+	if m.tokens == nil {
+		return m.token, nil
+	}
+	token, err := m.tokens(ctx, m.connects > 0)
+	if err != nil {
+		return "", err
+	}
+	m.connects++
+	return token, nil
+}
+
 func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	defer m.takeReports(nil)
+	m.sendReports(ctx)
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
@@ -361,6 +454,10 @@ func (m *manager) logf(format string, args ...any) {
 }
 
 func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	token, err := m.helloToken(ctx)
+	if err != nil {
+		return false, err
+	}
 	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
@@ -370,8 +467,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	defer stopClose()
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
-		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
+		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		TaskWorktrees: m.namespaced,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -408,7 +506,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if err := m.state(); err != nil {
 		return true, err
 	}
-	m.sendReports(ctx)
 	connected, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	go m.watchReports(connected)
@@ -566,6 +663,9 @@ func (q *commandQueue) answered(generation uint64, mark startMark) {
 }
 
 func (c Config) validate() error {
+	if err := c.validateActor(); err != nil {
+		return err
+	}
 	switch {
 	case c.Connect == "":
 		return errors.New("launcher: no connect address")
@@ -600,7 +700,7 @@ func (c Config) validate() error {
 	switch {
 	case c.Token != "" || c.Role != "" || c.PrivateDir != "":
 		return errors.New("launcher: a roles directory holds every role's own token and private directory")
-	case len(c.Roles) == 0:
+	case len(c.Roles) == 0 && !c.Actor:
 		return errors.New("launcher: no roles")
 	case !filepath.IsAbs(c.RolesDir):
 		return fmt.Errorf("launcher: roles directory %q is not absolute", c.RolesDir)
@@ -733,6 +833,7 @@ type child struct {
 	endRun       context.CancelFunc
 	runOrdered   <-chan struct{}
 	forcedExit   *int
+	beside       *besidePrograms
 	waited       func() error
 	cmd          *exec.Cmd
 	process      *os.Process
@@ -804,6 +905,8 @@ type manager struct {
 	cfg        Config
 	role       string
 	token      string
+	tokens     func(ctx context.Context, fresh bool) (string, error)
+	connects   int
 	private    string
 	namespaced bool
 	launcherID string
@@ -813,8 +916,11 @@ type manager struct {
 	mu         sync.Mutex
 	stateSend  sync.Mutex
 	told       reportCount
-	answered   map[string]bool
-	child      *child
+	// reportTries has what came of the last send of each saved report: nil is the final answer, which the disk
+	// may not have taken.
+	reportTries map[string]error
+	reportTried chan struct{} // Closed at the next result. See nextTry.
+	child       *child
 	// spaces are the namespaces of the role-inits of the run in a microVM.
 	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit
@@ -847,7 +953,7 @@ type manager struct {
 	roleCommands       map[*roleCommandHold]bool
 	commandsEnded      map[uint64]bool
 	commandsLeft       atomic.Int64
-	declaredWaits      bool
+	paneState          string // Where the agent of a tmux pane keeps its files, as its last order says.
 	agentCalls         *agentCalls
 
 	// scope is the generation begun last. Only it can have a process below a launcher with
@@ -868,7 +974,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire
 	m.agentCalls = &agentCalls{conn: conn, waits: map[string]chan shimwire.Frame{}}
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
-	m.agentRuns, m.declaredWaits = ack.AgentRuns, ack.DeclaredWaits
+	m.agentRuns = ack.AgentRuns
 	if !m.applied {
 		m.applied = true
 		close(m.acknowledged)
@@ -909,6 +1015,11 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 }
 
 func (m *manager) stateHome() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.paneState != "" {
+		return m.paneState
+	}
 	if m.cfg.StateHome == "" {
 		return RoleStateHome(m.role)
 	}
@@ -933,11 +1044,11 @@ func (m *manager) state() error {
 	if login != nil {
 		state.Child.AgentSecrets = login.Identity()
 	}
-	m.told = m.countReports()
+	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
 		m.logf("launcher: nobody knows how many reports of role %s wait on the disk: %s", m.role, m.told.unknown)
 	}
-	state.UnsentReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unknown != ""
+	state.UnsentReports, state.UnansweredReports, state.UnsentReportsUnknown = m.told.unsent, m.told.unanswered, m.told.unknown != ""
 	if writer == nil {
 		return nil
 	}
@@ -954,6 +1065,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	body, _ := json.Marshal(command)
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
+		if ended, ok := commandEnded(cause); ok && shimwire.EnvValue(command.Env, workspace.TaskWorktreeNameVariable) != "" {
+			exitStatus := ended.Code
+			result.CheckoutUnavailable = exitStatus == shimwire.LauncherExitMissingCheckout
+		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
 				result.Session = kind
@@ -986,7 +1101,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
 	}
+	if m.cfg.PaneDispatch != nil {
+		m.paneState = shimwire.EnvValue(command.Env, "XDG_STATE_HOME")
+	}
 	m.mu.Unlock()
+	if why := m.waitForReports(ctx, mark); why != "" {
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d waits: %s", command.Generation, why), WaitsFor: why}
+	}
 	if err := m.beginScope(command.Generation); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
 	}

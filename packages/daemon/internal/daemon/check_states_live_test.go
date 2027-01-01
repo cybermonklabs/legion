@@ -40,8 +40,6 @@ const statesRecordLifetime = 3 * time.Minute
 
 const statesReconcileInterval = 5 * time.Second
 
-const statesBackfillReading = "acme=0"
-
 type statesIssueSpec struct {
 	row, title   string
 	verification func(*statesIssue) string
@@ -223,7 +221,7 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 }
 
 func (r *statesProof) backfill(assertion string) string {
-	return r.dispatchCommand(assertion, "ci-backfill", "--steady-hour", statesBackfillReading)
+	return r.dispatchCommand(assertion, "ci-backfill")
 }
 
 func (r *statesProof) dispatchCommand(assertion string, args ...string) string {

@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { LegionIssueResponse } from "../../api/types";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -26,14 +27,22 @@ export function PhaseTrack({
   issueKey: string;
   legion: LegionIssueResponse | undefined;
 }): ReactNode {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const steps = useRef<HTMLOListElement>(null);
+  const focus = useReadAgainFocus({
+    attribute: "data-track-step",
+    holder: heading,
+    readingAgain: handoffs === undefined,
+    rows: steps,
+  });
   const track = phaseTrack(legion);
   if (track === undefined) return null;
   const rounds: Readonly<Partial<Record<TrackStep, StepRounds>>> = roundCounts(handoffs);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
-      <PartHeading>{DASHBOARD_WORDS.parts.phase}</PartHeading>
+      <PartHeading ref={heading}>{DASHBOARD_WORDS.parts.phase}</PartHeading>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <ol className="flex flex-wrap gap-1">
+        <ol className="flex flex-wrap gap-1" {...focus} ref={steps}>
           {TRACK_STEPS.map((step) => {
             const marked = track.marked === step;
             const round = rounds[step];
@@ -42,6 +51,7 @@ export function PhaseTrack({
                 <li
                   aria-current={marked ? "step" : undefined}
                   className={pillClasses(marked)}
+                  data-track-step={step}
                   key={step}
                   {...pageChrome}
                 >
@@ -50,7 +60,12 @@ export function PhaseTrack({
               );
             }
             return (
-              <li aria-current={marked ? "step" : undefined} className="flex" key={step}>
+              <li
+                aria-current={marked ? "step" : undefined}
+                className="flex"
+                data-track-step={step}
+                key={step}
+              >
                 <Link
                   className={`${pillClasses(marked)} ${pageRowHoverBg} hover:underline`}
                   to={buildIssuePath({ handoffId: round.latestId, key: issueKey, kind: "handoff" })}

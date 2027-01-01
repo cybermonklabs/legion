@@ -45,7 +45,6 @@ const (
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
-	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
 	searchStepFilteredPass    = "filtered_pass"

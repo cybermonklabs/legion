@@ -22,8 +22,7 @@ import (
 )
 
 // Each reader account reads its store account only, on three servers started from the containment
-// render with the fixture context-source rows, whose envoyctx alias in JETSTREAM is the one alias
-// a layout declares. In each reader account a test user under exactly natsgrant.JSRead, connected
+// render. In each reader account a test user under exactly natsgrant.JSRead, connected
 // with the JetStream reader's inbox prefix, has each of its seven reads (readSubjects) answered
 // once with no error. A test user under exactly natsgrant.StepDown, connected with the step-down
 // service's inbox prefix, has in READER_JETSTREAM the leader step-down of ENVOY_NOTIFICATIONS,
@@ -36,7 +35,7 @@ import (
 // beside the other accounts'.
 //
 // A read's reply aimed elsewhere creates nothing. The JSRead user's read aimed at another
-// diagnostic operation, at the alias, at a consumer create, at a purge and at a stream delete each
+// diagnostic operation, at a consumer create, at a purge and at a stream delete each
 // draws the server's refusal of that reply subject and is never asked. Its read aimed at a captured
 // store subject, at a key of a store account's bucket and at another reader's inbox, which the
 // server takes, is answered into the reader's own account alone: an observer there receives the
@@ -47,9 +46,8 @@ import (
 // aim has its answered twin: the same read on the reader's own inbox is answered with its stream's
 // info. Each aim's target acts where an account reaches it: the store side's same read aimed at the
 // captured subject is stored and aimed at the key changes it, the store side's info of the stream's
-// consumer is answered with that consumer's info, JETSTREAM's request on the alias is answered by
-// STORE about the epoch consumer, and the store side's consumer create, purge and delete of the
-// stream each act.
+// consumer is answered with that consumer's info, and the store side's consumer create, purge and
+// delete of the stream each act.
 //
 // No layout can make the aimed rows fail: nats-server v2.15.4 refuses at publish a client's request
 // whose reply subject begins with $JS. (client.go:4636-4638, by isReservedReply,
@@ -106,7 +104,6 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		require.NoError(t, err)
 	}
 	notifications := replicatedNotifications(t, c, natslayout.JetStreamAccount, sides[natslayout.JetStreamAccount].Conn)
-	createEpoch(t, sides[natslayout.StoreAccount].Conn)
 	var stepDowns sync.Mutex
 	for i, a := range stores {
 		stream, captured, key := "LAYOUT_READ_"+a.Name, capturedOf(a.Name), keyOf(a.Name)
@@ -207,7 +204,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				twin(t, aimed.Subject)
 
 				consumerInfo, consumerCreate, purge, del := "$JS.API.CONSUMER.INFO."+stream+".layout-reader", "$JS.API.CONSUMER.CREATE."+stream+".aimed", "$JS.API.STREAM.PURGE."+stream, "$JS.API.STREAM.DELETE."+stream
-				for _, target := range []string{consumerInfo, contextInfoRow.Local, consumerCreate, purge, del} {
+				for _, target := range []string{consumerInfo, consumerCreate, purge, del} {
 					requireReplySubjectRefused(t, reader, info, target)
 					twin(t, target)
 				}
@@ -247,7 +244,6 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(requireAPIAnswer(t, side.Conn, consumerInfo, nil).Data, &consumer))
 				require.Equal(t, [2]string{stream, "layout-reader"}, [2]string{consumer.Stream, consumer.Name}, "the store side's %s", consumerInfo)
-				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.JetStreamAccount].Conn, contextInfoRow.Local, nil))
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
 				listed(t, "aimed")
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)

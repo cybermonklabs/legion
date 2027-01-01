@@ -45,8 +45,8 @@ const server = Bun.serve({
       ...(body.title === undefined ? {} : { title: body.title }),
       ...(body.blocked_by === undefined ? {} : { blocked_by: body.blocked_by }),
     };
-    if (request.method === "POST" && pathname === "/api/v1/issues") {
-      return Response.json(serverAnswer(routeAnswer("POST /api/v1/issues", answer, 201)), {
+    if (request.method === "POST" && pathname === "/api/v2/issues") {
+      return Response.json(serverAnswer(routeAnswer("POST /api/v2/issues", answer, 201)), {
         status: 201,
       });
     }

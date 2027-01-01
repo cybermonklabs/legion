@@ -66,7 +66,7 @@ A project the store holds no visibility of is left out until a row marks it publ
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
 A check result names two issues: Dispatch appends its `result.recorded` and `result.retracted` on the check's issue, and the payload's `issue` names the issue it was recorded on, whose session recorded it.
 Each view that reads a result keeps it only where both issues' projects are marked public (migration `20261224025000_result_recording_project`), so a private issue's key, session and commit never reach `legion_reader` through a public issue's check.
-A `result.superseded` names the check and the two results. An earlier build of Dispatch stored it with a `commit_sha`, and `events.dispatch_events_public` leaves each event stored so out (migration `20270101030000_superseded_result_commit`).
+A `result.superseded` names the check and the two results. An earlier build of Dispatch stored it with a `commit_sha` too, and `events.dispatch_events_public` leaves out each one whose `commit_sha` is not empty (migration `20270101030000_superseded_result_commit`).
 An issue's `issue.updated` or `issue.closed` can carry the reason of a write that another issue was named in: the payload's `reason` holds its words, `cause.kind` is `status` and `cause.issue` is that other issue.
 `events.dispatch_events_public` keeps such an event only where that issue's project is marked public too (migration `20261228060000_event_reason_source`). It decides by `cause.kind`, because an event too large to send is stored without its `reason` and with its `cause`. The whole rule is in `PREWHERE`: in `WHERE`, a reader's own condition can run first, and its error can print the reason.
 GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. GitHub's view reads a row's repository as `named_repository`, which takes the repository of a CI delivery's copy or marker from its payload, and keeps no row that names no repository. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, while Dispatch runs reaches the store with the next snapshot row Dispatch stores of the project (below), and its rows show until then.
@@ -633,7 +633,7 @@ The repositories of the projects not marked public, each project's as its newest
 
 ### events.dispatch_events_public
 
-`events.dispatch_events`' rows under the private rule: a row of a project marked public; no row of no project; no `result.recorded` or `result.retracted` whose payload's `issue` is of a project not marked public; and no `result.superseded` with a `commit_sha`. `legion_reader` reads Dispatch's events here.
+`events.dispatch_events`' rows under the private rule: a row of a project marked public; no row of no project; no `result.recorded` or `result.retracted` whose payload's `issue` is of a project not marked public; no `issue.updated` or `issue.closed` whose cause of the kind `status` names an issue of a project not marked public; and no `result.superseded` whose `commit_sha` is not empty. `legion_reader` reads Dispatch's events here.
 Until ClickHouse merges the table under it, the view can hold an event twice: count an event once with `uniqExact(event_id)`, or keep one row of each with `LIMIT 1 BY event_id`.
 
 | Column | Type | Meaning |
@@ -4045,6 +4045,14 @@ Migration `20261222073103_project_deploys` makes the views below: every deploy D
 
 A deploy recorded before the Dispatch release that appends `deploy.written` has no event, so no row, until its program deploys again.
 
+One write appends one more `deploy.written` than it stores rows when the pass leaves the pair's current build on a row it did not write.
+The reconciler's rerun can move a row to an earlier completion and so behind a runner-up (`delivery/deploys.go`, `RecordProductionDeploys`).
+The pass then appends an event for the row that is now current, which it did not write, with `current` true.
+Without it the runner-up's newest event would still say `current` false, the selection this view reads, and the project would show no current deploy.
+The extra event names a deploy id the view already holds, so it adds no row; it only moves the selection.
+
+**Since migration `20261229070239_project_deploys_selection_fact`, `current` reads each deploy's selection fact.** A `deploy.written` payload carries a boolean `current`: true when, after that write, the current pointer of the deploy's `(repo, program)` names this row, and false when it does not. A payload written before the member existed carries none, and counts as a row the pointer may name. So the view marks current the greatest `(deployed_at, deploy_id)` of the rows whose newest payload does not say `current` false, and a stored row can hold the newest `deployed_at` or the greatest `deploy_id` and be history all the same. The member says what was true after that write; the view reads the newest payload of each deploy, so a row whose first write did not make it current and whose newest write did is current.
+
 ### events.project_deploys
 
 One row for each project and deploy, the row as its newest `deploy.written` left it (the greatest event id): a production run's rerun writes the same deploy again, moved to its new build, time or attempt.
@@ -4068,7 +4076,7 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `config_fingerprint` | `Nullable(String)` | The config fingerprint its sender gave; NULL where it gave none. |
 | `written_at` | `DateTime64(3, 'UTC')` | When Dispatch appended the newest `deploy.written` of the deploy on the project. |
 | `event_id` | `UInt64` | That event. |
-| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds, the greatest `deployed_at`, then the greatest `deploy_id`. |
+| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds whose newest `deploy.written` does not say `current` false, the greatest `deployed_at`, then the greatest `deploy_id`. 0 for every row of a program whose rows all say `current` false. |
 
 ### events.project_deploys_public
 

@@ -80,6 +80,7 @@ type startupState struct {
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int
+	outboxRoundTrips *outbox.RoundTrips
 	presence         *streamPresence
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher
@@ -107,10 +108,10 @@ type startupState struct {
 	requestIdentity        identity.Identity
 	identityCache          *identity.Cache
 	broker                 *events.Broker
+	stopCount              func()
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
-	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
@@ -175,6 +176,7 @@ type startupWakes struct {
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}

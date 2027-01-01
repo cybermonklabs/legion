@@ -13,6 +13,7 @@ go_library(
         "fixture_testhooks.go",
         "forged_privacy_answer.go",
         "legacy.go",
+        "message_id.go",
         "narrow.go",
         "no_batches.go",
         "provision.go",

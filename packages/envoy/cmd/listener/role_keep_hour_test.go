@@ -488,7 +488,7 @@ type senderStandIn struct {
 func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
 	r.t.Helper()
 	relay := newRelayRigUnownedOnAs(r.t, relayRigClient(r.t, r.uri), r.uri, relayPauseFirst, relayPauseMax, nil)
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	sender := &senderStandIn{sessionID: sessionID, standIn: startSessionStandIn(r.t, r.uri, sessionID, answerDone)}
 	relay.subscribe(r.t, consumerRegistration(sessionID, "epoch-1"))
 	return sender

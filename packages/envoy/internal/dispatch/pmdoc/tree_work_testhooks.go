@@ -4,7 +4,7 @@ package pmdoc
 
 import "sync/atomic"
 
-var treeWork atomic.Pointer[func(int)]
+var treeWork, tokensMade atomic.Pointer[func(int)]
 
 func countTreeWork(nodes int) { countWork(&treeWork, nodes) }
 
@@ -17,4 +17,14 @@ func countTreeWork(nodes int) { countWork(&treeWork, nodes) }
 func CountTreeWorkForTest(report func(nodes int)) (stop func()) {
 	previous := treeWork.Swap(&report)
 	return func() { treeWork.Store(previous) }
+}
+
+func countToken() { countWork(&tokensMade, 1) }
+
+// CountTokensForTest calls made each time this process encodes a document, or one of its blocks, for
+// an edit token, until stop is called. One encoding that gives the tokens of a document and of all
+// of its blocks counts once. It counts for the whole process, as CountBlockWorkForTest does.
+func CountTokensForTest(made func(int)) (stop func()) {
+	previous := tokensMade.Swap(&made)
+	return func() { tokensMade.Store(previous) }
 }

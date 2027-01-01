@@ -59,7 +59,7 @@ func (rig *LiveSocketRig) HubOnClock(fake *clocktest.Fake) *HubRig {
 	hub := &HubRig{
 		Handler: rig.Handler, Database: rig.Database, Deps: (*api.ServerDepsForTest(rig.Served)),
 		Hub: api.ServerDeliveryHubForTest(rig.Served), Relay: (*api.ServerEventRelayForTest(rig.Served)),
-		hubStore: api.ServerDepsForTest(rig.Served).Store, Clock: clock,
+		Clock: clock,
 	}
 	(*core.DeliveryHubClockForTest(hub.Hub)) = clock
 	hub.observeHub()
@@ -372,8 +372,6 @@ func DecodeSocketFrame(t *testing.T, data []byte) any {
 		return apitest.DecodeSocketFrameAs[core.DeliveryLiveSnapshot](t, data)
 	case "delta":
 		return apitest.DecodeSocketFrameAs[core.DeliveryLiveDelta](t, data)
-	case "freshness":
-		return apitest.DecodeSocketFrameAs[core.DeliveryLiveFreshness](t, data)
 	case "error":
 		return apitest.DecodeSocketFrameAs[dispatchwire.LiveError](t, data)
 	case "heartbeat":

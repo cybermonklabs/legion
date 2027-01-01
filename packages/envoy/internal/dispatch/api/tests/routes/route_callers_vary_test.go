@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -79,7 +79,7 @@ var callerValueChecks = []callerValueCheck{
 			return ""
 		}},
 	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
-		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
+		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that now acts for another person",
 		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			actor, _ := v.resolve(t, v.kind.present(t, v.w, v.built.send.rekeyed(), v.built.target))
@@ -458,9 +458,8 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.ProjectOwnerRequired, check: "the access writes' hold of the caller to the project's owner or an administrator (mayChangeAccess)",
 		why: "the access writes admit every credential that holds person and approve, and only the write's transaction reads the project's owner, under the locks an access write takes (writeProjectAccess)",
-		mounts: []string{"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
-			"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
-			"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}"},
+		mounts: []string{"PUT /api/v2/projects/{key}/access", "PUT /api/v2/projects/{key}/access/persons/{email}",
+			"DELETE /api/v2/projects/{key}/access/persons/{email}"},
 		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/projects/{key}/access"},
 		admit: func(t *testing.T, v callerVary) callerReply {
 			person := v.credentialActor(t, v.built)
@@ -638,14 +637,14 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 	return answer.SearchID, answer.Items[0]
 }
 
-func (v callerVary) searchToured(t *testing.T) apiMoveSearch.SearchResultsV2ForTest {
+func (v callerVary) searchToured(t *testing.T) apisearch.SearchResultsV2ForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, apitest.CutBody(response.Body.String()))
 	}
-	return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	return apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

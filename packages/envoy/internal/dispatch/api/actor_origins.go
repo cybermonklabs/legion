@@ -20,7 +20,7 @@ import (
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	stored := route.Shape.Opaque != "" && route.Shape.Response == nil
 	deliveries := answersDeliveries(route)
-	tagsCut := route.Method == http.MethodGet && (deliveries || route.Shape.Opaque == "" && answerTypes(route)[reflect.TypeFor[model.Actor]()])
+	tagsCut := route.Method == http.MethodGet && (deliveries || route.Shape.Opaque == "" && answersAny(route, reflect.TypeFor[model.Actor]()))
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, admitted := core.AdmittedCallerOf(r)
 		if !admitted {
@@ -46,7 +46,7 @@ func (s *server) writeWithoutHiddenAgents(answer *originWriter, r *http.Request,
 	ctx, header := r.Context(), answer.Header()
 	body, err := s.withoutHiddenOrigins(ctx, header, answer.held.Bytes())
 	if err == nil && deliveries {
-		body, err = s.withoutHiddenReasons(ctx, header, body)
+		body, err = s.withoutHiddenDeliveries(ctx, header, body)
 	}
 	if err != nil {
 		header.Del("Content-Length")

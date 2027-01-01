@@ -86,7 +86,7 @@ func requestedUnsubscribe(t *testing.T) (w *testserver.AtCommitWorld, key string
 	listener.Interests[atCommitNamed] = []string{"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"}
 	listener.Mu.Unlock()
 	since := w.Since(t)
-	w.Must(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
+	w.Must(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
 	return w, key, w.Written(t, "subscription.remove_requested", since)
 }
 
@@ -272,6 +272,41 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
 					apitest.SessionAddressee(atCommitAsker):          "follower",
 				}},
+			}}
+		},
+		"a close and its reason in one write": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			w.Route(t, key, "session:"+apitest.AtCommitRouted)
+			w.Ask(t, key, atCommitAsker)
+			since := w.Since(t)
+			w.Must(t, http.MethodPut, apitest.IssueStatePath(key), map[string]any{"state": "done", "reason": "The release is out."}, "alice")
+			return testserver.AtCommitCase{World: w, Writes: []apitest.AtCommitWrite{
+				{Event: w.Written(t, "issue.closed", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
+				{Event: w.Written(t, "ask.resolved", since), Want: map[apitest.AtCommitAddressee]string{
+					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
+					apitest.SessionAddressee(atCommitAsker):          "follower",
+				}},
+				{Event: w.Written(t, "message.created", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
+			}}
+		},
+		"a close that opens and withdraws a question of its unsettled spec": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{Settle: time.Hour})
+			key, _ := w.Issue(t)
+			w.Route(t, key, "session:"+apitest.AtCommitRouted)
+			w.Must(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/spec/edits", map[string]any{
+				"ops": []map[string]string{{"op": "insert", "after": "end",
+					"markdown": ":::ask{#unsettled urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::"}},
+				"summary": "a question",
+			}, atCommitAsker)
+			since := w.Since(t)
+			w.Must(t, http.MethodPut, apitest.IssueStatePath(key), map[string]any{"state": "done", "reason": "The release is out."}, "alice")
+			return testserver.AtCommitCase{World: w, Writes: []apitest.AtCommitWrite{
+				{Event: w.Written(t, "ask.resolved", since), Want: map[apitest.AtCommitAddressee]string{
+					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
+					apitest.SessionAddressee(atCommitAsker):          "follower",
+				}},
+				{Event: w.Written(t, "ask.opened", since)},
 			}}
 		},
 		"the route session follows the ask and is mentioned": func(t *testing.T) testserver.AtCommitCase {

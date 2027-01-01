@@ -58,7 +58,8 @@ type ExpiryAccessRule struct {
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
 // message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
-// the list must keep its order.
+// the list must keep its order. With PrivateRecord and no Projects nobody gets the message, for the reason
+// in Unread.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
@@ -72,7 +73,8 @@ type ExpiryAccessFacts struct {
 
 // ExpiryAsks is what a Dispatch event asks of its reader beside the projects it is of and refers to. Unplaced says that
 // it names another session, or an item whose project it does not tell, and Quote that such an item is a quote. Results are the projects that its results were
-// recorded in, and Undelivered those of the event that reached no session. Neither names the event's own project, and
+// recorded in, and Undelivered those of the event that reached no session, or that the role's name gives in an event of what became of
+// a delivery to a role. Neither names the event's own project, and
 // "" stands for one that the event does not tell. ResultsUnread is why the event cannot be shown without one of its
 // results, so that only a reader from whom one is hidden does not get it.
 type ExpiryAsks struct {

@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { snippetSegments, snippetText } from "@legion/contracts/dispatch-snippet";
+import { snippetPlainText, snippetText } from "@legion/contracts/dispatch-snippet";
 
 import { createProject, editArtifact } from "../api";
 import { runDispatch } from "../dispatch-cli";
@@ -248,9 +248,7 @@ export async function sourceBytesRow(browser: Browser, testInfo: TestInfo): Prom
     await searchOption(dialog, "document", written.artifactId);
     const hit = await searchHit(answers, "document", written.artifactId);
     const raw = String(hit.snippet ?? "");
-    const excerpt = snippetSegments(raw)
-      .map((segment) => segment.text)
-      .join("");
+    const excerpt = snippetPlainText(raw);
     expect(excerpt, "the raw excerpt is the stored text, both comments kept").toBe(
       current.markdown
     );

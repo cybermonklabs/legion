@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,36 @@ func (o *toldOrders) CancelTurn(_ context.Context, conversation, turn string) (b
 func (o *toldOrders) Compact(_ context.Context, conversation, instructions string) (agentrun.Compaction, error) {
 	o.told = append(o.told, "compact "+conversation+" "+instructions)
 	return o.compacted, o.err
+}
+
+// The daemon gives a launcher no order that its hello does not name.
+func TestTheHelloNamesEachOrderThatTheLauncherAnswers(t *testing.T) {
+	t.Parallel()
+	orders := map[string]shimwire.Frame{
+		shimwire.LauncherOrderCancelTurn: shimwire.LauncherCancelTurn{ID: "o-1", Generation: 7, Session: "ses-1", Turn: "turn-1"},
+		shimwire.LauncherOrderCompact:    shimwire.LauncherCompact{ID: "o-1", Generation: 7, Session: "ses-1", Instructions: "Keep the task."},
+	}
+	r := newRig(t)
+	for order, frame := range orders {
+		if !slices.Contains(r.hello.Orders, order) {
+			t.Errorf("the hello names the orders %q without %q, so the daemon never gives it", r.hello.Orders, order)
+		}
+		var refused *shimwire.LauncherOrderError
+		switch answer := r.answer(frame).(type) {
+		case shimwire.LauncherCancelTurnAnswer:
+			refused = answer.Error
+		case shimwire.LauncherCompactAnswer:
+			refused = answer.Error
+		}
+		if refused == nil || refused.Code != shimwire.OrderStale {
+			t.Errorf("the order %q without an agent was refused with %+v, want %q", order, refused, shimwire.OrderStale)
+		}
+	}
+	for _, order := range r.hello.Orders {
+		if orders[order] == nil {
+			t.Errorf("the hello names the order %q, which this test does not give", order)
+		}
+	}
 }
 
 func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {

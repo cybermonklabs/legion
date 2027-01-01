@@ -1,7 +1,6 @@
 package cireconcile
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -132,18 +130,31 @@ func (a rerunAttempt) conclusion() string {
 	return conclusion
 }
 
+func rerunOf(a rerunAttempt) listedWorkflow {
+	return listedWorkflow{run: rerunRun, suite: rerunSuite, path: rerunWorkflow, attempt: a}
+}
+
 func (h *harness) rerunListed(a rerunAttempt, earlier ...rerunAttempt) {
 	h.t.Helper()
-	var runs, jobs []object
+	runs, suite, listed, jobs := workflowListing(rerunOf(a), earlier...)
+	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read", "actions": "read"})
+	h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
+	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
+	h.github.setWorkflowRuns(gitHubRepository, headSHA, listed)
+	h.github.setRunJobs(gitHubRepository, rerunRun, jobs...)
+}
+
+func workflowListing(w listedWorkflow, earlier ...rerunAttempt) (runs []object, suite, listed object, jobs []object) {
+	a := w.attempt
 	for i, listed := range append(slices.Clone(earlier), a) {
 		for _, job := range listed.jobs {
-			url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", gitHubRepository, rerunRun, job.id)
+			url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", gitHubRepository, w.run, job.id)
 			status := "completed"
 			if job.ended == "" {
 				status = "in_progress"
 			}
 			run := checkRun(job.id, job.name, status, job.conclusion, githubActionsApp, job.started)
-			run["completed_at"], run["html_url"], run["check_suite"] = job.ended, url, object{"id": rerunSuite}
+			run["completed_at"], run["html_url"], run["check_suite"] = job.ended, url, object{"id": w.suite}
 			if job.ended == "" {
 				delete(run, "completed_at")
 				delete(run, "conclusion")
@@ -162,48 +173,47 @@ func (h *harness) rerunListed(a rerunAttempt, earlier ...rerunAttempt) {
 	if a.ended == "" {
 		status = "in_progress"
 	}
-	suite := checkSuite(rerunSuite, status, a.conclusion(), githubActionsApp, a.ended)
+	suite = checkSuite(w.suite, status, a.conclusion(), githubActionsApp, a.ended)
 	suite["app"] = object{"id": githubActionsApp, "slug": "github-actions"}
 	suite["latest_check_runs_count"] = len(a.jobs)
 	if a.ended == "" {
 		delete(suite, "conclusion")
 		suite["updated_at"] = a.started
 	}
-	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read", "actions": "read"})
-	h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
-	h.github.setCheckSuites(gitHubRepository, headSHA, listsPulls(suite, gitHubRepository, 7))
-	listed := workflowRun(rerunRun, rerunSuite, "pull_request", rerunWorkflow, a.number, a.started)
+	listed = workflowRun(w.run, w.suite, "pull_request", w.path, a.number, a.started)
 	listed["status"], listed["updated_at"] = status, suite["updated_at"]
-	h.github.setWorkflowRuns(gitHubRepository, headSHA, listed)
-	h.github.setRunJobs(gitHubRepository, rerunRun, jobs...)
+	return runs, listsPulls(suite, gitHubRepository, 7), listed, jobs
 }
 
 func (h *harness) rerunDelivered(a rerunAttempt) {
 	h.t.Helper()
+	h.workflowDelivered(rerunOf(a))
+}
+
+func (h *harness) workflowDelivered(w listedWorkflow) {
+	h.t.Helper()
+	a := w.attempt
 	fold := func(what string, err error) {
 		h.t.Helper()
 		if err != nil {
-			h.t.Fatalf("record %s of attempt %d: %v", what, a.number, err)
+			h.t.Fatalf("record %s of attempt %d of run %d: %v", what, a.number, w.run, err)
 		}
 	}
-	run := contracts.SuiteEventObservation{
-		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite),
-		Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
-	}
+	run := startOfWorkflow(w)
 	if !a.runLost {
 		_, err := h.listener.RecordSuiteEvent(h.ctx, run)
 		fold("the start", err)
 	}
 	for _, job := range a.jobs {
 		if !job.copied {
-			h.rerunJobDelivered(a.number, job)
+			h.jobDelivered(w, job)
 		}
 	}
 	if a.ended == "" {
 		return
 	}
 	_, err := h.listener.RecordSuite(h.ctx, contracts.CIObservation{
-		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite), AppID: contracts.GithubActionsAppID,
+		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite), AppID: contracts.GithubActionsAppID,
 		Status: "completed", Conclusion: a.conclusion(), ObservedAt: a.ended, SuiteLatestRuns: len(a.jobs),
 	})
 	fold("the end", err)
@@ -213,11 +223,12 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 	}
 }
 
-func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
+func (h *harness) jobDelivered(w listedWorkflow, job rerunJob) {
 	h.t.Helper()
+	attempt := w.attempt.number
 	if !job.noteLost {
 		if _, err := h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: attempt}); err != nil {
-			h.t.Fatalf("note %s in attempt %d: %v", job.name, attempt, err)
+			h.t.Fatalf("note %s in attempt %d of run %d: %v", job.name, attempt, w.run, err)
 		}
 	}
 	if job.runLost {
@@ -225,8 +236,8 @@ func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 	}
 	observation := contracts.CIObservation{
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: contracts.GithubActionsAppID,
-		CheckName: job.name, CheckRunID: uint64(job.id), SuiteID: fmt.Sprint(rerunSuite),
-		URL:    fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", gitHubRepository, rerunRun, job.id),
+		CheckName: job.name, CheckRunID: uint64(job.id), SuiteID: fmt.Sprint(w.suite),
+		URL:    fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", gitHubRepository, w.run, job.id),
 		Status: "in_progress", StartedAt: job.started, ObservedAt: job.started,
 	}
 	if job.ended != "" {
@@ -237,7 +248,7 @@ func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 		record = h.listener.NoteDroppedRun
 	}
 	if _, err := record(h.ctx, observation); err != nil {
-		h.t.Fatalf("record %s of attempt %d: %v", job.name, attempt, err)
+		h.t.Fatalf("record %s of attempt %d of run %d: %v", job.name, attempt, w.run, err)
 	}
 }
 
@@ -307,7 +318,7 @@ func (h *harness) wantRerunToldRunning(settlements *nats.Subscription, within ti
 			told = append(told, run)
 		}
 	}
-	want := cistore.RunCounts{Passed: 1, Skipped: 2, Running: 1}
+	want := cirecord.RunCounts{Passed: 1, Skipped: 2, Running: 1}
 	if len(told) != 1 || told[0].Conclusion != "" || sum.RunCounts == nil || *sum.RunCounts != want || slices.Contains(sum.Passed.Checks, name) {
 		h.t.Fatalf("settled after %s with the runs %+v of %s, the counts %+v and %v passed, want one run of %s with no conclusion, the counts %+v and no pass of it",
 			after, told, name, sum.RunCounts, sum.Passed.Checks, name, want)
@@ -587,7 +598,7 @@ func TestAReadThatFindsAJobRunningAsksAgainAtItsEnd(t *testing.T) {
 			t.Fatalf("GitHub was asked for the run's jobs %d times while one runs, want once", listed)
 		}
 		h.rerunListed(whole)
-		h.rerunJobDelivered(2, whole.jobs[3])
+		h.jobDelivered(rerunOf(whole), whole.jobs[3])
 		h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
 	})
 }
@@ -625,8 +636,8 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 			if listed := h.github.countPath(rerunJobsPath); listed != 2 {
 				t.Fatalf("GitHub was asked for the run's jobs %d times, want 2", listed)
 			}
-			if strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
-				t.Fatal("the list was passed over at its first failure")
+			if !strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+				t.Fatal("the job list was not passed over at the third failed answer in a row, want each failure counted to the three tries")
 			}
 		})
 	})
@@ -708,7 +719,7 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 	}
 }
 
-func TestAJobListThatFailsForGoodIsReadThreeTimesAtEachAsk(t *testing.T) {
+func TestAJobListThatFailsForADayIsReadThreeTimesAtEachAskUntilItAnswers(t *testing.T) {
 	t.Parallel()
 	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 		h.github.answerStatus(rerunJobsPath, http.StatusBadGateway)
@@ -730,6 +741,8 @@ func TestAJobListThatFailsForGoodIsReadThreeTimesAtEachAsk(t *testing.T) {
 		if more := h.github.countPath(rerunJobsPath) - listed; more < 2*rerunJobsTries || more > 5*rerunJobsTries {
 			t.Fatalf("a list that keeps failing was read %d more times in the next 24 hours, want %d times at each of 2 to 5 asks", more, rerunJobsTries)
 		}
+		h.github.answerStatus(rerunJobsPath, 0)
+		h.wantRerunSettled(settlements, 7*time.Hour, 2, 0, 2)
 	})
 }
 
@@ -846,20 +859,22 @@ func TestAListenerThatStartsAsksForAnOldRerunOnlyWhereSomebodyWaits(t *testing.T
 	for _, row := range []struct {
 		name    string
 		age     time.Duration
+		rerun   rerunAttempt
 		leave   func(h *harness)
 		settles bool
 	}{
-		{"ended 5 hours ago, open and newest", 5 * time.Hour, func(*harness) {}, true},
-		{"ended 7 hours ago, open and newest", 7 * time.Hour, func(*harness) {}, true},
-		{"ended 7 hours ago, its pull request closed", 7 * time.Hour, func(h *harness) { h.seedHead(gitHubRepository, 7, headSHA, "closed", time.Now()) }, false},
-		{"ended 7 hours ago, a push replaced it", 7 * time.Hour, func(h *harness) { h.seedHead(gitHubRepository, 7, head(84).sha, "open", time.Now().Add(time.Hour)) }, false},
+		{"ended 5 hours ago, open and newest", 5 * time.Hour, rerunFailedJobs("success"), func(*harness) {}, true},
+		{"ended 7 hours ago, open and newest", 7 * time.Hour, rerunFailedJobs("success"), func(*harness) {}, true},
+		{"ended 7 hours ago, the message of its workflow's end lost", 7 * time.Hour, rerunFailedJobs("success").withoutEnd(), func(*harness) {}, true},
+		{"ended 7 hours ago, its pull request closed", 7 * time.Hour, rerunFailedJobs("success"), func(h *harness) { h.seedHead(gitHubRepository, 7, headSHA, "closed", time.Now()) }, false},
+		{"ended 7 hours ago, a push replaced it", 7 * time.Hour, rerunFailedJobs("success"), func(h *harness) { h.seedHead(gitHubRepository, 7, head(84).sha, "open", time.Now().Add(time.Hour)) }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 				h.stopLoop()
 				h.rerunListed(rerunFailedJobs("success"))
-				h.rerunDelivered(rerunFailedJobs("success"))
+				h.rerunDelivered(row.rerun)
 				row.leave(h)
 				h.ciClock.Advance(row.age)
 				before := h.github.countPath(checkRunsPath)
@@ -888,73 +903,113 @@ func TestAListenerThatStartsAsksForAnOldRerunOnlyWhereSomebodyWaits(t *testing.T
 	}
 }
 
-func (h *harness) fillRecord() {
+func TestAReadThatLearnsTheRunOfAnOldRerunListsItsJobsToo(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		late   bool
+		within time.Duration
+	}{
+		{"one job's attempt lost", false, rerunSettlesIn},
+		{"one job's attempt lost, the others' told after the suite's end", true, 21 * time.Minute},
+	} {
+		for _, verify := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, verification %t", row.name, verify), func(t *testing.T) {
+				t.Parallel()
+				h := newHarnessBeforeTheListener(t, verdictAppID)
+				h.verify = verify
+				h.startListener()
+				h.pass()
+				h.listHead()
+				settlements := h.subscribe()
+				h.stopLoop()
+				again := rerunAllJobs("success").withoutRun().but("test", func(j *rerunJob) { j.noteLost = true })
+				told := again
+				if row.late {
+					told.jobs = slices.Clone(again.jobs)
+					for i := range told.jobs {
+						told.jobs[i].noteLost = true
+					}
+				}
+				h.rerunListed(again, rerunFirst())
+				h.rerunDelivered(rerunFirst().withoutRun())
+				h.rerunDelivered(told)
+				if row.late {
+					for _, job := range again.jobs {
+						h.jobDelivered(rerunOf(again), job)
+					}
+				}
+				h.ciClock.Advance(7 * time.Hour)
+				h.startListener()
+				h.wantRerunSettled(settlements, row.within, 2, 0, 2)
+				if listed := h.github.countPath(rerunJobsPath); listed != 1 {
+					t.Fatalf("GitHub was asked for the re-run's jobs %d times, want once", listed)
+				}
+			})
+		}
+	}
+}
+
+func (h *harness) editRecord(change func(*cirecord.State)) {
 	h.t.Helper()
-	key := cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
-	entry, err := h.ci.Get(key)
-	if err != nil {
-		h.t.Fatalf("read the record: %v", err)
+	state, _, held := h.record()
+	if !held {
+		h.t.Fatal("the head has no record to change")
 	}
-	fields := map[string]json.RawMessage{}
-	if err := json.Unmarshal(entry.Value(), &fields); err != nil {
-		h.t.Fatalf("decode the record: %v", err)
-	}
-	fields["overflowed"] = json.RawMessage("true")
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		h.t.Fatalf("encode the record: %v", err)
-	}
-	if _, err := h.ci.Update(key, raw, entry.Revision()); err != nil {
-		h.t.Fatalf("mark the record full: %v", err)
-	}
+	change(&state)
+	h.putProofRecord(state)
 }
 
 func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
 	t.Parallel()
+	const byWholeRead, byVerifyRequest = "whole read", "verify request"
 	for _, tc := range []struct {
 		name       string
 		rerun      rerunAttempt
+		asked      string
 		runs, jobs int
 	}{
-		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), 1, 0},
-		{"a re-run short of jobs", rerunFailedJobs("success"), 0, 1},
+		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byWholeRead, 1, 0},
+		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), byVerifyRequest, 1, 0},
+		{"a re-run short of jobs", rerunFailedJobs("success"), byVerifyRequest, 0, 1},
 	} {
-		for _, asked := range []string{"whole read", "verify request"} {
-			for _, full := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s, %s, full %t", tc.name, asked, full), func(t *testing.T) {
-					t.Parallel()
-					h := newHarness(t, verdictAppID)
-					h.listHead()
-					h.rerunListed(tc.rerun)
-					h.rerunDelivered(rerunFirst())
-					h.rerunDelivered(tc.rerun)
-					if full {
-						h.fillRecord()
-					}
-					pull, want := fakePull{number: pullOfRerun, sha: headSHA}, [2]int{tc.runs, tc.jobs}
-					sent := h.github.count()
-					if asked == "whole read" {
-						h.askWholeRead(pull)
-						h.pass()
-						want[1] = 0
-					} else {
-						h.requestVerify(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA})
-						h.verifyPass()
-					}
-					if full {
-						want = [2]int{}
-					}
-					if read := len(h.github.sincePath(sent, runsOf(pull))); read != 1 {
-						t.Fatalf("GitHub was asked for the head's check runs %d times, want once, or this case tests nothing", read)
-					}
-					if got := [2]int{h.workflowRunListings(sent, pull), len(h.github.sincePath(sent, rerunJobsPath))}; got != want {
-						t.Fatalf("GitHub was asked for %d lists of workflow runs and %d of jobs, want %d and %d", got[0], got[1], want[0], want[1])
-					}
-					if left := h.wholeReadAsked(pull); left != "" {
-						t.Fatalf("the read left the request for %.7s, want it answered", left)
-					}
-				})
-			}
+		for _, full := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, %s, full %t", tc.name, tc.asked, full), func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t, verdictAppID)
+				h.listHead()
+				h.rerunListed(tc.rerun)
+				h.rerunDelivered(rerunFirst())
+				h.rerunDelivered(tc.rerun)
+				if full {
+					h.editRecord(func(st *cirecord.State) { st.Overflowed, st.RunsWhole = true, false })
+				}
+				pull := fakePull{number: pullOfRerun, sha: headSHA}
+				head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}
+				sent := h.github.count()
+				if tc.asked == byWholeRead {
+					h.askWholeRead(pull)
+					h.pass()
+				} else {
+					h.requestVerify(head)
+					h.verifyPass()
+				}
+				want := [2]int{tc.runs, tc.jobs}
+				if full {
+					want = [2]int{}
+				}
+				if read := len(h.github.sincePath(sent, runsOf(pull))); read != 1 {
+					t.Fatalf("GitHub was asked for the head's check runs %d times, want once, or this case tests nothing", read)
+				}
+				if got := [2]int{h.workflowRunListings(sent, pull), len(h.github.sincePath(sent, rerunJobsPath))}; got != want {
+					t.Fatalf("GitHub was asked for %d lists of workflow runs and %d of jobs, want %d and %d", got[0], got[1], want[0], want[1])
+				}
+				if tc.asked == byVerifyRequest {
+					h.requireNoVerifyRequest(head, "after the verify pass")
+				} else if left := h.wholeReadAsked(pull); left != "" {
+					t.Fatalf("the read left the request for %.7s, want it answered", left)
+				}
+			})
 		}
 	}
 }

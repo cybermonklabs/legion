@@ -96,7 +96,7 @@ type Answer =
   | ((signal: AbortSignal | null | undefined) => Response | Promise<Response>)
   | Error;
 
-const RECEIVED_PATH = /^\/api\/v1\/request-keys\/([^/]+)\/received$/;
+const RECEIVED_PATH = /^\/api\/v2\/request-keys\/([^/]+)\/received$/;
 
 interface Asked {
   readonly key: string;
@@ -326,7 +326,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted([
       json(posted),
       json(posted),
-      json(routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", status: "testing" })),
+      json(routeAnswer("PATCH /api/v2/issues/{key}", { key: "DSP-1", status: "testing" })),
       json(
         routeAnswer("POST /api/v2/projects/{key}/architecture-syncs", {
           items: [],
@@ -406,9 +406,11 @@ describe("DispatchClient's writes", () => {
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
       "acceptCommentDelivery",
       "answerAsk",
+      "claimIssue",
       "deleteArtifact",
       "deleteMessage",
       "followAsk",
+      "releaseIssueClaim",
       "reportUnsubscribeRequest",
       "reportWorkflowRun",
       "resolveAsk",
@@ -421,7 +423,6 @@ describe("DispatchClient's writes", () => {
       [
         "PUT /api/v2/projects/{key}/legion/daemon",
         "DELETE /api/v2/projects/{key}/legion/daemon",
-        "PUT /api/v2/settings/delivery",
       ].map((route) => ({ by: "sendRoute", key: null, route }))
     );
   });

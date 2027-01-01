@@ -107,7 +107,11 @@ func TestAReplacedMailboxIsFinishedOnlyPastEveryLink(t *testing.T) {
 		{"open gap", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, GapsOpen: true}, false},
 		{"late copy", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, LateOpen: true}, false},
 		{"replay stretch", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, ReplayOpen: true}, false},
-		{"must ask", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, MustAskOpen: true}, false},
+		{"unseen copy", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, UnseenOpen: true}, false},
+		{"must ask", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS, MustAsk: []CopyQuestion{{10, 1}}}, false},
+		{"must ask up to the place", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS, MustAsk: []CopyQuestion{{4, 1}}}, false},
+		{"must ask for 72 hours", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS + 1, MustAsk: []CopyQuestion{{4, 1}, {9, 1}}}, true},
+		{"must ask for one of two", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS + 1, MustAsk: []CopyQuestion{{4, 1}, {9, 2}}}, false},
 		{"present stay mark", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 30, Newest: 30, Change: presentStay, BehindKnown: true, BehindChange: &presentStay}, false},
 		{"earlier stay mark", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 30, Newest: 30, Change: presentStay, BehindKnown: true, BehindChange: &earlierStay}, true},
 		{"unread mark", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 30, Newest: 30, Change: presentStay, BehindKnown: false}, false},
@@ -136,16 +140,22 @@ func TestAHandoverThatWentBackHoldsTheMailboxUntilFanoutPassesIt(t *testing.T) {
 func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 	for _, tc := range []struct {
 		seq, place, unseen, before uint64
-		own, woke, daemon          bool
+		own, daemon, told          bool
 		want                       string
 	}{
-		{5, 7, 5, 0, true, true, false, "maybe"}, {6, 7, 5, 0, true, true, false, "yes"}, {8, 7, 5, 0, true, true, false, "no"},
-		{6, 7, 5, 10, true, true, false, "maybe"},
-		{5, 7, 5, 10, true, true, false, "maybe"}, {5, 7, 5, 10, false, false, false, "maybe"}, {5, 7, 5, 10, true, false, false, "no"},
-		{5, 7, 5, 10, true, true, true, ""},
-		{6, 7, 5, 0, false, false, false, "no"}, {5, 7, 5, 0, true, false, false, "no"},
+		{5, 7, 5, 0, true, false, false, "maybe"}, {6, 7, 5, 0, true, false, false, "yes"}, {8, 7, 5, 0, true, false, false, "no"},
+		{6, 7, 5, 10, true, false, false, "maybe"},
+		{5, 7, 5, 10, true, false, false, "maybe"}, {5, 7, 5, 10, false, false, false, "maybe"}, {5, 0, 5, 10, true, false, false, "no"},
+		{5, 7, 5, 10, true, true, false, ""},
+		{6, 7, 5, 0, false, false, false, "no"}, {5, 0, 5, 0, true, false, false, "no"},
+		{6, 7, 5, 0, true, false, true, "maybe"}, {8, 7, 5, 0, true, false, true, "no"},
+		{6, 7, 5, 0, false, false, true, "no"}, {6, 7, 5, 0, true, true, true, ""},
 	} {
-		if got := HandledElsewhere(tc.seq, tc.place, tc.unseen, tc.before, tc.own, tc.woke, tc.daemon); got != tc.want {
+		record := MailboxNumbers{MailboxID: "m", OthersPlace: Position{Seq: tc.place}, OthersPassedUnseen: &UnseenCopy{Seq: tc.unseen}, MaybeUpTo: MailboxSeq{"m", tc.before}}
+		if tc.told {
+			record.NotedLost = []NumberRange{{tc.seq, tc.seq}}
+		}
+		if got := HandledElsewhere(record, tc.seq, tc.own, tc.daemon); got != tc.want {
 			t.Fatalf("%+v: %q", tc, got)
 		}
 	}
@@ -175,6 +185,30 @@ func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
 	chain := []HandoverNode{{Session: "a", Number: landed.Number, FirstNumber: landed.FirstNumber, To: "b", Known: true, OnNewPath: true}, {Session: "b", Number: 20, To: "c", Known: true, OnNewPath: true}, {Session: "c", Number: 21, Known: true, OnNewPath: true}}
 	if got := FollowHandovers("a", chain); got.End != "c" {
 		t.Fatalf("the chain ends at %+v", got)
+	}
+}
+
+func TestAnotherTargetOrAnotherEndLeadsElsewhere(t *testing.T) {
+	t.Parallel()
+	plain, toB, toC := HandoverNode{OnNewPath: true}, HandoverNode{OnNewPath: true, To: "b"}, HandoverNode{OnNewPath: true, To: "c"}
+	moved := HandoverNode{}
+	for _, tc := range []struct {
+		name              string
+		finished, writing HandoverNode
+		want              bool
+	}{
+		{"a renewed handover", HandoverNode{OnNewPath: true, To: "b", Number: 5}, HandoverNode{OnNewPath: true, To: "b", Number: 9}, false},
+		{"another list of a session that leads nowhere", plain, plain, false},
+		{"a first handover", plain, toB, true},
+		{"a handover to another session", toB, toC, true},
+		{"a wake", toB, plain, true},
+		{"an end by a move", plain, moved, true},
+		{"a list after an end by a move", moved, plain, true},
+		{"a second end by a move", moved, moved, false},
+	} {
+		if got := LeadsElsewhere(tc.finished, tc.writing); got != tc.want {
+			t.Errorf("%s: got %v", tc.name, got)
+		}
 	}
 }
 

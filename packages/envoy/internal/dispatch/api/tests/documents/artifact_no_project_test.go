@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -107,8 +108,8 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	wantNoProject("loadArtifact of the conversation's file", read, err, photoID)
 	read, err = api.ServerLoadArtifactAtSlugForTest(s, ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo-png")
 	wantNoProject("loadArtifactAtSlug of the conversation's file", read, err, photoID)
-	read, err = api.ServerFindArtifactByNameOrSlugForTest(s, ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo.png")
-	wantNoProject("findArtifactByNameOrSlug in the conversation", read, err, photoID)
+	read, err = documentkit.LookupArtifactByNameOrSlug(ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo.png")
+	wantNoProject("LookupArtifactByNameOrSlug in the conversation", read, err, photoID)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

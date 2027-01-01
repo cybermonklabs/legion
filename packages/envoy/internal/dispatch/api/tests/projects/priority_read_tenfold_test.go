@@ -133,7 +133,7 @@ func requireTenfoldReads(t *testing.T, database *store.Store, state string, full
 			served := newPrioritiesReadServer(t, database, plan)
 			for _, form := range prioritiesReadForms {
 				t.Run(form.name, func(t *testing.T) {
-					target := form.Target(nil)
+					target := form.Target()
 					answer, request := served.warm(t, target)
 					statements := request.own
 					stored := storedPrioritiesText(form.summary)

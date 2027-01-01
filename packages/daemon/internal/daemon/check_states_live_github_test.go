@@ -416,9 +416,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		return http.StatusOK, map[string]any{"total_count": len(repos), "repositories": repos}
 	}
 	if path == "/rate_limit" {
-		core := map[string]any{"limit": statesRateLimit, "remaining": statesRateLimit - 1, "used": 1,
+		counter := map[string]any{"limit": statesRateLimit, "remaining": statesRateLimit - 1, "used": 1,
 			"reset": time.Now().Add(time.Hour).Unix()}
-		return http.StatusOK, map[string]any{"resources": map[string]any{"core": core}, "rate": core}
+		return http.StatusOK, map[string]any{"resources": map[string]any{"core": counter, "graphql": counter}, "rate": counter}
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}

@@ -102,6 +102,7 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 			p.plantDelivery(seeds.hub)
 			p.plantBoard()
 			p.plantAnsweredByBoth(seeds.hub.Issue)
+			p.plantRefusedSends(seeds.hub.Issue)
 		},
 		func(p sightPlanter) { p.plantWork() },
 		func(p sightPlanter) { p.plantMeaningSoFar() },

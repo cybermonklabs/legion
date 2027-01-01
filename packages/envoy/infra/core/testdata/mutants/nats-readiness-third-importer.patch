@@ -1,4 +1,4 @@
-# nats-readiness-third-importer: natslayout's declaration also imports the fan-out readiness get into CLICKHOUSE, a third importer.
+# nats-readiness-third-importer: natslayout's declaration also imports the fan-out readiness get into CLICKHOUSE.
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 # package: ./infra/core/
@@ -6,11 +6,11 @@
 # must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/clickhouse/no-import
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -335,6 +335,7 @@
+@@ -379,6 +379,7 @@
  		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
  		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
  	}
-+	b.service(holder(fanoutStream), ClickHouseAccount, readiness, singleResponse)
++	b.service(holder(kvStream+native.FanoutBucket), ClickHouseAccount, jsAPI+"DIRECT.GET."+kvStream+native.FanoutBucket+"."+kvKeys+native.FanoutBucket+"."+bus.FanoutReadinessKey, Response{})
  
- 	for _, stream := range fanoutReaderStreams() {
- 		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
+ 	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable

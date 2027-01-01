@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -123,25 +123,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	return collectBootAgentsFeatures(env, boot, problems)
 }
 
-func strictOnOffSetting(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
-	}
-}
-
 func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
-	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
-	switch boot.RoleDelivery {
-	case roleDeliveryListener:
+	var err error
+	if boot.RoleDelivery, err = envconf.RoleDelivery(env.lookup); err != nil {
+		problems.invalid(roleDeliverySetting, err)
 		return
-	case roleDeliveryService:
-	default:
-		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
+	}
+	if boot.RoleDelivery == roleDeliveryListener {
 		return
 	}
 	if boot.NATSDisabled {
