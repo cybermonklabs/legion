@@ -95,9 +95,9 @@ mb_main_test_env() {
 		echo "merge-bot: $helper gave GOROOT $goroot, which is not a repository under the output base $output_base" >&2
 		exit 2
 	fi
-	export CI=true LEGION_PLATFORM="$MB_REMOTE_EXEC_IMAGE/$MB_SUITE_PLATFORM_SUFFIX" GOTOOLCHAIN=local \
-		GOROOT="$MB_SUITE_OUTPUT_ROOT/$(printf '%s' "$MB_SUITE_CHECKOUT" | md5sum | cut -d' ' -f1)/${goroot#"$output_base"/}" \
-		GOCACHE="$MB_SUITE_HOME/.cache/go-build" GOMODCACHE="$MB_SUITE_HOME/go/pkg/mod" GOPATH="$MB_SUITE_HOME/go"
+	export CI=true LEGION_PLATFORM="$MB_REMOTE_EXEC_IMAGE/kata-amd64" GOTOOLCHAIN=local \
+		GOROOT="/work/run/bazel-root/$(printf '%s' /work/run/source | md5sum | cut -d' ' -f1)/${goroot#"$output_base"/}" \
+		GOCACHE="/work/.cache/go-build" GOMODCACHE="/work/go/pkg/mod" GOPATH="/work/go"
 	unset GOPROXY
 	executed_entries+=("$helper")
 	bazel_args+=(--repo_env=REGISTRY_MODE=merged-range "--repo_env=REGISTRY_BASE_SHA=$MB_BASE" "--repo_env=REGISTRY_HEAD_SHA=$MB_COMMIT")
