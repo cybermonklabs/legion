@@ -100,9 +100,6 @@ func (h *Hub) Close() {
 }
 
 func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.life.Err() != nil || h.closedForGood() {
-		return nil, nats.ErrConnectionClosed
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(h.life, cancel)()
