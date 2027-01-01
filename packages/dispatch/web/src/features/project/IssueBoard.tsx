@@ -342,14 +342,14 @@ const BoardLaneRow = memo(function BoardLaneRow({
         {laneLabel(boardLane.lane)}
         <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
       </h2>
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div
-        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
         className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
         data-layout-scroll="board"
         data-testid="board-lane-scroll-container"
-        role={drawsCard ? undefined : "group"}
         tabIndex={drawsCard ? -1 : undefined}
+        {...(drawsCard
+          ? {}
+          : { "aria-label": `${laneLabel(boardLane.lane)} lane columns`, role: "group" })}
       >
         <div className="flex w-max items-stretch gap-4">
           {boardLane.columns.map((column) =>
