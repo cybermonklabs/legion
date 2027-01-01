@@ -530,7 +530,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			records := record.NewStore()
 			root := record.Issue{Key: issue, Project: project, Tree: issue, Parent: record.ParentOf(tc.parent), Title: "Build",
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
-				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: 1}
+				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: revision - 1}
 			putOutboxIssue(t, pool, records, root)
 			st := openOutboxStore(t, pool)
 			rig := newIssueRig(t)
