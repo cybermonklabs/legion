@@ -50,9 +50,8 @@ var dependencyKindEdges = map[string]string{
 //   - GET /api/v1/references and GET /api/v2/references with kind=depends_on, from the source and
 //     to each target, each edge's dependency_kind.
 //
-// Two readers count depends_on edges and return no edge, so they have no row:
-// refs/backlink_counts.go (a node's backlink counts) and graphcensus/sizing_kinds.go (the sizes of
-// the graph census). A new reader of component_depends that returns an edge gets a row here.
+// refs/backlink_counts.go (a node's backlink counts) counts depends_on edges and returns no edge, so
+// it has no row. A new reader of component_depends that returns an edge gets a row here.
 func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 	t.Parallel()
 	fake := &apitest.FakeGitHubApp{

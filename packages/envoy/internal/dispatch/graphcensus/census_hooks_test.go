@@ -22,7 +22,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	seeded := seedAgreeingStore(t, database)
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -76,7 +76,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	}
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}

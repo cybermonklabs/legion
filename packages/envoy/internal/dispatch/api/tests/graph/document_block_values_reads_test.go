@@ -186,7 +186,7 @@ func requireTheSameAnswers(t *testing.T, what string, want, got map[string]strin
 
 func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false)
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the census of %s: %v", what, err)
 	}

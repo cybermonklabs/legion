@@ -104,6 +104,7 @@ An index owed for more than six hours writes `dispatch: an index build is overdu
 A block's parent comes from the document's rendered nesting, which its stored markdown cannot identify for an untyped paragraph.
 The backfill therefore leaves placement to block-index reconciliation.
 A block can differ in `census --store` until reconciliation drains its document's mark; this alone does not mean the backfill failed.
+The newest log line `dispatch: block index` counts those documents as `owed_documents` and gives the age of the oldest as `oldest_owed_age_seconds`; a loop that is only slow logs no error.
 A kind reads `complete=true` once every row that it counts names its node, so a row whose party the store refuses keeps it `false`; the block and block-reference rows of a document retired before the run reads them stay unnamed, outside `remaining=` and `skipped=`.
 The run also marks a document that is not retired and whose `store_version` is below its `version`, because an earlier build deletes the rows of dropped blocks, states nothing and leaves no row to read.
 Store debt uses `store_owed_at` rather than a null `version`, so a build that knows only `version` cannot consume that debt without writing the store.

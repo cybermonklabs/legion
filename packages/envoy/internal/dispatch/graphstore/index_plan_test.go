@@ -126,8 +126,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // and graph_tuples_as_of_in alone, and so is the walk of the nodes beneath one node, every step of
 // it a read into a node it reached (storeReads says why).
 //
-// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
-// figure the sizing's growth projection does not read.
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow).
 //
 // The seed's floor (planSeedFloor) is proven only for the 8 plans this test reads, the 4 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
@@ -547,9 +546,8 @@ func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) in
 
 // reportBytesARow prints what one tuple costs the database at this test's own size: the row
 // count, the table with its indexes and TOAST (pg_total_relation_size), and the quotient. The
-// sizing's growth projection does not read this figure: it reads measuredBytesARow
-// (graphcensus/sizing.go), measured on a store of 1,050,010 tuples. The test prints all three
-// numbers rather than the quotient alone, so the size the figure is taken at is on the record.
+// test prints all three numbers rather than the quotient alone, so the size the figure is taken
+// at is on the record.
 func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows int64) {
 	t.Helper()
 	var total int64
