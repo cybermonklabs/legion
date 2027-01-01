@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
@@ -708,7 +709,8 @@ type grantEnds struct {
 // ends records, since that one ended it and any later one came to a grant already ended. Two ends
 // at one moment are named in the order below, the enrollment's first: an enrollment's end revokes
 // its grants in its own transaction, at the same now(), and the enrollment's end is the one that
-// says why. A row that records none of the ends the liveness test reads is ErrGrantNotLive alone.
+// says why. So does a lease that the end of a pod or an account cut short (enroll.LeaseCut) once
+// that enrollment has ended. A row that records none of the ends the liveness test reads is ErrGrantNotLive alone.
 func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 	ended := &EndedGrant{GrantID: conn.GrantID, SessionID: conn.SessionID, RuntimeID: conn.RuntimeID, RevokedBy: ends.revokedBy}
 	first := func(why string, at time.Time) {
@@ -719,7 +721,7 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 	if ends.enrollmentRevokedAt != nil {
 		first(GrantEnrollmentEnded, *ends.enrollmentRevokedAt)
 	}
-	if !ends.leaseLive {
+	if !ends.leaseLive && (ends.enrollmentRevokedAt == nil || !ends.leaseExpires.Equal(enroll.LeaseCut)) {
 		first(GrantLeaseLapsed, ends.leaseExpires)
 	}
 	if ends.revokedAt != nil {

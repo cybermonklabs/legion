@@ -121,16 +121,14 @@ const endingLimit = 2 * time.Second
 // gets back what it held. The end of an account also deletes the airlock passwords of its sessions' grants.
 //
 // The end itself commits first, so that nothing the rest waits for, and no number of logins and sessions, takes
-// it back. The rest follows in several transactions, within endingLimit. The logins come last: each route refuses
-// them and their tokens from the first commit on, while an open call through the airlock goes by its enrollment,
-// which then waits for nobody who holds a login. An error leaves done what they did, and the same end again goes
-// on from there.
+// it back. The rest follows in several transactions, within endingLimit, and cutOff comes first: what follows it can
+// wait for whoever holds a grant, and nobody may ever send the same end again. So each batch also begins with the
+// leases that cutOff passed over, in a transaction of their own. The logins come last: each route refuses them and
+// their tokens from the first commit on, while an open call through the airlock goes by its enrollment, which then
+// waits for nobody who holds a login. An error leaves done what they did, and the same end again goes on from there.
 func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, error) {
-	inTx := func(ctx context.Context, act func(tx pgx.Tx) error) error {
-		return pgx.BeginTxFunc(ctx, s.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, act)
-	}
 	var at time.Time
-	if err := inTx(ctx, func(tx pgx.Tx) (err error) {
+	if err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		at, err = serviceends.StoreEnd(ctx, tx, end)
 		return err
 	}); err != nil {
@@ -143,12 +141,18 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)
 	}
+	if err := s.cutOff(ctx, end, ids); err != nil {
+		return Ended{}, fmt.Errorf("enroll: cut off the enrollments of an ended %s: %w", end.Kind, err)
+	}
 	var batches errgroup.Group
 	batches.SetLimit(int(max(1, min(endedAtATime, s.Store.Pool.Config().MaxConns/2))))
 	var enrollments atomic.Int64
 	for batch := range slices.Chunk(ids, endedBatch) {
 		batches.Go(func() error {
-			return inTx(ctx, func(tx pgx.Tx) error {
+			if err := s.cutLeases(ctx, batch, waitForLocked); err != nil {
+				return err
+			}
+			return s.inTx(ctx, func(tx pgx.Tx) error {
 				ended, err := s.endEnrollments(ctx, tx, end, batch)
 				enrollments.Add(int64(ended))
 				return err
@@ -159,7 +163,7 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 		return Ended{}, fmt.Errorf("enroll: end the enrollments of an ended %s: %w", end.Kind, err)
 	}
 	done.Enrollments = int(enrollments.Load())
-	if err := inTx(ctx, func(tx pgx.Tx) (err error) {
+	if err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
 		done.Logins, err = s.endLogins(ctx, tx, end, at)
 		return err
 	}); err != nil {
@@ -171,6 +175,43 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 		}
 	}
 	return done, nil
+}
+
+func (s *Service) inTx(ctx context.Context, act func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, act)
+}
+
+// LeaseCut is when a lease has run out that an end cut short. It lies far back, since an outage of the broker gives
+// time back to a lease that ran out shortly before it, and is finite, since the lease is read into a time.Time.
+var LeaseCut = time.Unix(0, 0)
+
+// cutLeases lets the leases of the live enrollments among ids run out, and each place that serves an enrollment asks
+// whether its lease still runs. lock is no stronger than the update needs, since each new request and grant holds its
+// enrollment by a foreign key, and a busy enrollment would be passed over for that alone.
+func (s *Service) cutLeases(ctx context.Context, ids []uuid.UUID, lock string) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update enrollments set lease_expires_at = $2 where id in (
+			select id from enrollments where id = any($1) and revoked_at is null and lease_expires_at > $2 order by id `+lock+`)`, ids, LeaseCut)
+		return err
+	})
+}
+
+const (
+	waitForLocked = "for no key update"
+	skipLocked    = waitForLocked + " skip locked"
+)
+
+// cutOff takes everything from the enrollments of ids at once, without waiting for anybody who holds one of them or
+// a grant. Of an account's sessions it also deletes the airlock passwords, which would come back with the grants once
+// the session enrolls again.
+func (s *Service) cutOff(ctx context.Context, end serviceends.End, ids []uuid.UUID) error {
+	if err := s.cutLeases(ctx, ids, skipLocked); err != nil || end.Kind != serviceends.KindAccount {
+		return err
+	}
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from airlock_placeholders p using grants g where g.id = p.grant_id and g.enrollment_id = any($1)`, ids)
+		return err
+	})
 }
 
 // endLogins retires the logins that end takes. It holds the lock of the end, so that no newer token renews one

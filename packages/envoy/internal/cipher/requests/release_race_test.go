@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -167,6 +171,112 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAReleaseThatWaitsGivesAnEndedServiceNothing: somebody holds the row of a grant, a release waits for it, and the
+// clean-up of an end waits for it too until it gives up. By then the end has cut the enrollment off: the release gives
+// nothing out and the enrollment gets no new grant, although nobody sends the end again. A session of an ended
+// account has no airlock password left either. The same holds for an enrollment whose own row a request holds when the
+// end comes.
+func TestAReleaseThatWaitsGivesAnEndedServiceNothing(t *testing.T) {
+	t.Parallel()
+	const account = "example-fleet@example-project.iam.gserviceaccount.com"
+	for _, row := range []struct {
+		name, kind string
+		busy       bool
+	}{
+		{name: "a pod", kind: serviceends.KindPod},
+		{name: "a busy pod", kind: serviceends.KindPod, busy: true},
+		{name: "an account's session", kind: serviceends.KindAccount},
+		{name: "a busy session of an account", kind: serviceends.KindAccount, busy: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			m, enrolled, key, _ := newFixture(t)
+			name, record := "AUTO_TOKEN", account
+			if row.kind == serviceends.KindPod {
+				name, record = "SERVICE_KEY", "ending-pod"
+				enrolled, key = newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, record)
+			}
+			_, grant := grantOf(t, m, enrolled, key, "before the end", name)
+			if row.kind == serviceends.KindAccount {
+				if _, err := m.Store.Pool.Exec(ctx, `update launcher_credentials set service = $2, subject = $3, expires_at = now() + interval '59 minutes'
+					where id = (select launcher_credential_id from enrollments where id = $1)`, enrolled, fixtureService, google.MachineSubject(google.Identity{Account: account}, "key-of-the-machine")); err != nil {
+					t.Fatalf("make the session one of the account's machine: %v", err)
+				}
+			}
+			if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot) values ('password', 'password', $1, $2, 'value')`, grant, name); err != nil {
+				t.Fatalf("give out an airlock password: %v", err)
+			}
+			hold := func(row, id string) pgx.Tx {
+				holder, err := m.Store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+				if _, err := holder.Exec(ctx, row, id); err != nil {
+					t.Fatal(err)
+				}
+				return holder
+			}
+			letGo := func(holder pgx.Tx) {
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitBehind := func(what string, holder pgx.Tx) {
+				testwait.Eventually(t, what, func() bool {
+					return len(storetest.LockWaitersBehind(t, m.Store.Pool, holder.Conn().PgConn().PID())) > 0
+				})
+			}
+			holder := hold(`select 1 from grants where id = $1 for no key update`, grant)
+			type answer struct {
+				values int
+				err    error
+			}
+			released := make(chan answer, 1)
+			go func() {
+				release, err := m.Values(ctx, grant, enrolled, ReleaseCall{})
+				released <- answer{len(release.Values), err}
+			}()
+			waitBehind("the release to wait for its grant's row", holder)
+
+			ender, err := enroll.New(&enroll.Service{Store: m.Store, Subjects: identities(t), Skew: time.Minute}, PendingEnder{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var request pgx.Tx
+			if row.busy {
+				request = hold(`select 1 from enrollments where id = $1 for share`, enrolled)
+			}
+			ended := make(chan error, 1)
+			go func() {
+				_, err := ender.EndService(ctx, serviceends.End{Kind: row.kind, Record: record, Reason: "its token leaked", By: "operator@example.com"})
+				ended <- err
+			}()
+			if row.busy {
+				waitBehind("the end to wait for the enrollment's row", request)
+				letGo(request)
+			}
+			if err := testwait.Receive(t, "the end to answer", ended); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the end behind a held grant answered %v; want it to run out of time", err)
+			}
+			if row.kind == serviceends.KindAccount {
+				var left int
+				if err := m.Store.Pool.QueryRow(ctx, `select count(*) from airlock_placeholders where grant_id = $1`, grant).Scan(&left); err != nil || left != 0 {
+					t.Errorf("%d airlock passwords of an ended account's session are left, %v", left, err)
+				}
+			}
+			letGo(holder)
+			if got := testwait.Receive(t, "the release to answer", released); got.values != 0 || !errors.Is(got.err, ErrGrantNotLive) {
+				t.Errorf("the release that waited through the end gave %d values, %v; want ErrGrantNotLive", got.values, got.err)
+			}
+			if request, err := m.Create(ctx, fixturePrincipal(t, m, enrolled), signRequest(t, m, key, "after the end", name), ""); err == nil {
+				t.Errorf("a request after the end got %+v", request)
+			}
+		})
 	}
 }
 
