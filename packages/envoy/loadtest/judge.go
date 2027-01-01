@@ -2291,7 +2291,6 @@ func renderReportMarkdown(r report) string {
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
 	renderLateJobsMarkdown(&b, r.Background.LateJobs)
-	renderKeywordIndexMarkdown(&b, r.Background.KeywordIndex, r.Measures)
 	renderArtifactsMarkdown(&b, r.Measures)
 	renderLayoutMarkdown(&b, r.Layout)
 	renderBackgroundMarkdown(&b, r.Background)
