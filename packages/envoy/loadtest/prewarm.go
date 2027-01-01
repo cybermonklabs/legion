@@ -239,7 +239,7 @@ JSON fields:
   ended; unmeasured, saying why,
   where the prewarm's end is not known), search_check (the search's own check: count_5xx from
   -accepting-at, limit_s, passed and why), search_read (with -search-read-line: line,
-  database_started_at, read_at, pod and since_database_start_s), and base_build (whether
+  database_started_at, read_at, pod, said, the server's whole line, and since_database_start_s), and base_build (whether
   -base-build was given).`)
 		fs.PrintDefaults()
 	}
