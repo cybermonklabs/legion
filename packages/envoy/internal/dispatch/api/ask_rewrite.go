@@ -58,8 +58,8 @@ func (s *server) recordWritingCheck(ctx context.Context, event store.WritingChec
 	}
 	event.At = s.Clock().Now()
 	if err := s.Deps.Store.InsertWritingCheckEvent(ctx, event); err != nil {
-		slog.Warn("dispatch: record a writing check event", "route", event.Method+" "+event.Route,
-			"outcome", event.Outcome, "error", err)
+		slog.Warn("dispatch: record a writing check event",
+			append([]any{"route", event.Method + " " + event.Route, "outcome", event.Outcome}, apirefusal.LogFields(err)...)...)
 	}
 }
 
@@ -167,7 +167,7 @@ func (s *server) refineAskRewrite(ctx context.Context, run askRewriteRun, applie
 	}
 	switch {
 	case err != nil:
-		slog.Warn("dispatch: write a rewrite's refine", "ask", run.AskID, "error", err)
+		slog.Warn("dispatch: write a rewrite's refine", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 	case reason != "":
 		slog.Info("dispatch: a rewrite's refine was not written", "ask", run.AskID, "reason", reason)
 	}
@@ -180,7 +180,7 @@ func rewriteTrouble(run askRewriteRun, rewritten reviewer.Rewritten, err error) 
 	case errors.As(err, &failed):
 		return "the model gave no rewrite: " + core.ModelFailure(failed), "failed"
 	case err != nil:
-		slog.Warn("dispatch: rewrite an ask", "ask", run.AskID, "error", err)
+		slog.Warn("dispatch: rewrite an ask", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return "the rewrite could not be made", "failed"
 	case rewritten.NotApplied != nil && run.Instructions != "":
 		return rewritten.NotApplied.Told(), "not_applied"
@@ -213,7 +213,7 @@ func (s *server) recordAskRewriteCalls(ctx context.Context, run askRewriteRun, c
 		err = run.Rewriting.RecordCalls(ctx, s.Deps.Store.Pool, encoded)
 	}
 	if err != nil {
-		slog.Warn("dispatch: record a rewrite's model calls", "ask", run.AskID, "error", err)
+		slog.Warn("dispatch: record a rewrite's model calls", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 	}
 }
 
@@ -224,7 +224,7 @@ type sideAnswer struct {
 
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
-	s.Detached.Go(func() {
+	if !s.Detached.Go(func() {
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
@@ -233,7 +233,9 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 		default:
 			answers <- sideAnswer{}
 		}
-	})
+	}) {
+		answers <- sideAnswer{}
+	}
 	return answers
 }
 
@@ -243,14 +245,16 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
-	target, delivery := "session:"+subject.Writer, "btw"
-	input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
-	if _, err := core.ValidateCreateMessage(&input); err != nil {
-		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
-		return sideAnswer{}
-	}
-	input.RecordWith = run.Rewriting.QueueQuestion
-	message, _, err := s.CreateStoredMessage(ctx, "", nil, input, delivery, false, core.ReviewerActor)
+	message, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.Message, error) {
+		target, delivery := "session:"+subject.Writer, "btw"
+		input := core.CreateMessageInput{Body: question, Target: &target, Delivery: &delivery}
+		if _, err := core.ValidateCreateMessage(&input); err != nil {
+			return model.Message{}, err
+		}
+		input.RecordWith = run.Rewriting.QueueQuestion
+		message, _, err := s.CreateStoredMessage(ctx, "", nil, input, delivery, false, core.ReviewerActor)
+		return message, err
+	})
 	if err != nil {
 		s.Log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
@@ -280,7 +284,7 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		case err != nil && ctx.Err() != nil:
 			return ""
 		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", "message", id, "error", err)
+			slog.Warn("dispatch: read the answer to a side question", append([]any{"message_id", id}, apirefusal.LogFields(err)...)...)
 			return ""
 		case body != "":
 			return body
@@ -374,12 +378,11 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	s.Publish(ctx, rewritten.Events...)
 	previous := rewritten.Previous
-	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options), previous.Question, previous.Options)...)
-	return askRewriteWrite{
-		at: at, editedAt: *rewritten.Ask.EditedAt,
-		original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
-	}, "", nil
+	original := rewritten.Original
+	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
+	texts = texttrees.AskWrittenTexts(texts, previous.Question, previous.Options)
+	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(texts, original.Body, original.Options)...)
+	return askRewriteWrite{at: at, editedAt: *rewritten.Ask.EditedAt, original: original}, "", nil
 }
 
 func sameAskWording(ask asks.Ask, read reviewer.Text) bool {
@@ -449,7 +452,7 @@ func (s *server) askRewriteRefusal(err error) string {
 func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
 	events, err := s.AskUses().FailRun(ctx, run.Run, reason, core.ReviewerActor)
 	if err != nil {
-		slog.Warn("dispatch: record a failed rewrite", "ask", run.AskID, "reason", reason, "error", err)
+		slog.Warn("dispatch: record a failed rewrite", append([]any{"ask", run.AskID, "reason", reason}, apirefusal.LogFields(err)...)...)
 		return
 	}
 	s.Publish(ctx, events...)

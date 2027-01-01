@@ -1,0 +1,14 @@
+# nats-cut-move-waits-for-its-last-link-alone: a move has ended the path before once the connections by its last link are cut, also while one by an earlier link still gets mail.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestANewLinkLeavesTheOldOneToTheCutAndAMoveWaitsForBoth
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -77,7 +77,7 @@
+ func (s Store) PathIsCut(session, number string) string {
+ 	cuts := s.table("nats_cuts")
+ 	return `(exists (select from ` + cuts + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)
+-		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
++		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null and false))`
+ }
+ 
+ // Open answers each open row by its number, once it has written down when the new ones were found.

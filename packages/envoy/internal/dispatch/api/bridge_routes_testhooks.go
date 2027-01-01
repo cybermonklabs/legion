@@ -4,22 +4,26 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
+	apiMoveHttp "net/http"
+	"time"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ApplyRefusalFormsForTest = applyRefusalForms
-
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
-
-const AsOfCallerRowForTest = asOfCallerRow
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
 
@@ -36,8 +40,6 @@ type BoundaryMaskFieldsForTest struct {
 
 var BoundaryMaskFlushForTest = (*boundaryMask).flush
 
-var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
-
 var CallerKindNameForTest = callerKindName
 
 var CallerRuleAlternativeForTest = callerRuleAlternative
@@ -46,21 +48,13 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
+const ContextEndLineForTest = contextEndLine
 
-type DocumentSocketForTest = documentSocket
-
-var EventLogRecordVisibilityForTest = eventLogRecordVisibility
+const DocumentOwnerNoneForTest = core.DocumentOwnerNone
 
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
 
-const HorizonLagSecondsForTest = horizonLagSeconds
-
-const HorizonObserveEveryForTest = horizonObserveEvery
-
-type InboxScopeFiltersForTest = inboxScopeFilters
-
-const IncludedPageMaxForTest = includedPageMax
+const IncludedPageMaxForTest = core.IncludedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -70,15 +64,7 @@ var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
 
 var LinkSuccessorForTest = linkSuccessor
 
-const MaintenanceSweepBatchForTest = maintenanceSweepBatch
-
-var MarkPathIDHiddenForTest = markPathIDHidden
-
-type MarkStaleV2ForTest = markStaleV2
-
 var MaskedBoundaryForTest = maskedBoundary
-
-var MeOfForTest = meOf
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
@@ -102,14 +88,6 @@ var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
 
-var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
-
-type PersonNodesV2QueryForTest = personNodesV2Query
-
-func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
-
-const PremortemConvertRouteForTest = premortemConvertRoute
-
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
 
 var ProvesControllerSessionForTest = provesControllerSession
@@ -120,25 +98,17 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
-
-type ReferenceRowV2ForTest = referenceRowV2
+type ReadWritesForTest = core.ReadWrites
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
-var RequestKeyExpiredForTest = requestKeyExpired
-
-var RequestKeyLoginForTest = requestKeyLogin
-
-type RequestKeyReceivedForTest = requestKeyReceived
-
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
 
-type RouteIndexPositionForTest = routeIndexPosition
+type RouteIndexPositionForTest = core.RouteIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 
@@ -161,19 +131,21 @@ var ServeAtCutForTest = serveAtCut
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
 
-var ServerDeleteLegionSettingForTest = (*server).deleteLegionSetting
+var ServerDeleteLegionSettingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
+	(&apilegion.Server{Server: apiMoveServer.Server}).DeleteLegionSetting(arg0, arg1)
+}
 
 var ServerGateCallerRuleForTest = (*server).gateCallerRule
 
 var ServerGateControllerRuleForTest = (*server).gateControllerRule
 
 func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return v.getMeV2
+	return (&apiaccess.Server{Server: v.Server}).GetMeV2
 }
 
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
@@ -190,19 +162,43 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
-type ServerProcessForTest = serverProcess
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
 
 var ServerReadEventsForTest = (*server).ReadEvents
+
+var ServerReadPressTimeForTest = func(apiMoveServer *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).ReadPressTime(arg0, arg1)
+}
 
 var ServerReadV2BodyForTest = (*server).readV2Body
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+var ServerRenewRequestKeyLeaseForTest = (*server).renewRequestKeyLease
+
+var ServerReportsContextEndForTest = (*server).reportsContextEnd
+
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
+
+var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
+}
+
+var ServerServeLiveSocketForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
+	(&apiaccess.Server{Server: apiMoveServer.Server}).ServeLiveSocket(arg0, arg1)
+}
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
+var ServerStartBoundedCheckForTest = (*server).startBoundedCheck
+
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -210,19 +206,23 @@ func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) 
 
 var ServerViewerAtForTest = (*server).ViewerAt
 
-func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
+func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return (&apiaccess.Server{Server: v.Server}).Whoami
+}
 
 var ServerWithinGoingRunForTest = (*server).withinGoingRun
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
-const SessionAnswersOldestForTest = sessionAnswersOldest
-
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
 
+var StartTestHookFanoutForTest = startTestHookFanout
+
 var SweepRequestInvocationsForTest = sweepRequestInvocations
+
+var TagAnswersForTest = tagAnswers
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 
@@ -230,16 +230,13 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
-type UserStateForTest = userState
-
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 var WithinHandlerScopeForTest = withinHandlerScope
 
-const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
-
-var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
-
-type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
-
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)

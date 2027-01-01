@@ -2,11 +2,13 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,8 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -30,7 +34,10 @@ import (
 
 const linkServedOrigin = "https://b.dispatch.example"
 
-const linkGitHubAccess = "ghu_linkrows_access_not_a_secret"
+const (
+	linkGitHubAccess       = "ghu_linkrows_access_not_a_secret"
+	linkGitHubLinkedAccess = "ghu_linkrows_linked_not_a_secret"
+)
 
 type linkGitHub struct {
 	mu       sync.Mutex
@@ -108,6 +115,7 @@ type linkCompletionRig struct {
 	database    *store.Store
 	connections *store.GitHubConnections
 	github      *linkGitHub
+	clock       *clocktest.Fake
 }
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
@@ -115,7 +123,7 @@ func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	return newLinkCompletionRigOn(t, github, nil, nil)
 }
 
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), principalErr error) linkCompletionRig {
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), principalErr error, configure ...func(*AppContext)) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
@@ -140,6 +148,9 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
+	}
+	for _, apply := range configure {
+		apply(ctx)
 	}
 	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
@@ -206,15 +217,19 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 }
 
 func (r linkCompletionRig) completeWith(origin string, cookies []*http.Cookie, form io.Reader) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, linkCompleteRequest(origin, cookies, form))
+	return response
+}
+
+func linkCompleteRequest(origin string, cookies []*http.Cookie, form io.Reader) *http.Request {
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, form)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", origin)
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 // TestAnAbortedLinkStartKeepsItsPooledConnection: the link start, mounted beside the route table,
@@ -258,7 +273,7 @@ func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 			t.Fatalf("the pool closed backend %d, which ran the aborted link start, want it kept", backend)
 		}
 		idle := false
-		for _, conn := range rig.served.Pool.AcquireAllIdle(ctx) {
+		for _, conn := range storetest.IdleConnections(t, ctx, rig.served.Pool) {
 			idle = idle || conn.Conn().PgConn().PID() == backend
 			conn.Release()
 		}
@@ -391,50 +406,136 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 }
 
 // A link is recorded for a person who is signed in when it is: a completion whose form ends after
-// their sign-in did asks GitHub for nothing, and one whose sign-in ends while GitHub answers keeps
-// nothing and gives the token it was handed back.
+// their sign-in did asks GitHub for nothing, and one whose sign-in ends while GitHub answers, or
+// while the record waits for another transaction, keeps nothing and gives the token
+// it was handed back. A relink refused there leaves the account it would have replaced linked, with
+// its token. The same waits under a live sign-in link the account once.
 //
-// Controls: the person read before the form alone links the account in the first row, and the person
-// not read again before the record links it in the second.
+// Controls: the person read before the form alone links the account in the first row, the person
+// not read again before the record links it in the second, and a record that asks nothing before its
+// commit links it in the two after that.
 func TestAGitHubLinkWhoseSignInEndsBeforeItIsRecordedIsNot(t *testing.T) {
 	t.Parallel()
+	held := func() *linkGitHub { return &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})} }
+	recordHeld := func(t *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- rig.completeWith(linkOrigin, cookies, strings.NewReader(form)) }()
+		testwait.Receive(t, "GitHub to be asked for the token", rig.github.arrived)
+		holder, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the holding transaction: %v", err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(t.Context(), `lock table github_pending_links, github_connections in exclusive mode`); err != nil {
+			t.Fatalf("hold the links: %v", err)
+		}
+		close(rig.github.release)
+		storetest.WaitForLockWaiters(t, holder, 1)
+		signOut()
+		rig.clock.Advance(10 * time.Second)
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatalf("release the links: %v", err)
+		}
+		return testwait.Receive(t, "the completion's answer", done)
+	}
 	for _, row := range []struct {
 		name      string
 		github    *linkGitHub
 		complete  func(t *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder
 		exchanged int
+		linked    bool
+		lives     bool
 	}{
 		{"its form is late", &linkGitHub{}, func(_ *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
 			return rig.completeWith(linkOrigin, cookies, io.MultiReader(strings.NewReader(form[:len(form)-1]), meanwhile(signOut), strings.NewReader(form[len(form)-1:])))
-		}, 0},
-		{"GitHub's answer is", &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})}, func(t *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
+		}, 0, false, false},
+		{"GitHub's answer is", held(), func(t *testing.T, rig linkCompletionRig, cookies []*http.Cookie, form string, signOut func()) *httptest.ResponseRecorder {
 			done := make(chan *httptest.ResponseRecorder, 1)
 			go func() { done <- rig.completeWith(linkOrigin, cookies, strings.NewReader(form)) }()
 			testwait.Receive(t, "GitHub to be asked for the token", rig.github.arrived)
 			signOut()
 			close(rig.github.release)
 			return testwait.Receive(t, "the completion's answer", done)
-		}, 1},
+		}, 1, false, false},
+		{"its record, held by another transaction, is", held(), recordHeld, 1, false, false},
+		{"its relink's record, held by another transaction, is", held(), recordHeld, 1, true, false},
+		{"its held record is and the sign-in lives", held(), recordHeld, 1, false, true},
+		{"its relink's held record is and the sign-in lives", held(), recordHeld, 1, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newLinkCompletionRig(t, row.github)
+			fake := clocktest.New(time.Now())
+			rig := newLinkCompletionRigOn(t, row.github, nil, nil, func(ctx *AppContext) { ctx.apiDeps.Clock = fake })
+			rig.clock = fake
+			wantReturned, wantGeneration := []string{}, int64(0)
+			if row.linked {
+				linkAccount(t, rig.connections)
+				wantGeneration = 1
+			}
 			flow := rig.startAt(t, linkOrigin, rig.cookies)
 			form := url.Values{"code": {"the-code"}, "state": {flow.state}}.Encode()
 			completed := row.complete(t, rig, append([]*http.Cookie{flow.cookie}, rig.cookies...), form, func() {
+				if row.lives {
+					return
+				}
 				if err := rig.sessions.RevokeSessions(context.Background(), linkEmail); err != nil {
 					t.Error(err)
 				}
 			})
-			requireCodedRefusal(t, "the completion", completed, http.StatusUnauthorized, "NO_IDENTITY")
-			if linked, err := rig.connections.Get(t.Context(), linkPrincipal); err != nil || linked.State == "connected" {
-				t.Errorf("the account after the refused completion: %+v, %v, want it not linked", linked, err)
+			switch {
+			case row.lives:
+				if completed.Code != http.StatusOK {
+					t.Fatalf("the live sign-in's completion: %d %s, want 200", completed.Code, completed.Body)
+				}
+				wantGeneration++
+				if row.linked {
+					wantReturned = append(wantReturned, linkGitHubLinkedAccess)
+				}
+			default:
+				requireCodedRefusal(t, "the completion", completed, http.StatusUnauthorized, "NO_IDENTITY")
+				if named := completed.Header().Values(callerheadertest.Header); len(named) != 0 {
+					t.Errorf("the completion's refusal names the caller %v, want none once the sign-in ended", named)
+				}
+				if row.exchanged != 0 {
+					wantReturned = append(wantReturned, linkGitHubAccess)
+				}
 			}
-			exchanged, returned := rig.github.seen(http.MethodPost, "/login/oauth/access_token"), rig.github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
-			if len(exchanged) != row.exchanged || len(returned) != row.exchanged {
-				t.Errorf("GitHub handed out %d tokens and took %d back, want %d of each", len(exchanged), len(returned), row.exchanged)
+			linked, err := rig.connections.Get(t.Context(), linkPrincipal)
+			if err != nil || (linked.State == "connected") != (wantGeneration != 0) || linked.ConnectionGeneration != wantGeneration {
+				t.Errorf("the account after the completion: %+v, %v, want it at generation %d, where 0 is not linked", linked, err, wantGeneration)
+			}
+			if exchanged := rig.github.seen(http.MethodPost, "/login/oauth/access_token"); len(exchanged) != row.exchanged {
+				t.Errorf("GitHub handed out %d tokens, want %d", len(exchanged), row.exchanged)
+			}
+			returned := []string{}
+			for _, request := range rig.github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token") {
+				var given struct {
+					AccessToken string `json:"access_token"`
+				}
+				if err := json.Unmarshal([]byte(request.body), &given); err != nil {
+					t.Fatalf("read a revocation GitHub was sent: %v", err)
+				}
+				returned = append(returned, given.AccessToken)
+			}
+			if !slices.Equal(returned, wantReturned) {
+				t.Errorf("GitHub was given back %v, want %v", returned, wantReturned)
 			}
 		})
+	}
+}
+
+func linkAccount(t *testing.T, connections *store.GitHubConnections) {
+	t.Helper()
+	if err := connections.StartLink(t.Context(), "the-first-flow", linkEmail, linkPrincipal, githubLinkTTL); err != nil {
+		t.Fatalf("start the first link: %v", err)
+	}
+	claim, err := connections.ClaimLink(t.Context(), "the-first-flow", linkEmail, linkPrincipal, githubLinkTTL)
+	if err != nil {
+		t.Fatalf("take the first link's flow: %v", err)
+	}
+	if err := connections.CompleteLink(t.Context(), claim, githuboauth.User{ID: 7100001, Login: "octo-alice"},
+		githuboauth.Tokens{AccessToken: linkGitHubLinkedAccess}, nil); err != nil {
+		t.Fatalf("complete the first link: %v", err)
 	}
 }
 

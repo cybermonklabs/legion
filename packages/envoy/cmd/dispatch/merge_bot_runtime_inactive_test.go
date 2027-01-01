@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import "github.com/sjawhar/envoy/dispatchlog"

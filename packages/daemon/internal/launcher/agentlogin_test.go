@@ -118,9 +118,12 @@ type loginRig struct {
 
 func newLoginRig(t *testing.T, env ...string) *loginRig {
 	t.Helper()
-	fixed := t.TempDir()
-	keyDir := filepath.Join(fixed, RoleAgentSecretsDir)
-	tokenFile := filepath.Join(fixed, agentSecretsTokenDirName, AgentSecretsTokenFile)
+	return newLoginRigOf(t, Config{roleFixedRoot: t.TempDir()}, "tester", env...)
+}
+
+func newLoginRigOf(t *testing.T, cfg Config, role string, env ...string) *loginRig {
+	t.Helper()
+	fixed, keyDir, tokenFile := cfg.fixedRoot(), roleKeyDirOf(cfg, role), podTokenFileOf(cfg)
 	for _, dir := range []string{keyDir, filepath.Dir(tokenFile)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -138,7 +141,8 @@ func newLoginRig(t *testing.T, env ...string) *loginRig {
 		t.Fatal(err)
 	}
 	said := &syncBuffer{}
-	m := &manager{cfg: Config{roleFixedRoot: fixed, Stderr: said}, role: "tester", private: t.TempDir(),
+	cfg.Stderr = said
+	m := &manager{cfg: cfg, role: role, private: t.TempDir(),
 		stderr: said, requests: map[string]request{}, log: &roleLog{stdout: said, stderr: said}, guard: &pidGuard{}}
 	rig := &loginRig{guard: m.guard, keyDir: keyDir, tokenFile: tokenFile, binary: binary, commands: &recordedRoleCommands{m: m}, said: said,
 		delays: make(chan time.Time),
@@ -249,12 +253,62 @@ func TestTheEnrolmentIsWrittenWholeAndKeepsTheRenewerRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".tmp") {
+		if strings.HasPrefix(entry.Name(), agentSecretsEnrollmentFile+".") {
 			t.Errorf("the key directory holds %s, want no half-written enrolment", entry.Name())
 		}
 	}
 	if runs := r.commands.besides(); runs != 1 {
 		t.Errorf("the enrolment that came twice started %d renewers, want one", runs)
+	}
+}
+
+// TestARoleEnrolsWhereTheRootOfThePodLiesBehindASymlink has the root as the image has it, where /var/run is a
+// symlink to /run.
+func TestARoleEnrolsWhereTheRootOfThePodLiesBehindASymlink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, rolesDir, role string }{
+		{"a pod of one role", "", "controller"},
+		{"the controller of a pod of roles", "roles", "controller"},
+		{"a role of an issue pod", "roles", "tester"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			image := t.TempDir()
+			run, varRun := filepath.Join(image, "run"), filepath.Join(image, "var-run")
+			if err := errors.Join(os.MkdirAll(filepath.Join(run, "legion"), 0o755), os.Symlink(run, varRun)); err != nil {
+				t.Fatal(err)
+			}
+			cfg := Config{roleFixedRoot: filepath.Join(varRun, "legion")}
+			if tc.rolesDir != "" {
+				cfg.RolesDir = filepath.Join(cfg.roleFixedRoot, tc.rolesDir)
+			}
+			r := newLoginRigOf(t, cfg, tc.role)
+			r.open(t)
+			answer := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+			if !answer.OK {
+				t.Fatalf("the enrolment answered %+v, want it taken", answer)
+			}
+			if body, err := os.ReadFile(filepath.Join(r.keyDir, agentSecretsEnrollmentFile)); err != nil || string(body) != "pod-7\n" {
+				t.Fatalf("the enrolment file holds %q, %v, want the id and a newline", body, err)
+			}
+		})
+	}
+}
+
+func TestAnEnrolmentIsRefusedWhereTheKeyDirectoryOfTheRoleIsASymlink(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	moved := r.keyDir + "-moved"
+	if err := errors.Join(os.Rename(r.keyDir, moved), os.Symlink(moved, r.keyDir)); err != nil {
+		t.Fatal(err)
+	}
+	answer := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	if answer.OK || !strings.Contains(answer.Error, filepath.Base(r.keyDir)+" is a symlink") {
+		t.Errorf("the enrolment answered %+v, want a refusal that names the symlink", answer)
+	}
+	if _, err := os.Lstat(filepath.Join(moved, agentSecretsEnrollmentFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the enrolment file behind the symlink: %v, want none", err)
 	}
 }
 
