@@ -1,4 +1,5 @@
-//! What the kernel refuses is no doing of the unit, in whatever order the recorder hears of it.
+//! What the kernel refuses is no doing of the unit, and what it opens of somebody else's is not the unit's own, in whatever order the
+//! recorder hears of it.
 //!
 //! The recorder notes what a call changes before the kernel makes it. Of a call that can be refused it hears afterwards what became of it,
 //! and another thread of the unit can have made its own call at that name by then. A later call at a name waits until the kernel is through
@@ -568,7 +569,7 @@ const FULL: &[(Stranger, Stranger)] = &[
 ];
 
 /// `REFUSED_PART=2/8` is a run of its own: every eighth group of each test, from the second one on, with all of its orders. Of three calls
-/// it is eight orders of each group.
+/// it is forty orders of each group.
 fn part() -> Option<[usize; 2]> {
     let part = std::env::var("REFUSED_PART").ok()?;
     Some([0, 1].map(|n| part.split('/').nth(n).unwrap().parse().unwrap()))
@@ -639,7 +640,7 @@ fn no_order_of_three_calls_for_one_name_keeps_what_somebody_else_put_there() {
     let all = answered();
     let pairs = all.iter().flat_map(|one| all.iter().map(move |two| [*one, *two]));
     let groups = pairs.flat_map(|[one, two]| all.iter().map(move |three| vec![one, two, *three])).collect();
-    keeps_nothing_wrong("three calls and a read", groups, Which::Some(8), 97);
+    keeps_nothing_wrong("three calls and a read", groups, Which::Some(40), 97);
 }
 
 /// The few groups in which a word that comes late decides: the kernel refuses a call, and another one comes before the recorder knows that. The
@@ -657,6 +658,8 @@ fn no_late_word_keeps_what_somebody_else_put_there() {
         [(Empty, true), (Read, false), (Read, false)],
         // A directory that the kernel does not move.
         [(MoveDir, true), (Open, true), (ReadBelow, false)],
+        // The kernel opens what somebody else put there, and the unit has read that and emptied it before the recorder looks.
+        [(Open, false), (Read, false), (Empty, false)],
     ];
     let few = |calls: &[Does], _| if is_read(calls[1].0) { Which::All } else { Which::Some(60) };
     is_right("a late word", &goes_through(&groups.map(Vec::from), Which::All, few, EMPTY));

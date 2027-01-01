@@ -20,6 +20,8 @@ mod ends;
 mod fast;
 mod filter;
 mod guard;
+#[cfg(test)]
+mod killed;
 mod looks;
 mod mem;
 mod name;

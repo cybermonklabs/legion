@@ -924,7 +924,7 @@ fn watched() -> Vec<(String, i64)> {
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
-    ("SYS_exit", "it brings nothing in, and tests/killed.rs has what comes of it"),
+    ("SYS_exit", "it brings nothing in, and src/killed.rs has what comes of it"),
     ("SYS_exit_group", "as exit"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),

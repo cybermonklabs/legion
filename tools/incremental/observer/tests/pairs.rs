@@ -758,7 +758,7 @@ fn a_unit_that_looks_after_the_other_one_ended_is_kept() {
 /// recorder what such a race means.
 #[test]
 fn a_file_that_another_unit_was_to_take_away_and_did_not_is_looked_at_again() {
-    let mut cases = Cases::new("pairs-refused");
+    let mut cases = Cases::new("pairs-not-taken");
     let start = "a write r/d2/z A; b open r/d2/z; a refused r/d2/z";
     for (then, said, is_moved) in
         [("b get", "\"A\"", false), ("out write r/d2/z B; b get; out write r/d2/z A", "\"B\"", true)]
