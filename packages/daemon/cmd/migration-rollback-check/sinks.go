@@ -1754,7 +1754,7 @@ func (flow *goFlow) settle() {
 		if round >= maxRounds {
 			for key := range flow.growing {
 				flow.frozen[key] = true
-				flow.memo[key][origin{kind: unknownOrigin, text: "a value built through a recursive call the check cannot bound", pos: key.pos}] = struct{}{}
+				flow.memo[key].put(origin{kind: unknownOrigin, text: "a value built through a recursive call the check cannot bound", pos: key.pos})
 				flow.clock++
 				flow.grownAt[key] = flow.clock
 			}
@@ -2049,14 +2049,14 @@ func boundUnknown(key flowNode, have, got originSet) originSet {
 		return 1
 	}
 	var held [3]int
-	for o := range have {
-		held[bound(o)]++
+	for h := range have {
+		held[bound(h.Value())]++
 	}
-	var fresh [3][]origin
-	for o := range got {
-		if _, ok := have[o]; !ok {
-			if b := bound(o); b != 0 {
-				fresh[b] = append(fresh[b], o)
+	var fresh [3][]unique.Handle[origin]
+	for h := range got {
+		if _, ok := have[h]; !ok {
+			if b := bound(h.Value()); b != 0 {
+				fresh[b] = append(fresh[b], h)
 			}
 		}
 	}
@@ -2064,25 +2064,26 @@ func boundUnknown(key flowNode, have, got originSet) originSet {
 		return got
 	}
 	bounded := originSet{}
-	for o := range got {
-		if _, ok := have[o]; ok || bound(o) == 0 {
-			bounded[o] = struct{}{}
+	for h := range got {
+		if _, ok := have[h]; ok || bound(h.Value()) == 0 {
+			bounded[h] = struct{}{}
 		}
 	}
 	past := [3]string{1: pastUnknowns, 2: pastStrings}
 	for _, b := range []int{1, 2} {
-		slices.SortFunc(fresh[b], func(x, y origin) int {
+		slices.SortFunc(fresh[b], func(hx, hy unique.Handle[origin]) int {
+			x, y := hx.Value(), hy.Value()
 			if c := cmp.Compare(x.pos, y.pos); c != 0 {
 				return c
 			}
 			return strings.Compare(x.text, y.text)
 		})
-		for i, o := range fresh[b] {
+		for i, h := range fresh[b] {
 			if held[b]+i >= maxUnknown {
-				bounded[origin{kind: unknownOrigin, text: past[b], pos: key.pos}] = struct{}{}
+				bounded.put(origin{kind: unknownOrigin, text: past[b], pos: key.pos})
 				break
 			}
-			bounded[o] = struct{}{}
+			bounded[h] = struct{}{}
 		}
 	}
 	return bounded
@@ -2108,21 +2109,22 @@ func stringsOnly(o origin) bool {
 func boundTexts(key flowNode, have, got originSet) originSet {
 	isString := func(o origin) bool { return o.kind == textOrigin || o.kind == baseOrigin }
 	held := 0
-	for o := range have {
-		if isString(o) {
+	for h := range have {
+		if isString(h.Value()) {
 			held++
 		}
 	}
-	var fresh []origin
-	for o := range got {
-		if _, ok := have[o]; !ok && isString(o) {
-			fresh = append(fresh, o)
+	var fresh []unique.Handle[origin]
+	for h := range got {
+		if _, ok := have[h]; !ok && isString(h.Value()) {
+			fresh = append(fresh, h)
 		}
 	}
 	if held+len(fresh) <= maxStrings {
 		return got
 	}
-	slices.SortFunc(fresh, func(a, b origin) int {
+	slices.SortFunc(fresh, func(ha, hb unique.Handle[origin]) int {
+		a, b := ha.Value(), hb.Value()
 		if c := cmp.Compare(a.pos, b.pos); c != 0 {
 			return c
 		}
@@ -2132,17 +2134,17 @@ func boundTexts(key flowNode, have, got originSet) originSet {
 		return strings.Compare(a.text, b.text)
 	})
 	bounded := originSet{}
-	for o := range got {
-		if _, ok := have[o]; ok || !isString(o) {
-			bounded[o] = struct{}{}
+	for h := range got {
+		if _, ok := have[h]; ok || !isString(h.Value()) {
+			bounded[h] = struct{}{}
 		}
 	}
-	for i, o := range fresh {
+	for i, h := range fresh {
 		if held+i >= maxStrings {
-			bounded[origin{kind: unknownOrigin, text: pastStrings, pos: key.pos}] = struct{}{}
+			bounded.put(origin{kind: unknownOrigin, text: pastStrings, pos: key.pos})
 			break
 		}
-		bounded[o] = struct{}{}
+		bounded[h] = struct{}{}
 	}
 	return bounded
 }
@@ -2158,15 +2160,15 @@ const maxMixed = 64
 // from, which are few, and refuses the rest.
 func boundMixed(have, got originSet) originSet {
 	held := 0
-	for o := range have {
-		if o.kind == mixedOrigin {
+	for h := range have {
+		if h.Value().kind == mixedOrigin {
 			held++
 		}
 	}
 	var fresh []origin
-	for o := range got {
-		if _, ok := have[o]; !ok && o.kind == mixedOrigin {
-			fresh = append(fresh, o)
+	for h := range got {
+		if _, ok := have[h]; !ok && h.Value().kind == mixedOrigin {
+			fresh = append(fresh, h.Value())
 		}
 	}
 	if held+len(fresh) <= maxMixed {
@@ -2182,19 +2184,19 @@ func boundMixed(have, got originSet) originSet {
 		return cmp.Compare(a.pos, b.pos)
 	})
 	bounded := originSet{}
-	for o := range got {
+	for o := range got.all() {
 		if o.kind != mixedOrigin {
-			bounded[o] = struct{}{}
+			bounded.put(o)
 		}
 	}
-	for o := range have {
-		if _, ok := got[o]; ok && o.kind == mixedOrigin {
-			bounded[o] = struct{}{}
+	for o := range have.all() {
+		if got.has(o) && o.kind == mixedOrigin {
+			bounded.put(o)
 		}
 	}
 	for i, o := range fresh {
 		if held+i < maxMixed {
-			bounded[o] = struct{}{}
+			bounded.put(o)
 			continue
 		}
 		bounded.add(unmixed(o))
@@ -2285,10 +2287,11 @@ func (flow *goFlow) widen(key flowNode, got originSet) originSet {
 	state := flow.chains[key]
 	var added map[chainValue]int
 	var out originSet
-	for o := range got {
-		if _, ok := have[o]; ok {
+	for h := range got {
+		if _, ok := have[h]; ok {
 			continue
 		}
+		o := h.Value()
 		value, ok := chainOf(o)
 		if !ok {
 			continue
@@ -2309,7 +2312,7 @@ func (flow *goFlow) widen(key flowNode, got originSet) originSet {
 		if out == nil {
 			out = maps.Clone(got)
 		}
-		delete(out, o)
+		delete(out, h)
 		out.add(flow.widening(o))
 	}
 	if len(added) > 0 {
@@ -2464,9 +2467,9 @@ func (flow *goFlow) eval(expr ast.Expr, env flowEnv) originSet {
 		// address code takes as one it cannot resolve; what an outside pointer points to is
 		// outside input.
 		values := originSet{}
-		for o := range flow.eval(e.X, env) {
+		for o := range flow.eval(e.X, env).all() {
 			if o.kind == outsideOrigin {
-				values[o] = struct{}{}
+				values.put(o)
 				continue
 			}
 			values.add(unknownAt("a value read through a pointer", e.Pos()))
@@ -2576,18 +2579,18 @@ func (flow *goFlow) variable(v *types.Var) originSet {
 			values.add(unknownAt(fmt.Sprintf("a field of %s, which a conversion from another struct type sets", owner), pos))
 		}
 		if key, ok := flow.fsVars[v]; ok {
-			values[origin{kind: fsOrigin, text: key, pos: v.Pos()}] = struct{}{}
+			values.put(origin{kind: fsOrigin, text: key, pos: v.Pos()})
 		}
 		if file, ok := flow.fileVars[v]; ok {
-			values[origin{kind: fileOrigin, text: file, pos: v.Pos()}] = struct{}{}
+			values.put(origin{kind: fileOrigin, text: file, pos: v.Pos()})
 		}
 		if owner := flow.owners[v]; owner != nil {
 			if pos, ok := flow.outside[owner]; ok {
 				// Code the check cannot follow sets the field: its value is an outside input, and
 				// loose, since that code can give it any value the release holds.
-				values[origin{kind: outsideOrigin, text: fmt.Sprintf("a field of %s, which a call the check cannot follow can change", owner.Name()), pos: pos, loose: true}] = struct{}{}
+				values.put(origin{kind: outsideOrigin, text: fmt.Sprintf("a field of %s, which a call the check cannot follow can change", owner.Name()), pos: pos, loose: true})
 			} else if pos, ok := flow.decoded[owner]; ok {
-				values[origin{kind: outsideOrigin, text: fmt.Sprintf("a field of %s, which a message a decoding call reads sets", owner.Name()), pos: pos}] = struct{}{}
+				values.put(origin{kind: outsideOrigin, text: fmt.Sprintf("a field of %s, which a message a decoding call reads sets", owner.Name()), pos: pos})
 			}
 		}
 		return values
@@ -2638,7 +2641,7 @@ func (flow *goFlow) boundLocal(env flowEnv, v *types.Var) bool {
 	if _, param := flow.params[v]; param {
 		return false
 	}
-	for o := range scope {
+	for o := range scope.all() {
 		return within(v.Pos(), o.node)
 	}
 	return false
@@ -3145,7 +3148,7 @@ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *t
 	}
 	index := selection.Index()[0]
 	values := originSet{}
-	for o := range bound {
+	for o := range bound.all() {
 		lit, ok := o.node.(*ast.CompositeLit)
 		if o.kind != listOrigin || !ok || o.loose || o.offset != 0 || flow.synthetic(lit) || flow.changed(o, e.Pos()) != nil {
 			return nil, false
@@ -3175,7 +3178,7 @@ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *t
 			if !isString(field.Type()) {
 				return nil, false
 			}
-			values[textAt("", lit.Pos())] = struct{}{}
+			values.put(textAt("", lit.Pos()))
 			continue
 		}
 		values.add(flow.item(element))
@@ -3264,15 +3267,15 @@ func (flow *goFlow) callSites(fnNode ast.Node) ([]*ast.CallExpr, string) {
 // to an interface, stored through a pointer, an element or a field, sent on a channel, or held in a
 // list or a struct that reaches any of those.
 func (flow *goFlow) valueCalls(fn ast.Node) ([]*ast.CallExpr, bool) {
-	if _, escaped := flow.escapedFuncs()[origin{kind: functionOrigin, node: fn, pos: fn.Pos()}]; escaped {
+	if flow.escapedFuncs().has(origin{kind: functionOrigin, node: fn, pos: fn.Pos()}) {
 		return nil, false
 	}
 	all := flow.node(flowNode{what: nodeValueCalls}, func() originSet {
 		found := originSet{}
 		for _, call := range flow.dynamicCalls {
-			for o := range flow.eval(call.Fun, nil) {
+			for o := range flow.eval(call.Fun, nil).all() {
 				if o.kind == functionOrigin && o.node != nil {
-					found[origin{kind: callOrigin, node: call, pos: o.node.Pos()}] = struct{}{}
+					found.put(origin{kind: callOrigin, node: call, pos: o.node.Pos()})
 				}
 			}
 		}
@@ -3293,9 +3296,9 @@ func (flow *goFlow) escapedFuncs() originSet {
 	return flow.node(flowNode{what: nodeEscapedFuncs}, func() originSet {
 		found := originSet{}
 		note := func(values originSet) {
-			for o := range values {
+			for o := range values.all() {
 				if o.kind == functionOrigin && o.node != nil {
-					found[origin{kind: functionOrigin, node: o.node, pos: o.node.Pos()}] = struct{}{}
+					found.put(origin{kind: functionOrigin, node: o.node, pos: o.node.Pos()})
 				}
 			}
 		}
@@ -3312,7 +3315,7 @@ func (flow *goFlow) escapedFuncs() originSet {
 			}
 		}
 		note(values)
-		for l := range flow.reachable(values) {
+		for l := range flow.reachable(values).all() {
 			note(flow.storedValues(l, false))
 			whole := origin{kind: listOrigin, node: l.node, pos: l.node.Pos()}
 			note(flow.roomValues(whole))
@@ -3557,11 +3560,11 @@ func (flow *goFlow) builtin(call *ast.CallExpr, fun ast.Expr, index int, env flo
 func (flow *goFlow) looseAppend(call *ast.CallExpr, env flowEnv) originSet {
 	lists := originSet{}
 	loosen := func(values originSet) {
-		for o := range values {
+		for o := range values.all() {
 			if o.kind == listOrigin {
 				o.loose = true
 			}
-			lists[o] = struct{}{}
+			lists.put(o)
 		}
 	}
 	loosen(flow.eval(call.Args[0], env))
@@ -3569,7 +3572,7 @@ func (flow *goFlow) looseAppend(call *ast.CallExpr, env flowEnv) originSet {
 	case call.Ellipsis.IsValid() && len(call.Args) == 2:
 		loosen(flow.eval(call.Args[1], env))
 	case len(call.Args) > 1:
-		lists[origin{kind: listOrigin, node: call, offset: 1, pos: call.Pos(), loose: true}] = struct{}{}
+		lists.put(origin{kind: listOrigin, node: call, offset: 1, pos: call.Pos(), loose: true})
 	}
 	return lists
 }
@@ -3753,7 +3756,7 @@ func (flow *goFlow) boundKey(decl ast.Node, index int, bound flowEnv, params []*
 	key := fmt.Appendf(nil, "%p/%d", decl, index)
 	for _, v := range params {
 		ids := make([]int, 0, len(bound[v]))
-		for o := range bound[v] {
+		for o := range bound[v].all() {
 			id, ok := flow.ids[o]
 			if !ok {
 				id = len(flow.ids)
@@ -3820,7 +3823,7 @@ func (flow *goFlow) returnsIn(fnNode ast.Node, index int, env flowEnv) originSet
 func (flow *goFlow) callValues(fns originSet, call *ast.CallExpr, index int, env flowEnv) originSet {
 	pos := call.Pos()
 	values := originSet{}
-	for o := range fns {
+	for o := range fns.all() {
 		switch o.kind {
 		case functionOrigin:
 			if o.node == nil {
@@ -3830,7 +3833,7 @@ func (flow *goFlow) callValues(fns originSet, call *ast.CallExpr, index int, env
 			}
 			values.add(flow.results(o.node, index, pos))
 		case unknownOrigin:
-			values[o] = struct{}{}
+			values.put(o)
 		case outsideOrigin:
 			values.add(unknownAt(o.text, o.pos))
 		default:
@@ -3864,7 +3867,7 @@ func (flow *goFlow) outsideResult(importPath, name string, call *ast.CallExpr, i
 	case importPath == "strconv" && (name == "Itoa" || name == "FormatInt" || name == "FormatUint"):
 		numbers := originSet{}
 		for _, number := range numberPlaceholders {
-			numbers[textAt(number, call.Pos())] = struct{}{}
+			numbers.put(textAt(number, call.Pos()))
 		}
 		return numbers
 	case importPath == "io/fs" && name == "ReadFile" && len(call.Args) == 2:
@@ -3884,15 +3887,15 @@ func (flow *goFlow) outsideResult(importPath, name string, call *ast.CallExpr, i
 		if len(call.Args) == 0 {
 			return one(origin{kind: openOrigin, pos: call.Pos()})
 		}
-		for o := range arg(0) {
+		for o := range arg(0).all() {
 			driver := ""
 			if o.kind == textOrigin {
 				driver = o.text
 			}
-			handles[origin{kind: openOrigin, text: driver, pos: call.Pos()}] = struct{}{}
+			handles.put(origin{kind: openOrigin, text: driver, pos: call.Pos()})
 		}
 		if len(handles) == 0 {
-			handles[origin{kind: openOrigin, pos: call.Pos()}] = struct{}{}
+			handles.put(origin{kind: openOrigin, pos: call.Pos()})
 		}
 		return handles
 	}
@@ -3906,7 +3909,7 @@ func (flow *goFlow) textsOf(values originSet, pos token.Pos, numbers bool) ([]an
 	var texts []any
 	seenTexts, seenNumbers := map[string]bool{}, map[string]bool{}
 	rest := originSet{}
-	for o := range values {
+	for o := range values.all() {
 		switch {
 		case o.kind == textOrigin || o.kind == fileOrigin:
 			text := o.text
@@ -3930,7 +3933,7 @@ func (flow *goFlow) textsOf(values originSet, pos token.Pos, numbers bool) ([]an
 				rest.add(unknownAt("an integer the check does not format", pos))
 			}
 		case o.kind == unknownOrigin:
-			rest[o] = struct{}{}
+			rest.put(o)
 		case o.kind == outsideOrigin:
 			// Text the release builds around an outside input is a mixture the check cannot read.
 			rest.add(unknownAt(o.text, o.pos))
@@ -4017,7 +4020,7 @@ func (flow *goFlow) join(lists, separators originSet, pos token.Pos) originSet {
 		}
 		return refusal
 	}
-	for o := range lists {
+	for o := range lists.all() {
 		if elements, written, ok := flow.ordered(o, pos); ok {
 			if written != nil {
 				values.add(written)
@@ -4031,7 +4034,7 @@ func (flow *goFlow) join(lists, separators originSet, pos token.Pos) originSet {
 			// A join of a list an outside input gives is an outside input; with what element
 			// writes store into it, a loose string.
 			if len(flow.storedValues(o, false)) == 0 {
-				values[o] = struct{}{}
+				values.put(o)
 				continue
 			}
 			values.add(unordered(o, unknownAt("a join of a list the check cannot read in order", pos)))
@@ -4039,7 +4042,7 @@ func (flow *goFlow) join(lists, separators originSet, pos token.Pos) originSet {
 		case softUnknown(o) && based:
 			continue
 		case o.kind == unknownOrigin:
-			values[o] = struct{}{}
+			values.put(o)
 			continue
 		case o.kind == seqOrigin || o.kind == listOrigin && (o.loose || keyed(o)):
 			values.add(unordered(o, unknownAt("a join of a list the check cannot read in order", pos)))
@@ -4081,11 +4084,11 @@ func (flow *goFlow) sanitize(identifiers originSet, pos token.Pos) originSet {
 		return unknownAt(fmt.Sprintf("a pgx.Identifier Sanitize of pgx %q, whose Sanitize the check does not model", version), pos)
 	}
 	values := originSet{}
-	for o := range identifiers {
+	for o := range identifiers.all() {
 		lit, ok := o.node.(*ast.CompositeLit)
 		switch {
 		case o.kind == unknownOrigin:
-			values[o] = struct{}{}
+			values.put(o)
 			continue
 		case o.kind == outsideOrigin:
 			values.add(unknownAt(o.text, o.pos))
@@ -4104,7 +4107,7 @@ func (flow *goFlow) sanitize(identifiers originSet, pos token.Pos) originSet {
 			continue
 		}
 		for _, sequence := range sequences {
-			values[textAt(sanitizeIdentifier(sequence), pos)] = struct{}{}
+			values.put(textAt(sanitizeIdentifier(sequence), pos))
 		}
 	}
 	return values
@@ -4126,11 +4129,11 @@ func (flow *goFlow) readFile(systems, names originSet, pos token.Pos) originSet 
 		return unknownAt("a ReadFile from a file system the check cannot resolve", pos)
 	}
 	values := originSet{}
-	for system := range systems {
+	for system := range systems.all() {
 		switch system.kind {
 		case fsOrigin:
 		case unknownOrigin:
-			values[system] = struct{}{}
+			values.put(system)
 			continue
 		case outsideOrigin:
 			values.add(unknownAt(system.text, system.pos))
@@ -4139,13 +4142,13 @@ func (flow *goFlow) readFile(systems, names originSet, pos token.Pos) originSet 
 			values.add(unknownAt("a ReadFile from a file system the check cannot resolve", pos))
 			continue
 		}
-		for name := range names {
+		for name := range names.all() {
 			file := path.Join(flow.fsDir[system.text], name.text)
 			switch {
 			case name.kind != textOrigin:
 				values.add(unknownAt("a ReadFile whose name the check cannot resolve", pos))
 			case flow.embedFS[system.text][file]:
-				values[origin{kind: fileOrigin, text: file, pos: pos}] = struct{}{}
+				values.put(origin{kind: fileOrigin, text: file, pos: pos})
 			default:
 				values.add(unknownAt(fmt.Sprintf("a ReadFile of %q, which the embedded files do not hold", name.text), pos))
 			}
@@ -4157,17 +4160,17 @@ func (flow *goFlow) readFile(systems, names originSet, pos token.Pos) originSet 
 // glob gives the names fs.Glob gives for each pattern in each embedded file system.
 func (flow *goFlow) glob(systems, patterns originSet, pos token.Pos) originSet {
 	values := originSet{}
-	for system := range systems {
+	for system := range systems.all() {
 		if system.kind != fsOrigin {
 			values.add(unknownAt("a Glob of a file system the check cannot resolve", pos))
 			continue
 		}
-		for pattern := range patterns {
+		for pattern := range patterns.all() {
 			if pattern.kind != textOrigin {
 				values.add(unknownAt("a Glob whose pattern the check cannot resolve", pos))
 				continue
 			}
-			values[origin{kind: globOrigin, text: system.text + "\x00" + pattern.text, pos: pos}] = struct{}{}
+			values.put(origin{kind: globOrigin, text: system.text + "\x00" + pattern.text, pos: pos})
 		}
 	}
 	return values
@@ -4229,7 +4232,7 @@ func (flow *goFlow) joinValues(parts []originSet, pos token.Pos) originSet {
 	values := originSet{}
 	if whole {
 		for _, text := range joined {
-			values[textAt(text, pos)] = struct{}{}
+			values.put(textAt(text, pos))
 		}
 		return values
 	}
@@ -4246,10 +4249,10 @@ func (flow *goFlow) joinValues(parts []originSet, pos token.Pos) originSet {
 			case rel == "." || rel == ".." || strings.HasPrefix(rel, "../"):
 				values.add(unknownAt("a path whose last element the check cannot resolve", pos))
 			default:
-				values[origin{kind: baseOrigin, text: path.Base(rel), pos: pos}] = struct{}{}
+				values.put(origin{kind: baseOrigin, text: path.Base(rel), pos: pos})
 			}
 		case baseOrigin, outsideOrigin, unknownOrigin:
-			values[o] = struct{}{}
+			values.put(o)
 		case mixedOrigin:
 			values.add(lastElement(o, pos))
 		default:
@@ -4304,7 +4307,7 @@ func keyed(o origin) bool {
 func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originSet {
 	found := originSet{}
 	based := holdsBase(values)
-	for o := range values {
+	for o := range values.all() {
 		switch o.kind {
 		case listOrigin:
 			if elements, written, ok := flow.ordered(o, pos); ok {
@@ -4313,7 +4316,7 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 					found.add(written)
 				case keys:
 					for i := range elements {
-						found[origin{kind: numberOrigin, text: strconv.Itoa(i), pos: pos}] = struct{}{}
+						found.put(origin{kind: numberOrigin, text: strconv.Itoa(i), pos: pos})
 					}
 				default:
 					for _, element := range elements {
@@ -4344,7 +4347,7 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 			}
 			if keys && !keyed(o) {
 				for i := range flow.listItems(o, false) {
-					found[origin{kind: numberOrigin, text: strconv.Itoa(i), pos: pos}] = struct{}{}
+					found.put(origin{kind: numberOrigin, text: strconv.Itoa(i), pos: pos})
 				}
 				continue
 			}
@@ -4357,7 +4360,7 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 				continue
 			}
 			for _, name := range flow.globNames(o) {
-				found[textAt(name, o.pos)] = struct{}{}
+				found.put(textAt(name, o.pos))
 			}
 		case seqOrigin:
 			found.add(flow.members(o, pos, keys))
@@ -4365,7 +4368,7 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 			if softUnknown(o) && based {
 				continue
 			}
-			found[o] = struct{}{}
+			found.put(o)
 			if o.kind == outsideOrigin {
 				found.add(flow.storedValues(o, keys))
 			}
@@ -4436,7 +4439,7 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 	}
 	found := originSet{}
 	based := holdsBase(values)
-	for o := range values {
+	for o := range values.all() {
 		switch o.kind {
 		case listOrigin:
 			if elements, written, ok := flow.ordered(o, pos); ok {
@@ -4476,7 +4479,7 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 			}
 		case globOrigin:
 			for _, name := range flow.globNames(o) {
-				found[textAt(name, o.pos)] = struct{}{}
+				found.put(textAt(name, o.pos))
 			}
 		case seqOrigin:
 			found.add(flow.members(o, pos, false))
@@ -4484,7 +4487,7 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 			if softUnknown(o) && based {
 				continue
 			}
-			found[o] = struct{}{}
+			found.put(o)
 			if o.kind == outsideOrigin {
 				found.add(flow.storedValues(o, false))
 			}
@@ -4512,7 +4515,7 @@ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) 
 		}
 	}
 	found := originSet{}
-	for o := range values {
+	for o := range values.all() {
 		switch o.kind {
 		case listOrigin:
 			switch {
@@ -4522,9 +4525,9 @@ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) 
 			default:
 				o.loose = true
 			}
-			found[o] = struct{}{}
+			found.put(o)
 		case unknownOrigin, outsideOrigin, globOrigin:
-			found[o] = struct{}{}
+			found.put(o)
 		default:
 			found.add(unknownAt("a slice of a value that is no list", e.Pos()))
 		}
@@ -4545,7 +4548,7 @@ func (flow *goFlow) listEnd(o origin) int {
 // copyTables gives the statement a CopyFrom runs for each table identifier it can copy into.
 func (flow *goFlow) copyTables(table ast.Expr) originSet {
 	found := originSet{}
-	for o := range flow.eval(table, nil) {
+	for o := range flow.eval(table, nil).all() {
 		elements, written, ordered := flow.ordered(o, table.Pos())
 		switch {
 		case ordered || o.kind == listOrigin && !o.loose && !keyed(o):
@@ -4566,11 +4569,11 @@ func (flow *goFlow) copyTables(table ast.Expr) originSet {
 			}
 			for _, sequence := range sequences {
 				if len(sequence) > 0 {
-					found[textAt("copy "+sanitizeIdentifier(sequence)+" from stdin", o.pos)] = struct{}{}
+					found.put(textAt("copy "+sanitizeIdentifier(sequence)+" from stdin", o.pos))
 				}
 			}
 		case o.kind == unknownOrigin:
-			found[o] = struct{}{}
+			found.put(o)
 		case o.kind == outsideOrigin:
 			found.add(unknownAt(o.text, o.pos))
 		default:
@@ -4588,7 +4591,7 @@ func (flow *goFlow) exemption(sink *sinkCall) string {
 	}
 	handles := flow.eval(sink.handle, nil)
 	var drivers []string
-	for o := range handles {
+	for o := range handles.all() {
 		if o.kind != openOrigin || !nonPostgresDrivers[o.text] {
 			return ""
 		}
@@ -4656,7 +4659,7 @@ func (flow *goFlow) execValues(sink *sinkCall) (originSet, bool) {
 					programs.add(lastElement(program, sink.pos))
 					continue
 				}
-				programs[program] = struct{}{}
+				programs.put(program)
 			}
 			for _, program := range programs.sorted() {
 				var name string
@@ -4668,7 +4671,7 @@ func (flow *goFlow) execValues(sink *sinkCall) (originSet, bool) {
 				case outsideOrigin:
 					// The program is the outside input's; every part the release builds is read
 					// as each program the check models would read it.
-					values[origin{kind: outsideOrigin, text: "a program from " + program.text, pos: sink.pos}] = struct{}{}
+					values.put(origin{kind: outsideOrigin, text: "a program from " + program.text, pos: sink.pos})
 					sends = true
 					if v := flow.resultVars[sink.node]; v != nil {
 						if pos, ok := flow.stdin[v]; ok {
@@ -4720,7 +4723,7 @@ func runSQL(name string, arguments []originSet, at token.Pos) (originSet, bool) 
 		for _, o := range argument.sorted() {
 			if o.kind == outsideOrigin {
 				outside = true
-				values[origin{kind: outsideOrigin, text: "an argument of " + name + " from " + o.text, pos: at}] = struct{}{}
+				values.put(origin{kind: outsideOrigin, text: "an argument of " + name + " from " + o.text, pos: at})
 				continue
 			}
 			if o.kind != textOrigin && o.kind != mixedOrigin {
@@ -4732,7 +4735,7 @@ func runSQL(name string, arguments []originSet, at token.Pos) (originSet, bool) 
 			words, outs := shellParts(o)
 			for _, p := range outs {
 				outside = true
-				values[origin{kind: outsideOrigin, text: "an argument of " + name + " from " + p.text, pos: at}] = struct{}{}
+				values.put(origin{kind: outsideOrigin, text: "an argument of " + name + " from " + p.text, pos: at})
 			}
 			if first := decodeFirst(o); shells[name] && strings.HasPrefix(first, "-") && !strings.HasPrefix(first, "--") && strings.Contains(first, "c") {
 				command = true
@@ -4908,10 +4911,10 @@ func psqlSQL(arguments []originSet, at token.Pos) originSet {
 			switch o.kind {
 			case textOrigin:
 			case outsideOrigin:
-				values[origin{kind: outsideOrigin, text: "a psql argument from " + o.text, pos: at}] = struct{}{}
+				values.put(origin{kind: outsideOrigin, text: "a psql argument from " + o.text, pos: at})
 			case mixedOrigin:
 				for _, p := range outsideParts(decodeParts(o.text)) {
-					values[origin{kind: outsideOrigin, text: "a psql argument from " + p.text, pos: at}] = struct{}{}
+					values.put(origin{kind: outsideOrigin, text: "a psql argument from " + p.text, pos: at})
 				}
 			default:
 				values.add(unknownAt("a psql argument the check cannot resolve", at))
@@ -4952,9 +4955,9 @@ func psqlCommands(arguments []originSet, at token.Pos) (originSet, bool) {
 					for _, sql := range arguments[i+1].sorted() {
 						switch sql.kind {
 						case textOrigin:
-							values[sql] = struct{}{}
+							values.put(sql)
 						case outsideOrigin:
-							values[origin{kind: outsideOrigin, text: "a psql command from " + sql.text, pos: at}] = struct{}{}
+							values.put(origin{kind: outsideOrigin, text: "a psql command from " + sql.text, pos: at})
 						default:
 							values.add(unknownAt("a psql command the check cannot resolve", at))
 						}
@@ -4962,10 +4965,10 @@ func psqlCommands(arguments []originSet, at token.Pos) (originSet, bool) {
 				}
 			case strings.HasPrefix(text, "--command="):
 				command = true
-				values[origin{kind: textOrigin, text: strings.TrimPrefix(text, "--command="), pos: o.pos}] = struct{}{}
+				values.put(origin{kind: textOrigin, text: strings.TrimPrefix(text, "--command="), pos: o.pos})
 			case strings.HasPrefix(text, "-c") && !strings.HasPrefix(text, "--"):
 				command = true
-				values[origin{kind: textOrigin, text: text[2:], pos: o.pos}] = struct{}{}
+				values.put(origin{kind: textOrigin, text: text[2:], pos: o.pos})
 			case isFileOption(text):
 				values.add(unknownAt("a script file psql runs", at))
 			}
@@ -4991,13 +4994,13 @@ func outsideRunSQL(arguments []originSet, at token.Pos) originSet {
 					}
 				}
 				for _, p := range outs {
-					values[origin{kind: outsideOrigin, text: "an argument from " + p.text, pos: at}] = struct{}{}
+					values.put(origin{kind: outsideOrigin, text: "an argument from " + p.text, pos: at})
 				}
 				for _, client := range joinedClients(o) {
 					values.add(unknownAt(fmt.Sprintf("a command an outside input names with a word an outside input and release text make, which can run %s", client), at))
 				}
 			case outsideOrigin:
-				values[origin{kind: outsideOrigin, text: "an argument from " + o.text, pos: at}] = struct{}{}
+				values.put(origin{kind: outsideOrigin, text: "an argument from " + o.text, pos: at})
 			default:
 				values.add(unknownAt("an argument of a program an outside input names, which the check cannot resolve", at))
 			}

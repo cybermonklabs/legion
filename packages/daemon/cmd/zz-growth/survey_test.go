@@ -271,7 +271,7 @@ func surveyFlow(t *testing.T, label string, sources map[string]string, flow *goF
 	byReason := map[string]int{}
 	all := originSet{}
 	for o := range unresolved {
-		all[o] = struct{}{}
+		all.put(o)
 	}
 	for _, o := range all.sorted() {
 		at := flow.program.position(o.pos)

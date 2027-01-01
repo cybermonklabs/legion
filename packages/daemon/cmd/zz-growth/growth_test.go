@@ -40,7 +40,7 @@ func TestGrowthAtRelease(t *testing.T) {
 	refused := 0
 	for _, sink := range flow.sinks {
 		var at []string
-		for o := range sink.values {
+		for o := range sink.values.all() {
 			if o.kind == unknownOrigin && o.text == widenedText {
 				at = append(at, flow.program.position(o.pos))
 			}

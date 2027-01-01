@@ -123,7 +123,7 @@ func TestPR1sParts2(t *testing.T) {
 	maxTexts, maxAt := 0, ""
 	for _, sink := range flow.sinks {
 		texts := 0
-		for o := range sink.values {
+		for o := range sink.values.all() {
 			if o.kind == textOrigin || o.kind == baseOrigin {
 				texts++
 			}

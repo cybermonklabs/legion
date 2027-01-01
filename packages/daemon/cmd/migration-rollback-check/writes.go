@@ -1194,9 +1194,9 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 	return flow.node(flowNode{what: nodeWritten, index: index}, func() originSet {
 		found := originSet{}
 		mark := func(values originSet, at token.Pos, deep bool) {
-			for o := range values {
+			for o := range values.all() {
 				if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil && !flow.synthetic(o.node) {
-					found[origin{kind: listOrigin, node: o.node, pos: at, loose: deep}] = struct{}{}
+					found.put(origin{kind: listOrigin, node: o.node, pos: at, loose: deep})
 				}
 			}
 		}
@@ -1211,7 +1211,7 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 			if w.fresh || unknown != token.NoPos {
 				continue
 			}
-			for o := range bases[i] {
+			for o := range bases[i].all() {
 				// A field that code the check cannot follow sets can hold any value the release
 				// holds, as an unresolved value can; the marker of an element store is no base. A
 				// deep write through such a value can reach any literal, as a shallow one can. The
@@ -1278,7 +1278,7 @@ func (flow *goFlow) reachFrom(values originSet, seen map[ast.Node]bool) originSe
 			continue
 		}
 		seen[o.node] = true
-		found[origin{kind: listOrigin, node: o.node, pos: o.node.Pos()}] = struct{}{}
+		found.put(origin{kind: listOrigin, node: o.node, pos: o.node.Pos()})
 		// A map's keys are comparable, so they hold no list or map.
 		queue = append(queue, listsOf(flow.storedValues(o, false))...)
 		if o.kind == seqOrigin {
@@ -1307,12 +1307,12 @@ func (flow *goFlow) reachFrom(values originSet, seen map[ast.Node]bool) originSe
 // maps.Keys, maps.Values and slices.Values give, in the order sorted gives them.
 func listsOf(values originSet) []origin {
 	var found originSet
-	for o := range values {
+	for o := range values.all() {
 		if (o.kind == listOrigin || o.kind == seqOrigin) && o.node != nil {
 			if found == nil {
 				found = originSet{}
 			}
-			found[o] = struct{}{}
+			found.put(o)
 		}
 	}
 	return found.sorted()
@@ -1328,7 +1328,7 @@ func (flow *goFlow) changed(o origin, pos token.Pos) originSet {
 	set := flow.writtenLists()
 	if len(set) != flow.writtenSize {
 		flow.writtenAt = map[ast.Node]token.Pos{}
-		for w := range set {
+		for w := range set.all() {
 			if at, ok := flow.writtenAt[w.node]; !ok || w.pos < at {
 				flow.writtenAt[w.node] = w.pos
 			}
@@ -1351,7 +1351,7 @@ func (flow *goFlow) changedOther(o origin) bool {
 	set := flow.writtenBy(true)
 	if len(set) != flow.otherSize {
 		flow.otherNodes = map[ast.Node]bool{}
-		for w := range set {
+		for w := range set.all() {
 			flow.otherNodes[w.node] = true
 		}
 		flow.otherSize = len(set)
@@ -1418,7 +1418,7 @@ func (flow *goFlow) storedValues(o origin, keys bool) originSet {
 	if !ok {
 		return nil
 	}
-	if _, stored := flow.storedBases()[storeKey(base)]; !stored {
+	if !flow.storedBases().has(storeKey(base)) {
 		return nil
 	}
 	index := 0
@@ -1454,12 +1454,12 @@ func (flow *goFlow) storedBases() originSet {
 			if !w.elem {
 				continue
 			}
-			for b := range flow.eval(w.base, nil) {
+			for b := range flow.eval(w.base, nil).all() {
 				if key, _, ok := storeBase(b); ok {
 					stored := storeKey(key)
-					bases[stored] = struct{}{}
+					bases.put(stored)
 					stored.offset = i + 1
-					bases[stored] = struct{}{}
+					bases.put(stored)
 				}
 			}
 		}
@@ -1474,7 +1474,7 @@ func (flow *goFlow) storedWrites(stored origin) []int {
 	set := flow.storedBases()
 	if len(set) != flow.storedSize {
 		flow.storedBy = map[origin][]int{}
-		for o := range set {
+		for o := range set.all() {
 			if o.offset > 0 {
 				key := o
 				key.offset = 0
@@ -1500,7 +1500,7 @@ func storeKey(key any) origin {
 // holdsBase says whether values hold a list, map or outside input that the marker of an element
 // store can stand beside.
 func holdsBase(values originSet) bool {
-	for o := range values {
+	for o := range values.all() {
 		if o.kind == listOrigin || o.kind == seqOrigin || o.kind == outsideOrigin {
 			return true
 		}

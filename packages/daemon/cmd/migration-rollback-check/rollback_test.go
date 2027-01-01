@@ -6285,11 +6285,11 @@ func TestBoundUnknownCountsTheSummariesOtherNodesHold(t *testing.T) {
 		p := key.pos
 		for range maxUnknown + 1 {
 			p++
-			got[origin{kind: unknownOrigin, text: past, pos: p}] = struct{}{}
+			got.put(origin{kind: unknownOrigin, text: past, pos: p})
 		}
 		bounded := boundUnknown(key, nil, got)
 		own := origin{kind: unknownOrigin, text: past, pos: key.pos}
-		if _, ok := bounded[own]; !ok || len(bounded) != maxUnknown+1 {
+		if ok := bounded.has(own); !ok || len(bounded) != maxUnknown+1 {
 			t.Errorf("%q from %d other nodes: the node holds %d values, its own one %v; want %d with its own one", past, maxUnknown+1, len(bounded), ok, maxUnknown+1)
 		}
 		again := boundUnknown(key, bounded, got)
@@ -6301,9 +6301,9 @@ func TestBoundUnknownCountsTheSummariesOtherNodesHold(t *testing.T) {
 	p := key.pos
 	for range maxUnknown {
 		p++
-		mixed[origin{kind: unknownOrigin, text: pastUnknowns, pos: p}] = struct{}{}
+		mixed.put(origin{kind: unknownOrigin, text: pastUnknowns, pos: p})
 		p++
-		mixed[origin{kind: unknownOrigin, text: pastStrings, pos: p}] = struct{}{}
+		mixed.put(origin{kind: unknownOrigin, text: pastStrings, pos: p})
 	}
 	if bounded := boundUnknown(key, nil, mixed); len(bounded) != 2*maxUnknown {
 		t.Errorf("%d of each kind from other nodes: the node holds %d values; want all %d", maxUnknown, len(bounded), 2*maxUnknown)
@@ -6316,26 +6316,26 @@ func TestBoundTextsKeepsMaxStringsOfTextsAndPaths(t *testing.T) {
 	key := flowNode{what: nodeParam, pos: 1}
 	got := originSet{}
 	for i := range maxStrings {
-		got[origin{kind: textOrigin, text: strconv.Itoa(i), pos: 2}] = struct{}{}
+		got.put(origin{kind: textOrigin, text: strconv.Itoa(i), pos: 2})
 	}
 	if bounded := boundTexts(key, nil, got); len(bounded) != maxStrings {
 		t.Fatalf("%d strings: the node holds %d values; want each string", maxStrings, len(bounded))
 	}
 	path := origin{kind: baseOrigin, text: "psql", pos: 3}
-	got[path] = struct{}{}
+	got.put(path)
 	bounded := boundTexts(key, nil, got)
 	summary := origin{kind: unknownOrigin, text: pastStrings, pos: key.pos}
-	if _, ok := bounded[summary]; !ok || len(bounded) != maxStrings+1 {
+	if ok := bounded.has(summary); !ok || len(bounded) != maxStrings+1 {
 		t.Fatalf("%d strings and a path: the node holds %d values, the unknown %v; want %d strings and the unknown", maxStrings, len(bounded), ok, maxStrings)
 	}
-	if _, ok := bounded[path]; ok {
+	if bounded.has(path) {
 		t.Errorf("the path past the bound is held")
 	}
 	if !stringsOnly(summary) {
 		t.Errorf("the unknown in place of strings past the bound does not stand for strings alone")
 	}
 	held := boundTexts(key, nil, got)
-	delete(held, summary)
+	held.drop(summary)
 	if again := boundTexts(key, held, got); len(again) != maxStrings+1 {
 		t.Errorf("read again beside the %d strings it holds, the node takes %d values; want them and the unknown", maxStrings, len(again))
 	}

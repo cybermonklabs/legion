@@ -216,7 +216,7 @@ func (flow *goFlow) formatArgs(values originSet, pos token.Pos) ([]any, originSe
 			found = append(found, value.parts)
 			continue
 		}
-		plain[o] = struct{}{}
+		plain.put(o)
 	}
 	texts, rest := flow.textsOf(plain, pos, true)
 	return append(texts, found...), rest
@@ -658,9 +658,9 @@ func (flow *goFlow) pathResult(name string, call *ast.CallExpr, env flowEnv) ori
 			case "Clean":
 				text = path.Clean(text)
 			}
-			values[textAt(text, call.Pos())] = struct{}{}
+			values.put(textAt(text, call.Pos()))
 		case outsideOrigin:
-			values[o] = struct{}{}
+			values.put(o)
 		default:
 			values.add(unknownAt(why, call.Pos()))
 		}
