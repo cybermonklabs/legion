@@ -577,18 +577,7 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	}
 	m.settle(worker)
 	before := worker.machine.Claim()
-	if launch.ProcessGeneration == 0 && before.Locator != nil && before.ProcessEndedAt().IsZero() {
-		if err := errors.Join(m.claims.Store.BindTaskProcess(m.r.ctx, launch, before.Generation),
-			m.claims.Store.RecordTaskSession(m.r.ctx, launch, before.Session)); err != nil {
-			m.fail("bind %s's %s to its running process: %v", pathChild, step.Role, err)
-		}
-	}
 	board.placement = report.Placement{Workspace: "issue", PlaceKey: pathChild}
-	if before.WorkingRepository != nil {
-		board.placement.Repository = before.WorkingRepository.StringOrEmpty()
-	}
-	placement := board.placement
-	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: before.Session, Placement: &placement}}
 	records := m.agentRecords()
 	m.relaunches++
 	slot := dispatch.WorkflowTaskSlot{Key: launch.Task, TeamRun: launch.TeamRun, Attempt: launch.Attempt, LaunchReady: true,
