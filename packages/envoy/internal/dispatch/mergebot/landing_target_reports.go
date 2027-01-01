@@ -54,7 +54,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	if l.b.GroupTargets == nil {
 		return errors.New("the bot has no group target report reader")
 	}
-	push, _ := stagingPushPosition(l.s.Pushes)
+	push, run := stagingPushPosition(l.s.Pushes)
 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
 	if err != nil {
 		return err
@@ -66,7 +66,9 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 		m := group.member
 		for _, check := range group.checks {
 			if selected, passed := evidence.Proves(m.Number, m.Head, check); !selected || !passed {
-				return memberLeft(l.leave(ctx, m, m.Head, LeftOwnFailure, check.ID, nil))
+				left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID, nil)
+				left.UnprovenCheck = true
+				return memberLeft(l.depart(ctx, m, m.Head, left))
 			}
 		}
 	}

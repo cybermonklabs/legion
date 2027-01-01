@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -262,8 +261,6 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-var checkID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
-
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
@@ -271,7 +268,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 			"Run: none (the merge bot does not stage code from a fork)\n", left.Number, left.Head, left.Staging, left.Repo, left.Repo), nil
 	}
 	var reason string
-	unproven := left.Reason == mergebot.LeftOwnFailure && checkID.MatchString(left.Test)
+	unproven := left.Reason == mergebot.LeftOwnFailure && left.UnprovenCheck
 	ran := left.Run > 0 || left.BuildPush > 0
 	switch left.Reason {
 	case mergebot.LeftOwnFailure:

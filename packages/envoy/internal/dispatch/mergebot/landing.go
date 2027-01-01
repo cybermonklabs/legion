@@ -1430,14 +1430,18 @@ func memberLeft(err error) error {
 
 func (l *landing) leave(ctx context.Context, member Member, head, reason, test string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	left := stagingLeft(l.s, member, reason, run, test, named)
+	return l.depart(ctx, member, head, stagingLeft(l.s, member, reason, run, test, named))
+}
+
+// depart records left, the departure of member at head, with the stack layers above it.
+func (l *landing) depart(ctx context.Context, member Member, head string, left StagingLeft) error {
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", reason, "reason", test}
-	if reason == LeftConflict {
+	attrs := []any{"repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "departure", left.Reason, "reason", left.Test}
+	if left.Reason == LeftConflict {
 		attrs = append(attrs, "cause", fmt.Sprintf("#%d conflicts with main: git cannot merge its tested head into main as it stands", member.Number))
 	}
 	l.b.log().Warn("dispatch: merge bot: a member leaves its landing", attrs...)
-	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, run))
+	return l.store.RecordLandingDepartures(ctx, l.withLayersAbove([]StagingLeft{left}, left.Run))
 }
 
 func (l *landing) withLayersAbove(left []StagingLeft, run int64) []StagingLeft {

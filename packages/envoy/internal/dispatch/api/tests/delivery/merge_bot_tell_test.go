@@ -149,6 +149,12 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			teller, database, left := newTellerCaseLeaving(t, tc.mode, buildPushes, createdOnPush, func(l *mergebot.StagingLeft) {
 				l.Reason, l.Test, l.Run = tc.reason, tc.test, tc.run
 			})
+			if tc.name == "check not proven" {
+				// The landing marks the departure for a check that the group's test did not prove.
+				if _, err := database.Pool.Exec(t.Context(), `update merge_bot_staging_left set unproven_check=true where repo=$1 and staging=$2`, left.Repo, left.Staging); err != nil {
+					t.Fatal(err)
+				}
+			}
 			pending, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10)
 			if err != nil || len(pending) != 1 {
 				t.Fatalf("pending departures = %+v: %v", pending, err)
