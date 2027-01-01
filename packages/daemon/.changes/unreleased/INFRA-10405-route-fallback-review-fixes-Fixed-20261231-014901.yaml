@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A routed git transfer runs again past an unreached host only when git's first `fatal:` line is its own report that it could not access the URL, with curl's words for a refused connection or a name that does not resolve. Words a server sends, also on lines after git's own report, no longer count. A pod runner runs git transfers with `LC_ALL=C`, so that git writes that report in its own words in every locale. An include written as `~/file` is now found by the path git reports for it. A transfer whose source URL already names the unreached host and port does not run a second time to the same place; an option's value or a clone's destination no longer counts as that URL.
+  A review fetch that names a negotiation tip and fails on a TLS certificate, as git's own report gives it, no longer starts a second fetch without the tip.
+time: 2026-12-31T01:49:01Z
+custom:
+    Issue: INFRA-10405

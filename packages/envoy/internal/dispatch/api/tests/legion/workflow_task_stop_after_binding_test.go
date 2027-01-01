@@ -64,7 +64,7 @@ func TestAStopAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueResumes(t *testin
 				}
 				apitest.WantStatus(t, "select the architect's plan under the team's grant", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
 					map[string]any{"source": "default", "generation": 1, "plan_attempt": custody.Attempt, "architect_session": "session-architect",
-						"tasks": []map[string]any{{"id": "work", "role": "implementer"}}}), http.StatusOK)
+						"tasks": []map[string]any{{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work")}}), http.StatusOK)
 			} else {
 				rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 			}

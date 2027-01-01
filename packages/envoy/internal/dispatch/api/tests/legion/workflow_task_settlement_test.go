@@ -31,6 +31,7 @@ import (
 )
 
 func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
@@ -450,6 +451,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 }
 
 func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
@@ -590,6 +592,7 @@ func TestTaskCIFailureOnFixHeadOpensNewRoundAfterPriorRoundCloses(t *testing.T) 
 }
 
 func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true})
 	producer := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -676,6 +679,7 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 }
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
+	t.Parallel()
 	for _, example := range []struct {
 		name                      string
 		passes, fork, leavesScope bool
@@ -686,6 +690,7 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
 			const forkRepo = "acme-fork/widgets"
 			const sibling = apitest.SettlementPull + 1
@@ -977,8 +982,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f testserver.TaskSettlementFixture,
 }
 
 func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
+	t.Parallel()
 	for _, control := range []string{"active-repair", "finished-repair"} {
 		t.Run(control, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 			work := f.Take(t, "work", f.Team)

@@ -175,7 +175,7 @@ func TestAVersionsTaskRunStartsAreThoseOfTheTreeItsWriteStored(t *testing.T) {
 			return err
 		}
 		ledger := ledgerFrom(ctx)
-		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree)}, tree); err != nil {
+		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree, pmdoc.ServedSchema())}, tree); err != nil {
 			return err
 		}
 		_, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: markdown, Tree: tree}, []model.Actor{alice}, nil)
@@ -263,7 +263,7 @@ func TestTaskRunsContinueAcrossUnflushedLedgerVersions(t *testing.T) {
 	}
 }
 
-func TestQueueVersionRefusesTextWithoutPreparedMetadata(t *testing.T) {
+func TestQueueVersionRefusesATextThatWasNotPreparedForThatVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := newShutdownTestService(t, database, nil)
@@ -279,10 +279,15 @@ func TestQueueVersionRefusesTextWithoutPreparedMetadata(t *testing.T) {
 		if _, err := ledger.QueueVersion(ctx, artifactID, other, []model.Actor{alice}, nil); err == nil {
 			t.Fatal("queueing text with no prepared metadata succeeded")
 		}
-		_, err = ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil)
-		return err
+		if _, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil); err != nil {
+			return err
+		}
+		if version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{alice}, nil); err == nil {
+			t.Fatalf("queueing the text of version 1 once more stored version %d, want it refused for its task runs", version.Number)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("queue the prepared write after refusing another text: %v", err)
+		t.Fatalf("queue the prepared write between the two refusals: %v", err)
 	}
 	requireTaskCountRunStarts(t, database, artifactID, 1, map[string]int{"parse-probe": 1, "nested-probe": 1})
 }

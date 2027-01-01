@@ -113,16 +113,6 @@ func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverS
 
 const intakeStopBudget = 15 * time.Second
 
-func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stopping context.Context, arm, release func()) {
-	stopping, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	arm = sync.OnceFunc(func() { c.AfterFunc(budget, cancel) })
-	disarm := context.AfterFunc(ctx, arm)
-	return stopping, arm, func() {
-		disarm()
-		cancel()
-	}
-}
-
 func (d *heldDurable) StopDelivering(ctx context.Context) {
 	d.mu.Lock()
 	delivery := d.delivering

@@ -174,7 +174,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		started()
 		flushRoleOutput(process.output)
 		if swept := m.endSpaces(space); swept != nil && !m.letGoOfEnded(space, process.cmd.ProcessState) {
-			return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
+			return fmt.Errorf("%w: end what %s left of the role: %w", errCommandLeft, command.Argv[0], swept)
 		}
 		switch {
 		case reported != nil:
@@ -184,10 +184,19 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
-	return cmp.Or(unheld, m.awaitRoleCommand(ctx, command, wait, func() {
+	return endOfUnheld(unheld, m.awaitRoleCommand(ctx, command, wait, func() {
 		_ = process.cmd.Process.Kill()
 		_ = m.endSpaces(space)
 	}))
+}
+
+// endOfUnheld tells why the namespace of a command was not held. A command that is left is told too: nobody
+// may take back what it wrote.
+func endOfUnheld(unheld, ended error) error {
+	if unheld != nil && errors.Is(ended, errCommandLeft) {
+		return fmt.Errorf("%w: %w", ended, unheld)
+	}
+	return cmp.Or(unheld, ended)
 }
 
 func (m *manager) roleOutput() (stdout, stderr io.Writer) {
@@ -288,7 +297,10 @@ func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wai
 	}
 	end()
 	select {
-	case <-done:
+	case err := <-done:
+		if errors.Is(err, errCommandLeft) {
+			return err
+		}
 		return ctx.Err()
 	case <-time.After(roleCommandDrain + time.Second):
 		m.commandsLeft.Add(1)

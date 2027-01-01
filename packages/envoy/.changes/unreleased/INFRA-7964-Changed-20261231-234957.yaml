@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A migration run reads all of `schema_migrations` before its first migration, and again only
+  where the table changed since the run last judged it. A boot that applies many migrations so
+  sends one short statement for each migration in place of a read of every recorded version. A
+  version or an identity that another process records between two migrations is still judged
+  before the next migration applies.
+time: 2026-12-31T23:49:57Z
+custom:
+  Issue: INFRA-7964

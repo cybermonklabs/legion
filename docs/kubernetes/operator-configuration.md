@@ -41,7 +41,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A later change of it moves the record onto the new repository, its default branch and GitHub's spelling of it, in the pass that reads the change: a live Dispatch event of the issue, the hand-over the outbox completes, or a pass over Dispatch's listing, which makes the single-issue correction for each recorded issue it reads, as a live event of that issue would: the one pass over every recorded issue the daemon makes once its boot is over, or one it owes an issue whose earlier pass GitHub did not answer (below) or found the record moved.
   Each of those passes reads both role Apps' installations on the repository the change names, GitHub's spelling of it and its default branch at that moment, and writes the correction from that read alone.
   That correction is one statement in the fact's own transaction (`record.(*Postgres).CorrectIssueRepository`), so it moves nothing to the backlog, reruns nothing and opens no generation, and the record keeps the repository the issue left and the moment of the correction.
-  Under this runtime the daemon then replaces the issue's pod, since the pod holds the clone, the gh directories and the token of the repository the issue has left, and the update round carries that replacement as it carries any other: every role is asked to push its work and answer the round, and the pod is replaced once every role has answered or at the round's bound, with no rescue of what a role left unpushed ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  Under this runtime the daemon then replaces the issue's pod, since the pod holds the clone, the gh directories and the token of the repository the issue has left, and the update round carries that replacement as it carries any other: the round asks no role anything, and the pod is replaced once nothing holds it, with no rescue of what a role left unpushed ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   Under `runtime: tmux` the daemon replaces nothing ([How workspaces are provisioned on the host](../deployment.md#how-workspaces-are-provisioned-on-the-host)).
   The next task of each worker of the issue names the new repository, the repository the issue left and the moment of the correction, and, where the correction left the issue's pull request open on the repository the issue left, that pull request and that repository, and that the daemon applies no GitHub event of it to the issue from then on.
   The record says the same with no key of its own: the issue's `pullRequest.repo` on `GET /legion/v1/state` is the repository the pull request was opened on, which no correction moves, and `repo` beside it is the repository the issue works now.
@@ -255,7 +255,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
     A supervisor release also names `joinedAt`, the original join time.
-    A restored launch also names `KeptPlace`.
+    A restored launch also names `keptPlace`.
 
     For a recorded wait at the latest join, the line names `dueAtJoin`, the due moment that join was given.
     `laterThanDue` measures how much later than that the wake's work started.
@@ -912,10 +912,11 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   The list starts with the daemon's own settings file, then the operator's files, then the role's own files, then the unit's experiment or memory overlays.
   The daemon stages its file for every launch on Oh My Pi, the controller's and one in a kept pod included, so the list is never empty: Oh My Pi fills an empty one from an `.env` file, the checkout's first.
   The file sets `tools.intentTracing` to `true`, so that Dispatch's live view titles a tool call with the agent's own words, `task.crossInstance` to `false`, so that no agent reads another's output or starts a turn in it past the daemon, and `tools.textToolCalls` to `false`.
-  An operator's file that names one of these keys wins.
+  A later file of the list that names one of these keys wins; Oh My Pi's own `config.yml` does not, since every overlay outranks it.
   For a kept pod that still runs Oh My Pi 18, it also sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`; Oh My Pi 19.9 has no such settings.
   The shim passes the list through.
   A launch on another program receives no such file.
+  The image probe runs no role and gets the operator's list alone, or `:`, which names no file, where the operator names none.
   Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:

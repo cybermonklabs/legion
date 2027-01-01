@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1161,8 +1159,8 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 			err := database.Pool.QueryRow(t.Context(), `
 				select artifact_version_text(artifact_id, number) from artifact_versions
 				 where artifact_id = $1::uuid and number = 1`, doc.id).Scan(&text)
-			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != doc.sqlstate || !strings.Contains(refused.Message, doc.message) {
+			refused := store.ReadSQLState(err)
+			if !refused.Is(doc.sqlstate) || !strings.Contains(refused.PgError().Message, doc.message) {
 				want := "SQLSTATE " + doc.sqlstate
 				if doc.message != "" {
 					want += fmt.Sprintf(" with a message holding %q", doc.message)

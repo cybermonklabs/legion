@@ -2,6 +2,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { setLiveSessions } from "./agents";
 import * as api from "./api";
+import { setDefaultFont } from "./default-font";
 import { expectDesignAudits } from "./design-audits";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
@@ -154,6 +155,40 @@ for (const width of [1440, 1024, 390]) {
     }
   });
 }
+
+// SLOW(>=2s): two projects, one page load and a second font size.
+test("in a drawer of 280 px two projects with one name show their whole keys, also with a 32 px font", async ({
+  browserName,
+  page,
+}) => {
+  test.skip(browserName !== "chromium", "The font size is set through Chromium's own protocol");
+  await page.setViewportSize({ height: 844, width: 280 });
+  const keys = ["MWMWMWMWMA", "MWMWMWMWMB"];
+  for (const key of keys) await api.createProject({ key, name: "Field operations" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  const nav = page.getByRole("navigation", { name: "Navigation" });
+  for (const font of [16, 32]) {
+    if (font !== 16) await setDefaultFont(page, font);
+    for (const key of keys) {
+      const row = nav.locator(`a[href="/projects/${key}"]`);
+      await expect(row).toHaveAccessibleName(`Field operations ${key}`);
+      const drawn = await row.getByText(key, { exact: true }).evaluate((node) => {
+        const words = document.createRange();
+        words.selectNodeContents(node);
+        const face = node.closest("a")?.getBoundingClientRect();
+        if (face === undefined) throw new Error("the key is in no row");
+        const boxes = [...words.getClientRects()];
+        return {
+          cut: node.scrollWidth - node.clientWidth,
+          under: Math.max(0, ...boxes.map((box) => Math.round(box.bottom - face.bottom))),
+          wide: Math.max(0, ...boxes.map((box) => Math.round(box.right - face.right))),
+        };
+      });
+      expect(drawn, `${key} with a ${font} px font`).toEqual({ cut: 0, under: 0, wide: 0 });
+    }
+  }
+});
 
 async function refuseAccountMenu(page: Page): Promise<void> {
   await page.addInitScript(() => {

@@ -123,6 +123,16 @@ func (s *Postgres) VisibleBlockers(ctx context.Context, tx pgx.Tx, project strin
 	return seen, nil
 }
 
+// VisibleBlockersForIssue reads the display blockers last kept for one issue.
+func (s *Postgres) VisibleBlockersForIssue(ctx context.Context, tx pgx.Tx, project, issue string) (VisibleBlockers, error) {
+	var seen VisibleBlockers
+	err := tx.QueryRow(ctx, `select coalesce(observed -> $2::text, '{}'::jsonb) from admission_blockers where project = $1`, project, issue).Scan(&seen)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return VisibleBlockers{}, fmt.Errorf("read the blockers Dispatch showed of %s in %s: %w", issue, project, err)
+	}
+	return seen, nil
+}
+
 // PutVisibleBlockers replaces the blockers kept for project. The caller holds the admission lock,
 // so no other pass's answers are lost between its read and this write.
 func (s *Postgres) PutVisibleBlockers(ctx context.Context, tx pgx.Tx, project string, seen map[string]VisibleBlockers) error {
