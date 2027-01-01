@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -439,7 +440,7 @@ func TestTheReconcileHoldsARemovalOff(t *testing.T) {
 		writes++
 		removal := begin(t, f, pgx.ReadCommitted)
 		_, err := removal.Exec(ctx, `lock table search_upkeep_switched in exclusive mode nowait`)
-		sqlState(t, err, "55P03")
+		sqlState(t, err, pgerrcode.LockNotAvailable)
 		return removal.Rollback(ctx)
 	})
 	must(t, w.Activate(t.Context()))

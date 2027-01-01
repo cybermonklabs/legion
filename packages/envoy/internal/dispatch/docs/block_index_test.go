@@ -34,6 +34,12 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 
 func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
+	seedBlockIndexProject(t, database)
+	return blockIndexProcess(t, database, "")
+}
+
+func seedBlockIndexProject(t *testing.T, database *store.Store) {
+	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -42,7 +48,6 @@ func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return blockIndexProcess(t, database, "")
 }
 
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
