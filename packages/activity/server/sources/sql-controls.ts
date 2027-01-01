@@ -2267,7 +2267,7 @@ async function verifyStandaloneControls(tq: string) {
   );
 }
 
-async function runNativeSqlWorkload(tq: string) {
+export async function runNativeSqlWorkload(tq: string) {
   await using reads = new NativeReads(tq);
   const recording = recordSql((sql, params, signal) => {
     assert(

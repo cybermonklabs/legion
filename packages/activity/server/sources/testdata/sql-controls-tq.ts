@@ -20,11 +20,11 @@ async function waitForEngineError() {
 
 const [subcommand, option, format, sql] = process.argv.slice(2);
 assert(subcommand === "sql" && option === "--format" && format === "JSONEachRow" && sql);
-const cut = Number(process.env.FIXTURE_CERTIFICATION_CUT);
-const revisionAt = (at: number) =>
-  sql.includes("AS unproven_batches") &&
-  sql.includes(`l.loaded_at >= fromUnixTimestamp64Milli(CAST(${at}, 'Int64'), 'UTC')`);
-if (revisionAt(cut - 1)) {
+// The test names the reads at the certification cut: the one just before it arms a process that
+// ignores SIGTERM, and the one at it fails as the engine does.
+const revisionRead = (marker: string | undefined) =>
+  marker !== undefined && sql.includes("AS unproven_batches") && sql.includes(marker);
+if (revisionRead(process.env.FIXTURE_ARMED)) {
   const pid = String(process.pid);
   process.on("SIGTERM", () => writeFileSync("term", pid));
   writeFileSync("starting", pid);
@@ -34,7 +34,7 @@ if (revisionAt(cut - 1)) {
     writeFileSync("emergency-exit", pid);
     process.exit(47);
   }, 1_500);
-} else if (revisionAt(cut)) {
+} else if (revisionRead(process.env.FIXTURE_FAILED)) {
   await waitForEngineError();
   assert(process.kill(Number(readFileSync("ready", "utf8")), 0));
   process.stderr.write("fixture engine error\n");
