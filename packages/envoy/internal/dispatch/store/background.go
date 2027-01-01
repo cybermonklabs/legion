@@ -336,7 +336,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if !elsewhere.rows && w.queue.mayStand(w.turn) {
 		w.step.lined = time.Now()
 		return true, nil
 	}

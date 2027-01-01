@@ -1009,7 +1009,13 @@ test("a change that an act makes in the page's own copy of the tree does not cou
       within(row(proposed)).queryAllByRole("button", { name: TREE_WORDS.acts.reject })[0];
     await user.click(reject() ?? row(proposed));
     await waitFor(() => expect(store.sent).toHaveLength(1));
-    await waitFor(() => expect(row(proposed).textContent).toContain("rejected"));
+    await waitFor(() =>
+      expect(
+        row(proposed)
+          .querySelector("[data-tree-label] [data-node-state]")
+          ?.getAttribute("data-node-state")
+      ).toBe("rejected")
+    );
     expect(readAt(), "the page's own change passed for a read").toBe(first);
     await act(async () => answer.resolve());
     await waitFor(() => expect(readAt()).toBeGreaterThan(first ?? 0));
