@@ -410,13 +410,18 @@ func TestMergeBotMakesAGitHubStackOfAChainWhoseBottomTheWindowHoldsOnlyForItsLay
 			r, g := newEarlyConversionRig(t, mergebot.ModeLand)
 			s := &r.readiness.Snapshot
 			p := readyPull(20, 1)
-			p.Head, p.StackKnown, p.Rank.HasIssue = "head-20", true, false
+			p.Head, p.StackKnown = "head-20", true
 			setStagingGitHubInputs(&p, s.BaseSHA)
 			s.PullRequests = append(s.PullRequests, p)
 			for i := range s.PullRequests {
 				q := &s.PullRequests[i]
 				setBoardRank(q, "INFRA", fmt.Sprintf("r%03d-%03d", row.places[q.Number], q.Number))
+				q.Rank.HasIssue = true
 			}
+			r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				return acceptedIssueResults(), nil
+			}
+			s.Producer = mergebot.CheckProducer()
 			r.readiness.Evaluation = evaluateConflicting(*s, [2]string{"head-20", "head-1"})
 			kinds := map[int]mergewindow.VerdictKind{}
 			for _, h := range r.readiness.Evaluation.Heads {
@@ -425,7 +430,7 @@ func TestMergeBotMakesAGitHubStackOfAChainWhoseBottomTheWindowHoldsOnlyForItsLay
 				}
 			}
 			if kinds[1] != mergewindow.Held || kinds[20] != row.outside {
-				t.Fatalf("UNKNOWN: the window judges #1 kind %d and #20 kind %d; want #1 held (%d) and #20 kind %d, or this cannot see the rule\n%s",
+				t.Fatalf("UNKNOWN: the window judges #1 kind %d and #20 kind %d; want #1 held (%d) and #20 kind %d, or this cannot see the rule: %q",
 					kinds[1], kinds[20], mergewindow.Held, row.outside, verdictKinds(r.readiness.Evaluation))
 			}
 			r.judge(t)
