@@ -184,6 +184,7 @@ export type CommandPayload = {
 export type FollowTimes = Readonly<Record<string, number>>;
 export interface FollowLists {
   readonly topics?: readonly string[] | undefined;
+  readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
 }
@@ -193,11 +194,15 @@ export type FollowPayload = { readonly native?: NativeSessionPayload | undefined
       readonly topics: readonly string[];
       readonly since?: FollowTimes | undefined;
       readonly ended?: FollowTimes | undefined;
+      readonly rowTaken?: true | undefined;
+      /** The state of `envoy-agent`'s file that this list was made from. A second list from it counts for nothing. */
+      readonly takenFrom?: string | undefined;
     })
   | {
       readonly operation: "change";
       readonly added: FollowLists;
       readonly removed: FollowLists;
+      readonly rowTaken?: true | undefined;
     }
 );
 export type Debt =
@@ -228,7 +233,10 @@ export type HostRecordPayloads = {
     readonly stoppedAt?: number | undefined;
     readonly takenAt?: number | undefined;
   };
-  readonly "hand-over": { readonly identity: HandledIdentity };
+  readonly "hand-over": {
+    readonly identity: HandledIdentity;
+    readonly takenBack?: true | undefined;
+  };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
     | { readonly attribution: PersonRowAttribution }
@@ -690,6 +698,7 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
   z
     .object({
       topics: z.array(text).optional(),
+      asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
     })
@@ -702,6 +711,8 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
       topics: z.array(text),
       since: z.record(text, time).optional(),
       ended: z.record(text, time).optional(),
+      rowTaken: z.literal(true).optional(),
+      takenFrom: text.optional(),
       native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
     }),
     z
@@ -709,6 +720,7 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
         operation: z.literal("change"),
         added: FollowListsSchema,
         removed: FollowListsSchema,
+        rowTaken: z.literal(true).optional(),
         native: builtOnlyWhereGiven(NativeSessionPayloadSchema),
       })
       .passthrough(),
@@ -817,7 +829,9 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
       .object({
         ...envelope,
         kind: z.literal("hand-over"),
-        payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
+        payload: z
+          .object({ identity: HandledIdentitySchema, takenBack: z.literal(true).optional() })
+          .passthrough(),
       })
       .passthrough()
   ),
@@ -1274,9 +1288,16 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         if (!attempts.has(key) || record.payload.stoppedAt !== undefined) attempts.set(key, record);
         break;
       }
-      case "hand-over":
-        handOvers.push(record.payload.identity);
+      case "hand-over": {
+        const { identity, takenBack } = record.payload;
+        if (takenBack !== true) {
+          handOvers.push(identity);
+          break;
+        }
+        const at = handOvers.map((begun) => isSameMessage(begun, identity)).lastIndexOf(true);
+        if (at !== -1) handOvers.splice(at, 1);
         break;
+      }
       case "command-state":
         setCommand(record.payload);
         break;

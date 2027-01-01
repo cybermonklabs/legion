@@ -377,7 +377,7 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 		later          []mergebot.RunJob
 	}{
 		{"omitted", "slow test", []mergebot.RunJob{ciOK, sibling}},
-		{"private_names", mergebot.PrivateNamesCheck, []mergebot.RunJob{ciOK, sibling}},
+		{"private_names", "private-names", []mergebot.RunJob{ciOK, sibling}},
 		{"passing_namesake", "slow test", []mergebot.RunJob{ciOK, {Name: "slow test", Status: "completed", Conclusion: "success"}, sibling}},
 		{"no_verdict_job", "slow test", []mergebot.RunJob{sibling}},
 	} {

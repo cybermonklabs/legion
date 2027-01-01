@@ -121,7 +121,7 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 				defer func() { _ = creator.Rollback(context.WithoutCancel(ctx)) }()
 				var ordered bool
 				if err := db.Pool.QueryRow(ctx, `select bool_and((q.seen_at < a.xact_start) = (q.id = any($2))) and count(*) = cardinality($2) + 1
-					from pg_stat_activity a cross join meaning_vectors_owner_repairs q where a.pid = $1`, int32(creator.Conn().PgConn().PID()), claimable).Scan(&ordered); err != nil || !ordered {
+					from pg_stat_activity a cross join meaning_vectors_owner_repairs q where a.pid = $1`, int32(BackendPID(creator)), claimable).Scan(&ordered); err != nil || !ordered {
 					t.Fatalf("control: one entry alone was seen after the transaction began = %t, %v", ordered, err)
 				}
 				var claimed []int64
@@ -186,7 +186,7 @@ func idleInItsTransaction(t *testing.T, ctx context.Context, db *Store) uint32 {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
 	readerSQL(t, tx, `select count(*) from artifacts`)
-	return tx.Conn().PgConn().PID()
+	return BackendPID(tx)
 }
 
 func stateOfItsTransaction(t *testing.T, ctx context.Context, db *Store, pid uint32) (state, wait string) {
@@ -360,7 +360,7 @@ func TestAnOwnerThatIsBackAfterTheBatchAskedForItIsRepairedByItsOwnEntry(t *test
 func commitOnceTheBatchHasWritten(t *testing.T, ctx context.Context, db *Store, repair *meaningVectorOwnerRepair, remover pgx.Tx) {
 	t.Helper()
 	missing, writes := len(repair.differ), 0
-	removerPID := remover.Conn().PgConn().PID()
+	removerPID := BackendPID(remover)
 	readerSQL(t, remover, `set local lock_timeout = '0'`)
 	var repairPID uint32
 	removed := make(chan error, 1)
@@ -484,7 +484,7 @@ func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
 			}
 			attached = true
 			withoutLimits(ctx, conn, sql)
-			if _, err := attachMeaningVectorPartitionInTx(ctx, attach, "LABL", 10); err != nil {
+			if _, err := attachMeaningVectorPartitionAtOnce(ctx, attach, "LABL", 10); err != nil {
 				t.Errorf("attach the partition before the write: %v", err)
 			}
 		},
@@ -504,7 +504,7 @@ func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
 		repaired, err := meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
 		ended <- result{repaired, err}
 	}()
-	if pass, early := awaitBlockedBy(t, db, attach.Conn().PgConn().PID(), pid, ended); early {
+	if pass, early := awaitBlockedBy(t, db, BackendPID(attach), pid, ended); early {
 		t.Fatalf("the pass ends with %d owners, %v, before its write waits for the attach", pass.repaired, pass.err)
 	}
 	if err := attach.Commit(ctx); err != nil {

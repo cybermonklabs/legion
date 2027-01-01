@@ -10,11 +10,15 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-const pushCatchUpWait = time.Second
+const (
+	pushCatchUpWait  = time.Second
+	pushCatchUpTries = 16
+)
 
 type pushBase struct {
 	repository string
@@ -124,7 +128,7 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 	}
 	waiting, cancel := context.WithTimeout(ctx, pushCatchUpWait)
 	defer cancel()
-	for range 2 {
+	for range pushCatchUpTries {
 		i.mu.RLock()
 		read, before, held := i.read, i.applied, uint64(len(i.held))
 		pulls := i.candidates(repository, branch)
@@ -205,6 +209,7 @@ func (i *pushIndex) pullsAt(ctx context.Context, read, applied uint64, state bus
 			return nil, false
 		}
 		after, err := kv.ReadStreamState(ctx)
+		eventline.APIError("pushIndex.pullsAt", "STREAM.INFO", err)
 		if err != nil || !after.FromLeader || !after.OneMessagePerKey || !state.Unchanged(after) {
 			return nil, false
 		}

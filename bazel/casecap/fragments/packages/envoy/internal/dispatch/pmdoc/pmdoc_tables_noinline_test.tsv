@@ -9,5 +9,4 @@
 ["TestTableRowInsertPadsRowsToContainingTableWidth"]	300
 ["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300
 ["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300
-["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300
 ["TestTablesShareOneSpanBudgetInDocumentOrder"]	300

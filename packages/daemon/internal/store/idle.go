@@ -132,9 +132,11 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 
 var errReleaseInOpenTransaction = errors.New("a pod's release opens its own transactions, and is refused inside an open one")
 
-func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, decide IdleReleaseDecide, marked func(ctx context.Context) error) (bool, error) {
-	if project == "" || issue == "" {
-		return false, errors.New("an idle release needs its project and its issue")
+// ReleaseIdleIssue queues the rows decide marks for an idle pod's release, each due at at, the moment
+// the daemon's clock gave the caller.
+func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, at time.Time, decide IdleReleaseDecide, marked func(ctx context.Context) error) (bool, error) {
+	if project == "" || issue == "" || at.IsZero() {
+		return false, errors.New("an idle release needs its project, its issue and its moment")
 	}
 	if pg.CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
@@ -157,7 +159,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	var wrote bool
 	if err := TransactScoped(ctx, s.pool, "release an idle pod", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, decide); err != nil || !wrote || marked == nil {
+		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, at, decide); err != nil || !wrote || marked == nil {
 			return err
 		}
 		return marked(ctx)
@@ -171,7 +173,7 @@ func idleMarkWrites(view pods.IdleView, mark IdleReleaseMark) bool {
 	return len(mark.Rows) != 0 && !view.Paused
 }
 
-func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
+func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, at time.Time, decide IdleReleaseDecide) (bool, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
@@ -190,20 +192,23 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, d
 		return false, nil
 	}
 	for _, row := range mark.Rows {
-		if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
+		if _, err := insertOutboxRow(ctx, tx, project, issue, row, at); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
 }
 
-func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row IdleReleaseRow) (int64, error) {
+func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row IdleReleaseRow, at time.Time) (int64, error) {
 	if !claim.KeyOfProject(project, issue) {
 		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", row.Kind, issue, project, claim.ErrKeyOfAnotherProject)
 	}
+	if at.IsZero() {
+		return 0, fmt.Errorf("queue the %s row of %s: the row needs the moment it is due, by the daemon's clock", row.Kind, issue)
+	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
+		values ($1, $2, $3, 0, $4, '', '') returning id`, row.Kind, issue, string(row.Payload), at.UTC()).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
 	noticelog.Queued(ctx, id, row.Kind, issue, row.Payload)

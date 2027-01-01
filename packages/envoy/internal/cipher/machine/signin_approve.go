@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-var ErrSignInEnded = errors.New("the person revoked this box sign-in")
+var ErrSignInEnded = errors.New("this box sign-in was revoked")
 
 func (s *Service) lookupSignInApprove(ctx context.Context, code string) (RecordView, error) {
 	req, err := s.Store.LookupSignInApprove(ctx, code)

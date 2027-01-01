@@ -1273,15 +1273,18 @@ function ChipsBar({
   names,
   query = "",
   searchGivesWay = false,
+  takesAlong = {},
 }: {
   held?: () => Promise<void>;
   names: readonly string[];
   query?: string;
   searchGivesWay?: boolean;
+  takesAlong?: Readonly<Record<string, string>>;
 }) {
   const [on, setOn] = useState(names);
   const [going, setGoing] = useState<string>();
-  const takeOff = (name: string) => setOn((chips) => chips.filter((each) => each !== name));
+  const takeOff = (name: string) =>
+    setOn((chips) => chips.filter((each) => each !== name && each !== takesAlong[name]));
   return (
     <>
       <ControlRow
@@ -1565,6 +1568,24 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   }
 });
 
+test("a focused chip taken off the line by a key hands the focus to a chip that stays there, where the next chip is too wide for the room", async () => {
+  const user = userEvent.setup();
+  const widths = { Alpha: 100, Beta: 100, Gamma: 140, Delta: 100, Epsilon: 100 };
+  for (const key of ["{Delete}", "{Enter}", " "]) {
+    const restore = layOutLine({ width: 300 }, widths);
+    const view = render(<ChipsBar names={Object.keys(widths)} />);
+    try {
+      expect(lineChips()).toEqual(["Alpha", "Beta"]);
+      act(() => chip("Beta").focus());
+      await user.keyboard(key);
+      expect([key, lineChips(), focusName()]).toEqual([key, ["Alpha"], "Remove Alpha filter"]);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
 test("a drawn bar whose other controls leave the chips no width at all draws +N more alone", () => {
   const restore = layOutLine({ width: 0 }, FOUR, { width: 912 });
   const view = render(<ChipsBar names={["Alpha", "Beta"]} />);
@@ -1677,6 +1698,26 @@ test("the panel's last chip taken off closes the panel, and the focus goes to th
     expect(screen.queryByRole("button", { name: /more filters?$/ })).toBeNull();
     expect(lineChips()).toEqual(["Alpha", "Beta"]);
     expect(chip("Beta")).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a chip taken off at the end of the panel that takes the chip before it along leaves the focus on the panel's new last chip", async () => {
+  const user = userEvent.setup();
+  const restore = layOutLine({ width: 300 }, { ...FOUR, Epsilon: 100, Zeta: 100 });
+  const view = render(
+    <ChipsBar
+      names={["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]}
+      takesAlong={{ Zeta: "Epsilon" }}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "4 more filters" }));
+    await user.click(chip("Zeta"));
+    expect(panelChips("2 more filters")).toEqual(["Gamma", "Delta"]);
+    expect(focusName()).toBe("Remove Delta filter");
   } finally {
     view.unmount();
     restore();

@@ -65,6 +65,10 @@ func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettle
 		return legacyWindowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
 	}
+	if in.Generation == held.Generation {
+		saved, read := statusesBothGive(*held, in)
+		held, in = &saved, read
+	}
 	known := windowCheckRuns(held.Summary)
 	var higher, lower bool
 	for _, ref := range in.CheckRuns {
@@ -90,6 +94,29 @@ func reduceWindowChecks(held *windowSettlement, in cistore.Summary) windowSettle
 	}
 	view.CheckRunsByApp, view.RunsWithoutApp = appRuns, withoutApp
 	return view
+}
+
+func statusesBothGive(held windowSettlement, in cistore.Summary) (windowSettlement, cistore.Summary) {
+	type run struct {
+		name string
+		id   uint64
+	}
+	lists := []*[]cistore.CheckRunRef{&held.CheckRuns, &held.CheckRunsByApp, &held.RunsWithoutApp, &in.CheckRuns, &in.CheckRunsByApp}
+	without := map[run]bool{}
+	for _, refs := range lists {
+		for _, ref := range *refs {
+			without[run{ref.Name, ref.ID}] = without[run{ref.Name, ref.ID}] || ref.Status == ""
+		}
+	}
+	for _, refs := range lists {
+		*refs = slices.Clone(*refs)
+		for i, ref := range *refs {
+			if without[run{ref.Name, ref.ID}] {
+				(*refs)[i].Status = ""
+			}
+		}
+	}
+	return held, in
 }
 
 func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {
@@ -184,6 +211,20 @@ type windowSettlement struct {
 
 func (s windowSettlement) evidence() []cistore.CheckRunRef {
 	return slices.Concat(windowAppRuns(s.Summary), s.RunsWithoutApp)
+}
+
+func (s *windowSettlement) UnmarshalJSON(data []byte) error {
+	var extra struct {
+		RunsWithoutApp []cistore.CheckRunRef `json:"check_runs_without_app"`
+	}
+	if err := json.Unmarshal(data, &s.Summary); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return err
+	}
+	s.RunsWithoutApp = extra.RunsWithoutApp
+	return nil
 }
 
 func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {

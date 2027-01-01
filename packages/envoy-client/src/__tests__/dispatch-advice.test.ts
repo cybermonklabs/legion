@@ -20,7 +20,8 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
-const decisionSupportLine = "Before asking a person, run skill://dispatch-decision-support.";
+const decisionSupportLine =
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 const config = {
   enabled: true,
@@ -105,7 +106,8 @@ async function executeWrite(
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
     if (
       check !== undefined &&
-      target.pathname === "/api/v1/projects/DSP/related" &&
+      `${target.pathname}${target.search}` ===
+        "/api/v2/projects/DSP/related-searches?include=other_projects" &&
       method === "POST"
     ) {
       check.asked.push(body);
@@ -131,7 +133,7 @@ async function executeWrite(
       });
     }
 
-    if (target.pathname === "/api/v1/issues" && method === "POST") {
+    if (target.pathname === "/api/v2/issues" && method === "POST") {
       return response(
         withAdvice(
           {
@@ -179,7 +181,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/messages" && method === "POST") {
+    if (target.pathname === "/api/v2/issues/DSP-42/messages" && method === "POST") {
       return response(withAdvice({ id: "message-1", issue_key: "DSP-42" }, advice));
     }
     if (target.pathname === "/api/v1/issues/DSP-42/comments" && method === "POST") {
@@ -298,7 +300,7 @@ async function executeWrite(
     if (target.pathname === "/api/v1/artifacts/artifact-42/edits" && method === "POST") {
       return response(withAdvice({ applied: 1, version: null, token: "sha256:edited" }, advice));
     }
-    if (target.pathname === "/api/v1/issues/DSP-42" && method === "PATCH") {
+    if (target.pathname === "/api/v2/issues/DSP-42" && method === "PATCH") {
       return response(
         withAdvice(
           {
@@ -391,7 +393,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).toEndWith(zeroBlocks);
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("renders only decision-block advice for a project document", async () => {
@@ -406,7 +408,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).not.toContain("messages on DSP");
     expect(result.text).not.toContain("still in triage");
     expect(result.text).not.toContain("still have an open ask");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
   test.each([
     [
@@ -425,7 +427,7 @@ describe("Dispatch write advice", () => {
     const result = await executeWrite(tool, args, rawAdvice);
 
     expect(result.text).not.toContain("holds no ask blocks");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -460,7 +462,7 @@ describe("Dispatch write advice", () => {
     } else {
       expect(result.text).toEndWith(openers);
     }
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
   test("handles decision-only advice on a project-document ask reply", async () => {
     const ask = "01234567-0000-4000-8000-000000000042";
@@ -480,7 +482,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).not.toContain("messages on DSP");
     expect(result.text).not.toContain("still in triage");
     expect(result.text).not.toContain("still have an open ask");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -495,7 +497,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       "Posted. You've sent 3 messages on DSP-42 with no human response. Progress ledger or scratchpad? If so, stop. See the `using-dispatch` skill."
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -508,9 +510,9 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `using-dispatch` skill."
+      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the `using-dispatch` skill."
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test.each([
@@ -525,7 +527,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the \`using-dispatch\` skill.`
     );
   });
 
@@ -546,7 +548,7 @@ describe("Dispatch write advice", () => {
       const result = await executeWrite(tool, args, rawAdvice, undefined, legionChain);
 
       expect(result.text).not.toContain("no human response");
-      expect(result.details.advice).toEqual(rawAdvice);
+      expect(result.details["advice"]).toEqual(rawAdvice);
     }
   );
 
@@ -647,8 +649,8 @@ describe("Dispatch write advice", () => {
     expect(second.text).toBe(
       `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
     );
-    expect(first.details.advice).toEqual(rawAdvice);
-    expect(second.details.advice).toEqual(rawAdvice);
+    expect(first.details["advice"]).toEqual(rawAdvice);
+    expect(second.details["advice"]).toEqual(rawAdvice);
   });
 
   test("drops the triage pointer when Legion owns the issue's status", async () => {
@@ -662,7 +664,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toBe(
       `Posted message message-1 (dispatch://DSP-42/message/message-1) ${issueSuffix}`
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
     const later = await executeWrite(
       "dispatch_message",
       { issue: "DSP-42", body: "Second" },
@@ -706,7 +708,7 @@ describe("Dispatch write advice", () => {
       ].join("\n")
     );
     expect(result.text).not.toContain("ask-3");
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
   test.each([
     ["dispatch_comment", { issue: "DSP-42", body: "Update" }],
@@ -728,7 +730,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       'You still have an open ask on DSP-42: "Choose the format?" (ask-1). Still needed? See the `using-dispatch` skill.'
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("a reply to another ask still renders the caller's open ask", async () => {
@@ -747,7 +749,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       'You still have an open ask on DSP-42: "Choose the format?" (aaaaaaaa-0000-4000-8000-000000000042). Still needed? See the `using-dispatch` skill.'
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -768,7 +770,7 @@ describe("Dispatch write advice", () => {
         "You follow this ask: its answer and replies reach you directly. " +
         "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("a status-setting issue update is exempt from the triage pointer", async () => {
@@ -780,7 +782,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toBe(`DSP-42: status in_progress -> testing ${issueSuffix}`);
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test("a non-status issue update renders the triage pointer", async () => {
@@ -794,7 +796,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toEndWith(
       "DSP-42 is still in triage — nobody can see its development status. See the `using-dispatch` skill."
     );
-    expect(result.details.advice).toEqual(rawAdvice);
+    expect(result.details["advice"]).toEqual(rawAdvice);
   });
 
   test.each([
@@ -918,13 +920,9 @@ describe("the related-item check", () => {
         advice({ suggestions: { outcome: "none", related: [] } }),
       ]) {
         const result = await executeWrite(tool, args, serverAdvice);
-        expect(
-          result.text
-            .split("\n")
-            .filter(
-              (line) => line === "Before asking a person, run skill://dispatch-decision-support."
-            )
-        ).toHaveLength(1);
+        expect(result.text.split("\n").filter((line) => line === decisionSupportLine)).toHaveLength(
+          1
+        );
       }
     }
   });
@@ -946,7 +944,7 @@ describe("the related-item check", () => {
         decisionSupportLine,
       ].join("\n")
     );
-    expect(result.details.advice).toEqual(advice({ suggestions }));
+    expect(result.details["advice"]).toEqual(advice({ suggestions }));
   });
 
   test("a keywords-only search names why in its header", async () => {
@@ -1034,7 +1032,7 @@ describe("the related-item check", () => {
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         const method = init?.method ?? "GET";
-        if (target.pathname === "/api/v1/issues" && method === "POST") {
+        if (target.pathname === "/api/v2/issues" && method === "POST") {
           return response({
             key: "DSP-42",
             title: "External issue",
@@ -2000,7 +1998,7 @@ describe("dispatch_related", () => {
       const target = new URL(String(url));
       requests.push({
         method: init?.method ?? "GET",
-        path: target.pathname,
+        path: `${target.pathname}${target.search}`,
         body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
       return response(answer);
@@ -2040,7 +2038,7 @@ describe("dispatch_related", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects/DSP/related",
+        path: "/api/v2/projects/DSP/related-searches?include=other_projects",
         body: {
           title: "Retry failed webhook deliveries",
           text: "Back off exponentially.",
@@ -2424,7 +2422,7 @@ describe("the check asked again by meaning", () => {
       decisionSupportLine,
     ]);
     expect(created.text).not.toContain("DSP-7");
-    expect(created.details.advice).toEqual(advice({ suggestions: found }));
+    expect(created.details["advice"]).toEqual(advice({ suggestions: found }));
     expect(issue.asked).toEqual([
       { title: "Created issue", text: "Bills are sent twice.", exclude_issue: "DSP-42" },
     ]);
@@ -2446,7 +2444,7 @@ describe("the check asked again by meaning", () => {
       decisionSupportLine,
     ]);
     expect(asked.text).not.toContain("DSP-7");
-    expect(asked.details.advice).toEqual(advice({ suggestions: found }));
+    expect(asked.details["advice"]).toEqual(advice({ suggestions: found }));
     expect(ask.asked).toEqual([{ text: question, exclude_issue: "DSP-42" }]);
   });
 
@@ -2480,7 +2478,7 @@ describe("the check asked again by meaning", () => {
       { text: `${question} 1`, exclude_issue: "DSP-42" },
       { text: `${question} 3`, exclude_issue: "DSP-42" },
     ]);
-    expect(result.details.advice).toEqual(
+    expect(result.details["advice"]).toEqual(
       blockAdvice(
         byMeaning([issueItem("DSP-91", "Same ask")]),
         second,
@@ -2517,7 +2515,7 @@ describe("the check asked again by meaning", () => {
         `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
       );
       expect(result.text.match(/Related items/g), tool).toHaveLength(1);
-      expect(result.details.advice, tool).toEqual(first);
+      expect(result.details["advice"], tool).toEqual(first);
       expect(result.refused, tool).toBeUndefined();
       expect(check.asked, tool).toHaveLength(1);
     }
@@ -2569,7 +2567,7 @@ describe("the check asked again by meaning", () => {
       const result = await executeWrite(tool, args, given, undefined, {}, check);
 
       expect(check.asked, tool).toEqual([]);
-      expect(result.details.advice, tool).toEqual(given);
+      expect(result.details["advice"], tool).toEqual(given);
     }
   });
 
@@ -2612,7 +2610,7 @@ describe("the check asked again by meaning", () => {
       expect(alone.text, tool).toContain(
         `\n${wordsHeader}\n- DSP-7 [backlog] Found by its words → http://dispatch.test/issues/DSP-7\n`
       );
-      expect(alone.details.advice, tool).toEqual(first);
+      expect(alone.details["advice"], tool).toEqual(first);
 
       const elsewhere = await executeWrite(
         tool,
@@ -2649,7 +2647,7 @@ describe("the check asked again by meaning", () => {
 
     expect(result.text).toStartWith(`Applied 1 ops (no new version) ${issueSuffix}\n`);
     expect(result.text).toContain("this client could not read the ask blocks' checks (");
-    expect(result.details.advice).toEqual(given);
+    expect(result.details["advice"]).toEqual(given);
     expect(result.refused).toBeUndefined();
     expect(check.asked).toEqual([]);
   });

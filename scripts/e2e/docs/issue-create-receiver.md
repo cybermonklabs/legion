@@ -136,9 +136,8 @@ Only the drivers apply the other patches, when they run.
 The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
 The v1-only patch moves the ordinary create refusal into the v1 handler and leaves the outage check in the common handler.
-The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
-The evidence retains the actual CLI refusals rather than manufacturing a second bypass.
-The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v1/issues`.
+The actual CLI posts external creates to v2, so under this mutation its creates succeed as the direct v2 creates do, and their assertions fail too.
+The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v2/issues`.
 `--external` adds the body's `external` member; it selects no different HTTP route.
 
 ## Evidence and cleanup

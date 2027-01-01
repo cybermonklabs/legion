@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -134,7 +134,7 @@
+ 		return true
+ 	}
+ 	if contracts.UnderPerSessionFormPrefix(m.Subject) {
+-		if form, ok := contracts.PerSessionFormOf(m.Subject); ok {
++		if form, ok := contracts.PerSessionFormOf(m.Subject); ok && form.Kind != contracts.PerSessionFormMergeState {
+ 			s.addChain(form.Session, m, verdict, false)
+ 		}
+ 		return true

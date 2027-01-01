@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -221,21 +222,24 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 	return false, nil
 }
 
+// holdWindowFacts locks the facts of a pull request, and makes their row where there is none. It
+// answers whether it made the row or, with touch, dated it.
+func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, head string, touch bool) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = clock_timestamp() where $5::boolean`,
+		repo, number, head, windowNames(mergewindow.UnreadState), touch)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
 func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	onConflict := "do update set updated_at = pull_request_window_facts.updated_at where false"
-	if touch {
-		onConflict = "do update set updated_at = clock_timestamp()"
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) `+onConflict,
-		repo, number, head, windowNames(mergewindow.UnreadState)); err != nil {
+	if _, err := holdWindowFacts(ctx, tx, repo, number, head, touch); err != nil {
 		return false, err
 	}
 	wrote, err := write(tx)
@@ -297,7 +301,7 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				return false, err
 			}
 			if requested = tag.RowsAffected() > 0; requested {
-				if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+				if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 					return false, err
 				}
 			}
@@ -343,8 +347,47 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 		if err != nil {
 			return false, err
 		}
+		repositoryCross := cross
+		if repositoryCross == nil && e.p["head_repo_deleted"] == "true" {
+			repositoryCross = new(true)
+		}
+		if tag.RowsAffected() > 0 && repositoryCross != nil {
+			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
+				eventAt, receivedAt(ctx), *repositoryCross); err != nil {
+				return false, err
+			}
+		}
 		return requested || tag.RowsAffected() > 0, nil
 	})
+}
+
+func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross bool) error {
+	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
+		return nil
+	}
+	var stamp *time.Time
+	if !observed.IsZero() {
+		stamp = &observed
+	}
+	_, err := tx.Exec(ctx, `
+		with observation as materialized (select coalesce($7::timestamptz, clock_timestamp()) as received_at)
+		update pull_request_window_facts f
+		set verified_repository_head_sha = $3, verified_pull_repository_id = $4, verified_pull_request_id = $5,
+		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
+		    verified_cross_repository = $8
+		from observation where f.repo = $1 and f.number = $2
+		    and case when f.verified_cross_repository is not null
+		             and f.verified_cross_repository <> $8
+		             and (f.verified_repository_head_sha, f.verified_pull_repository_id,
+		                  f.verified_pull_request_id, f.verified_repository_event_at)
+		                 is not distinct from ($3, $4, $5, $6)
+		        then $8
+		        else f.verified_repository_received_at is null
+		          or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
+		             > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at)
+		    end`,
+		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
+	return err
 }
 
 func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -392,7 +435,7 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 				return false, err
 			}
 		}
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -433,8 +476,8 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
 	var invalidationErr error
-	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e, branch)
+	if branch, moved, uncertain := windowPushMovesBase(e.p); moved {
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, windowPushTime(e.p["pushed_at"], receivedAt(ctx)), uncertain, false)
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -453,12 +496,37 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
-func windowPushMovesBase(p map[string]string) (string, bool) {
-	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
-	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
-		(forced == "" && before != "" && before != after)
+func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain bool) {
+	before, after, forced := p["before"], p["after"], windowPushForced(p)
+	created, deleted := commitid.Zero(before), commitid.Zero(after)
+	uncertain = forced == "" && !created && !deleted && before != "" && before != after
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
-	return branch, isBranch && branch != "" && moved
+	moved = isBranch && branch != "" && (forced == "true" || created || deleted || uncertain)
+	return branch, moved, moved && uncertain
+}
+
+func windowPushForced(p map[string]string) string {
+	switch forced := p[contracts.GithubPushForcedField]; forced {
+	case "true", "false":
+		return forced
+	default:
+		return ""
+	}
+}
+
+func windowPushTime(value string, received time.Time) *time.Time {
+	at := envelopeTime(value)
+	if at == nil || !at.After(time.Unix(0, 0)) || at.After(received.Add(envelopeClockLead)) {
+		return nil
+	}
+	return at
+}
+
+const windowLastRewriteOf = `case when not p.uncertain and p.invalidated_at > coalesce(p.bootstrap_at, '-infinity')
+	then p.invalidated_at else p.rewritten_at end`
+
+func windowLastRewrite(row string) string {
+	return strings.ReplaceAll(windowLastRewriteOf, "p.", row+".")
 }
 
 func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) error {
@@ -466,29 +534,32 @@ func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) er
 	return err
 }
 
-func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, branch string) (bool, error) {
-	if err := lockWindowBase(ctx, tx, e.repo); err != nil {
+func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string, pushedAt *time.Time, uncertain, older bool) (bool, error) {
+	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
+	const fresh = `(not $6::boolean and ($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at))`
 	var wrote bool
 	err := appliedOnce(ctx, tx, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
-		with marked as (
-			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
-			values ($1, $2, coalesce($3::timestamptz, '-infinity'), clock_timestamp(), $4)
+		with clock as (select clock_timestamp() as marked_at), marked as (
+			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain, rewritten_at)
+			select $1, $2, coalesce($3::timestamptz, '-infinity'), marked_at, $4, case when not $4 then marked_at end from clock
 			on conflict (repo, base_ref) do update
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
-				invalidated_at = greatest(kept.invalidated_at, clock_timestamp()), uncertain = excluded.uncertain
-			where $3::timestamptz is null or excluded.pushed_at >= kept.pushed_at
+				invalidated_at = case when `+fresh+` then greatest(kept.invalidated_at, excluded.invalidated_at) else kept.invalidated_at end,
+				uncertain = case when `+fresh+` then excluded.uncertain else kept.uncertain end,
+				rewritten_at = case when not `+fresh+` then greatest(`+windowLastRewrite("kept")+`, least(kept.invalidated_at, excluded.pushed_at))
+					when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
+					else `+windowLastRewrite("kept")+` end
+			where `+fresh+` or (kept.uncertain and not excluded.uncertain)
 			returning repo, base_ref
 		)
 		select true, case when exists (
 			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
 				and h.state = 'open' and h.base_ref = m.base_ref
-		) or exists (
-			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
-		) then pg_notify($5, m.repo) end from marked m`,
-			e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+		) then pg_notify($5, '') end from marked m`,
+			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel, older).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -590,7 +661,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, every 
 	}
 	var queueReadAt time.Time
 	var entries []windowQueueEntry
-	switch err := q.QueryRow(ctx, `select read_at, entries from merge_window_queues where repo = $1`, repo).Scan(&queueReadAt, &entries); {
+	switch err := q.QueryRow(ctx, newestWindowQueue, repo).Scan(&queueReadAt, &entries); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return read, nil
 	case err != nil:
@@ -705,6 +776,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 	})
 }
 
+// windowPullRequestsQuery reads the open pull requests of $1 as WindowPullRequest holds them. It
+// takes a pull request's issue as not read (LinkReadOwed) while a read is owed it
+// (pull_request_link_reads), and while its issue is a credit only the project hold gave that a
+// public check of $1 would hide (hiddenCredit): once the issue's project turns private, the check
+// shows no such issue before the repository's next read owes the pull request its read
+// (hiddenCreditReadsOwed), where it would show the words of an issue of a private project, not
+// those of a key that names no issue (INFRA-6481).
 func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	claim := `null::text, false`
 	if claims {
@@ -712,8 +790,17 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
 	return `
+		with recursive subjects as (
+			select distinct issue_key as key from pull_request_heads
+			where lower(repo) = lower($1) and state = 'open' and issue_key is not null
+		), ` + refs.IssueRepoTerms + `, hidden as (
+			select h.number from pull_request_heads h
+				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
+			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
+				or h.number in (select number from hidden),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null

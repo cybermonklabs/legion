@@ -1,0 +1,7 @@
+kind: Fixed
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-7332
+body: |-
+  A write that commits late now reaches the search without a wait for the retry of a failed batch, also where
+  another process took a row from the queue in the meantime.

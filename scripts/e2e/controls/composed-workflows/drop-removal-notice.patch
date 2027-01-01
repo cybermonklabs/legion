@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
 +++ b/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
-@@ -22,7 +22,7 @@
+@@ -25,7 +25,7 @@
  ) ([]*model.Event, error) {
- 	actor := model.Actor{Kind: "system", ID: "task-dependencies"}
+ 	actor := model.Actor{Kind: "system", ID: "task-dependencies"}.After(writer)
  	var events []*model.Event
 -	for issue, waiter := range waiting {
-+	for issue, waiter := range core.RemovedTaskWaits(nil) {
- 		recipient, err := core.ReadPlanRemovalNoticeRecipient(ctx, tx, issue)
++	for issue, waiter := range issuekit.RemovedTaskWaits(nil) {
+ 		recipient, err := issuekit.ReadPlanRemovalNoticeRecipient(ctx, tx, issue)
  		if err != nil {
  			return nil, err

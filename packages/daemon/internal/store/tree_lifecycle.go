@@ -93,7 +93,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			c.TreeEpoch = 0
+			c.OperatorTree = false
 			var err error
 			c.Over, err = s.putClaim(ctx, tx, c)
 			return err
@@ -110,20 +110,30 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 					if err != nil {
 						return err
 					}
-					if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+					left, err := claimLeftItsTree(ctx, tx, c.Token)
+					if err != nil {
+						return err
+					}
+					if left || !c.OperatorTree || !previous.HeldByOperator() {
 						c.Tree = tree
 					}
 				case err != nil && !errors.Is(err, pgx.ErrNoRows):
 					return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
 				}
 			}
-			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+			lifecycle, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
 			}
-			c.TreeEpoch = epoch
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			c.OperatorTree = lifecycle.Authority == treelifecycle.AuthorityOperator
+			if c.Over, err = s.putClaim(ctx, tx, c); err != nil {
+				return err
+			}
+			// No decision of this release reads tree_epoch; a daemon of the release before reads it after a rollback.
+			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2, tree_left = false where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
+				return fmt.Errorf("record the epoch claim %s joined for the release before: %w", c.Token, err)
+			}
+			return nil
 		}
 		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !checkMovedTree {
 			err = Transact(ctx, s.pool, bind)
@@ -137,12 +147,28 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	return c, nil
 }
 
+func claimLeftItsTree(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var left bool
+	err := tx.QueryRow(ctx, `select coalesce(tree_left, false) from claims where token = $1`, string(token)).Scan(&left)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read whether claim %s left its tree: %w", token, err)
+	}
+	return left, nil
+}
+
 func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
 	check := func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
+		left, err := claimLeftItsTree(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		if left {
+			return fmt.Errorf("launch claim %s: tree %s was opened again since the claim joined it: %w", c.Token, c.Tree, treelifecycle.ErrLifecycleClosed)
+		}
+		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)

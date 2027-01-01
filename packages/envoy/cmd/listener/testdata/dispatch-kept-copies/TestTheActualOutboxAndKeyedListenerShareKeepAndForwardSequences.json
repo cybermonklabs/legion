@@ -1,0 +1,26 @@
+{
+  "copies": [
+    {
+      "event_id": "dispatch-1",
+      "source": "dispatch",
+      "source_event_id": "1",
+      "topic": "notifications.role._.keyed-pair-kept",
+      "dedupe_key": "dispatch-1",
+      "issued_at": 0,
+      "payload_summary": "T-1 message created: for the role",
+      "payload": "{\"id\":1,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"for the role\",\"broadcast_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"in_reply_to\":null,\"issue_key\":\"T-1\",\"reply_block\":null,\"target\":null},\"quiet\":false}",
+      "trace_id": "dispatch-1"
+    },
+    {
+      "event_id": "dispatch-2",
+      "source": "dispatch",
+      "source_event_id": "2",
+      "topic": "notifications.role._.keyed-pair-forward",
+      "dedupe_key": "envoy.role.forward.dispatch-2",
+      "issued_at": 0,
+      "payload_summary": "T-2 message created: for the role",
+      "payload": "{\"id\":2,\"issue_key\":\"T-2\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"for the role\",\"broadcast_id\":null,\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000002\",\"in_reply_to\":null,\"issue_key\":\"T-2\",\"reply_block\":null,\"target\":null},\"quiet\":false}",
+      "trace_id": "dispatch-2"
+    }
+  ]
+}

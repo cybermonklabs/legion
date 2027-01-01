@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -27,7 +28,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	poster := model.Actor{Kind: "session", ID: "session-poster"}
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.node.changed"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.node.changed"
 		claimantTopic = "notifications.agent.session-claimant"
 		proposerTopic = "notifications.agent.session-proposer"
 		writerTopic   = "notifications.agent.session-writer"
@@ -162,6 +163,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			}
 			event := tc.event
 			event.ID = 100
+			event.Project = "TT"
 			event.CreatedAt = fixtureTime
 			event.Notify = events.NewBroker().Notify(event)
 			if got := events.Quiet(event); got != tc.quieted {
@@ -186,6 +188,32 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
+			requireRecordedAsLookedUp(t, database, tc.event, tc.want)
 		})
+	}
+}
+
+// The outbox reads the authors of the changed nodes from the payload it decodes, and the write from
+// the payload it encodes: both name the acting session of each author once, in the nodes' order.
+func TestTheWriteReadsTheAuthorsOfChangedNodesAsTheOutboxDoes(t *testing.T) {
+	t.Parallel()
+	authors := []model.Actor{
+		{Kind: "session", ID: "session-first"},
+		{Kind: "user", ID: "alice"},
+		{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: "session-acting"}},
+		{Kind: "user", ID: "bob", Act: &model.ActorAct{TokenName: "a token of no session"}},
+		{Kind: "session", ID: "session-own", Act: &model.ActorAct{Session: "session-of-its-credential"}},
+		{Kind: "session", ID: "session-first"},
+		{},
+	}
+	var payload model.NodeChangedEventPayload
+	for _, author := range authors {
+		payload.Nodes = append(payload.Nodes, model.ChangedNode{Author: author})
+	}
+	want := []string{"session-first", "session-acting", "session-own"}
+	event := model.Event{Type: model.NodeChangedEventType, Payload: payload}
+	written := writtenEvent(t, event).Payload.NodeAuthors
+	if published := changedNodeAuthors(event); !slices.Equal(written, want) || !slices.Equal(published, want) {
+		t.Errorf("the write reads the authors %q and the outbox %q, want %q from both", written, published, want)
 	}
 }

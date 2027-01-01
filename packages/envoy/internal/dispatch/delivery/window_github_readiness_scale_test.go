@@ -484,6 +484,7 @@ func TestAFailedReadinessReadAtStartIsTriedAgainWithDoublingWaits(t *testing.T) 
 	fake.failListOf = "acme/widgets"
 	fake.mu.Unlock()
 	run := startWindowRun(t, r, nil)
+	run.next(t, "the loop's wait after its failed boot pass, whose one-second limits are due with the first retry")
 	at := windowTestStart
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
 		32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
@@ -749,4 +750,35 @@ func TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered(t *testing.T) {
 			return false
 		}
 	})
+}
+
+func TestTheReadinessReadAtStartIsTriedAgainAfterGrowingWaits(t *testing.T) {
+	t.Parallel()
+	r, _ := newReadinessTestReconcile(t)
+	holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	ended := make(chan struct{})
+	var stop context.CancelFunc
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		ctx, stop = context.WithCancel(ctx)
+		go func() {
+			defer close(ended)
+			r.readGitHubReadinessAtStart(ctx, leases)
+		}()
+	})
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second,
+		128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute,
+	}
+	var got []time.Duration
+	for range want {
+		next := clock.AwaitArmed(t, "the wait before the next read at start", 1)[0]
+		got = append(got, next.Sub(clock.Now()))
+		clock.Set(next)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the waits after failed reads in a row = %v, want %v", got, want)
+	}
+	clock.AwaitArmed(t, "the wait that the end of the context cuts short", 1)
+	stop()
+	testwait.Receive(t, "the end of the read at start", ended)
 }

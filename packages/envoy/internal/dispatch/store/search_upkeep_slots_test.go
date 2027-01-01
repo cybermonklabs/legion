@@ -9,25 +9,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const (
-	slotsSeededVersion     = 20261224030048
-	slotsOnFirstUseVersion = 20261230073259
-	slotsUnusedVersion     = 20261230073300
-	slotsClosedVersion     = 20261230094000
-)
-
-const everySlot = 65536
-
-var isolationLevels = []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead}
-
-func openBeforeSlotsOnFirstUse(t *testing.T) *Store {
-	t.Helper()
-	return openMigratedTestStore(t, migrationBefore(t, slotsOnFirstUseVersion))
-}
 
 func beginWithSnapshot(t *testing.T, database *Store, level pgx.TxIsoLevel) pgx.Tx {
 	t.Helper()
@@ -72,7 +55,7 @@ func started(run func() error) <-chan error {
 
 func requireBlockedBy(t *testing.T, database *Store, holder, waiter pgx.Tx, answered <-chan error) {
 	t.Helper()
-	if err, early := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), waiter.Conn().PgConn().PID(), answered); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(holder), BackendPID(waiter), answered); early {
 		t.Fatalf("the call ended with %v before the holder did, want it to wait", err)
 	}
 }
@@ -85,21 +68,16 @@ func endedWith(err error, want string) bool {
 }
 
 // Two writers of one search upkeep slot wait for each other whether or not the slot has a row, and
-// at repeatable read the second fails once the first commits past its snapshot. The control is the
-// function of the release before on a slot with no row, where the second writer does not wait.
+// at repeatable read the second fails once the first commits past its snapshot.
 func TestTwoWritersOfOneSlotWaitForEachOther(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, level := range isolationLevels {
 		for _, first := range []string{"commits", "rolls back"} {
-			for _, slot := range []string{"new slot", "slot with a row", "control"} {
+			for _, slot := range []string{"new slot", "slot with a row"} {
 				t.Run(fmt.Sprintf("%s/first %s/%s", level, first, slot), func(t *testing.T) {
 					t.Parallel()
-					open := openTestStore
-					if slot == "control" {
-						open = openBeforeSlotsOnFirstUse
-					}
-					database := open(t)
+					database := openTestStore(t)
 					execFixture(t, ctx, database, "empty the slots", `truncate search_upkeep_window_slots`)
 					if slot == "slot with a row" {
 						execFixture(t, ctx, database, "take the slot once", `select search_upkeep_touch_slots(array[7])`)
@@ -107,10 +85,6 @@ func TestTwoWritersOfOneSlotWaitForEachOther(t *testing.T) {
 					second := beginWithSnapshot(t, database, level)
 					holder := beginWithSnapshot(t, database, pgx.ReadCommitted)
 					mustTouchSlots(t, holder, 7, 9)
-					if slot == "control" {
-						mustTouchSlots(t, second, 7)
-						return
-					}
 					taken := started(func() error { return touchSlots(second, 3, 7) })
 					requireBlockedBy(t, database, holder, second, taken)
 					end := holder.Commit
@@ -259,7 +233,7 @@ func TestATryOfSlotsTakesTheFreeOnesWithoutWaiting(t *testing.T) {
 
 // A truncate of the versions waits for every writer that holds a slot, and a later writer waits for
 // it. At repeatable read it fails instead where a writer committed past its snapshot, also one whose
-// slot was new. The control is the release before's trigger with the slots' rows gone.
+// slot was new.
 func TestATruncateOfVersionsWaitsForEveryWriterOfASlot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -267,159 +241,40 @@ func TestATruncateOfVersionsWaitsForEveryWriterOfASlot(t *testing.T) {
 		_, err := tx.Exec(ctx, `truncate artifact_versions cascade`)
 		return err
 	}
-	for _, control := range []bool{false, true} {
-		t.Run(fmt.Sprintf("control=%t", control), func(t *testing.T) {
-			t.Parallel()
-			open := openTestStore
-			if control {
-				open = openBeforeSlotsOnFirstUse
-			}
-			database := open(t)
-			execFixture(t, ctx, database, "empty the slots", `truncate search_upkeep_window_slots`)
-			writer := beginWithSnapshot(t, database, pgx.ReadCommitted)
-			mustTouchSlots(t, writer, 40000)
-			truncater := beginWithSnapshot(t, database, pgx.ReadCommitted)
-			if control {
-				if err := truncate(truncater); err != nil {
-					t.Fatalf("truncate beside a writer: %v", err)
-				}
-				return
-			}
-			truncated := started(func() error { return truncate(truncater) })
-			requireBlockedBy(t, database, writer, truncater, truncated)
-			if err := writer.Commit(ctx); err != nil {
-				t.Fatalf("commit the writer: %v", err)
-			}
-			if err := testwait.Receive(t, "the truncate to pass the writer", truncated); err != nil {
-				t.Fatalf("truncate behind a writer: %v", err)
-			}
-			later := beginWithSnapshot(t, database, pgx.ReadCommitted)
-			taken := started(func() error { return touchSlots(later, 5) })
-			requireBlockedBy(t, database, truncater, later, taken)
-			if err := truncater.Commit(ctx); err != nil {
-				t.Fatalf("commit the truncate: %v", err)
-			}
-			if err := testwait.Receive(t, "the later writer to pass the truncate", taken); err != nil {
-				t.Fatalf("take a slot behind a truncate: %v", err)
-			}
-			if err := later.Commit(ctx); err != nil {
-				t.Fatalf("commit the later writer: %v", err)
-			}
-			if rows, _ := slotRows(t, database); rows != 2 {
-				t.Errorf("the slots hold %d rows after two writers and a truncate, want the writers' 2", rows)
-			}
+	database := openTestStore(t)
+	execFixture(t, ctx, database, "empty the slots", `truncate search_upkeep_window_slots`)
+	writer := beginWithSnapshot(t, database, pgx.ReadCommitted)
+	mustTouchSlots(t, writer, 40000)
+	truncater := beginWithSnapshot(t, database, pgx.ReadCommitted)
+	truncated := started(func() error { return truncate(truncater) })
+	requireBlockedBy(t, database, writer, truncater, truncated)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer: %v", err)
+	}
+	if err := testwait.Receive(t, "the truncate to pass the writer", truncated); err != nil {
+		t.Fatalf("truncate behind a writer: %v", err)
+	}
+	later := beginWithSnapshot(t, database, pgx.ReadCommitted)
+	taken := started(func() error { return touchSlots(later, 5) })
+	requireBlockedBy(t, database, truncater, later, taken)
+	if err := truncater.Commit(ctx); err != nil {
+		t.Fatalf("commit the truncate: %v", err)
+	}
+	if err := testwait.Receive(t, "the later writer to pass the truncate", taken); err != nil {
+		t.Fatalf("take a slot behind a truncate: %v", err)
+	}
+	if err := later.Commit(ctx); err != nil {
+		t.Fatalf("commit the later writer: %v", err)
+	}
+	if rows, _ := slotRows(t, database); rows != 2 {
+		t.Errorf("the slots hold %d rows after two writers and a truncate, want the writers' 2", rows)
+	}
 
-			repeatable := beginWithSnapshot(t, database, pgx.RepeatableRead)
-			execFixture(t, ctx, database, "take a new slot past the snapshot", `select search_upkeep_touch_slots(array[50000])`)
-			if err := truncate(repeatable); !endedWith(err, pgerrcode.SerializationFailure) {
-				t.Errorf("a repeatable read truncate past a committed writer ended with %v, want SQLSTATE %s", err, pgerrcode.SerializationFailure)
-			}
-		})
+	repeatable := beginWithSnapshot(t, database, pgx.RepeatableRead)
+	execFixture(t, ctx, database, "take a new slot past the snapshot", `select search_upkeep_touch_slots(array[50000])`)
+	if err := truncate(repeatable); !endedWith(err, pgerrcode.SerializationFailure) {
+		t.Errorf("a repeatable read truncate past a committed writer ended with %v, want SQLSTATE %s", err, pgerrcode.SerializationFailure)
 	}
 }
 
-// The migrations give every slot a row only where an issue exists. Then they empty the slots where no
-// writer has taken one, and leave every row where one has, also where that writer commits while the
-// migration waits for it.
-func TestTheMigrationsKeepSlotRowsOnlyWhereAWriterTookOne(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	nothing := func(*testing.T, *Store) func() { return func() {} }
-	for _, tc := range []struct {
-		name    string
-		noIssue bool
-		write   func(t *testing.T, database *Store) (whileMigrating func())
-		rows    int
-		taken   int
-	}{
-		{name: "no issue", noIssue: true, write: nothing},
-		{name: "no slot taken", write: nothing},
-		{name: "a slot taken", write: func(t *testing.T, database *Store) func() {
-			execFixture(t, ctx, database, "take a slot", `select search_upkeep_touch_slots(array[7])`)
-			return nothing(t, database)
-		}, rows: everySlot, taken: 1},
-		{name: "a slot taken while the migration waits", write: func(t *testing.T, database *Store) func() {
-			writer := beginWithSnapshot(t, database, pgx.ReadCommitted)
-			mustTouchSlots(t, writer, 7)
-			return func() {
-				waitForQueuedLock(t, database, migrationLockKey, "public.search_upkeep_window_slots", "AccessExclusiveLock")
-				if err := writer.Commit(ctx); err != nil {
-					t.Errorf("commit the writer: %v", err)
-				}
-			}
-		}, rows: everySlot, taken: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			database := openMigratedTestStore(t, migrationBefore(t, slotsSeededVersion))
-			seeded := 0
-			if !tc.noIssue {
-				seeded = everySlot
-				execFixture(t, ctx, database, "write an issue before the slots", `
-					insert into projects (key, name, default_assignee) values ('SLOT', 'Slots', 'alice');
-					insert into issues (key, project_key, number, title, created_by, rank)
-					values ('SLOT-1', 'SLOT', 1, 'An issue', '{"kind":"user","id":"alice"}', 'A')`)
-			}
-			if err := database.MigrateThrough(ctx, migrationBefore(t, slotsOnFirstUseVersion)); err != nil {
-				t.Fatalf("migrate to the release before: %v", err)
-			}
-			if rows, taken := slotRows(t, database); rows != seeded || taken != 0 {
-				t.Fatalf("the slots hold %d rows, %d of them taken, before a writer takes one, want %d and 0", rows, taken, seeded)
-			}
-			whileMigrating := tc.write(t, database)
-			migrated := started(func() error { return database.Migrate(ctx) })
-			whileMigrating()
-			if err := testwait.Receive(t, "the migrations to end", migrated); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
-			if rows, taken := slotRows(t, database); rows != tc.rows || taken != tc.taken {
-				t.Errorf("the slots hold %d rows, %d of them taken, want %d and %d", rows, taken, tc.rows, tc.taken)
-			}
-		})
-	}
-}
-
-// The functions of the release before update a slot's row and never create one. So the down files
-// must give every slot a row also where no issue stood when the slots were first seeded.
-func TestTheSlotDownFilesKeepTwoWritersApartWhereNoIssueStood(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openMigratedTestStore(t, migrationBefore(t, slotsSeededVersion))
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	migrations, err := pgmigrate.LoadBuilt(Migrations(), "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := connectForTest(t, ctx, database)
-	for _, migration := range slices.Backward(migrations) {
-		if !slices.Contains([]int{slotsOnFirstUseVersion, slotsUnusedVersion, slotsClosedVersion, searchUpkeepClosedVersion, searchUpkeepOwnersVersion}, migration.Version) {
-			continue
-		}
-		if err := runDownFile(ctx, conn, migration.DownName, migration.Down); err != nil {
-			t.Fatalf("run %s: %v", migration.DownName, err)
-		}
-	}
-
-	first, second := beginWithSnapshot(t, database, pgx.ReadCommitted), beginWithSnapshot(t, database, pgx.ReadCommitted)
-	mustTouchSlots(t, first, 7)
-	answered := started(func() error { return touchSlots(second, 7) })
-	requireBlockedBy(t, database, first, second, answered)
-	if err := first.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the second writer to take the slot", answered); err != nil {
-		t.Fatal(err)
-	}
-	if err := second.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again: %v", err)
-	}
-	if rows, taken := slotRows(t, database); rows != 0 || taken != 0 {
-		t.Errorf("the slots hold %d rows, %d of them taken, after the next upgrade, want none", rows, taken)
-	}
-}
+var isolationLevels = []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead}

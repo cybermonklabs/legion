@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueCloseRefusalBody struct {
@@ -21,16 +23,18 @@ type issueCloseRefusalBody struct {
 }
 
 type issueCloseState struct {
-	Issue          string                   `json:"issue"`
-	Revision       int64                    `json:"revision" minimum:"0"`
-	State          string                   `json:"state" enum:"open,closed"`
-	Blockers       []core.IssueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition    *string                  `json:"disposition" enum:"verified,ordinary,cancelled"`
-	CloseRequestID *string                  `json:"close_request_id" format:"uuid"`
-	CloseSequence  int64                    `json:"close_sequence,omitempty" minimum:"1"`
-	FoldedInto     string                   `json:"folded_into,omitempty"`
-	Reason         string                   `json:"reason,omitempty"`
-	Request        *core.IssueCloseRecord   `json:"request"`
+	Issue          string                       `json:"issue"`
+	Revision       int64                        `json:"revision" minimum:"0"`
+	State          string                       `json:"state" enum:"open,closed"`
+	Blockers       []issuekit.IssueCloseBlocker `json:"blockers" nullable:"false"`
+	Disposition    *string                      `json:"disposition" enum:"verified,ordinary,cancelled"`
+	CloseRequestID *string                      `json:"close_request_id" format:"uuid"`
+	CloseSequence  int64                        `json:"close_sequence,omitempty" minimum:"1"`
+	FoldedInto     string                       `json:"folded_into,omitempty"`
+	Reason         string                       `json:"reason,omitempty"`
+	Request        *core.IssueCloseRecord       `json:"request"`
+
+	Verification *issuekit.IssueCloseVerification `json:"verification,omitempty"`
 }
 
 var (
@@ -52,7 +56,7 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 		w = wrapped.Unwrap()
 	}
 	if record.Code == nil {
-		core.WriteJSON(w, http.StatusOK, record)
+		routing.WriteJSON(w, http.StatusOK, record)
 		return
 	}
 	code, _ := apicode.ByName(*record.Code)

@@ -667,6 +667,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
 		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
+		GithubPullRequestWorkflowSubject("example-org", "example-repo", "7", "ci.yml", "completed"),
 		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
@@ -1667,7 +1668,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 	}
 }
 
-// An associated pull request does not turn a scheduled default-branch run into PR checks.
+// An associated pull request adds the run's pull request copy and keeps a scheduled default-branch
+// run's own envelopes.
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1676,12 +1678,13 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}{
 		{"schedule", "main", "CYBERMONKLABS/LEGION", []string{
 			"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+			"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed",
 			"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
 		}},
-		{"pull_request", "main", "cybermonklabs/legion", nil},
-		{"pull_request_target", "main", "cybermonklabs/legion", nil},
-		{"push", "feature", "cybermonklabs/legion", nil},
-		{"push", "main", "acme/fork", nil},
+		{"pull_request", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"pull_request_target", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"push", "feature", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"push", "main", "acme/fork", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
 	} {
 		t.Run(row.event+" "+row.branch+" "+row.head, func(t *testing.T) {
 			body := githubFixture(t, "workflow-run-default-branch-schedule")
@@ -1695,7 +1698,7 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}
 }
 
-func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
+func TestRetiredResultsWorkflowsFollowTheOrdinaryWorkflowRelayRules(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, fixture, path, event, branch string
@@ -1703,16 +1706,21 @@ func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing
 	}{
 		{
 			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
-			path: CIResultsPath, event: "schedule", branch: "main",
+			path: ".github/workflows/ci-results.yaml", event: "schedule", branch: "main",
 			topics: []string{
 				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.pr_workflow.7.ci-results_yaml.completed",
+				"notifications.github.cybermonklabs.legion.pr_workflow.9.ci-results_yaml.completed",
 				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
 			},
 		},
 		{
 			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
-			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
-			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
+			path: ".github/workflows/ci-results-push.yaml", event: "push", branch: "acme-1-browser-shards",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.pr_workflow.7.ci-results-push_yaml.completed",
+				"notifications.github.cybermonklabs.legion.pr_workflow.9.ci-results-push_yaml.completed",
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2748,6 +2756,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"my ci.yml", "notifications.github.acme.widgets.workflow.my_ci_yml.completed"},
 		{"a\tb\nc*d>e.yml", "notifications.github.acme.widgets.workflow.a_b_c_d_e_yml.completed"},
+		{"my\u00a0ci\u2028\x01.yml", "notifications.github.acme.widgets.workflow.my_ci___yml.completed"},
 	} {
 		item := GithubEnvelope(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
 			"action":     "completed",
@@ -2762,7 +2771,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
+func TestGithubEnvelopesWorkflowRunWithPullRequestsHasNoWorkflowEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{
 		".github/workflows/checks.yml",
@@ -2782,8 +2791,8 @@ func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 				},
 			},
 		}, "@envoy")
-		if len(items) != 0 {
-			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+		if len(items) != 1 || !strings.HasPrefix(items[0].Topic, "notifications.github.example-org.example-repo.pr_workflow.30.") {
+			t.Errorf("%s: published on %q, want the pull request workflow envelope alone", path, envelopeTopics(items))
 		}
 	}
 }

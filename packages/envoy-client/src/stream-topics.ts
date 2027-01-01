@@ -59,7 +59,7 @@ export function namedShortRegistryRemovals(
   return exact;
 }
 
-function isInboxOrRoleTopic(topic: string): boolean {
+export function isInboxOrRoleTopic(topic: string): boolean {
   return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
 }
 
@@ -84,6 +84,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.takeover.>",
   "envoy.private.direct_send.>",
   "notifications.envoy.list.>",
+  "notifications.envoy.deadletter.>",
 ];
 
 const CONTROLLER_NOTICE_SUFFIX = ".controller";

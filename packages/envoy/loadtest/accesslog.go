@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -226,11 +227,14 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
 		}
+		if at.Before(newest) || (!to.IsZero() && at.After(to)) {
+			continue
+		}
 		started, err := roles.Parse(fields["roles"])
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose roles do not read: %w", logPath, n, err)
 		}
-		if !started.Has(roles.API) || at.Before(newest) || (!to.IsZero() && at.After(to)) {
+		if !started.Has(roles.API) {
 			continue
 		}
 		newest = at
@@ -453,6 +457,21 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 	return rows
 }
 
+func unreadRoutes(lines []accessLine, rows []routeReport) string {
+	counts := map[string]int{}
+	for _, l := range lines {
+		counts[l.routeKey()]++
+	}
+	for _, r := range rows {
+		delete(counts, r.Route)
+	}
+	var unread []string
+	for _, route := range slices.Sorted(maps.Keys(counts)) {
+		unread = append(unread, fmt.Sprintf("`%s` %d", route, counts[route]))
+	}
+	return strings.Join(unread, ", ")
+}
+
 func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	head := []string{"route", "offered", "completed", "p50 ms", "p95 ms", "p99 ms", "≥ 1 s", "5xx", "4xx", "499"}
 	rule := []string{"---", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:", "---:"}
@@ -522,7 +541,7 @@ func runAccessLog(args []string) error {
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's jsonPayload or textPayload lines, one to a line (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC 3339 (a step's meta.json window_start); default: the log's first line")
 	toFlag := fs.String("to", "", "the window's end, RFC 3339 (a step's meta.json window_end); default: the log's last line")
-	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
+	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once, with the log's other routes named and counted under it (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
 	summaryPath := fs.String("summary", "", "the step's summary.json, whose requests.routes.<route name>.count, every request the generator sent on a line of the mix in the window, is what that line offered its Dispatch route and, in the issue list's report, its form, its filter, the list of one priority and the size classes of its form's answers; with -v2-forms, its requests.routes.<route name>.cursor is what each form's answers did to its pager over the window (default: offers and pagers not known)")
 	samplesPath := fs.String("samples", "", "the step's samples.json, whose in-window CPU ticks of Postgres give the issue list's report the stack's Postgres cores: their mean over the window and their highest mean over a whole minute (default: not known); the issue list's report and the -v1-forms report alone read it")
 	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
@@ -666,6 +685,9 @@ func runAccessLog(args []string) error {
 	fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
 	if err := writeAccessReport(os.Stdout, rows, *judge); err != nil {
 		return err
+	}
+	if unread := unreadRoutes(lines, rows); unread != "" {
+		fmt.Printf("\nNot read, as no line of the mix names the route: %s\n", unread)
 	}
 	if !*judge {
 		return nil

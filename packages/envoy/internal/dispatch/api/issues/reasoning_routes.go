@@ -3,40 +3,40 @@ package issues
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func writtenAuthor(node graphstore.Node) *core.ReasoningAuthor {
+func writtenAuthor(node graphstore.Node) *graphkit.ReasoningAuthor {
 	kind, id, ok := graphstore.AuthorOf(node.MadeBy)
 	if !ok || !graphstore.AddressFits(id) {
 		return nil
 	}
-	return &core.ReasoningAuthor{Kind: kind, ID: id}
+	return &graphkit.ReasoningAuthor{Kind: kind, ID: id}
 }
 
-func findEndUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (model.GraphNode, core.StoredEnd, error) {
+func findEndUnderIssue(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (model.GraphNode, graphkit.StoredEnd, error) {
 	node, err := FindNodeUnderIssue(ctx, q, who, key, address)
 	if err != nil {
-		return model.GraphNode{}, core.StoredEnd{}, err
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
 	}
-	return node, core.FarEndOf(node, address), nil
+	return node, graphkit.FarEndOf(node, address), nil
 }
 
 type LensInvocationInput struct {
@@ -50,43 +50,49 @@ type LensInvocationInput struct {
 }
 
 type lensFinding struct {
-	Address    string                   `json:"address"`
-	ID         string                   `json:"id"`
-	BlockID    string                   `json:"block_id"`
-	Lens       string                   `json:"lens"`
-	Text       string                   `json:"text"`
-	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
-	Author     *core.ReasoningAuthor    `json:"author"`
-	CreatedAt  time.Time                `json:"created_at"`
-	State      string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility string                   `json:"visibility" enum:"project,author"`
+	Address    string                    `json:"address"`
+	ID         string                    `json:"id"`
+	BlockID    string                    `json:"block_id"`
+	Lens       string                    `json:"lens"`
+	Text       string                    `json:"text"`
+	TextTree   displaymodel.DisplayTree  `json:"text_tree,omitempty"`
+	Author     *graphkit.ReasoningAuthor `json:"author"`
+	CreatedAt  time.Time                 `json:"created_at"`
+	State      string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility string                    `json:"visibility" enum:"project,author"`
 }
 
-func (finding *lensFinding) texts(visit core.TextVisit) {
-	core.VisitTreeText(visit, &finding.TextTree, finding.Text)
+func (finding *lensFinding) texts(visit graphkit.TextVisit) {
+	graphkit.VisitTreeText(visit, &finding.TextTree, finding.Text)
 }
 
 func (finding *lensFinding) shape(reader *texttrees.Reader) {
 	finding.texts(reader.Text)
 }
 
-type lensInvoked struct {
-	Address     string                   `json:"address"`
-	ID          string                   `json:"id"`
-	Kind        string                   `json:"kind"`
-	On          string                   `json:"on"`
-	Verdict     *string                  `json:"verdict"`
-	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
-	TriggeredBy *string                  `json:"triggered_by"`
-	Author      *core.ReasoningAuthor    `json:"author"`
-	CreatedAt   time.Time                `json:"created_at"`
-	State       string                   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string                   `json:"visibility" enum:"project,author"`
-	Findings    []lensFinding            `json:"findings"`
+func (finding *lensFinding) nodes() (live, gone []string) {
+	return []string{finding.Address, finding.Lens}, nil
 }
 
-func (lens *lensInvoked) texts(visit core.TextVisit) {
-	core.VisitTreeTextOf(visit, &lens.VerdictTree, lens.Verdict)
+var withholdsStoredFinding = graphkit.WithholdsStoredGraphNodes((*lensFinding).nodes)
+
+type lensInvoked struct {
+	Address     string                    `json:"address"`
+	ID          string                    `json:"id"`
+	Kind        string                    `json:"kind"`
+	On          string                    `json:"on"`
+	Verdict     *string                   `json:"verdict"`
+	VerdictTree displaymodel.DisplayTree  `json:"verdict_tree,omitempty"`
+	TriggeredBy *string                   `json:"triggered_by"`
+	Author      *graphkit.ReasoningAuthor `json:"author"`
+	CreatedAt   time.Time                 `json:"created_at"`
+	State       string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string                    `json:"visibility" enum:"project,author"`
+	Findings    []lensFinding             `json:"findings"`
+}
+
+func (lens *lensInvoked) texts(visit graphkit.TextVisit) {
+	graphkit.VisitTreeTextOf(visit, &lens.VerdictTree, lens.Verdict)
 	for index := range lens.Findings {
 		lens.Findings[index].texts(visit)
 	}
@@ -96,13 +102,27 @@ func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 	lens.texts(reader.Text)
 }
 
-func newFinding(lens, visibility, text string) core.ReasoningNode {
+func (lens *lensInvoked) nodes() (live, gone []string) {
+	nodes := make([]string, 0, 4+2*len(lens.Findings))
+	nodes = append(nodes, lens.Address, lens.On, refs.StoreRef(graphstore.KindLensKind, lens.Kind))
+	if lens.TriggeredBy != nil {
+		nodes = append(nodes, *lens.TriggeredBy)
+	}
+	for index := range lens.Findings {
+		nodes = append(nodes, lens.Findings[index].Address, lens.Findings[index].Lens)
+	}
+	return nodes, nil
+}
+
+var withholdsStoredLensInvocation = graphkit.WithholdsStoredGraphNodes((*lensInvoked).nodes)
+
+func newFinding(lens, visibility, text string) issuekit.ReasoningNode {
 	id := graphstore.FindingID(lens, uuid.NewString())
-	return core.ReasoningNode{
-		Kind: refs.BlockNodeKind, Id: id, Visibility: visibility,
+	return issuekit.ReasoningNode{
+		Type: graphstore.TypeBlock, Id: id, Visibility: visibility,
 		ParentKind: graphstore.KindLens, ParentID: lens,
 		Tuples: []graphstore.Tuple{{
-			FromKind: refs.BlockNodeKind, FromID: id, Kind: graphstore.AttributeText,
+			FromKind: refs.BlockNodeKind, FromID: id, Attribute: graphstore.AttributeText,
 			ToKind: graphstore.KindValue, ToID: text,
 		}},
 	}
@@ -112,22 +132,18 @@ func findingWritten(node graphstore.Node, text string) lensFinding {
 	lens, blockID, _ := graphstore.ParseFindingID(node.ID)
 	return lensFinding{
 		Address: refs.StoreRef(graphstore.KindLensBlock, node.ID), ID: node.ID, BlockID: blockID,
-		Lens: core.LensAddress(lens), Text: text, Author: writtenAuthor(node),
+		Lens: graphkit.LensAddress(lens), Text: text, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 }
 
-func (s *Server) invokeLens(w http.ResponseWriter, r *http.Request) {
-	var input LensInvocationInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
+func (s *Server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	s.invokeLensFrom(w, r, input)
-}
-
-func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input LensInvocationInput) {
-	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
+	input := core.V2Body[LensInvocationInput](r)
+	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -138,7 +154,7 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	for index, text := range input.Findings {
 		input.Findings[index] = lineending.ToLF(text)
 	}
-	if err := LensInvocationRefusal(input.Kind, input.On, input.Findings, core.RequestAPIVersion(r)); err != nil {
+	if err := LensInvocationRefusal(input.Kind, input.On, input.Findings); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -146,28 +162,33 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	ctx, reader := r.Context(), caller.Reader
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	invocation, err := ReadLensInvocation(ctx, pool, reader, key, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	at, err := core.TransactionNow(ctx, tx)
+	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	invocation, err := ReadLensInvocation(ctx, tx, reader, key, input)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	written, err := core.WriteReasoningNodes(ctx, tx, core.ReasoningWrite{
+	written, err := issuekit.WriteReasoningNodes(ctx, tx, issuekit.ReasoningWrite{
 		ReasoningCaller: caller, Issue: key, At: at, Nodes: invocation.Nodes, FarEnds: invocation.FarEnds,
 	})
 	if err != nil {
-		refusal, _ := core.RefusalNamed(err, core.NamedEnd{StoredEnd: core.StoredEnd{Kind: graphstore.KindLens, Id: invocation.id}, Address: invocation.address}, invocation.triggerNamed)
+		refusal, _ := issuekit.RefusalNamed(err, issuekit.NamedEnd{StoredEnd: graphkit.StoredEnd{Kind: graphstore.KindLens, Id: invocation.id}, Address: invocation.address}, invocation.triggerNamed)
 		s.WriteHandlerError(w, r, refusal)
 		return
 	}
@@ -186,21 +207,21 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 		answer.Findings = append(answer.Findings, findingWritten(written[index+1], text))
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	s.StoreDisplayTrees(ctx, invocation.id, core.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, invocation.id, graphkit.WalkedTexts(answer.texts)...)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
-func LensInvocationRefusal(kind, on string, findings []string, version core.ApiVersion) error {
-	if core.BlankText(kind) {
+func LensInvocationRefusal(kind, on string, findings []string) error {
+	if issuekit.BlankText(kind) {
 		return core.InputErrorf("kind", apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", core.LensCatalogueRead(version))
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", issuekit.LensCatalogueRead)
 	}
-	if core.BlankText(on) {
+	if issuekit.BlankText(on) {
 		return core.InputErrorf("on", apicode.LensInput,
 			"on is required: the dispatch:// address of the node under the issue the lens is invoked on")
 	}
 	for index, text := range findings {
-		if core.BlankText(text) {
+		if issuekit.BlankText(text) {
 			return core.Errorf(apicode.LensInput, "finding %d holds no text", index+1)
 		}
 	}
@@ -214,9 +235,9 @@ type lensInvocation struct {
 	Visibility   string `json:"-" dispatch:"private"`
 	verdict      *string
 	triggeredBy  *string
-	triggerNamed core.NamedEnd
-	Nodes        []core.ReasoningNode `json:"-" dispatch:"private"`
-	FarEnds      []core.NamedEnd      `json:"-" dispatch:"private"`
+	triggerNamed issuekit.NamedEnd
+	Nodes        []issuekit.ReasoningNode `json:"-" dispatch:"private"`
+	FarEnds      []issuekit.NamedEnd      `json:"-" dispatch:"private"`
 }
 
 func ReadLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor, key string, input LensInvocationInput) (lensInvocation, error) {
@@ -224,31 +245,31 @@ func ReadLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 	if err != nil {
 		return lensInvocation{}, err
 	}
-	kind, err := core.LensKindNamed(ctx, q, reader, input.Kind)
+	kind, err := issuekit.LensKindNamed(ctx, q, reader, input.Kind)
 	if err != nil {
 		return lensInvocation{}, err
 	}
 	id := uuid.NewString()
-	invocation := lensInvocation{On: on, kindID: kind.ID, id: id, address: core.LensAddress(id), Visibility: cmp.Or(input.Visibility, on.Visibility)}
-	if input.Verdict != nil && !core.BlankText(*input.Verdict) {
+	invocation := lensInvocation{On: on, kindID: kind.ID, id: id, address: graphkit.LensAddress(id), Visibility: cmp.Or(input.Visibility, on.Visibility)}
+	if input.Verdict != nil && !issuekit.BlankText(*input.Verdict) {
 		invocation.verdict = input.Verdict
 	}
-	lens := core.NewLens(id, kind.ID, onEnd, invocation.Visibility, invocation.verdict)
+	lens := issuekit.NewLens(id, kind.ID, onEnd, invocation.Visibility, invocation.verdict)
 	if input.TriggeredBy != nil {
 		trigger, triggerEnd, err := findEndUnderIssue(ctx, q, reader, key, *input.TriggeredBy)
 		if err != nil {
 			return lensInvocation{}, err
 		}
 		lens.Tuples = append(lens.Tuples, graphstore.Tuple{
-			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleTriggeredBy,
+			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.LinkTriggeredBy,
 			ToKind: triggerEnd.Kind, ToID: triggerEnd.Id,
 		})
 		invocation.triggeredBy = &trigger.Ref
-		invocation.triggerNamed = core.NamedEnd{StoredEnd: triggerEnd, Address: trigger.Ref}
+		invocation.triggerNamed = issuekit.NamedEnd{StoredEnd: triggerEnd, Address: trigger.Ref}
 		// The write reads the trigger again under the issue's owner lock (refuseGoneFarEnds).
-		invocation.FarEnds = []core.NamedEnd{{StoredEnd: triggerEnd, Address: *input.TriggeredBy}}
+		invocation.FarEnds = []issuekit.NamedEnd{{StoredEnd: triggerEnd, Address: *input.TriggeredBy}}
 	}
-	invocation.Nodes = []core.ReasoningNode{lens}
+	invocation.Nodes = []issuekit.ReasoningNode{lens}
 	for _, text := range input.Findings {
 		invocation.Nodes = append(invocation.Nodes, newFinding(id, invocation.Visibility, text))
 	}
@@ -267,12 +288,16 @@ func (s *Server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
+	s.addLensFindingFrom(w, r, input)
+}
+
+func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, input lensFindingInput) {
+	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	input.Text = lineending.ToLF(input.Text)
-	if core.BlankText(input.Text) {
+	if issuekit.BlankText(input.Text) {
 		core.WriteError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
 	}
@@ -281,13 +306,13 @@ func (s *Server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.Begin(ctx)
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	at, err := core.TransactionNow(ctx, tx)
+	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -303,9 +328,9 @@ func (s *Server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visibility := cmp.Or(input.Visibility, lens.Visibility)
-	written, err := core.WriteReasoningNodes(ctx, tx, core.ReasoningWrite{
+	written, err := issuekit.WriteReasoningNodes(ctx, tx, issuekit.ReasoningWrite{
 		ReasoningCaller: caller, Issue: key, At: at,
-		Nodes: []core.ReasoningNode{newFinding(lens.ID, visibility, input.Text)},
+		Nodes: []issuekit.ReasoningNode{newFinding(lens.ID, visibility, input.Text)},
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -317,8 +342,8 @@ func (s *Server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := findingWritten(written[0], input.Text)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	s.StoreDisplayTrees(ctx, answer.ID, core.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, answer.ID, graphkit.WalkedTexts(answer.texts)...)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type riskInput struct {
@@ -332,16 +357,23 @@ type riskInput struct {
 }
 
 type riskWritten struct {
-	Address        string `json:"address"`
-	ID             string `json:"id"`
-	Lens           string `json:"lens"`
-	core.RiskTexts `dispatch:"private"`
-	PreventedBy    []string              `json:"prevented_by"`
-	Author         *core.ReasoningAuthor `json:"author"`
-	CreatedAt      time.Time             `json:"created_at"`
-	State          string                `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility     string                `json:"visibility" enum:"project,author"`
+	Address            string `json:"address"`
+	ID                 string `json:"id"`
+	Lens               string `json:"lens"`
+	graphkit.RiskTexts `dispatch:"private"`
+	PreventedBy        []string                  `json:"prevented_by"`
+	Author             *graphkit.ReasoningAuthor `json:"author"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	State              string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility         string                    `json:"visibility" enum:"project,author"`
 }
+
+func (risk *riskWritten) nodes() (live, gone []string) {
+	nodes := make([]string, 0, 2+len(risk.PreventedBy))
+	return append(append(nodes, risk.Address, risk.Lens), risk.PreventedBy...), nil
+}
+
+var withholdsStoredRisk = graphkit.WithholdsStoredGraphNodes((*riskWritten).nodes)
 
 func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	var input riskInput
@@ -349,7 +381,11 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
+	s.writeRiskFrom(w, r, input)
+}
+
+func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input riskInput) {
+	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -360,7 +396,7 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},
 	} {
-		if core.BlankText(required.value) {
+		if issuekit.BlankText(required.value) {
 			core.WriteError(w, r, apicode.RiskInput, required.name+" is required: a risk names the pre-mortem lens it stands under (lens), the failure (heading), the sign it is seen coming by (early_warning) and what keeps it from happening (prevention)")
 			return
 		}
@@ -370,23 +406,17 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	var named []string
+	if input.PreventedBy != nil {
+		named = append(named, *input.PreventedBy)
+	}
+	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, reader, key, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	var unlocked core.UnlockedDocuments
-	if input.PreventedBy != nil {
-		if unlocked, err = core.LockReasoningOwners(ctx, tx, reader, key, []string{*input.PreventedBy}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = core.NodeNotFound(key, input.Lens)
-			}
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	at, err := core.TransactionNow(ctx, tx)
+	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -399,11 +429,11 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	id := uuid.NewString()
 	preventedBy := []string{}
 	var check model.GraphNode
-	var checkEnd core.StoredEnd
-	var checks []core.StoredEnd
+	var checkEnd graphkit.StoredEnd
+	var checks []graphkit.StoredEnd
 	if input.PreventedBy != nil {
 		if unlocked.Hold(*input.PreventedBy) {
-			s.WriteHandlerError(w, r, core.NodeNotFound(key, *input.PreventedBy))
+			s.WriteHandlerError(w, r, graphkit.NodeNotFound(key, *input.PreventedBy))
 			return
 		}
 		check, checkEnd, err = pointerEnd(ctx, tx, reader, key, graphstore.TuplePreventedBy, *input.PreventedBy)
@@ -411,15 +441,15 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		checks = []core.StoredEnd{checkEnd}
+		checks = []graphkit.StoredEnd{checkEnd}
 		preventedBy = append(preventedBy, check.Ref)
 	}
-	risk := core.NewRisk(id, lensEnd, cmp.Or(input.Visibility, lens.Visibility), input.Heading, input.EarlyWarning, input.Prevention, checks...)
-	written, err := core.WriteReasoningNodes(ctx, tx, core.ReasoningWrite{
-		ReasoningCaller: caller, Issue: key, At: at, Nodes: []core.ReasoningNode{risk},
+	risk := issuekit.NewRisk(id, lensEnd, cmp.Or(input.Visibility, lens.Visibility), input.Heading, input.EarlyWarning, input.Prevention, checks...)
+	written, err := issuekit.WriteReasoningNodes(ctx, tx, issuekit.ReasoningWrite{
+		ReasoningCaller: caller, Issue: key, At: at, Nodes: []issuekit.ReasoningNode{risk},
 	})
 	if err != nil {
-		refusal, _ := core.RefusalNamed(err, core.NamedEnd{StoredEnd: checkEnd, Address: check.Ref})
+		refusal, _ := issuekit.RefusalNamed(err, issuekit.NamedEnd{StoredEnd: checkEnd, Address: check.Ref})
 		s.WriteHandlerError(w, r, refusal)
 		return
 	}
@@ -430,11 +460,11 @@ func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	node := written[0]
 	answer := riskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),
-		RiskTexts:   core.RiskTexts{Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention},
+		RiskTexts:   graphkit.RiskTexts{Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention},
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
-	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.Texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
