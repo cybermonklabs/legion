@@ -280,7 +280,7 @@ func (c *factCollector) addPR(i int) {
 	}
 	offer := w.botUnread(i)
 	if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
-		if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
+		if take, read := w.botTake(i); !read || take.Unread != "" {
 			offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 		}
 	}

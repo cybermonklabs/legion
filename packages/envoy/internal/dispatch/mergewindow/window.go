@@ -401,11 +401,6 @@ func runningHoldOf(s Snapshot, p PullRequest, base string) runningHold {
 	if !ok {
 		return runningHold{}
 	}
-	if s.Bot != nil {
-		if own := s.Bot.Takes[p.Number].OwnCI; own.Name != "" {
-			checks = append(checks, own)
-		}
-	}
 	return runningHold{ok: true, checks: checks, ends: p.RequiredCheckStart.Add(s.RunningHolderLimit)}
 }
 
@@ -653,7 +648,8 @@ func (w *window) botTakes(i int) bool {
 	if w.s.Bot == nil || w.queued(i) {
 		return true
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Take && !w.botExcludes(i)
+	take, _ := w.botTake(i)
+	return take.Take
 }
 
 func (w *window) maySetRank(i int) bool {
@@ -673,14 +669,16 @@ func (w *window) runningHolder(i int) bool {
 	if w.s.Bot == nil {
 		return len(w.running[i].checks) > 0
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Running && !w.botExcludes(i)
+	take, _ := w.botTake(i)
+	return take.Running
 }
 
 func (w *window) botUnread(i int) string {
-	if w.s.Bot == nil || !w.maySetRank(i) || w.botExcludes(i) {
+	if w.s.Bot == nil || !w.maySetRank(i) {
 		return ""
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Unread
+	take, _ := w.botTake(i)
+	return take.Unread
 }
 
 func (w *window) inFlight(i int) bool {
@@ -756,18 +754,22 @@ func (w *window) botLeavesOut(i int) bool {
 	if w.s.Bot == nil {
 		return false
 	}
-	p := w.prs[i]
-	take, answered := w.s.Bot.Takes[p.Number]
-	return BotRefuses(p) != "" || answered && !take.Take && !take.Running && take.Unread == "" || w.botExcludes(i)
+	take, answered := w.botTake(i)
+	return BotRefuses(w.prs[i]) != "" || answered && !take.Take && !take.Running && take.Unread == ""
 }
 
-// botExcludes is whether the bot takes neither pull request i nor, in its stack, a layer below it:
-// a layer lands only with or after the layers below it.
-func (w *window) botExcludes(i int) bool {
+func (w *window) botTake(i int) (BotTake, bool) {
+	if w.s.Bot == nil {
+		return BotTake{}, false
+	}
 	excluded := func(k int) bool {
 		return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: w.prs[k].Number, Head: w.prs[k].Head})
 	}
-	return excluded(i) || slices.ContainsFunc(w.chain[i], excluded)
+	if excluded(i) || slices.ContainsFunc(w.chain[i], excluded) {
+		return BotTake{}, true
+	}
+	take, answered := w.s.Bot.Takes[w.prs[i].Number]
+	return take, answered
 }
 
 func (w *window) holderUnread(q int) bool {
