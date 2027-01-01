@@ -117,6 +117,15 @@ func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 	if err := rows.Err(); err != nil {
 		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}
+	heads := []string{}
+	for _, comment := range comments {
+		if comment.ReplyTo != nil {
+			heads = append(heads, *comment.ReplyTo)
+		}
+	}
+	if _, err := s.Deps.Store.Pool.Exec(ctx, `select body from comments where reply_to = any($1::uuid[])`, heads); err != nil {
+		return core.Page[model.Comment]{}, err
+	}
 	if comments, err = s.hydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, comments); err != nil {
 		return core.Page[model.Comment]{}, err
 	}
