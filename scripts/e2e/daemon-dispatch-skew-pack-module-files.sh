@@ -5,7 +5,6 @@ fail() { printf 'skew pack modules: %s\n' "$*" >&2; exit 1; }
 [[ $# == 6 ]] || fail "usage: $0 <pack> <commit> <tree> <output-directory> <go> <import-daemon-dispatch-skew-pack.sh>"
 pack=$1 commit=$2 tree=$3 out=$4 go=$5 import=$6
 [[ $commit =~ ^[0-9a-f]{40}$ && $tree =~ ^[0-9a-f]{40}$ ]] || fail "the pinned commit '$commit' and tree '$tree' are not both 40 hex digits"
-[[ $go == /* && ${go##*/} == go && -f $go && -x $go ]] || fail "the go command '$go' is not an absolute path to an executable file named go"
 [[ -f $pack ]] || fail "no pack at $pack"
 [[ ! -e $out && ! -L $out ]] || fail "$out exists"
 mapfile -t inherited < <(git rev-parse --local-env-vars)
@@ -17,6 +16,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 git_dir=$scratch/git
 git init -q --bare --template= --object-format=sha1 "$git_dir"
 git -C "$git_dir" index-pack --stdin <"$pack" >/dev/null || fail "cannot index $pack"
+[[ $go == /* && ${go##*/} == go && -f $go && -x $go ]] || fail "the go command '$go' is not an absolute path to an executable file named go"
 objects=$(git -C "$git_dir" cat-file --batch-all-objects --batch-check='%(objecttype) %(objectname)') ||
   fail "cannot list the objects of $pack"
 mapfile -t commits < <(awk '$1 == "commit" {print $2}' <<<"$objects")
