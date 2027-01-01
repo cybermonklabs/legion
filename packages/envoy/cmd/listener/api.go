@@ -1482,9 +1482,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			readRoles = func(ctx context.Context) (map[string][]string, error) { return held.of(ctx, query.IDs) }
 		}
 		include := sessionsListing
-		var gone []session.ListEntry
 		if query.IncludeUnresponsive {
-			include = append(slices.Clip(include), session.IncludeUnresponsive(), session.WithGone(&gone))
+			include = append(slices.Clip(include), session.IncludeUnresponsive(), session.WithGone())
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
@@ -1509,7 +1508,12 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
+		var gone []session.ListEntry
 		for _, entry := range entries {
+			if entry.State == session.Gone {
+				gone = append(gone, entry)
+				continue
+			}
 			hidden, err := hold.hidesSessionScope(entry.SessionID, entryScope(entry.SessionEntry))
 			if err != nil {
 				writePrivateHoldError(w, err)
