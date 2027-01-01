@@ -1257,7 +1257,8 @@ class WrapperTest(InRepository):
     def test_a_previous_commit_must_be_a_full_ancestor(self):
         previous = self.repo.git("rev-parse", "HEAD")
         head = self.migration()
-        for args, message in (((previous[:12], head), ""), ((head, previous), "does not contain the previous commit")):
+        for args, message in (((previous[:12], head), "[[ $# -eq 2 && $previous_ref =~"),
+                              ((head, previous), "does not contain the previous commit")):
             with self.subTest(args=args):
                 if args[1] != self.repo.git("rev-parse", "HEAD"):
                     self.repo.git("checkout", "-q", "--detach", args[1])
