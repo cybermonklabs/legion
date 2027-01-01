@@ -405,7 +405,7 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 		checkSizeFilters(out, what, attempted(g.Evidence.Parts))
 	}
 	queried := j.queries.usable(out, s.SHA, g.Query, g.QueryRun, g.QueryError)
-	whole := !slices.ContainsFunc(g.Evidence.Parts, func(part buildPartRead) bool { return part.BEP == nil || !part.BEP.Complete })
+	whole := !slices.ContainsFunc(g.Evidence.Parts, func(part buildPartRead) bool { return !bepWhole(part) })
 	if queried && whole && len(p.Named) == 0 {
 		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts))
 	}
@@ -508,7 +508,7 @@ func wholeBEPs(build *buildService, parts []buildPartRead) bool {
 	}
 	read := map[string]bool{}
 	for _, part := range parts {
-		if part.BEP == nil || !part.BEP.Complete {
+		if !bepWhole(part) {
 			return false
 		}
 		read[part.Job] = true
@@ -724,6 +724,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 	for _, part := range run.Parts {
 		read[part.Job] = true
 		switch {
+		case testedNothing(part):
 		case part.BEP == nil || !part.BEP.Complete:
 			return unknown("main's run at base %s: part %s's BEP was not read whole, so the base's failure records are unknown", s.BaseSHA, part.Job)
 		case part.BEP.Commit != s.BaseSHA:
@@ -980,6 +981,9 @@ func runStatuses(parts []buildPartRead) map[string]string {
 func botFailedLabels(parts []buildPartRead) (labels []string, contradiction string, known bool) {
 	failed := map[string]bool{}
 	for _, part := range parts {
+		if testedNothing(part) {
+			continue
+		}
 		if part.Exit == nil || part.BEP == nil || !part.BEP.Complete {
 			return nil, "", false
 		}

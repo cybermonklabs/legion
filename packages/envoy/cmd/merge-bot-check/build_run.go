@@ -272,13 +272,16 @@ type buildAuditCreate struct {
 type testCase = dispatchTestCase
 
 type buildPartRead struct {
-	Job       string                `json:"job"`
-	Exit      *int                  `json:"exit"`
-	Commit    string                `json:"commit,omitempty"`
-	Base      string                `json:"base,omitempty"`
-	BaseFiles map[string]string     `json:"base_files,omitzero" strict:"optional"`
-	BEP       *bepRead              `json:"bep"`
-	TestXML   map[string][]testCase `json:"test_xml,omitempty"`
+	Job       string            `json:"job"`
+	Exit      *int              `json:"exit"`
+	Commit    string            `json:"commit,omitempty"`
+	Base      string            `json:"base,omitempty"`
+	BaseFiles map[string]string `json:"base_files,omitzero" strict:"optional"`
+	// Share is the targets part.json gives the part: empty for a part the bot gave none, nil when
+	// part.json names no share (an older bot's).
+	Share   []string              `json:"share,omitzero" strict:"optional"`
+	BEP     *bepRead              `json:"bep"`
+	TestXML map[string][]testCase `json:"test_xml,omitempty"`
 }
 
 type buildEvidence struct {
@@ -300,6 +303,8 @@ type bepRead struct {
 	Failed      map[string]string  `json:"failed,omitempty"`
 	Tests       map[string]bepTest `json:"tests"`
 	Exit        *int               `json:"exit,omitempty"`
+	// Empty marks a bep.json of 0 bytes, which a part that ran no Bazel stores.
+	Empty bool `json:"empty,omitempty"`
 }
 
 type bepTest struct {
@@ -462,8 +467,10 @@ func objectURL(root, job string, object buildObject) string {
 	return objectRoot(root) + "/" + job + "/" + object.Name + "#" + strconv.FormatInt(object.Generation, 10)
 }
 
+// fetchJobObject reads an object at its generation and checks its size and digest. An object of 0
+// bytes is an object: a part that ran no Bazel stores a bep.json of 0 bytes.
 func fetchJobObject(ctx context.Context, cmd commandRunner, root string, job buildJob, o buildObject) ([]byte, error) {
-	if o.Generation <= 0 || o.Size <= 0 || len(o.SHA256) != sha256.Size*2 {
+	if o.Generation <= 0 || o.Size < 0 || len(o.SHA256) != sha256.Size*2 {
 		return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
 	}
 	at := objectURL(root, job.Run, o)
@@ -515,12 +522,19 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 				Commit    string            `json:"commit,omitempty"`
 				Base      string            `json:"base,omitempty"`
 				BaseFiles map[string]string `json:"base_files"`
+				Share     []string          `json:"share,omitzero" strict:"optional"`
 			}]("part "+job.Name+" part.json", b, false)
 			if len(g) != 0 {
 				return buildReadError(g)
 			}
-			read.Commit, read.Base, read.BaseFiles = spec.Commit, spec.Base, spec.BaseFiles
-		default:
+			read.Commit, read.Base, read.BaseFiles, read.Share = spec.Commit, spec.Base, spec.BaseFiles, spec.Share
+		case runner.BazelBEPFile:
+			if len(b) == 0 {
+				// A part that ran no Bazel stores a bep.json of 0 bytes. The check decides from
+				// the part's share and exit whether it tested nothing (testedNothing).
+				read.BEP = &bepRead{Empty: true, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
+				continue
+			}
 			bep, err := readBEP(bytes.NewReader(b))
 			if err != nil {
 				return fmt.Errorf("part %s's bep.json: %w", job.Name, err)
@@ -978,15 +992,18 @@ func checkTested(out *result, r *buildRunRecord) {
 		}
 	}
 	for _, part := range r.Group.Parts {
-		if part.BEP == nil || !part.BEP.Complete {
+		switch {
+		case testedNothing(part):
+		case part.BEP == nil || !part.BEP.Complete:
 			out.unread("part %s's BEP was not read whole", part.Job)
 			continue
-		}
-		if part.BEP.Commit != s.SHA {
-			out.fail("part %s's BEP names commit %q, not the staging commit %s", part.Job, part.BEP.Commit, s.SHA)
-		}
-		if part.BEP.Base != s.BaseSHA {
-			out.fail("part %s's BEP names base %q, not the staging's base %s", part.Job, part.BEP.Base, s.BaseSHA)
+		default:
+			if part.BEP.Commit != s.SHA {
+				out.fail("part %s's BEP names commit %q, not the staging commit %s", part.Job, part.BEP.Commit, s.SHA)
+			}
+			if part.BEP.Base != s.BaseSHA {
+				out.fail("part %s's BEP names base %q, not the staging's base %s", part.Job, part.BEP.Base, s.BaseSHA)
+			}
 		}
 		if len(part.BaseFiles) == 0 {
 			out.unread("part %s records no staged base file", part.Job)
@@ -1095,6 +1112,19 @@ func passedBuildOnly(part buildPartRead) bool {
 	return part.Exit != nil && *part.Exit == 4 && part.BEP != nil && len(part.BEP.Tests) == 0 && len(part.BEP.Failed) == 0
 }
 
+// testedNothing reports a part the bot gave no target. With an empty share, part.sh runs no
+// Bazel: the part exits 4 and stores a bep.json of 0 bytes. Such a part is read whole, holds no
+// result and names no remote cache. A part with a share, or one whose part.json names no share,
+// and an empty bep.json is not read whole.
+func testedNothing(part buildPartRead) bool {
+	return part.Share != nil && len(part.Share) == 0 && part.Exit != nil && *part.Exit == 4 && part.BEP != nil && part.BEP.Empty
+}
+
+// bepWhole reports a part whose BEP was read whole, or that tested nothing.
+func bepWhole(part buildPartRead) bool {
+	return part.BEP != nil && part.BEP.Complete || testedNothing(part)
+}
+
 func partsOutcome(parts []buildPartRead) (string, error) {
 	if len(parts) == 0 {
 		return "", errors.New("it holds no part result")
@@ -1182,6 +1212,7 @@ func checkMainRun(out *result, r *buildRunRecord, listed bool) {
 	}
 	for _, part := range run.Parts {
 		switch {
+		case testedNothing(part):
 		case part.BEP == nil || !part.BEP.Complete:
 			out.unread("%s: part %s's BEP was not read whole", what, part.Job)
 		case part.BEP.Commit != landed:
