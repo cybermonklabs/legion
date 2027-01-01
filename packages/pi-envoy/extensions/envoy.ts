@@ -4304,6 +4304,11 @@ function* acceptPersonTurn(
       finishCommand(answering);
       return undefined;
     }
+    if (relayOpen(owner) && unwritten.adopt(identity, claim, address.message_id) !== undefined) {
+      releaseWaitingHandoff({ owner, claim });
+      relayed.release();
+      return undefined;
+    }
     const earlier = earlierAttempts(owner, identity);
     const wasTaken = ({ accepted }: ShownAttempt): boolean =>
       earlier.some((attempt) => accepted.includes(attempt));
