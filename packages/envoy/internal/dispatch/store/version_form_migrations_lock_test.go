@@ -3,16 +3,19 @@ package store
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -311,6 +314,38 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	watchConn, onWait := store.locking.WatchConn, store.locking.OnWait
 	t.Cleanup(func() { store.locking.WatchConn, store.locking.OnWait = watchConn, onWait })
 	store.locking.WatchConn = preOpenedWatchConns(t, store, 2*threeAttemptCount)
+	var faultAttempt atomic.Int32
+	savedFaults := pgmigrate.FaultForTest
+	t.Cleanup(func() { pgmigrate.FaultForTest = savedFaults })
+	switch *lockFault {
+	case "dequeue":
+		pgmigrate.FaultForTest.DropHolders = func() bool { return faultAttempt.Load() == threeAttemptCount }
+	case "holders":
+		pgmigrate.FaultForTest.DropHolders = func() bool { return true }
+	case "werr":
+		pgmigrate.FaultForTest.WatchErrWhenNoWait = errors.New("FAULT CONTROL: a forced watch error")
+	case "obj":
+		pgmigrate.FaultForTest.ObjectSuffix = "_other"
+	case "drop":
+		pgmigrate.FaultForTest.DropWait = true
+	case "early":
+		store.locking.RetryBudget = time.Second
+	case "extra":
+		store.locking.RetryBudget = 30 * time.Second
+	case "errholders":
+		pgmigrate.FaultForTest.DropErrHolders = true
+	case "timeout":
+		pgmigrate.FaultForTest.Timeout = 2 * time.Second
+	case "firstpause", "thirdpause":
+		at := map[string]int{"firstpause": 1, "thirdpause": threeAttemptCount}[*lockFault]
+		pgmigrate.FaultForTest.PauseAfter = func(n int, pause time.Duration) time.Duration {
+			if n == at {
+				return 3 * time.Second
+			}
+			return pause
+		}
+	}
+	t.Logf("FAULT CONTROL: lock fault %q", *lockFault)
 	var readingsMu sync.Mutex
 	var returned []pgmigrate.LockWait
 	store.locking.OnWait = func(wait pgmigrate.LockWait) {
@@ -353,6 +388,10 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	var firstSeen, lastFrom int
 	var began time.Time
 	for attempt := 1; attempt <= threeAttemptCount; attempt++ {
+		faultAttempt.Store(int32(attempt))
+		if attempt == 1 && *lockFault == "observer" {
+			testwait.Until(t, "FAULT CONTROL: attempt 1's pause, asked for before the test reads pg_locks", func() (bool, bool) { return true, len(pauses.asked()) >= 1 })
+		}
 		ended := func() bool { return len(migrated) > 0 || len(pauses.asked()) >= attempt }
 		lastFrom = len(readings())
 		waitBegan := testwait.Until(t, fmt.Sprintf("attempt %d of the runner to queue for %s's %s, with the moment its wait began, or to end", attempt, c.table, c.mode), func() (*time.Time, bool) {
@@ -518,6 +557,9 @@ func (r *pauseRecorder) asked() []time.Duration {
 func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context) (*pgx.Conn, func(), error) {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig
+	if *lockFault == "late" || *lockFault == "werr" {
+		config.Tracer = lateLastReadingAfter(config.Tracer)
+	}
 	opened := make(chan *pgx.Conn, n)
 	t.Cleanup(func() {
 		for {
@@ -546,6 +588,29 @@ func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context
 		return conn, nil, err
 	}
 }
+
+var lockFault = flag.String("lock_fault", "", "FAULT CONTROL, reverted before merge")
+
+type lateLastReading struct{ started atomic.Int32 }
+
+func lateLastReadingAfter(next pgx.QueryTracer) pgx.QueryTracer {
+	if next == nil {
+		return &lateLastReading{}
+	}
+	return multitracer.New(next, &lateLastReading{})
+}
+
+func (l *lateLastReading) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "where w.pid = $1 and not w.granted") && l.started.Add(1) == threeAttemptCount {
+		select {
+		case <-time.After(1500 * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*lateLastReading) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {
 	t.Helper()
