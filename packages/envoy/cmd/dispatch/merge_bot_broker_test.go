@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const brokerBotRepo = "cybermonklabs/legion"
@@ -654,13 +655,13 @@ func TestMergeBotStartParksUnansweredProfiles(t *testing.T) {
 			t.Fatalf("startup sent %d grant requests and %d GitHub requests, want 10 and 0", stand.grantCount(), len(stand.probeCalls()))
 		}
 		appGitHub := &ownAppGitHub{}
-		readTransport := answeredHere(func(w http.ResponseWriter, r *http.Request) {
+		readTransport := roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet && r.URL.Path == "/repos/"+brokerBotRepo+"/pulls/7" {
 				fmt.Fprint(w, `{"head":{"sha":"observed-head"},"base":{"ref":"main"},"state":"open"}`)
 				return
 			}
 			appGitHub.ServeHTTP(w, r)
-		})
+		}))
 		reader, err := githubapp.New(app, boot.GitHubAPIBase, githubapp.WithHTTPClient(&http.Client{Transport: readTransport}))
 		if err != nil {
 			t.Fatal(err)
@@ -1117,7 +1118,7 @@ func withBrokerProbeStand(t *testing.T, run func(*testing.T, *brokerProbeStand, 
 			grantStatus: func(int) int { return http.StatusOK },
 			readStatus:  func(string, string) int { return http.StatusOK },
 		}
-		boot.MergeBotBroker.HTTP = &http.Client{Transport: answeredHere(stand.serveBroker)}
+		boot.MergeBotBroker.HTTP = &http.Client{Transport: roundtrip.Handler(http.HandlerFunc(stand.serveBroker))}
 		original := http.DefaultTransport
 		transport := original.(*http.Transport).Clone()
 		defer func() { http.DefaultTransport = original }()

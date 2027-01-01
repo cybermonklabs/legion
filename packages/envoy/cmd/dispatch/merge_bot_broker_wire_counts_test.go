@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const wireProxyAddress = "proxy.example.test:80"
@@ -161,7 +162,7 @@ func withWireProbeStand(t *testing.T, run func(*testing.T, *wireProbeStand, boot
 			grantStatus: func(int) int { return http.StatusOK },
 			readStatus:  func(string, string) int { return http.StatusOK },
 		}
-		boot.MergeBotBroker.HTTP = &http.Client{Transport: answeredHere(stand.serveBroker)}
+		boot.MergeBotBroker.HTTP = &http.Client{Transport: roundtrip.Handler(http.HandlerFunc(stand.serveBroker))}
 		original := http.DefaultTransport
 		transport := original.(*http.Transport).Clone()
 		defer func() { http.DefaultTransport = original }()
