@@ -85,6 +85,16 @@ FAULTS = {
             ),
         ],
     ),
+    "heartbeats": (
+        "a compile that ran out of heartbeats is kept by its record",
+        [
+            (
+                "plug.rs",
+                '                wrong::HEARTBEATS => (true, "it ran out of heartbeats"),\n',
+                '                wrong::HEARTBEATS if crate::fault("heartbeats") => continue,\n                wrong::HEARTBEATS => (true, "it ran out of heartbeats"),\n',
+            )
+        ],
+    ),
     "header": (
         "a file with the `module` header used nothing of its imports",
         [
@@ -337,7 +347,7 @@ ARMS        other => panic!("there is no kind {other}"),
 # The faults that only `gone.py` finds: no edit of a project's sources puts a person's file at the place of an output, or
 # takes away a file of a unit that the project has
 OF_GONE = {"nolook", "allgone"}
-OF_SURROUNDINGS = {"by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled"}
+OF_SURROUNDINGS = {"by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled", "heartbeats"}
 
 
 def names():
@@ -347,8 +357,9 @@ def names():
 
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
-    toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
-    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them."""
+    toolchain, starts a program or changes an access right, and none gives a module that ran out of heartbeats other files: with
+    those two faults of the toolchain `toolchain.py` has to fail, and with those in `OF_SURROUNDINGS` the cases of `surroundings.py`
+    that name them."""
     return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS | OF_GONE] if command else []
 
 

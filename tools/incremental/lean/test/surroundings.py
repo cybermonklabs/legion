@@ -5,9 +5,9 @@
         [--copy-toolchain] [CASE...]
 
 These are files that a compile looks for, the environment, the libraries and packages of the lakefile, files of the build
-directory that somebody else changed, a build that is killed, and sources that change while they compile. `run_edits.py` has the
-edits of sources, and `toolchain.py` what happens to files of the toolchain. With `--copy-toolchain` one case more lets the
-toolchain and the sources change in turn, in a copy of the toolchain, about 4 GB.
+directory that somebody else changed, a build that is killed, sources that change while they compile, and where a compile runs out
+of heartbeats. `run_edits.py` has the other edits of sources, and `toolchain.py` what happens to files of the toolchain. With
+`--copy-toolchain` one case more lets the toolchain and the sources change in turn, in a copy of the toolchain, about 4 GB.
 
 After each change every program builds once more. A program is right when
 
@@ -320,6 +320,20 @@ UNASKED = {
     "Mover": 'let d ← IO.FS.createTempDir\n  IO.FS.writeFile (d / "a") ""\n  IO.FS.rename (d / "a") (d / "b")\n  IO.FS.removeDirAll d\n',
     "Path": 'discard <| IO.getEnv "PATH"\n',
 }
+# A module whose compile runs out of heartbeats and goes on, and one that names the same of `Garden.B` and does not. Where a limit is
+# reached can hang on anything below a module, and no record says what of the imports counted until then. So the first has to compile
+# after an edit below it that changes only a proof, though a build from nothing gives it the same files, and the second is kept.
+TIRED = """import Lean.Elab.Command
+import Garden.B
+
+open Lean Elab Command
+
+run_cmd liftCoreM do
+  let small : Core.Context → Core.Context := fun context => { context with maxHeartbeats := 1 }
+  let gaveUp ← tryCatchRuntimeEx (withReader small (Core.checkMaxHeartbeats "Garden") *> pure false) fun _ => pure true
+  logInfo m!"it ran out of heartbeats: {gaveUp}, and b is {Garden.b}"
+"""
+PLAIN = "import Garden.B\n\ndef Garden.plain : Nat := Garden.b + 1\n"
 # what a compile is given beside its source, as far as it is the same in each directory
 GIVEN = """for name in ["LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "LEAN", "LEAN_AR", "LEAN_CC", "LEAN_GITHASH", "LAKE", "LAKE_HOME", "LEAN_NUM_THREADS"] do
     Lean.logInfo m!"{name}: {(← IO.getEnv name).isSome}"
@@ -1348,6 +1362,14 @@ CASES = {
         files(**{f"Garden/{name}.lean": WITH + act for name, act in UNASKED.items()}) | {"notes.txt": "one\n"},
         [("nothing changes", nothing), ("nor now", nothing)],
         never=tuple(f"Garden.{name}" for name in UNASKED),
+    ),
+    "heartbeats": Case(
+        "a module runs out of heartbeats and goes on, and a proof below it changes",
+        files(**{"Garden/Tired.lean": TIRED, "Garden/Plain.lean": PLAIN}),
+        [("another proof below", write("Garden/B.lean", B.replace(":= rfl\n", ":= Eq.refl _\n"))), ("nothing changes", nothing)],
+        because={"another proof below": {"Garden.Tired": ""}},
+        kept={"another proof below": ("Garden.A", "Garden.Plain"), "nothing changes": ("Garden", "Garden.A", "Garden.B", "Garden.Plain", "Garden.Tired")},
+        found_by=("heartbeats",),
     ),
     "same-time": Case(
         "a source of the same size and times",
