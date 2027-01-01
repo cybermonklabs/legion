@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
@@ -499,6 +500,8 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 
 	ask := apitest.CreateAnswerListAsk(t, handler, issue.Key, "Ship on Friday?")
 	apitest.RequireThreadLogins(t, database, "ask.opened", ask.ID)
+	storetest.LetThreadRowsLackAPart(t, database)
+	storetest.PlantSnoozeAlone(t, database, "carol", "ask", ask.ID)
 	clarifying := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Why Friday?", "ask_id": ask.ID}, "alice")
 	apitest.RequireThreadLogins(t, database, "comment.created", clarifying.ID, "alice")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{"text": "Yes."}, "bob"); response.Code != http.StatusOK {

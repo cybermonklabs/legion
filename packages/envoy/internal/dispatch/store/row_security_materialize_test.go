@@ -6,14 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -53,6 +50,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231093547_role_failed_event_keys", RowSecurityRoleFailedSQL, RowSecurityRoleFailedDownSQL},
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
+		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -78,6 +76,21 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchCheckInRowSecurity(t)
+}
+
+func matchCheckInRowSecurity(t *testing.T) {
+	t.Helper()
+	const path = "migrations/" + checkInTableMigration + ".up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), checkInRowSecurityStart)
+	if !found {
+		t.Fatalf("%s has no start of its generated project protection", path)
+	}
+	protection, err := checkInRowSecuritySQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -92,72 +105,9 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(held) != rendered && !matchesWithoutDroppedTables(t, string(held), rendered) {
+	if string(held) != rendered {
 		writer, _, _ := strings.Cut(t.Name(), "/")
 		t.Errorf("%s differs from its renderer. A migration that main holds is never written again: put the change into a new one. Only a file that no release has can be regenerated, with -run '^%s$' -update-content-row-security", path, writer)
-	}
-}
-
-var droppedTables = sync.OnceValues(func() (*regexp.Regexp, error) {
-	paths, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
-	if err != nil {
-		return nil, err
-	}
-	drop := regexp.MustCompile(`(?im)^drop table public\.(\w+);`)
-	var names []string
-	for _, path := range paths {
-		sql, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, dropped := range drop.FindAllStringSubmatch(string(sql), -1) {
-			if _, stands := RowSecurityClasses[dropped[1]]; !stands {
-				names = append(names, dropped[1])
-			}
-		}
-	}
-	return regexp.Compile(`\bpublic"?\."?(` + strings.Join(names, "|") + `)(_row_security_stamp)?\b`)
-})
-
-func matchesWithoutDroppedTables(t *testing.T, held, rendered string) bool {
-	t.Helper()
-	dropped, err := droppedTables()
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := func(statement string) string {
-		first, _, _ := strings.Cut(statement, "\n")
-		return first
-	}
-	heads := map[string]bool{}
-	written := slices.DeleteFunc(pgmigrate.Statements(held), func(statement string) bool {
-		names := dropped.MatchString(statement)
-		heads[head(statement)] = heads[head(statement)] || names
-		return names
-	})
-	made := slices.DeleteFunc(pgmigrate.Statements(rendered), func(statement string) bool { return heads[head(statement)] })
-	return slices.Equal(written, made)
-}
-
-func TestAMigrationMatchesItsRendererButForADroppedTable(t *testing.T) {
-	t.Parallel()
-	const held = "alter table public.repo_projects add a text;\nalter table public.issues add a text;\ncreate function public.f() as $$\nupdate public.repo_projects set a = '';\nupdate public.issues set a = '';\n$$;\n"
-	const rendered = "alter table public.issues add a text;\ncreate function public.f() as $$\nupdate public.issues set a = '';\n$$;\n"
-	for _, test := range []struct {
-		name, held, rendered string
-		want                 bool
-	}{
-		{"the registry has the table no more", held, rendered, true},
-		{"another statement changed", held, strings.Replace(rendered, "issues add a", "issues add b", 1), false},
-		{"another statement is gone", held, strings.Replace(rendered, "alter table public.issues add a text;\n", "", 1), false},
-		{"the renderer writes one more", held, rendered + "alter table public.issues add b text;\n", false},
-		{"no dropped table", rendered, strings.Replace(rendered, "set a", "set b", 1), false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := matchesWithoutDroppedTables(t, test.held, test.rendered); got != test.want {
-				t.Errorf("matches = %t, want %t", got, test.want)
-			}
-		})
 	}
 }
 

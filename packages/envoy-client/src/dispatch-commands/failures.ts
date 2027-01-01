@@ -276,7 +276,7 @@ const MISSING_CODES = {
   issue: "ISSUE_NOT_FOUND",
 } as const;
 
-function dispatchNotFound(
+export function dispatchNotFound(
   error: unknown,
   kind: keyof typeof MISSING_CODES
 ): error is DispatchServiceError {

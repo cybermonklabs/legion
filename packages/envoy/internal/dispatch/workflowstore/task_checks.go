@@ -726,6 +726,12 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		return nil
 	}
 	kept := w.keptResult(slot, source)
+	if !source.Current && !kept {
+		original := w.DeliveryPull(source)
+		if original == nil || original.RepositoryID != pull.RepositoryID || original.PullID != pull.PullID {
+			return nil
+		}
+	}
 	set, ids, known := w.producerCIChecks(pull)
 	if !known {
 		return nil
@@ -764,6 +770,22 @@ func failedTaskCI(check TaskCheck) bool {
 		check.Reason == model.PassSubjectReasonFail && cicase.Ended(check.CI)
 }
 
+func (w *TaskWorkflow) ciRepairRound(slot *TaskSlot, source *TaskAttempt) (fix, round string) {
+	for _, active := range w.FailureRounds {
+		if !slices.Contains(active.Failed, source.ID) && !slices.ContainsFunc(w.CIFailures, func(previous TaskCIFailure) bool {
+			return previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID)
+		}) {
+			continue
+		}
+		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
+			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
+			fix = pending.ID
+		}
+		return fix, active.ID
+	}
+	return "", ""
+}
+
 func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, ci taskCIObservation, serial int64) error {
 	for _, failure := range w.CIFailures {
 		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check.ID &&
@@ -771,20 +793,7 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 			return nil
 		}
 	}
-	var fix, round string
-	for _, active := range w.FailureRounds {
-		if !slices.Contains(active.Failed, source.ID) && !slices.ContainsFunc(w.CIFailures, func(previous TaskCIFailure) bool {
-			return previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID)
-		}) {
-			continue
-		}
-		round = active.ID
-		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
-			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
-			fix = pending.ID
-		}
-		break
-	}
+	fix, round := w.ciRepairRound(slot, source)
 	if fix == "" {
 		if !source.Current && !w.keptResult(slot, source) {
 			return nil

@@ -22,10 +22,11 @@ func HoldIssueElsewhere(t *testing.T, database *store.Store, keys ...string) *lo
 	for index, key := range keys {
 		owners[index] = store.IssueOwner(key)
 	}
-	return holdElsewhere(t, database, owners...)
+	return HoldElsewhere(t, database, owners...)
 }
 
-func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *lockstep.Hold {
+// HoldElsewhere holds the locks of owners in a transaction of its own, as another process would, until the test releases it.
+func HoldElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *lockstep.Hold {
 	t.Helper()
 	hold := &lockstep.Hold{Name: fmt.Sprintf("the locks of %v in another process", owners), Step: lockstep.StepOwner}
 	lockstep.Begin(t, database, hold)
