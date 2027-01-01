@@ -9,14 +9,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -31,6 +35,7 @@ type strandedRoutineSideQuestion struct {
 	rig    *testserver.RewriteRig
 	id     string
 	resume func()
+	sweep  func()
 }
 
 func strandRoutineSideQuestion(t *testing.T, envoyURL string) strandedRoutineSideQuestion {
@@ -41,7 +46,7 @@ func strandRoutineSideQuestion(t *testing.T, envoyURL string) strandedRoutineSid
 	id := testserver.SweepRig{T: t, Database: database}.StrandSideQuestions(document, 1, "10 seconds")[0]
 	ctx := t.Context()
 	return strandedRoutineSideQuestion{
-		rig: &testserver.RewriteRig{T: t, Database: database},
+		rig: &testserver.RewriteRig{T: t, Handler: handler, Database: database, Served: served},
 		id:  id,
 		resume: func() {
 			t.Helper()
@@ -49,7 +54,82 @@ func strandRoutineSideQuestion(t *testing.T, envoyURL string) strandedRoutineSid
 				t.Fatalf("resume the side question: %v", err)
 			}
 		},
+		sweep: func() {
+			t.Helper()
+			if err := api.ServerSettleOwedDeliveriesForTest(served, ctx); err != nil {
+				t.Fatalf("run the delivery sweep: %v", err)
+			}
+		},
 	}
+}
+
+func (q strandedRoutineSideQuestion) age(t *testing.T, by time.Duration) {
+	t.Helper()
+	if _, err := q.rig.Database.Pool.Exec(t.Context(), `update definitions set created_at = now() - $2::interval where id = $1::uuid`,
+		q.id, core.IntervalOfForTest(by)); err != nil {
+		t.Fatalf("make definition %s %s old: %v", q.id, by, err)
+	}
+}
+
+func (q strandedRoutineSideQuestion) answer(t *testing.T, body string) (int, string, string) {
+	t.Helper()
+	response := apitest.SessionRequest(t, q.rig.Handler, http.MethodPost, "/api/v2/messages/"+q.id+"/replies", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": routineSideQuestionWriter}, "attempt": 1, "body": body,
+	})
+	var read struct{ State, Body string }
+	if response.Code == http.StatusAccepted {
+		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+			t.Fatalf("decode the writer's answer: %v: %s", err, response.Body.String())
+		}
+	}
+	return response.Code, read.State, response.Body.String()
+}
+
+func (q strandedRoutineSideQuestion) requireSettledUnsent(t *testing.T, when string) {
+	t.Helper()
+	if stored := q.rig.StoredSideQuestion(q.id); stored.Owed || !stored.Cleared() {
+		t.Fatalf("%s: %v, want the question settled unsent, its writer and question cleared", when, stored)
+	}
+}
+
+type switchedListener struct {
+	mu      sync.Mutex
+	handler http.Handler
+}
+
+func (l *switchedListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	handler := l.handler
+	l.mu.Unlock()
+	handler.ServeHTTP(w, r)
+}
+
+func (l *switchedListener) serve(handler http.Handler) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.handler = handler
+}
+
+func serveSwitchedListener(t *testing.T, first http.Handler) (*switchedListener, string) {
+	t.Helper()
+	listener := &switchedListener{handler: first}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	return listener, server.URL
+}
+
+func earlierListener(refused *atomic.Int32) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		refused.Add(1)
+		core.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	})
+}
+
+func refusingRoutineListener(status int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(routineDeliveryHeader, "1")
+		core.WriteJSON(w, status, listenerwire.APIError{Error: "the listener refuses the send"})
+	})
 }
 
 func (q strandedRoutineSideQuestion) requireOwed(t *testing.T, when string) {
@@ -165,6 +245,210 @@ func TestASideQuestionStaysOwedWhileTheListenerRefusesConnections(t *testing.T) 
 	if stored := question.rig.StoredSideQuestion(question.id); stored.Owed || !stored.Asks(routineSideQuestionWriter, routineSideQuestion) {
 		t.Fatalf("after the admitted listener's send: %v, want the same writer and question with the debt settled", stored)
 	}
+}
+
+func TestASideQuestionTheRoutineRouteCouldNotTakeStaysOwedForTheIntentDayAndWaitsFromItsSend(t *testing.T) {
+	t.Parallel()
+	var refused, delivered atomic.Int32
+	listener, url := serveSwitchedListener(t, earlierListener(&refused))
+	question := strandRoutineSideQuestion(t, url)
+	question.resume()
+	question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+	question.rig.EndSideQuestionWait(question.id)
+	question.sweep()
+	question.requireOwed(t, "after a sweep past the 60 s wait while the routine route is still missing")
+	if refused.Load() != 2 {
+		t.Fatalf("the earlier listener refused %d sends, want the first send and the sweep's", refused.Load())
+	}
+	if agent := question.rig.AgentOf(question.id); agent.State != core.DefinitionAgentWaiting || agent.Until == nil ||
+		!agent.Until.After(time.Now().Add(model.IntentMaxRetryAge/2)) {
+		t.Fatalf("past the 60 s wait the definition's agent reads %+v, want waiting until the intent day after its creation", agent)
+	}
+	listener.serve(routineRouteListener(t, &delivered))
+	for range 2 {
+		question.sweep()
+	}
+	if delivered.Load() != 1 {
+		t.Fatalf("the routine route took %d sends of the side question, want exactly one", delivered.Load())
+	}
+	if stored := question.rig.StoredSideQuestion(question.id); stored.Owed || !stored.Asks(routineSideQuestionWriter, routineSideQuestion) {
+		t.Fatalf("after the routine route's send: %v, want the same writer and question with the debt settled", stored)
+	}
+	if agent := question.rig.AgentOf(question.id); agent.State != core.DefinitionAgentWaiting || agent.Until == nil ||
+		!agent.Until.After(time.Now()) || agent.Until.After(time.Now().Add(core.SideQuestionWaitForTest)) {
+		t.Fatalf("after the late send the definition's agent reads %+v, want waiting until 60 s after the send", agent)
+	}
+	if status, state, body := question.answer(t, apitest.AgentAnswer); status != http.StatusAccepted || state != core.DefinitionAgentAnswered {
+		t.Fatalf("the writer's answer within 60 s of the late send: %d %s, want 202 with state answered", status, body)
+	}
+}
+
+func TestARefusedSideQuestionIsSettledUnsentAtOnce(t *testing.T) {
+	t.Parallel()
+	t.Run("a 400 at the first send", func(t *testing.T) {
+		t.Parallel()
+		_, url := serveSwitchedListener(t, refusingRoutineListener(http.StatusBadRequest))
+		question := strandRoutineSideQuestion(t, url)
+		question.resume()
+		question.requireSettledUnsent(t, "after the listener's 400")
+	})
+	t.Run("a 400 after an earlier listener's 404", func(t *testing.T) {
+		t.Parallel()
+		var refused, delivered atomic.Int32
+		listener, url := serveSwitchedListener(t, earlierListener(&refused))
+		question := strandRoutineSideQuestion(t, url)
+		question.resume()
+		question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+		listener.serve(refusingRoutineListener(http.StatusBadRequest))
+		question.resume()
+		question.requireSettledUnsent(t, "after the listener's 400 within the intent day")
+		listener.serve(routineRouteListener(t, &delivered))
+		question.sweep()
+		if delivered.Load() != 0 {
+			t.Fatalf("the routine route took %d sends of a side question that a 400 settled, want none", delivered.Load())
+		}
+	})
+}
+
+func TestASideQuestionUnsentForTheWholeIntentDayLapses(t *testing.T) {
+	t.Parallel()
+	var refused, delivered atomic.Int32
+	listener, url := serveSwitchedListener(t, earlierListener(&refused))
+	question := strandRoutineSideQuestion(t, url)
+	question.resume()
+	question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+	question.age(t, model.IntentMaxRetryAge+time.Second)
+	question.sweep()
+	question.requireSettledUnsent(t, "after a sweep past the intent day")
+	if refused.Load() != 1 {
+		t.Fatalf("the earlier listener refused %d sends, want only the first: the sweep sends no question past the intent day", refused.Load())
+	}
+	listener.serve(routineRouteListener(t, &delivered))
+	question.sweep()
+	if delivered.Load() != 0 {
+		t.Fatalf("the routine route took %d sends of a lapsed side question, want none", delivered.Load())
+	}
+}
+
+const release82LapsedSideQuestion = `(question_owed or
+	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))` +
+	` and (agent_answer is not null or created_at + $1::interval <= now())`
+
+const release82SettleLapsedSideQuestions = `
+			update definitions set question_owed = false, side_question_claimed_at = null,
+			writer = case when agent_answer is null then null else writer end,
+			agent_question = case when agent_answer is null then null else agent_question end
+			where ` + release82LapsedSideQuestion + ` and id in (
+				select id from definitions
+				where ` + release82LapsedSideQuestion + `
+				order by created_at
+				limit $2
+			)`
+
+const release82ClaimSideQuestion = `
+		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
+		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
+		  and (question_owed or
+	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))
+		returning side_question_claimed_at`
+
+const release82SettleSentSideQuestion = `update definitions set side_question_claimed_at = null
+	where id = $1::uuid and side_question_claimed_at = $2`
+
+func lapseAsRelease82(t *testing.T, question strandedRoutineSideQuestion) {
+	t.Helper()
+	settled, err := question.rig.Database.Pool.Exec(t.Context(), release82SettleLapsedSideQuestions,
+		core.IntervalOfForTest(core.SideQuestionWaitForTest), 100, core.IntervalOfForTest(core.SideQuestionClaimBound))
+	if err != nil || settled.RowsAffected() != 1 {
+		t.Fatalf("the lapse of legion-envoy-v82.0.0's sweep (b19cafb0 internal/dispatch/api/graph/delivery_sweep.go:103,116-123) settled %d questions (%v), want the one",
+			settled.RowsAffected(), err)
+	}
+	question.requireSettledUnsent(t, "after legion-envoy-v82.0.0's lapse")
+}
+
+func sendAsRelease82(t *testing.T, question strandedRoutineSideQuestion) {
+	t.Helper()
+	var claimed time.Time
+	if err := question.rig.Database.Pool.QueryRow(t.Context(), release82ClaimSideQuestion, question.id,
+		core.IntervalOfForTest(core.SideQuestionWaitForTest), core.IntervalOfForTest(core.SideQuestionClaimBound)).Scan(&claimed); err != nil {
+		t.Fatalf("legion-envoy-v82.0.0's claim of the side question (b19cafb0 graphkit.(*Server).ClaimSideQuestion): %v", err)
+	}
+	if settled, err := question.rig.Database.Pool.Exec(t.Context(), release82SettleSentSideQuestion, question.id, claimed); err != nil || settled.RowsAffected() != 1 {
+		t.Fatalf("legion-envoy-v82.0.0's settle of the sent side question settled %d rows (%v), want the one", settled.RowsAffected(), err)
+	}
+}
+
+func TestASideQuestionThatAnOlderReleasesSweepSettledIsSentOnceWithinTheIntentDay(t *testing.T) {
+	t.Parallel()
+	var refused, delivered atomic.Int32
+	listener, url := serveSwitchedListener(t, earlierListener(&refused))
+	question := strandRoutineSideQuestion(t, url)
+	question.resume()
+	question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+	question.rig.EndSideQuestionWait(question.id)
+	lapseAsRelease82(t, question)
+	listener.serve(routineRouteListener(t, &delivered))
+	for range 2 {
+		question.sweep()
+	}
+	if delivered.Load() != 1 {
+		t.Fatalf("the routine route took %d sends of the side question that legion-envoy-v82.0.0 settled, want exactly one", delivered.Load())
+	}
+	if stored := question.rig.StoredSideQuestion(question.id); stored.Owed || !stored.Asks(routineSideQuestionWriter, routineSideQuestion) {
+		t.Fatalf("after the routine route's send: %v, want the writer and question back with the debt settled", stored)
+	}
+	if status, state, body := question.answer(t, apitest.AgentAnswer); status != http.StatusAccepted || state != core.DefinitionAgentAnswered {
+		t.Fatalf("the writer's answer within 60 s of the send: %d %s, want 202 with state answered", status, body)
+	}
+}
+
+func TestASideQuestionThatAnOlderReleaseSettledStaysSettledOutsideTheIntentDay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		unavailable bool
+		age         time.Duration
+	}{
+		{"control: no send of it failed for want of the routine route", false, core.SideQuestionWaitForTest + time.Second},
+		{"control: its intent day has ended", true, model.IntentMaxRetryAge + time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refused, delivered atomic.Int32
+			listener, url := serveSwitchedListener(t, earlierListener(&refused))
+			question := strandRoutineSideQuestion(t, url)
+			if row.unavailable {
+				question.resume()
+				question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+			}
+			question.age(t, row.age)
+			lapseAsRelease82(t, question)
+			listener.serve(routineRouteListener(t, &delivered))
+			question.sweep()
+			if delivered.Load() != 0 {
+				t.Fatalf("the routine route took %d sends of the side question, want none", delivered.Load())
+			}
+			question.requireSettledUnsent(t, "after this release's sweep")
+		})
+	}
+	t.Run("control: an older release sent it", func(t *testing.T) {
+		t.Parallel()
+		var refused, delivered atomic.Int32
+		listener, url := serveSwitchedListener(t, earlierListener(&refused))
+		question := strandRoutineSideQuestion(t, url)
+		question.resume()
+		question.requireOwed(t, "after an earlier listener's 404 on the routine route")
+		sendAsRelease82(t, question)
+		question.rig.EndSideQuestionWait(question.id)
+		listener.serve(routineRouteListener(t, &delivered))
+		question.sweep()
+		if delivered.Load() != 0 {
+			t.Fatalf("the routine route took %d sends of a side question that legion-envoy-v82.0.0 sent, want none", delivered.Load())
+		}
+		if stored := question.rig.StoredSideQuestion(question.id); stored.Owed || !stored.Asks(routineSideQuestionWriter, routineSideQuestion) {
+			t.Fatalf("after this release's sweep: %v, want the sent question as legion-envoy-v82.0.0 left it", stored)
+		}
+	})
 }
 
 func TestASideQuestionStaysOwedWhenAGatewayAnswersWithoutTheRoutineHeader(t *testing.T) {
