@@ -39,6 +39,7 @@ import {
 } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { armHeldClick, useReadPress } from "../../components/held-press";
+import { JumpToLatest } from "../../components/JumpToLatest";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -846,7 +847,7 @@ export function AgentTranscript({
     [gapControls]
   );
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
-  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, front && !follow.atEnd, "page");
   return (
     <ErrorBoundary region="this conversation" resetKey={resetKey}>
@@ -912,15 +913,14 @@ export function AgentTranscript({
           />
         </ThreadPrimitive.Viewport>
         {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
-            <Button
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              variant="primary"
-            >
-              {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
-            </Button>
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+            <JumpToLatest
+              fresh={follow.newCount}
+              jump={() => {
+                follow.jumpToEnd();
+                return null;
+              }}
+            />
           </div>
         )}
       </div>
