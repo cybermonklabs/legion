@@ -361,8 +361,7 @@ type familyWriter struct {
 // there, and is stored (its PubAck names the capturing stream, whose count rises), where the
 // reviewed rows have the family cross from that account (writerSubjects); from every other such
 // account its publish of the family comes back as the server's no-responders status and the
-// capturing stream's count stays. A family no writer publishes from any account at the step, as
-// catch-up's control rows are while catch-up's grant names none of their subjects, is
+// capturing stream's count stays. A family no writer publishes from any account at the step is
 // refused from every account on the instance of its pattern. Each writer the table names, a
 // fixture writer under its reviewed grant in its account, a CLIENTS writer under its production
 // grant on its reviewed operations, the intake receiver under its production grant and the held

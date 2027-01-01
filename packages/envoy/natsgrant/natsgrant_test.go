@@ -60,8 +60,11 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
 			tokens := strings.Split(entry, ".")
-			if tokens[0] == "$KV" {
+			switch tokens[0] {
+			case "$KV":
 				tokens = []string{"KV_" + tokens[1]}
+			case "$O":
+				tokens = []string{"OBJ_" + tokens[1]}
 			}
 			if slices.ContainsFunc(tokens, func(token string) bool {
 				return (strings.HasPrefix(token, "ENVOY_") || strings.HasPrefix(token, "KV_") || strings.HasPrefix(token, "OBJ_")) && !stores[token]

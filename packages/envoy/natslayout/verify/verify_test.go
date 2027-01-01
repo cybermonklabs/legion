@@ -1019,9 +1019,6 @@ func verifierRows() []verifierRow {
 		{"witness-route-excluded", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.catchup.witness")
 		}, RuleRouteExclusion, "notifications.envoy.catchup.witness", false},
-		{"catchup-lane-route-excluded", firstHold, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "notifications.envoy.control.catchup.zz")
-		}, RuleRouteExclusion, "notifications.envoy.control.catchup.>", false},
 	}
 	return rows
 }

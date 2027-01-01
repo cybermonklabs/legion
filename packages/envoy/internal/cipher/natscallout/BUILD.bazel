@@ -91,7 +91,8 @@ LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 # keep
 # The moves of one level to the next, which natscallout_level_rolls_test runs and
 # natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs all of
-# its moves at once, in one round, inside a small test's deadline.
+# its moves at once, in one round, inside a small test's deadline: its -test.parallel is at least the
+# number of its moves, and the 16 of natscallout_level_rolls_test leaves room for later levels.
 LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/^level_"
 
 # keep

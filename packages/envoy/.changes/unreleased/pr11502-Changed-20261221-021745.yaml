@@ -18,6 +18,9 @@ body: |-
   pin, or else restart the hub's pods once the auth service has rolled out. A `gcp:NatsHub` that
   renders a user built on the listener grant replaces its VM once; an `aws:NatsService` is
   unchanged. A clustered hub's chart values are refused where they could give JetStream a domain.
+  `Dispatch` also gains `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
+  `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, which a clustered hub takes by a reload and which change
+  no deny digest.
 time: 2026-12-21T02:17:45Z
 custom:
   Issue: pr11502

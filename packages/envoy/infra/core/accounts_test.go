@@ -390,7 +390,7 @@ func TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS(t *testing.T) {
 type mutatedLayoutRow struct {
 	name    string
 	step    natslayout.Step
-	mutate  func(t *testing.T, l *natslayout.Layout, a *core.Authorization)
+	mutate  func(t *testing.T, l *natslayout.Layout)
 	rule    verify.Rule
 	subject string
 }
@@ -398,13 +398,13 @@ type mutatedLayoutRow struct {
 func mutatedLayoutRows() []mutatedLayoutRow {
 	firstHold, containment := natslayout.StepFirstHold, natslayout.StepContainment
 	jetStream, clients, store := natslayout.JetStreamAccount, natslayout.ClientsAccount, natslayout.StoreAccount
-	mapped := func(subject string, local natslayout.Local) func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+	mapped := func(subject string, local natslayout.Local) func(t *testing.T, l *natslayout.Layout) {
+		return func(t *testing.T, l *natslayout.Layout) {
 			layoutStreamImport(t, l, jetStream, clients, subject, local)
 		}
 	}
-	imported := func(subject string) func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-		return func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+	imported := func(subject string) func(t *testing.T, l *natslayout.Layout) {
+		return func(t *testing.T, l *natslayout.Layout) {
 			layoutServiceImport(t, l, jetStream, store, subject)
 		}
 	}
@@ -415,25 +415,25 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 		{"map-dollar-placeholder", firstHold, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
 		{"map-wildcard-function", firstHold, mapped("ordinary.*.>", natslayout.MapTo("notifications.envoy.{{wildcard(1)}}.session.>")), verify.RuleProtectedStreamImport, "notifications.envoy.*.session.>"},
 		{"map-partial-overlap", firstHold, mapped("ordinary.*", natslayout.MapTo("notifications.envoy.kept.$1.p1")), verify.RuleProtectedStreamImport, "notifications.envoy.kept.*.p1"},
-		{"map-store-key", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		{"map-store-key", containment, func(t *testing.T, l *natslayout.Layout) {
 			layoutStreamImport(t, l, store, clients, "ordinary.x", natslayout.MapTo("$KV.envoy_role_outcomes.head.c1"))
 		}, verify.RuleJetStreamAccountImport, "$KV.envoy_role_outcomes.head.c1"},
-		{"flow-control-without-a-create", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		{"flow-control-without-a-create", containment, func(t *testing.T, l *natslayout.Layout) {
 			layoutServiceImport(t, l, clients, store, outcomesFlowFirst)
 		}, verify.RuleFlowControlExport, outcomesFlowFirst},
-		{"flow-control-in-the-domain-form", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		{"flow-control-in-the-domain-form", containment, func(t *testing.T, l *natslayout.Layout) {
 			layoutServiceImport(t, l, clients, store, outcomesFlowSecond)
 		}, verify.RuleFlowControlExport, outcomesFlowSecond},
-		{"static-user-in-clickhouse", firstHold, func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
-			l.Placements = append(l.Placements, natslayout.Placement{Occupant: natslayout.Occupant{Kind: natslayout.KindStatic, User: a.Users[0].Name}, Account: natslayout.ClickHouseAccount})
+		{"static-user-in-clickhouse", firstHold, func(t *testing.T, l *natslayout.Layout) {
+			l.Placements = append(l.Placements, natslayout.Placement{Occupant: natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-listener"}, Account: natslayout.ClickHouseAccount})
 		}, verify.RuleStaticUserAccount, natslayout.KindStatic + "/example-listener"},
-		{"double-delivery-declared", containment, func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		{"double-delivery-declared", containment, func(t *testing.T, l *natslayout.Layout) {
 			layoutServiceImport(t, l, clients, jetStream, "$JS.API.STREAM.INFO.*")
 		}, verify.RuleDoubleDelivery, "$JS.API.STREAM.INFO.*"},
 		{"double-delivery-server-import", containment, imported("$JS.API.STREAM.INFO." + outcomesStream), verify.RuleDoubleDelivery, "$JS.API.STREAM.INFO." + outcomesStream},
-		{"double-delivery-flow-control-pair", containment, func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
-			imported(outcomesFlowFirst)(t, l, a)
-			imported(outcomesFlowSecond)(t, l, a)
+		{"double-delivery-flow-control-pair", containment, func(t *testing.T, l *natslayout.Layout) {
+			imported(outcomesFlowFirst)(t, l)
+			imported(outcomesFlowSecond)(t, l)
 		}, verify.RuleDoubleDelivery, outcomesFlowSecond},
 		{"same-name-jsapi-into-js-account", containment, imported(outcomesInfo), verify.RuleDoubleDelivery, outcomesInfo},
 		{"same-name-reset-into-js-account", containment, imported(outcomesReset), verify.RuleDoubleDelivery, outcomesReset},
@@ -452,7 +452,7 @@ func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, row.step)
 			l := declaredStep(t, row.step, edgeInputs())
-			row.mutate(t, &l, &a)
+			row.mutate(t, &l)
 			text, err := core.RenderLayout(a, l)
 			require.Empty(t, text, "a refused layout rendered text")
 			requireRenderRefusal(t, err, row.rule, row.subject)
@@ -755,21 +755,6 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: natslayout.ResponseSingleton})
 		_, err := core.RenderStep(a, in)
 		requireRenderRefusal(t, err, verify.RuleClassification, roleDeadLetters)
-	})
-
-	t.Run("call-on-no-store-of-catchup", func(t *testing.T) {
-		t.Parallel()
-		a := stepRenderInput(t, natslayout.StepFirstHold)
-		in := productionInputs(t, a.EdgeMachines)
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: outcomesInfo, Target: outcomesStream, Response: natslayout.ResponseSingleton})
-		text, err := core.RenderStep(a, in)
-		require.Empty(t, text, "a refused input rendered text")
-		var refused *core.InputError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, "accountLayout", refused.Input)
-		require.ErrorContains(t, err, outcomesInfo, "the refusal names the row")
-		var refusal verify.Refusal
-		require.False(t, errors.As(err, &refusal), "%v holds the verifier's refusal, not the declaration's", err)
 	})
 }
 

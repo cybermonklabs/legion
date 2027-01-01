@@ -1982,8 +1982,26 @@ A hub at that step takes the change by a restart ([A file with accounts comes by
 ### The release without the control store
 
 This release declares the store `ENVOY_CONTROL` no longer.
-No program of this release reads it, writes it or makes it, and the topology table never held it.
-A hub that has the store keeps it in the account that holds it, since nothing in this release deletes or moves it.
+No program of this release reads it, writes it or makes it.
+A hub that has the store keeps it, since nothing in this release deletes a store.
+
+The checks that compare a hub with the declared stores do not see it:
+
+- `envoy-infra topology check` and `apply` read the stores of the topology table alone.
+  The table never held this store, so `check` reports no difference for it, `apply` leaves it as it is, and `list` does not name it.
+
+- The layout steps placed it in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
+  They place it nowhere now, so neither step moves it.
+  It stays in the account that holds it when the step is applied, and the operator's user gets no row to move it.
+
+So in a hold, four logins of the operator lose the rows that moved the store:
+
+- The user `service` on a hub with no layout step, and `operator-notifications` at the containment cut, can take no snapshot of it.
+
+- `operator-notifications` at the first hold, and `operator-store` at the containment cut, cannot restore it.
+
+Each of the four can still delete it, by `$JS.API.STREAM.DELETE.*`.
+A login that the auth service admitted before keeps its rows until it connects again.
 
 The grant of Dispatch loses its two reads of the store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`:
 
