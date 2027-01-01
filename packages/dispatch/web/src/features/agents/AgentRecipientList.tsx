@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { MultiSelect } from "../../components/MultiSelect";
 import { useCachedAgentText } from "../refs/AgentName";
@@ -10,6 +10,7 @@ interface AgentRecipientListProps {
   readonly onChange: (selected: string[]) => void;
   readonly selected: readonly string[];
   readonly triggerClassName?: string;
+  readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
 export function AgentRecipientList({
@@ -18,6 +19,7 @@ export function AgentRecipientList({
   onChange,
   selected,
   triggerClassName,
+  triggerRef,
 }: AgentRecipientListProps): ReactNode {
   const { agents, isError, isPending, refetch } = useAgentRows();
   const text = useCachedAgentText();
@@ -55,6 +57,7 @@ export function AgentRecipientList({
       searchLabel="Search agents"
       selected={selected}
       triggerClassName={triggerClassName}
+      triggerRef={triggerRef}
     />
   );
 }

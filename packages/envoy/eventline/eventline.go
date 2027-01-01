@@ -11,6 +11,11 @@
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
 // the bytes they hold, is lost, and its number is a gap. A line takes at most the first 4 KiB of each
 // text into the queue (logging.BoundText), so a caller whose text a line holds cannot fill it.
+//
+// Every line goes through internal/logging's NewCloudHandler: one JSON object a line, at INFO, in
+// the form Cloud Logging reads, whatever handler the program writes its other logs with. The
+// listener, the intake receiver and the daemon write their other logs with level and msg, so the
+// lines do not go through the handlers of those logs.
 package eventline
 
 import (
@@ -37,6 +42,7 @@ const (
 	Listener       Program = "listener"
 	Dispatch       Program = "dispatch"
 	IntakeReceiver Program = "intake-receiver"
+	RoleService    Program = "role-service"
 	Daemon         Program = "daemon"
 )
 
@@ -193,8 +199,8 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 // write every line and record queued before the call; what is not written by then is lost when the
 // program exits. A program calls it, or its StopWindow's StopLog, right before an exit after Start
 // whose lines it must keep, with a deadline inside the stop's own budget, so a clean stop loses
-// nothing it wrote: Dispatch, the intake receiver and the daemon before each exit through their
-// windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
+// nothing it wrote: Dispatch, the intake receiver, the role service and the daemon before each exit
+// through their windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
 // each written in its turn, since a program can write one between its stop and its exit, and a
 // later call waits for those by its own deadline. Before Start it does nothing.
 func StopBy(deadline time.Time) {

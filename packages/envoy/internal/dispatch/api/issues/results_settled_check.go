@@ -13,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -51,7 +54,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 		}
 		blockID = ref.Block
 		pin = ref.Pin
-		document, held, err := s.VerificationDocument(ctx, q, ref.IssueKey, ref.ID)
+		document, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, ref.IssueKey, ref.ID)
 		if err != nil {
 			return ResolvedCheck{}, err
 		}
@@ -102,7 +105,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 			return ResolvedCheck{}, err
 		}
 		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
-			return !core.SeesAnswerProject(readCtx, caller, match.project, match.private)
+			return !issuekit.SeesAnswerProject(readCtx, caller, match.project, match.private)
 		})
 	}
 	if pin != 0 {
@@ -120,7 +123,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 		if version := match.check.approvalCandidate; version != 0 {
 			approved, held, err := approvedCheckResolution(ctx, q, match.check.CheckBlockRef, version)
 			if err != nil {
-				var unreadable *core.UnreadableCheckVersion
+				var unreadable *checkkit.UnreadableCheckVersion
 				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
 					continue
 				}
@@ -220,7 +223,7 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 		if err != nil {
 			return checkResolution{}, err
 		}
-		if !held || (pinned != current && !core.EqualCheckWords(pinned, current)) {
+		if !held || (pinned != current && !checkkit.EqualCheckWords(pinned, current)) {
 			return checkResolution{}, unknownResultPin(value, currentVersion)
 		}
 	}
@@ -239,11 +242,11 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 		if err != nil {
 			return checkResolution{}, err
 		}
-		behind = !held || (stamped != current && !core.EqualCheckWords(stamped, current))
+		behind = !held || (stamped != current && !checkkit.EqualCheckWords(stamped, current))
 	}
 	if behind {
 		document, _, _ := strings.Cut(value, "#")
-		return checkResolution{}, core.BlockIndexOwed(ctx, document, value, latest)
+		return checkResolution{}, graphkit.BlockIndexOwed(ctx, document, value, latest)
 	}
 	return checkResolution{
 		indexedCheck:          indexed,
@@ -253,7 +256,7 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 }
 
 func approvedCheckResolution(ctx context.Context, q core.Queryer, ref CheckBlockRef, version int) (checkResolution, bool, error) {
-	checks, err := core.ApprovedCheckBlocks(ctx, q, ref.ArtifactID, version, ref.BlockID, nil)
+	checks, err := checkkit.ApprovedCheckBlocks(ctx, q, ref.ArtifactID, version, ref.BlockID, nil)
 	if err != nil || len(checks) == 0 {
 		return checkResolution{}, false, err
 	}
@@ -275,5 +278,5 @@ var approvedCheckCandidateSQL = `
 		order by t.version desc limit 1
 	), false)`
 
-const approvedCheckIndexSQL = core.ApprovedCheckHistorySQL + `
+const approvedCheckIndexSQL = checkkit.ApprovedCheckHistorySQL + `
 	  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)`

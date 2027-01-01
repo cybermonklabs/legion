@@ -18,8 +18,14 @@ See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
 While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+So does a write of marks for each item and each reply of an agent that it names and, from an agent or a personal token, for an agent that it marks.
+A repeated write of marks is asked all that a first one is asked about what it names, whether its kept answer is a success or a refusal.
+The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project, or `409 KEY_COMMITTED` after a lost answer.
+That is the person at their own sign-in, or the agent or personal token that removed it; everybody else gets `404`, as for a document that never was.
+After a lost answer Dispatch no longer knows which personal token removed it, so that token gets `404` too.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+One's own marks must pass the rule above first, whoever repeats them.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
@@ -42,7 +48,8 @@ A repeat of such a refusal runs again as its own caller and gets what a fresh re
 A 4xx that an earlier build stored under the key of one of these writes, for a request to the same method and path that committed nothing and holds no recovery point, is dropped when a repeat next finds it, so that repeat answers as for a key that holds nothing: it runs again, or, where its body arrived while the first request still ran, it is asked to send the request again.
 A 4xx stored under the key for another method or path stays, and the repeat answers `422 KEY_REUSED`.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
-A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A repeat of a failed sync of a project's architecture sources whose answer is not stored, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A sync that names a source the project does not have keeps its `404 SOURCE_NOT_FOUND`, as any other write keeps a 4xx.
 One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
 A repeat under that key receives the refusal again and never writes the handoff after a later settle.
 
@@ -140,7 +147,7 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
-They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.

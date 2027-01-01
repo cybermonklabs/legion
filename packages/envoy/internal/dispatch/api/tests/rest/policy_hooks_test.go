@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
@@ -112,7 +113,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
 		}
 	}

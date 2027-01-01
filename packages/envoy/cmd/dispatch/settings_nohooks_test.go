@@ -11,7 +11,7 @@ import (
 
 const outsideTurnMessage = "dispatch: a transaction waited for an owner's lock outside its turn"
 
-func requireDocumentCap(*testing.T, *docs.Service, func(rooms, connections int) int, string, string, int) {
+func requireDocumentCap(*testing.T, *docs.Service, string, string, int) {
 }
 
 func giveUpOIDCAt(*bootConfig, clock.Deadline) {}

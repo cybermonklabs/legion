@@ -249,16 +249,20 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.handoffAsked != nil {
 		optedOut = !*s.handoffAsked
 	}
-	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
+	handed, stored, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
 		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
 	}, s.record, s.sender, &s.item)
+	duplicate := false
+	if stored != nil {
+		handed, duplicate = stored.handoff, s.record.answerStored(&s.item, stored.held, s.sender)
+	}
 	switch {
 	case err != nil:
 		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
 		s.accept(duplicate, func() {
-			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
+			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, handed), Duplicate: duplicate, Warnings: s.warnings})
 			s.holder = handed.TargetSession
 			s.settle(sendHandedOff)
 		})
@@ -374,13 +378,15 @@ func (s *roleSend) heldUnderProjects() []string {
 }
 
 func (s *roleSend) shownRecipient(id string) string {
-	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
+	return shownRecipient(s.ctx, s.d, s.scope, s.private, id)
+}
+
+func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) string {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	named, err := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, id)
+	named, err := sessionShown(readCtx, d, scope, hold, id)
 	if err == nil && named {
-		var hidden bool
-		hidden, err = s.private.hidesSession(s.d.sessions, s.d.known, id)
-		named = !hidden
+		named, err = holdShowsAgent(readCtx, d, hold, id)
 	}
 	if err != nil || !named {
 		return ""
@@ -388,13 +394,30 @@ func (s *roleSend) shownRecipient(id string) string {
 	return id
 }
 
+func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
+	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
+	if err != nil || !named {
+		return false, err
+	}
+	hidden, err := hold.hidesSession(d.sessions, d.known, id)
+	return !hidden, err
+}
+
+func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
+	if !hold.mayHide() {
+		return true, nil
+	}
+	return agentShows(d.handoff.agentEntry(ctx, id, hold), hold)
+}
+
 func (s *roleSend) shownHandoffError(err error) error {
 	var failed *handoffFailed
-	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+	if !errors.As(err, &failed) || shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, failed.handoff) != "" {
 		return err
 	}
-	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,
-		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
+	session := failed.handoff.TargetSession
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, session,
+		strings.ReplaceAll(err.Error(), session, "(hidden)"), err)
 }
 
 func (s *roleSend) keepFailed(err error) {

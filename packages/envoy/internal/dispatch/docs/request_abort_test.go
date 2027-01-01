@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -285,7 +285,7 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		pool func(*store.Pool) (*pgxpool.Pool, error)
+		pool func(*store.Pool) (store.SeparatePool, error)
 		read func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error
 	}{
 		{"a document's load", (*store.Pool).Rooms, func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
@@ -422,7 +422,7 @@ func TestAClientsCloseWhileOnLoadDocumentReadsIsLoggedAsCanceled(t *testing.T) {
 	if !errors.Is(answered, context.Canceled) {
 		t.Errorf("the on-load read answered %v, want context.Canceled in its chain", answered)
 	}
-	if pgErr, ok := errors.AsType[*pgconn.PgError](answered); !ok || pgErr.Code != "57014" {
+	if !store.ReadSQLState(answered).Is(pgerrcode.QueryCanceled) {
 		t.Errorf("the on-load read answered %v, want its PostgreSQL 57014 preserved", answered)
 	}
 	if lines := logs.Lines("dispatch: a document room's load failed"); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "stage=on_load_document error=canceled") || strings.Contains(lines, "error=postgres") {

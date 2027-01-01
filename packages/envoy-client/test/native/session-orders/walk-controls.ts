@@ -35,8 +35,8 @@ export const WALK_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        'result.status === "stored" && saved.get(topic) === notice',
-        "saved.get(topic) === notice && notice < 0",
+        'result.status === "stored" && notices.get(topic) === notice',
+        "notices.get(topic) === notice && notice < 0",
       ],
     ],
     expects: /^calls: a list that only calls removals saved goes again before its pause/,

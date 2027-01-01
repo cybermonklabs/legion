@@ -84,7 +84,7 @@ import {
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
-import { newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
+import { leavesOutVersion, newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
 
@@ -344,7 +344,7 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (versionsOf(artifact) === undefined && kind === "doc" && version !== undefined) {
+  if (version !== undefined && leavesOutVersion(artifact, version)) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = versionsOf(artifact) ?? [];

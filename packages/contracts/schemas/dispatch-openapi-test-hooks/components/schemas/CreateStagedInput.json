@@ -1,8 +1,5 @@
 {
   "properties": {
-    "image_links_only": {
-      "type": "boolean"
-    },
     "on": {
       "type": "boolean"
     }
