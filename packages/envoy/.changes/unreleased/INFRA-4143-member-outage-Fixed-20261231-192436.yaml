@@ -1,0 +1,5 @@
+kind: Fixed
+body: The broker continues to serve a saved full member kind during a Dispatch outage after the first hour.
+time: 2026-12-31T19:24:36Z
+custom:
+  Issue: INFRA-4143
