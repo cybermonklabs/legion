@@ -988,6 +988,16 @@ export function useBlockDocument(
   }
 }
 
+// A saved version is there to open also where the read of its block finds none.
+export function useOpensVersion(route: DispatchReferenceRoute | undefined): boolean {
+  const pin =
+    route !== undefined && "block" in route && isDocumentBlock(route)
+      ? route.block?.pin
+      : undefined;
+  const document = useBlockDocument(pin === undefined ? undefined : route);
+  return pin !== undefined && Number(pin) <= (document?.latest_version ?? 0);
+}
+
 export function blockText(node: GraphReferences["node"]): string | undefined {
   return node.pin === undefined ? node.text : node.pin.text;
 }
@@ -1320,6 +1330,24 @@ export function watchPicturePath(
   }
   onPicture(undefined);
   return () => {};
+}
+
+export async function fetchArtifactID(
+  queryClient: QueryClient,
+  route: DispatchReferenceRoute
+): Promise<string | undefined> {
+  switch (route.kind) {
+    case "artifact": {
+      const issue = await queryClient.fetchQuery(issueSummaryQuery(route.key));
+      return artifactAtAddress(issue.documents, route.slug)?.id;
+    }
+    case "document":
+      return (await queryClient.fetchQuery(documentSummaryQuery(route.project, route.slug))).id;
+    case "agent-artifact":
+      return (await queryClient.fetchQuery(agentArtifactQuery(route.session, route.slug))).id;
+    default:
+      return undefined;
+  }
 }
 
 export function needsSpecSlug(

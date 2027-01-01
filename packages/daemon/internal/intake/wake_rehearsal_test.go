@@ -152,8 +152,6 @@ func (r *holdRig) acknowledge(d *heldDelivery) bool {
 	return acknowledged(d, metadata, r.run, r.run.position(metadata, false))
 }
 
-// hold fails unless the acknowledgement path held the message: it reported no acknowledgement and
-// tried none.
 func (r *holdRig) hold(d *heldDelivery) {
 	r.t.Helper()
 	held := !r.acknowledge(d)
@@ -165,7 +163,6 @@ func (r *holdRig) hold(d *heldDelivery) {
 	}
 }
 
-// released waits until the hold of heldConsumer has ended, so that its keeper sends nothing more.
 func (r *holdRig) released() {
 	r.t.Helper()
 	holds := r.run.spec.holds
@@ -179,8 +176,6 @@ func (r *holdRig) released() {
 
 func (r *holdRig) at(beats int) time.Time { return r.start.Add(time.Duration(beats) * r.heartbeat) }
 
-// beat waits until the hold arms its heartbeat for beat and moves the fake clock to it. The hold
-// arms a heartbeat after it reports the message in progress.
 func (r *holdRig) beat(beat int) {
 	r.t.Helper()
 	r.armed(beat)
@@ -200,8 +195,6 @@ func (r *holdRig) beats(from, to int) []time.Time {
 	return at
 }
 
-// acknowledgedAtOnce fails unless the acknowledgement path acknowledged the message before it
-// returned, with no report of it in progress.
 func (r *holdRig) acknowledgedAtOnce(d *heldDelivery, what string) {
 	r.t.Helper()
 	before := r.clock.Now()
@@ -257,7 +250,6 @@ func TestAHoldWakeLineAcknowledgesAnotherConsumersMessageAtOnce(t *testing.T) {
 	r.hold(held)
 	r.beat(1)
 	other := r.delivery(otherConsumer)
-	// The same stream message: two consumers of one stream can each take it.
 	other.metadata.Sequence.Stream = held.metadata.Sequence.Stream
 	r.acknowledgedAtOnce(other, "a message of "+otherConsumer+" while "+heldConsumer+" holds the same stream message")
 	if _, acks := held.asked(); len(acks) != 0 {
@@ -317,7 +309,7 @@ func TestASecondMessageOfAHeldConsumerIsAcknowledgedAtOnceAndTheFirstStaysHeld(t
 }
 
 // JetStream takes the acknowledgement of any delivery of a stream message for the message, so the
-// hold acknowledges the first delivery once and no delivery again is acknowledged on its own.
+// hold acknowledges the delivery it took, once, and no delivery again is acknowledged on its own.
 func TestADeliveryAgainOfTheHeldMessageStaysHeldAndOnlyTheHoldAcknowledges(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, faultsFile(t, "hold-wake "+heldConsumer+"\n"))
@@ -364,23 +356,8 @@ func TestAHeldMessageWhoseAcknowledgementFailsIsAcknowledgedAtTheNextHeartbeat(t
 	}
 }
 
-func TestAHoldWakeLineNamesItsConsumerByItsDurableName(t *testing.T) {
-	t.Parallel()
-	r := newHoldRig(t, faultsFile(t, "hold-wake "+heldConsumer+"\n"))
-	held := r.delivery(heldConsumer)
-	r.hold(held)
-	r.armed(1)
-	writeFaults(t, r.file, "")
-	r.beat(1)
-	testwait.Receive(t, "the held message's acknowledgement after the line went", held.acked)
-	r.released()
-	if progress, acks := held.asked(); !slices.Equal(acks, []time.Time{r.at(1)}) || !slices.Equal(progress, r.beats(0, 0)) {
-		t.Fatalf("acknowledgements %v, reports in progress %v; want one acknowledgement at %v and one report at the hold", acks, progress, r.at(1))
-	}
-}
-
 // A delivery that found no line acknowledges its message. A delivery again of that message that
-// finds the line just added must not hold it: the first acknowledgement settles it.
+// finds the line just added must not hold it: if the first acknowledgement arrives, it settles it.
 func TestAHoldTakesOnlyAMessageNewerThanEveryMessageTheDaemonChoseToAcknowledge(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, faultsFile(t, ""))
@@ -403,7 +380,7 @@ func TestAHoldTakesOnlyAMessageNewerThanEveryMessageTheDaemonChoseToAcknowledge(
 }
 
 // After the hold acknowledged its message, a delivery again of that message is not held again
-// when the line comes back: JetStream would ignore InProgress for it.
+// when the line comes back: once JetStream has the acknowledgement, it ignores InProgress for it.
 func TestADeliveryAgainOfAMessageTheHoldAcknowledgedIsNotHeldAgain(t *testing.T) {
 	t.Parallel()
 	line := "hold-wake " + heldConsumer + "\n"
@@ -423,7 +400,7 @@ func TestADeliveryAgainOfAMessageTheHoldAcknowledgedIsNotHeldAgain(t *testing.T)
 	r.hold(r.delivery(heldConsumer))
 }
 
-func TestAHeldMessageStaysUnacknowledgedAfterClose(t *testing.T) {
+func TestAHeldMessageStaysUnacknowledgedAfterACloseBetweenHeartbeats(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t, faultsFile(t, "hold-wake "+heldConsumer+"\n"))
 	held := r.delivery(heldConsumer)

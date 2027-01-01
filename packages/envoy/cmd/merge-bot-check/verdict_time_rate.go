@@ -43,6 +43,15 @@ func (b *verdictReadBudget) hold(until time.Time) {
 	b.mu.Unlock()
 }
 
+func (b *verdictReadBudget) heldUntil() time.Time {
+	if b == nil {
+		return time.Time{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.until
+}
+
 func (b *verdictReadBudget) observe(headers http.Header) {
 	if b == nil || headers.Get("X-RateLimit-Remaining") != "0" {
 		return
