@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/route/index.go
 +++ b/packages/envoy/internal/fanout/route/index.go
-@@ -38,7 +38,7 @@
+@@ -37,7 +37,7 @@
  
  func topicPatterns(patterns, topics []string) []string {
  	for _, topic := range topics {
--		for _, form := range contracts.TopicForms(topic) {
-+		for _, form := range []string{topic} {
- 			if !slices.Contains(patterns, form) {
- 				patterns = append(patterns, form)
- 			}
+-		patterns = append(patterns, contracts.TopicForms(topic)...)
++		patterns = append(patterns, topic)
+ 	}
+ 	return patterns
+ }
