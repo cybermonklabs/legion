@@ -33,7 +33,7 @@ func TestABM25RepackWarningSurvivesFailedFirstTryCleanup(t *testing.T) {
 	ranking.version = "1.5.1"
 	database.ranking.Store(&ranking)
 	otherTaskExec(t, database, `create function reject_first_try_cleanup() returns trigger language plpgsql as $$
-		begin raise exception 'first-try cleanup refused' using errcode = '42501'; end $$;
+		begin raise exception 'first-try cleanup refused' using errcode = 'insufficient_privilege'; end $$;
 		create trigger reject_first_try_cleanup before delete on index_build_declarations
 		for each row execute function reject_first_try_cleanup()`)
 	records := &logtest.Recorder{}

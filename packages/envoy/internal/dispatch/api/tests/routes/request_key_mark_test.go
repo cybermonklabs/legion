@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -92,7 +92,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		}},
 		{name: "zero-rows-without-id", run: exec(zeroRows)},
 		{name: "aside", inserted: true, aside: true, run: write},
-		{name: "failed-outer-commit", sqlState: "23503", run: func(ctx context.Context, tx pgx.Tx, id int) error {
+		{name: "failed-outer-commit", sqlState: pgerrcode.ForeignKeyViolation, run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := write(ctx, tx, id); err != nil {
 				return err
 			}
@@ -168,11 +168,10 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			if answer.Code != http.StatusCreated || operationErr != nil {
 				t.Fatalf("run keyed transaction: %v; answer %d %s", operationErr, answer.Code, answer.Body.String())
 			}
-			var pg *pgconn.PgError
 			if row.sqlState == "" && commitErr != nil {
 				t.Fatalf("commit: %v", commitErr)
 			}
-			if row.sqlState != "" && (!errors.As(commitErr, &pg) || pg.Code != row.sqlState) {
+			if row.sqlState != "" && !store.ReadSQLState(commitErr).Is(row.sqlState) {
 				t.Fatalf("commit = %v, want SQLSTATE %s", commitErr, row.sqlState)
 			}
 			if got := apitest.CommittedAt(t, database, row.name); got != row.marked {
