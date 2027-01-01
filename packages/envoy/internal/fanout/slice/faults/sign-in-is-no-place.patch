@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/handover.go b/packages/envoy/internal/fanout/slice/handover.go
+--- a/packages/envoy/internal/fanout/slice/handover.go
++++ b/packages/envoy/internal/fanout/slice/handover.go
+@@ -102,7 +102,7 @@
+ 	if !record.HandedOver {
+ 		return false, nil
+ 	}
+-	passed, err := h.Passed(ctx, name, record.Change, Position{LogID: record.LogID, LogSeq: max(record.Handover, record.SignIn)})
++	passed, err := h.Passed(ctx, name, record.Change, Position{LogID: record.LogID, LogSeq: record.Handover})
+ 	if err != nil || !passed {
+ 		return true, err
+ 	}

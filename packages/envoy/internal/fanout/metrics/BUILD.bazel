@@ -1,0 +1,84 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+# gazelle:exclude export_test.go
+# gazelle:exclude lag_test.go
+# gazelle:exclude late_live_test.go
+# gazelle:exclude served_test.go
+
+go_library(
+    name = "metrics",
+    srcs = ["values.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/metrics",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "lag_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "export_test.go",
+        "lag_test.go",
+        "served_test.go",
+    ],
+    deadline = 60,
+    embed = [":metrics"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test(
+    name = "late_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "export_test.go",
+        "late_live_test.go",
+        "served_test.go",
+    ],
+    deadline = 60,
+    embed = [":metrics"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

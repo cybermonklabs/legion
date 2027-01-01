@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -251,6 +251,13 @@
+ 		if s.behind == nil {
+ 			c.stop(fmt.Errorf("slice: the copy writer took no copy: %w", r.Err))
+ 		}
++		return
++	}
++	if o.missing && r.Answer.Outcome == copywrite.Refused {
++		s.open = s.open[1:]
++		c.front.cannotLand(o.flight)
++		c.served(s, s.row.Copy, due{work: o.work, owed: o.owed})
++		c.send(s)
+ 		return
+ 	}
+ 	s.unsettled = append(s.unsettled, o.flight)
