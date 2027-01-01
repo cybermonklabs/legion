@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/marks` takes `has=pinned,unread_replies`, or one of the two, and answers and counts only the marks that are pinned or hold an unread reply.
+time: 2026-12-31T04:01:00Z
+custom:
+  Issue: INFRA-10469

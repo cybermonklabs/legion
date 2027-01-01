@@ -83,7 +83,7 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 		t.Fatalf("the thread mark put back answered %+v, want it in the Inbox again", restored)
 	}
 
-	for _, query := range []url.Values{{"kind": {"issue"}, "id": {issue}}, {"id": {issue}}} {
+	for _, query := range []url.Values{{"kind": {"issue"}, "ids": {issue}}, {"ids": {issue}}} {
 		listed := apitest.DecodeBody[core.PageForTest[inbox.MarkV2ForTest]](t, tour.Send(t, list, testserver.TourRequest{Query: query, As: alice}, ""))
 		if listed.Total != 1 || len(listed.Items) != 1 || listed.Items[0].Kind != "issue" || listed.Items[0].ID != issue || !*listed.Items[0].Pinned {
 			t.Fatalf("GET /api/v2/me/marks?%s answered %+v, want the one issue mark written", query.Encode(), listed)

@@ -189,7 +189,14 @@ type markSetV2 struct {
 type markListV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
-	ID             []string `query:"id"`
+	IDs            []string `query:"ids,comma"`
+	Has            []string `query:"has,comma" enum:"pinned,unread_replies"`
+}
+
+func (query markListV2Query) holds(mark MarkV2) bool {
+	return len(query.Has) == 0 ||
+		slices.Contains(query.Has, "pinned") && mark.Pinned != nil && *mark.Pinned ||
+		slices.Contains(query.Has, "unread_replies") && mark.UnreadReplies != nil && *mark.UnreadReplies > 0
 }
 
 func markTargetID(kind, id string) string {
@@ -203,16 +210,8 @@ func markTargetID(kind, id string) string {
 }
 
 var (
-	threadHeldSQL = `
-		select exists (select 1 from ` + askrows.Judged(askrows.ID) + ` a where a.id = $1)
-		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
-		    or exists (select 1 from messages where id = $1 and in_reply_to is null)`
-	threadSeenSQL = `
-		select exists (select 1 from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id = $1)
-		    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
-		         and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
-		    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
-		         and ` + access.ConversationClause("m", "$2") + `)`
+	threadHeldSQL  = `select exists (` + threadsHeld(`= $1`) + `)`
+	threadSeenSQL  = `select exists (` + threadsSeen(`= $1`) + `)`
 	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + core.MarkedMessageSeen("m", "$2") + `)`
 )
 
@@ -270,17 +269,19 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var marks []MarkV2
 	for _, kind := range kinds {
-		wanted := map[string]bool{}
-		for _, id := range query.ID {
-			wanted[markTargetID(kind, id)] = true
+		var of []MarkV2
+		var err error
+		if len(query.IDs) == 0 {
+			of, err = s.MarksOf(r.Context(), actor, kind, nil)
+		} else {
+			of, err = s.marksOfTargets(r.Context(), actor, kind, query.IDs, query.Kind != nil)
 		}
-		of, err := s.MarksOf(r.Context(), actor, kind, nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		for _, mark := range of {
-			if len(wanted) == 0 || wanted[mark.ID] {
+			if query.holds(mark) {
 				marks = append(marks, mark)
 			}
 		}
@@ -961,40 +962,40 @@ type storedMarks struct{ rows, seen, order string }
 var storedMarksOf = map[string]storedMarks{
 	"issue": {
 		rows: `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
-		where login = $1 and ($2::text is null or issue_key = $2)`,
+		where login = $1 and ($2::text[] is null or issue_key = any($2))`,
 		seen:  access.ProjectClause(access.KeyProjectSQL("issue_key"), "$3"),
 		order: ` order by issue_key`,
 	},
 	"document": {
 		rows: `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
-		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		where r.login = $1 and ($2::uuid[] is null or r.artifact_id = any($2))
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
 		seen:  `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.artifact_id`,
 	},
 	"thread": {
 		rows: `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2)`,
+		where login = $1 and ($2::uuid[] is null or thread_id = any($2))`,
 		seen:  access.ProjectClause("project_key", "$3"),
 		order: ` order by thread_id`,
 	},
 	"message": {
 		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
+		where r.login = $1 and ($2::uuid[] is null or r.message_id = any($2))`,
 		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.message_id`,
 	},
 	"ask": {
 		rows: `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
-	where s.login = $1 and ($2::text is null or s.ask_id::text = $2)`,
+	where s.login = $1 and ($2::uuid[] is null or s.ask_id = any($2))`,
 		seen:  `exists (select 1 from ` + askrows.Seen("$3", askrows.ID) + ` marked where marked.id = s.ask_id offset 0)`,
 		order: ` order by s.ask_id`,
 	},
 }
 
-func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
-	if kind == "agent" {
-		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
+func (s *Server) agentMarksOf(ctx context.Context, actor model.Actor, ids []string) ([]MarkV2, error) {
+	if ids == nil {
+		states, err := s.LoadUserAgentStates(ctx, actor.ID, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1004,6 +1005,24 @@ func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, on
 		}
 		return marks, nil
 	}
+	var marks []MarkV2
+	for _, id := range ids {
+		states, err := s.LoadUserAgentStates(ctx, actor.ID, &id)
+		if err != nil {
+			return nil, err
+		}
+		if state, marked := states[id]; marked {
+			marks = append(marks, agentMark(id, state))
+		}
+	}
+	return marks, nil
+}
+
+// MarksOf reads the person's stored marks of a kind, on every target or, where ids is not nil, on those with the ids.
+func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, ids []string) ([]MarkV2, error) {
+	if kind == "agent" {
+		return s.agentMarksOf(ctx, actor, ids)
+	}
 	stored, ok := storedMarksOf[kind]
 	if !ok {
 		return nil, fmt.Errorf("no mark has the kind %q", kind)
@@ -1011,8 +1030,10 @@ func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, on
 	login := model.CanonicalLogin(actor.ID)
 	if kind == "issue" {
 		login = actor.ID
+	} else {
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return uuid.Validate(id) != nil })
 	}
-	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, only)
+	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, ids)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
@@ -1070,7 +1091,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 }
 
 func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
-	marks, err := s.MarksOf(ctx, actor, kind, &id)
+	marks, err := s.MarksOf(ctx, actor, kind, []string{id})
 	switch {
 	case err != nil:
 		return MarkV2{}, err

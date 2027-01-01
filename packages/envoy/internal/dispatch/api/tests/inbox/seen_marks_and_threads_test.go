@@ -4,6 +4,7 @@ package inbox_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -528,6 +529,50 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 	require(rig.agent(t), "their agent for "+countsPublicProject, countsPublicProject)
 	rig.revoke(t)
 	require(rig, "after the reader lost "+countsPrivateProject, countsPublicProject)
+}
+
+func TestTheMarksListUnderHasLeavesOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	issues := map[string]string{}
+	for project := range seenSessions {
+		issues[project] = rig.issue(t, project)
+		apitest.RequireTaken(t, "pin "+issues[project],
+			rig.send(t, http.MethodPatch, "/api/v2/me/marks/issue/"+issues[project], map[string]any{"pinned": true}), http.StatusOK)
+		rig.direct(t, project)
+	}
+	rig.makePrivate(t)
+	require := func(rig seenRig, when string, pinned, unread []string) {
+		t.Helper()
+		for has, want := range map[string][]string{"pinned": pinned, "unread_replies": unread, "pinned,unread_replies": slices.Concat(pinned, unread)} {
+			want = slices.Compact(slices.Sorted(slices.Values(want)))
+			for limit, rows := range map[int]int{200: len(want), 1: 1} {
+				target := fmt.Sprintf("/api/v2/me/marks?has=%s&limit=%d", has, limit)
+				response := rig.send(t, http.MethodGet, target, nil)
+				apitest.RequireTaken(t, when+", GET "+target, response, http.StatusOK)
+				page := apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, response)
+				got := []string{}
+				for _, mark := range page.Items {
+					got = append(got, mark.ID)
+				}
+				slices.Sort(got)
+				if len(got) != rows || limit > 1 && !slices.Equal(got, want) {
+					t.Errorf("%s, GET %s names %v, want %d of %v", when, target, got, rows, want)
+				}
+				if page.Total != len(want) {
+					t.Errorf("%s, GET %s: total %d, want %d", when, target, page.Total, len(want))
+				}
+			}
+		}
+	}
+	publicIssue, publicSession := []string{issues[countsPublicProject]}, []string{seenSessions[countsPublicProject]}
+	require(rig, "while the reader reads both projects", slices.Collect(maps.Values(issues)), slices.Collect(maps.Values(seenSessions)))
+	require(rig.agent(t), "their agent for "+countsPublicProject, publicIssue, publicSession)
+	rig.revoke(t)
+	require(rig, "after the reader lost "+countsPrivateProject, publicIssue, publicSession)
+	private := seenSessions[countsPrivateProject]
+	apitest.RequireTaken(t, "pin "+private, rig.send(t, http.MethodPatch, "/api/v2/me/marks/agent/"+private, map[string]any{"pinned": true}), http.StatusOK)
+	require(rig, "with the reader's own pin of "+private, append(publicIssue, private), publicSession)
 }
 
 // TestAnAgentMarkCountsNoReplyItsCallerCannotRead: the replies of a session whose conversation the

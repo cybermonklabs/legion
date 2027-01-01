@@ -166,7 +166,14 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/marks", Name: "one kind on the targets named", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"kind": {"issue"}, "id": {tour.pinIssue(t), "NOPE-1"}}, As: alice}
+				return TourRequest{Query: url.Values{"kind": {"issue"}, "ids": {tour.pinIssue(t) + ",NOPE-1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/marks", Name: "what is pinned or unread", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.pinIssue(t)
+				return TourRequest{Query: url.Values{"has": {"pinned,unread_replies"}}, As: alice}
 			},
 		},
 		{

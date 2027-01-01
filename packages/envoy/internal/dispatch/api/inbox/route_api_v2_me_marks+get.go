@@ -12,8 +12,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +
-			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +
-			"none), by kind in that order and then by id. " + markText + ". An agent mark is listed for the sessions " +
+			"or ask; every kind where it names none), by kind in that order and then by id. kind= with ids=<id>,<id>... answers one row for each target that ids= names, in that order: its stored " +
+			"mark, or its default state where the caller has written none, so one request reads the state of every row a page " +
+			"draws. A target that is missing, one that the caller cannot read and an id of the wrong form are left out of the items and of " +
+			"total, also where ids= names nothing else; " +
+			"the person's own sign-in gets a row for every agent session it names, known or not. ids= without kind= answers the " +
+			"stored marks on those ids alone. has=pinned,unread_replies, or one of the two, keeps the marks " +
+			"that are pinned or hold an unread reply, any value named being enough, and total counts those alone: a page " +
+			"that starts reads the sessions of its sidebar with kind=agent&has=pinned,unread_replies. " + markText +
+			". An agent mark is listed for the sessions " +
 			"the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the " +
 			"caller wrote in or was mentioned in; a mark of any other kind once the caller has written it. It leaves out " +
 			"a mark on a thread, issue, document, message or ask that the caller can no longer read. Needs the person scope. limit 1 " +

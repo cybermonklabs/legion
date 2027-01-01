@@ -1,0 +1,165 @@
+//go:build testhooks
+
+package inbox_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+type listedMarks struct {
+	Items []json.RawMessage `json:"items"`
+	Total int               `json:"total"`
+}
+
+func (rig seenRig) marksList(t *testing.T, query url.Values) (listedMarks, string) {
+	t.Helper()
+	response := rig.send(t, http.MethodGet, "/api/v2/me/marks?"+query.Encode(), nil)
+	apitest.RequireTaken(t, "GET /api/v2/me/marks?"+query.Encode(), response, http.StatusOK)
+	return apitest.DecodeBody[listedMarks](t, response), response.Body.String()
+}
+
+func markIDs(t *testing.T, items []json.RawMessage) []string {
+	t.Helper()
+	ids := []string{}
+	for _, item := range items {
+		var mark struct{ ID string }
+		if err := json.Unmarshal(item, &mark); err != nil {
+			t.Fatalf("decode the mark %s: %v", item, err)
+		}
+		ids = append(ids, mark.ID)
+	}
+	return ids
+}
+
+// TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState names, of each kind, a target that is gone, one of the
+// private project, one of the public project and one that the reader marked. A target that the caller reads comes back at its
+// place, in the state that the route of one mark answers for it, and no other target is in the items or in the total. An
+// agent session is never told to be gone: the person gets the default state of every one, and their agent of those it reads.
+func TestTheMarksListAnswersANamedTargetWithNoMarkInItsDefaultState(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	const publicSession, privateSession = "s-open", "s-hidden"
+	apitest.SeedExec(t, rig.database, "two sessions that nobody marked", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
+		publicSession, countsPublicProject, privateSession, countsPrivateProject)
+	apitest.SeedExec(t, rig.database, "their people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`, publicSession, privateSession)
+	type target struct{ private, public, marked string }
+	targets := map[string]*target{"issue": {}, "document": {}, "thread": {}, "message": {}, "ask": {}, "agent": {privateSession, publicSession, seenSessions[countsPublicProject]}}
+	place := func(project string, of func(*target) *string) {
+		t.Helper()
+		issue := rig.issue(t, project)
+		ask := apitest.CreateAnswerListAsk(t, rig.handler, issue, "Who lights the "+seenWords[project]+"?")
+		*of(targets["issue"]), *of(targets["ask"]) = issue, ask.ID
+		*of(targets["document"]) = testserver.CreateIssueDocument(t, rig.handler, issue, "Notes", "# Notes\n\nStep one.\n").ID
+		*of(targets["thread"]) = apitest.CreateThreadComment(t, rig.handler, issue, map[string]any{"body": "Is it lit?"}, "alice").ID
+		*of(targets["message"]) = rig.direct(t, project)
+	}
+	place(countsPrivateProject, func(of *target) *string { return &of.private })
+	place(countsPublicProject, func(of *target) *string { return &of.public })
+	place(countsPublicProject, func(of *target) *string { return &of.marked })
+	targets["thread"].marked = rig.comments(t, "/api/v1/issues/"+targets["issue"].marked+"/comments", "lamp", map[string]any{})
+	rig.dismiss(t, "a direct message to an agent", targets["message"].marked)
+	deleted := testserver.CreateIssueDocument(t, rig.handler, targets["issue"].public, "Plan", "# Plan\n\nStep one.\n").ID
+	apitest.MarkDeleted(t, rig.database, deleted, 1)
+	apitest.RequireTaken(t, "mark one target of each kind", rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{
+		seenMark("issue", targets["issue"].marked, map[string]any{"pinned": true}),
+		seenMark("document", targets["document"].marked, map[string]any{"read_version": 1}),
+		seenMark("ask", targets["ask"].marked, map[string]any{"snoozed_until": "2100-01-01T00:00:00Z"}),
+		seenMark("agent", targets["agent"].marked, map[string]any{"pinned": true}),
+	}}), http.StatusOK)
+	rig.makePrivate(t)
+
+	gone := map[string][]string{"issue": {countsPublicProject + "-9999"}, "document": {uuid.NewString(), deleted}, "thread": {uuid.NewString(), "no-id"},
+		"message": {uuid.NewString()}, "ask": {uuid.NewString()}, "agent": {"no-such-session"}}
+	require := func(rig seenRig, when string, reads bool) {
+		t.Helper()
+		person := rig.asAgent == nil
+		for kind, target := range targets {
+			named := append([]string{target.private, target.marked}, append(slices.Clone(gone[kind]), target.public, target.public)...)
+			want := []string{target.marked, target.public}
+			if reads || kind == "agent" && person {
+				want = slices.Insert(want, 0, target.private)
+			}
+			if kind == "agent" && person {
+				want = slices.Insert(want, 2, gone[kind]...)
+			}
+			page, body := rig.marksList(t, url.Values{"kind": {kind}, "ids": {strings.Join(named, ",")}})
+			if got := markIDs(t, page.Items); !slices.Equal(got, want) || page.Total != len(want) {
+				t.Errorf("%s, the %s marks by id are %v, total %d, want %v: %s", when, kind, got, page.Total, want, body)
+				continue
+			}
+			for index, id := range want {
+				one := rig.send(t, http.MethodGet, "/api/v2/me/marks/"+kind+"/"+id, nil)
+				apitest.RequireTaken(t, when+", the one mark on the "+kind, one, http.StatusOK)
+				if want := strings.TrimSpace(one.Body.String()); string(page.Items[index]) != want {
+					t.Errorf("%s, the %s %s is listed as %s, want the state that the route of one mark answers, %s", when, kind, id, page.Items[index], want)
+				}
+			}
+			if last, _ := rig.marksList(t, url.Values{"kind": {kind}, "ids": {strings.Join(named, ",")}, "limit": {"1"}, "offset": {strconv.Itoa(len(want) - 1)}}); last.Total != len(want) || !slices.Equal(markIDs(t, last.Items), want[len(want)-1:]) {
+				t.Errorf("%s, the last page of the %s marks is %v, total %d, want %s of %d", when, kind, markIDs(t, last.Items), last.Total, want[len(want)-1], len(want))
+			}
+			if !reads {
+				_, hidden := rig.marksList(t, url.Values{"kind": {kind}, "ids": {target.private}})
+				if _, absent := rig.marksList(t, url.Values{"kind": {kind}, "ids": {gone[kind][0]}}); strings.ReplaceAll(hidden, `"`+target.private+`"`, `"`+gone[kind][0]+`"`) != absent {
+					t.Errorf("%s, the %s of the private project is answered %s, and one that is gone %s, want the same", when, kind, hidden, absent)
+				}
+			}
+			if kindless, body := rig.marksList(t, url.Values{"ids": {strings.Join(named, ",")}}); !slices.Contains(markIDs(t, kindless.Items), target.marked) || slices.Contains(markIDs(t, kindless.Items), target.public) {
+				t.Errorf("%s, the marks by the ids of each %s and no kind are %s, want the stored ones alone, with %s", when, kind, body, target.marked)
+			}
+		}
+		for has, want := range map[string][]string{"pinned": {targets["issue"].marked}, "unread_replies": {}} {
+			if page, body := rig.marksList(t, url.Values{"kind": {"issue"}, "ids": {targets["issue"].public + "," + targets["issue"].marked}, "has": {has}}); !slices.Equal(markIDs(t, page.Items), want) || page.Total != len(want) {
+				t.Errorf("%s, the issue marks by id with has=%s are %s, want %v", when, has, body, want)
+			}
+		}
+	}
+	require(rig, "while the reader reads both projects", true)
+	require(rig.agent(t), "their agent for "+countsPublicProject, false)
+	rig.revoke(t)
+	require(rig, "after the reader lost "+countsPrivateProject, false)
+}
+
+// TestADeletedThreadIsPutAwayThroughTheMarks deletes the comment that begins a thread. The thread keeps its row, so the list
+// names it still, and the same list of marks puts it away and back.
+func TestADeletedThreadIsPutAwayThroughTheMarks(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	issue := rig.issue(t, countsPublicProject)
+	thread := rig.comments(t, "/api/v1/issues/"+issue+"/comments", "lamp", map[string]any{})
+	apitest.DeleteThreadComment(t, rig.handler, thread, seenReader)
+	stored := func() (mark struct {
+		Dismissed bool
+		Version   int64
+	}) {
+		t.Helper()
+		page, body := rig.marksList(t, url.Values{"kind": {"thread"}, "ids": {thread}})
+		if len(page.Items) != 1 || json.Unmarshal(page.Items[0], &mark) != nil {
+			t.Fatalf("the deleted thread is listed as %s, want its one mark", body)
+		}
+		return mark
+	}
+	for _, dismissed := range []bool{true, false} {
+		answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{
+			seenMark("thread", thread, map[string]any{"dismissed": dismissed, "version": stored().Version}),
+			seenMark("issue", issue, map[string]any{"pinned": dismissed}),
+		}})
+		apitest.RequireTaken(t, "mark the deleted thread and its issue", answer, http.StatusOK)
+		if updated := apitest.DecodeBody[struct{ Updated int }](t, answer).Updated; updated != 2 {
+			t.Errorf("dismissed %t on the deleted thread, beside its issue, changed %d marks, want 2", dismissed, updated)
+		}
+		if mark := stored(); mark.Dismissed != dismissed {
+			t.Errorf("after dismissed %t the deleted thread's mark is %+v", dismissed, mark)
+		}
+	}
+}
